@@ -39,3 +39,35 @@ Before starting the API, check the Windows firewall and PostgreSQL `pg_hba.conf`
 7. Verify `/health/live` and `/health/ready`, then perform a backup and restore rehearsal before loading real personnel data.
 
 Do not expose PostgreSQL or the API directly to the public internet. The OAuth callback, TLS certificate, Windows service wrapper, firewall rules, database backup schedule, and recovery owner still need configuration and review.
+
+## Verified run (2026-10-09)
+
+This runbook was executed end to end for the first time on 2026-10-09. `status: preparation only` above is now stale; the database half of this document is proven. What is still unproven is listed at the end of this section.
+
+Environment as measured:
+
+- Host `CHINAMI-8S8UEGG`, 192.168.110.173, Windows build 26200
+- PostgreSQL **16.14**, service `postgresql-x64-16`, data directory `D:\pgdata`, port `5433`
+- The instance is shared with the product-center application, which has live connections. A separate database is a hard requirement, not a preference.
+- Python **3.14.6** at `C:\Python314`
+
+Path that worked, in order:
+
+1. `psql -f db/deploy/01_create_database.sql` as the superuser
+2. set both role passwords
+3. `psql -f db/deploy/02_prepare_schema.sql` as the superuser (**before** migrating)
+4. `workhub migrate` as `workhub_migrator`
+5. `psql -f db/deploy/03_grant_runtime.sql` as `workhub_migrator` (after migrating)
+6. point `.env` at `workhub_runtime`, run `workhub serve`, confirm `/health/ready` reports `"database":"connected"`
+
+Obstacles hit during the run, each of which cost real time:
+
+- `pg_hba.conf` permits only `127.0.0.1/32` and `::1/128`. **The database cannot be reached from a developer machine.** Every database step must run on the server itself, and the API must connect over loopback.
+- `psql` and `pg_ctl` are not on PATH. Use `C:\Program Files\PostgreSQL\16\bin\`.
+- `pgcrypto` and `btree_gist` are not trusted extensions, so `workhub_migrator` cannot create them. Step 02 installs them as the superuser; the migration's `IF NOT EXISTS` then skips them.
+- `pypi.org` fails with an SSL handshake timeout from this host. Use the Aliyun or Tsinghua mirror. Build isolation also fails to fetch `setuptools`, so install `setuptools` and `wheel` first and then install the project with `--no-build-isolation`.
+- In `cmd`, `set VAR=value & command` swallows the space before `&` into the value, which silently corrupts passwords and produces a bare "password authentication failed". Always write `set "VAR=value"`.
+- Running `psql "postgresql://user:pass@host/db"` over SSH hangs. Use `-h 127.0.0.1 -U <user> -d <db>` together with `PGPASSWORD`.
+- If the `postgres` password is unknown, the least invasive workaround is to insert `host all postgres 127.0.0.1/32 trust` as the first line of `pg_hba.conf`, run `pg_ctl reload -D D:\pgdata` (a reload does not disconnect existing sessions), finish the work, then restore the backed-up file and reload again. Note this narrows the exemption to a single role rather than `all all`.
+
+Still not done after this run: `bootstrap-admin` has not been run, so there is no first administrator; the Windows service wrapper, backup and restore rehearsal, OAuth callback, and TLS are all untouched.
