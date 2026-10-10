@@ -31,10 +31,10 @@ Before starting the API, check the Windows firewall and PostgreSQL `pg_hba.conf`
 ## Install and start the service
 
 1. Copy a tagged source release to a dedicated directory such as `D:\CompanyWorkhub\app`.
-2. Install Python 3.11 or newer and create a virtual environment; install the project with `pip install .`.
+2. Install Python 3.11 or newer and create a virtual environment; install the project with `pip install --no-build-isolation -e .`. The editable install matters: a non-editable `pip install .` copies the package into `site-packages`, so every later source update has to be reinstalled before it takes effect.
 3. Set `WORKHUB_BIND_HOST=127.0.0.1` and `WORKHUB_BIND_PORT=8000` through the approved service configuration mechanism.
 4. Temporarily set `WORKHUB_DATABASE_URL` for `workhub_migrator` through the approved secret/configuration mechanism and run `workhub migrate`. Then set `WORKHUB_DATABASE_URL` to `workhub_runtime` before bootstrapping or starting the service.
-5. Run `workhub bootstrap-admin` once using the runtime account; record its member ID securely. Use `workhub issue-token --member-id ...` only for controlled initial administration until the enterprise OAuth callback is implemented. Treat the printed token as a password and deliver/store it through an approved secret channel.
+5. Run `workhub bootstrap-admin` **once**, while `WORKHUB_DATABASE_URL` points at `workhub_migrator`; record its member ID securely. Bootstrap creates the company org unit, the administrator member, the administrator position and its grants, so it is an operator action rather than something the service can do to itself. The command refuses to run a second time while an all-scope administrator grant exists. Use `workhub issue-token --member-id ...` only for controlled initial administration until the enterprise OAuth callback is implemented. Treat the printed token as a password and deliver/store it through an approved secret channel.
 6. Run `workhub serve` under a dedicated low-privilege Windows service account and service manager. Put HTTPS termination and the OAuth callback host behind the approved reverse proxy when identity integration is implemented.
 7. Verify `/health/live` and `/health/ready`, then perform a backup and restore rehearsal before loading real personnel data.
 
@@ -70,4 +70,20 @@ Obstacles hit during the run, each of which cost real time:
 - Running `psql "postgresql://user:pass@host/db"` over SSH hangs. Use `-h 127.0.0.1 -U <user> -d <db>` together with `PGPASSWORD`.
 - If the `postgres` password is unknown, the least invasive workaround is to insert `host all postgres 127.0.0.1/32 trust` as the first line of `pg_hba.conf`, run `pg_ctl reload -D D:\pgdata` (a reload does not disconnect existing sessions), finish the work, then restore the backed-up file and reload again. Note this narrows the exemption to a single role rather than `all all`.
 
-Still not done after this run: `bootstrap-admin` has not been run, so there is no first administrator; the Windows service wrapper, backup and restore rehearsal, OAuth callback, and TLS are all untouched.
+Still not done after this run: there is no first administrator yet; the Windows service wrapper, backup and restore rehearsal, OAuth callback, and TLS are all untouched.
+
+## First administrator (2026-10-10)
+
+`bootstrap-admin` and the administrator's first real authentication are now proven end to end.
+
+1. As `workhub_migrator`: `workhub bootstrap-admin --name <name> --employee-code <code> --org-code <code> --org-name <name>` → creates one `company` org unit, one active member, one "System Administrator" position (`SYSADMIN`), one primary assignment, 14 permission grants, and one `system.bootstrapped` audit event. It prints the three IDs.
+2. As `workhub_migrator`: `workhub issue-token --member-id <member_id>` → prints a bearer token and its expiry (`session_ttl_hours`, default 8).
+3. As `workhub_runtime`: start `workhub serve` and call the endpoints with the token.
+
+Measured result: `/v1/me`, `/v1/org-units`, `/v1/members`, `/v1/positions`, `/v1/audit-events` all return 200; the same request without a token returns 401 `Bearer session required`. A second `bootstrap-admin` attempt is refused with "An all-scope administrator grant already exists".
+
+Bug found and fixed while issuing the first token: `issue_session` wrote `jsonb_build_object('provider', %s)`, which psycopg rejects with `IndeterminateDatatype` because the parameter type cannot be inferred. Construct the JSON in Python (`Jsonb({"provider": provider})`) instead. Any future SQL that builds jsonb from a bound parameter needs either an explicit cast or a `Jsonb` wrapper.
+
+Also switched the deployment from `pip install .` to `pip install --no-deps --no-build-isolation -e .`, verified because the package import resolved to `D:\CompanyWorkhub\app\app\workhub\__init__.py` afterwards. Source files can now be updated in place.
+
+Still not done: the Windows service wrapper, backup and restore rehearsal, OAuth callback, and TLS. The service has been started only from an ad-hoc shell, never under a service manager.
