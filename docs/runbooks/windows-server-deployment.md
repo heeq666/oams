@@ -34,11 +34,11 @@ Before starting the API, check the Windows firewall and PostgreSQL `pg_hba.conf`
 2. Install Python 3.11 or newer and create a virtual environment; install the project with `pip install --no-build-isolation -e .`. The editable install matters: a non-editable `pip install .` copies the package into `site-packages`, so every later source update has to be reinstalled before it takes effect.
 3. Set `WORKHUB_BIND_HOST=127.0.0.1` and `WORKHUB_BIND_PORT=8000` through the approved service configuration mechanism.
 4. Temporarily set `WORKHUB_DATABASE_URL` for `workhub_migrator` through the approved secret/configuration mechanism and run `workhub migrate`. Then set `WORKHUB_DATABASE_URL` to `workhub_runtime` before bootstrapping or starting the service.
-5. Run `workhub bootstrap-admin` **once**, while `WORKHUB_DATABASE_URL` points at `workhub_migrator`; record its member ID securely. Bootstrap creates the company org unit, the administrator member, the administrator position and its grants, so it is an operator action rather than something the service can do to itself. The command refuses to run a second time while an all-scope administrator grant exists. Use `workhub issue-token --member-id ...` only for controlled initial administration until the enterprise OAuth callback is implemented. Treat the printed token as a password and deliver/store it through an approved secret channel.
-6. Run `workhub serve` under a dedicated low-privilege Windows service account and service manager. Put HTTPS termination and the OAuth callback host behind the approved reverse proxy when identity integration is implemented.
+5. Run `workhub bootstrap-admin` **once**, while `WORKHUB_DATABASE_URL` points at `workhub_migrator`; record its member ID securely. Bootstrap creates the company org unit, the administrator member, the administrator position and its grants, so it is an operator action rather than something the service can do to itself. The command refuses to run a second time while an all-scope administrator grant exists. Use `workhub issue-token --member-id ...` only for controlled initial administration until the independent account center is integrated. Treat the printed token as a password and deliver/store it through an approved secret channel.
+6. Run `workhub serve` under a dedicated low-privilege Windows service account and service manager. Put HTTPS termination and the account-center callback endpoint behind the approved reverse proxy when identity integration is implemented.
 7. Verify `/health/live` and `/health/ready`, then perform a backup and restore rehearsal before loading real personnel data.
 
-Do not expose PostgreSQL or the API directly to the public internet. The OAuth callback, TLS certificate, Windows service wrapper, firewall rules, database backup schedule, and recovery owner still need configuration and review.
+Do not expose PostgreSQL or the API directly to the public internet. The account-center callback, TLS certificate, Windows service wrapper, firewall rules, database backup schedule, and recovery owner still need configuration and review.
 
 ## Verified run (2026-10-09)
 
@@ -70,7 +70,7 @@ Obstacles hit during the run, each of which cost real time:
 - Running `psql "postgresql://user:pass@host/db"` over SSH hangs. Use `-h 127.0.0.1 -U <user> -d <db>` together with `PGPASSWORD`.
 - If the `postgres` password is unknown, the least invasive workaround is to insert `host all postgres 127.0.0.1/32 trust` as the first line of `pg_hba.conf`, run `pg_ctl reload -D D:\pgdata` (a reload does not disconnect existing sessions), finish the work, then restore the backed-up file and reload again. Note this narrows the exemption to a single role rather than `all all`.
 
-Still not done after this run: there is no first administrator yet; the Windows service wrapper, backup and restore rehearsal, OAuth callback, and TLS are all untouched.
+Still not done after this run: there is no first administrator yet; the Windows service wrapper, backup and restore rehearsal, account-center callback, and TLS are all untouched.
 
 ## First administrator (2026-10-10)
 
@@ -86,4 +86,4 @@ Bug found and fixed while issuing the first token: `issue_session` wrote `jsonb_
 
 Also switched the deployment from `pip install .` to `pip install --no-deps --no-build-isolation -e .`, verified because the package import resolved to `D:\CompanyWorkhub\app\app\workhub\__init__.py` afterwards. Source files can now be updated in place.
 
-Still not done: the Windows service wrapper, backup and restore rehearsal, OAuth callback, and TLS. The service has been started only from an ad-hoc shell, never under a service manager.
+Still not done: the Windows service wrapper, backup and restore rehearsal, account-center callback, and TLS. The service has been started only from an ad-hoc shell, never under a service manager.

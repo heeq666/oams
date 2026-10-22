@@ -1,0 +1,15 @@
+{
+  "name": "@local/dsh-product-hub-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "meta": {
+    "title": "商品数据中心 MCP",
+    "description": "通过局域网只读 MCP 服务查询商品、开发打样、SKC、核价、库存、订单、推广、物料与供应商数据。"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

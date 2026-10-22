@@ -1,0 +1,11 @@
+# 插入商品数据中心只读 MCP 客户端（Streamable HTTP）。
+# 配置依据 DSH 官方模板 templates/mcp/cordis.patch.yml：
+# transport 用 streamable-http，serverName 决定工具前缀 mcp__<serverName>__<tool>。
+- insert:
+    - id: product-hub-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: product_hub
+        transport: streamable-http
+        url: 'http://192.168.110.173:8791/mcp'
+        failOnStartupError: true
