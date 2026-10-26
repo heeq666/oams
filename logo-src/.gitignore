@@ -1,0 +1,5 @@
+# build workspace only — the deliverables live in assets/brand/nicebad-2026/
+.venv/
+out/
+ref/
+*.ai
