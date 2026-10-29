@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Figma 整理报告 · 2026-10-29</title>
+<style>
+  body { margin:0; padding:32px; background:#FAFAFA; color:#171717; font:14px/1.65 "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif; }
+  h1 { font-size:20px; font-weight:600; margin:0 0 6px; }
+  h2 { font-size:16px; font-weight:600; margin:32px 0 12px; }
+  p.lead { margin:0 0 8px; color:#4A4A4A; font-size:13px; }
+  .card { background:#fff; border:1px solid #E5E5E5; border-radius:26px; padding:16px 20px; margin:0 0 16px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th,td { text-align:left; padding:6px 8px; border-bottom:1px solid #E5E5E5; vertical-align:top; }
+  th { font-size:12px; color:#737373; font-weight:500; background:#F5F5F5; }
+  tr:last-child td { border-bottom:0; }
+  code { font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:#F5F5F5; padding:1px 5px; border-radius:4px; }
+  img { display:block; width:100%; border:1px solid #E5E5E5; border-radius:18px; }
+  .tag { display:inline-block; font-size:12px; padding:2px 10px; border-radius:999px; border:1px solid #E5E5E5; color:#4A4A4A; margin:0 6px 6px 0; }
+  .bad { color:#B91C1C; }
+  .good { color:#15803D; }
+</style>
+<h1>Figma 整理报告</h1>
+<p class="lead">2026-10-29 · 三页按「规则 / 积木 / 成品」分家，并把规约写进 <code>docs/design/figma-workspace-rules.md</code></p>
+
+<h2>现在长这样</h2>
+<div class="card">
+  <table>
+    <tr><th style="width:200px">页面</th><th>放什么</th></tr>
+    <tr><td><b>01 · 规范 Specs</b></td><td>令牌表 <code>224:13847</code>（47 色 / 5 圆角 / 12 间距 / 12 字阶 / 5 断点）<br>状态矩阵 <code>148:9383</code> · 滚动时序 <code>128:3298</code> · 12 栅格三档模板</td></tr>
+    <tr><td><b>02 · 组件 Components</b></td><td>只剩 <code>140:3438</code> 一个 frame：骨架 / 控件 / 浮层 / 协作室 / 模块</td></tr>
+    <tr><td><b>03 · 页面 Pages</b></td><td>12 张页面稿：第一行 5 张主页面，第二行 7 张汇报中心 · 协作室各档</td></tr>
+  </table>
+</div>
+
+<h2>清掉了什么</h2>
+<div class="card">
+  <table>
+    <tr><th style="width:260px">问题</th><th>处理</th></tr>
+    <tr><td class="bad">组件库页上 11 个游离矩形 + 1 个游离 Badge 实例</td><td class="good">删除（某次拖拽留下的菜单草稿残骸）</td></tr>
+    <tr><td class="bad">组件库页上「归档 · 旧骨架说明」25 个节点的旧板块</td><td class="good">先把仍服役的 <code>3:169 Metric card</code>（66 个实例）迁进「数据展示」，再导出 PNG 存档后删除</td></tr>
+    <tr><td class="bad">「01 · 设计令牌」是个空壳：只有测试文字 / Header / HeaderMeta</td><td class="good">重做成真令牌表，47 个色块全部绑变量、166 处文字全部绑样式</td></tr>
+    <tr><td class="bad">页面稿页里混着状态矩阵 / 滚动时序 / 栅格模板</td><td class="good">全部迁到规范页，页面稿页只剩能跑路由的页面</td></tr>
+    <tr><td class="bad">页面稿 x 坐标零散、跨到 11000 宽</td><td class="good">重排成两行，列距 80，第一行宽 6080、第二行宽 8688</td></tr>
+  </table>
+</div>
+
+<h2>令牌表（01 · 页顶部）</h2>
+<p class="lead">颜色按用途分 8 组，每个色块底下写着变量名与当前 hex；圆角五档、间距十二档、字阶十二个、断点五档都带示例。</p>
+<div class="card"><img src="01-令牌表.png" alt="令牌表"></div>
