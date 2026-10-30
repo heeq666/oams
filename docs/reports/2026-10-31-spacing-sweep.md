@@ -101,3 +101,15 @@
 ## 8. 一条观察（不是这轮的活）
 
 `base.html` 引静态文件没带版本号（`/static/workhub-collab.css`、`/static/workhub-modules.css`），服务端只给 `ETag` / `Last-Modified`、没有 `Cache-Control`。我改完 CSS 第一次截「改后」图时，浏览器直接吃了缓存，量的还是 6px——把 ego 的 `Network.setCacheDisabled` 打开才拿到 8px。真实用户改版后也可能短暂看到旧样式，建议后端给静态文件加版本查询串或 `Cache-Control: no-cache`（不在我写区，报给负责人）。
+
+## 9. 复核后的更正（2026-10-31 深夜，测试挖出、本节为准）
+
+§7 那张「没动的 6px」表里有两类判断是错的，原文保留当证据，更正如下：
+
+**一、四条 `padding: 6px` 是死声明，不是「控件内距」**。`button, .btn`（`:76`）、`input, select, textarea`（`:78`）、`.orgnav a`（`:91`）、`.tabs a`（`:108`）后面都被「控件基准线」那条同特异性覆盖（`height: 30px; padding: 0 16/12`，`:443` / `.tabs a, .orgnav a` 那条 / `button, .btn` 那条），页面上从来没有生效过。留着比删掉更糟：下一个看代码的人会以为控件内距是 6。同批还删了完全被覆盖的 `.btn-sm { padding: 6px 12px; font-size: 13px }`（`:435`，被 `height: 32 / padding 0 12 / font-size 12` 那条覆盖）与 `.flowstrip .stage` 的 `padding: 6px 16px`（`:132`，被 `height: 36; padding: 0 16` 覆盖）。删后给复选框/单选框补 `padding: 0`，16px 盒子不变（实测 1440/1024/768 三档 `checkbox` 仍是 16×16）。
+
+**二、`.diff-list` 是死选择器，我那处 6 → 8 在页面上零效果**。审核卡实际用的是 `.diff-row`（`reviews.html:58`）与 `.diff-head`（`reviews.html:44`）：`.diff-row` gap **12**（级别 / 部门 / 正文三列，元素与元素）、`.diff-head` 下 **8**。已删 `.diff-list` / `.diff-list li` / `.diff-value` / `.diff-why` 四条死规则（全仓零输出），并保留一条注释指向真类。测试已加两条保护：`.diff-list` 一旦有模板再用会红；`.diff-row` / `.diff-head` / `.wh-link` 的间距改回 6 会精确红。
+
+**三、`.wh-input` 内距 6/8 → 12**。它对 input/select 本来就是死值（外壳 `height: 30 + padding: 0 12` 特异性更高），只对 `textarea.wh-input` 生效——而外壳 textarea 是 `12px 12px`，同一页两个文本域一高一矮。现已统一 12；实测 `/interfaces/{id}` 三档：`textarea.wh-input` 内距 12 / 高 120，`input.wh-input` 30 高内距 0 12。
+
+**验收**：`base.html` + `static/` 里死 `padding: 6px` 归零（表格 `6px 8px`、芯片 `.tabs.layers a`、`.seg a`、`.flowstrip .clear` 这些**活的**控件内距保留，属上一轮分类的「控件内距」，要动得连基准线一起动）；ego 三档 × `/board` `/progress` `/reviews` `/departments/{HQ}/new` `/setup/interfaces` 五页 + `/interfaces/{id}`：`overflowX` 全 0、`offenders` 全 `[]`，截图 `assets/screenshots/dead-css/`。
