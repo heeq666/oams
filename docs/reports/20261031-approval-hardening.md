@@ -95,7 +95,7 @@ SELECT slug, status, version_no,
 |---|---|---|
 | `tests/test_descriptor_validation.py` | +2 | 手写的章：名单里没有则拒；拿不到名单必须报「没验」 |
 | `tests/test_plugin_signer.py` | 6 | 离线口径：拒绝、真工号通过、报告写「没验的一条」、`--json` 里 `signer_verified=false`、`--database` 开关存在 |
-| `tests/test_setup_signer_check.py` | 2 | `/setup/interfaces`：假工号被拒且话里带名字；真工号能上线 |
+| `tests/test_setup_signer_check.py` | 3 | `/setup/interfaces`：假工号被拒且话里带名字；真工号能上线且**行上的签字人就是章上那个人**（不是点按钮的人）、`reviewed_at` 用的是文件里那个时间；已离职的人签章被拒 |
 | `tests/test_cross_department_review.py` | 4 | 选择里只有看得见的页；选完 `based_on` 落库；部门过 → pending+company；平台过 → active+`stage=company`；看不见的页与自家上一版各一句拒绝 |
 
 ### 变异验证（把守卫去掉，看会不会红）
@@ -104,8 +104,11 @@ SELECT slug, status, version_no,
 |---|---|---|
 | A | `_stranger_signature()` 直接 `return None`（不认人） | **4 条红**：`test_a_hand_written_signature_must_name_somebody_who_works_here`、`test_an_unverifiable_name_is_not_reported_as_verified_offline`、`test_a_name_nobody_recognises_is_refused_when_the_list_is_known`、`test_setup_refuses_a_stamp_signed_by_somebody_who_does_not_work_here` |
 | B | `department_create_page` 里 `if wanted:` 改成 `if False:`（入口失效，`based_on` 被无视） | **3 条红**（该文件 4 条中 3 条）：`test_a_page_built_on_another_departments_page_goes_to_the_company`、`test_a_page_you_cannot_see_cannot_be_chosen_as_a_basis`、`test_choosing_your_own_departments_previous_version_is_pointless_and_says_so`；剩下 1 条（下拉里能看见那页）走的是另一条路，本来就该绿 |
+| C | `/setup` 落行时把 `signer_id` 换成 `principal["member_id"]`（签字人拿点按钮的人顶） | **1 条红**：`test_setup_accepts_a_stamp_signed_by_a_real_employee`（签字人故意挑了不是登录者的人，所以这条能看出来） |
+| D | `_active_employee_codes()` 去掉 `employment_status = 'active'`（离职的也算在职） | **1 条红**：`test_a_signature_from_somebody_who_already_left_is_refused` |
+| E | `/setup` 落行时 `reviewed_at` 写成库里的 `now()`（不取文件里的章） | **1 条红**：同一条成功用例（时间断言比到秒） |
 
-两次变异都在同一棵工作区里做、做完立刻还原（`cp` 备份还原，`grep -rn "变异：" app/workhub/` 为空）。
+五 次变异都在同一棵工作区里做、做完立刻还原（`cp` 备份还原，`grep -rn "变异：" app/workhub/` 为空，`git diff app/workhub/web.py` 为空）。C/D/E 是测试审出「该红没红」之后补的断言 —— 前三条断言之前，把签字人换成点按钮的人、把离职的人算成在职、把时间换成落库时刻，全量都还是绿的。
 
 ## 五、踩到并修掉的坑
 
