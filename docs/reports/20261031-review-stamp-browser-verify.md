@@ -69,3 +69,56 @@ DELETE FROM workhub.interfaces WHERE slug='stamp-verify-public';          -- 连
 ## 六、结论
 
 测试在 pytest 里断言的 1–8 条，在演示站真浏览器上**逐条都成立**；只有第 9 条（`{"status":"draft"}` 不算签名）是单测断言，浏览器上不另造一版去验。演示库与基线一字不差，验证造的数据全部清掉。
+
+## 七、8000 重启后重走一遍（2026-10-31，C经理要求）
+
+上一轮验完的程序不是演示站跑的那个：`8000` 当时还是改动前的进程。这一节是重启后**在 8000 上**（不是临时实例）重新走的一遍。
+
+### 重启
+
+- 旧进程 `81644` 停掉；顺带清掉遗留的临时实例 `8031`（PID `74027`，上一轮 r2 验证没关）。
+- `nohup ./scripts/start-local-trial.sh > /tmp/workhub-8000.log 2>&1 &`，`/login` → 302，新实例连 55460。
+- 新代码行为顺手验了一条：中文表单令牌提交回 403 `invalid form token`（旧代码是 500）。
+
+### 走查（每一步都锁行 id）
+
+按 AGENTS.md 新规矩「共享库写操作先锁行 id」：每一步点之前先在页内取到**目标 uuid 自己的**表单（`form[action$="/<uuid>/…"]`），再断言卡片标题与预期一致，不一致立即中止；全流程没有按屏幕文字挑元素。
+
+| 步 | 身份 | 动作 | 库里的状态（55460） |
+| --- | --- | --- | --- |
+| 1 | ADMIN002 部门管理员 | `/departments/<设计部>/new` 建公开页 | `draft` / `department` / `meta.review.status=draft` |
+| 2 | ADMIN002 | 页内「提交审核」 | `pending` / `department` / meta 仍 `draft` |
+| 3 | DESIGN001 设计负责人 | `/reviews` 卡上「初审通过」 | `pending` / `company` / `reviewed_by` 仍空 |
+| 4 | ADMIN001 系统管理员 | `/reviews` 卡上「通过并启用」 | `active` / `public` / 章已写 |
+| 5 | ADMIN001 | 打开 `/interfaces/<id>` | 200，页头「设计部 · 版本 v1 · 全公司公共模板」 |
+
+第 4 步点完后库里那行：
+
+```
+status=active  visibility=public  review_stage=department
+reviewed_by=3fae1ad2…(ADMIN001)  reviewed_at=2026-10-30 19:22:26+00
+created_by=d383e523…(ADMIN002)        ← 作者与审批人不是同一个人
+descriptor.meta.review={"stage":"company","status":"approved","version_no":1,
+                        "reviewed_at":"2026-10-30T19:22:26Z","reviewed_by":"ADMIN001"}
+```
+
+审批人解析成工号：`ADMIN001 / 系统管理员`；作者：`ADMIN002 / 部门管理员`。
+
+截图（不进库）：`assets/screenshots/20261031-stamp-verify/01…06`，六张——建页、提交、部门初审、公司终审、启用后打开、基线待审示例仍在。
+
+### 一处观察（不是本轮要改的，交后端判断）
+
+启用后**行上的 `review_stage` 被写回 `department`**（`app/workhub/web.py:1293`），而描述符里的章是 `stage=company`。代码注释写的是「页面还在等时行上保留 department，批准那一票才是提升」——但批准发生之后这一行仍留在 `department`。
+
+风险：只看行、不看描述符的人会以为这页只过了部门级；和上一轮「标题说初审、表里有公司终审」是同一类误读。
+
+### 清理
+
+```sql
+DELETE FROM workhub.workforce_audit_events WHERE subject_id='3b3f4705-…';  -- 4 条
+DELETE FROM workhub.interfaces WHERE interface_id='3b3f4705-…';            -- 连带子表
+```
+
+回读：总行数 **16**（active 3 / archived 11 / draft 1 / pending 1）、待审 **1**、审计 **370** = 基线；`slug LIKE 'stamp-r2%'` 残留 0 行。
+
+浏览器复验：DESIGN001 `/reviews` 待我审 **1**（只剩演示待审页）；ADMIN001 `/reviews` 待我审 **0**。
