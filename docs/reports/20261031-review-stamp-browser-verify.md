@@ -159,3 +159,28 @@ an active member: reviewed_by 'FAKE-999' is not an employee code in this company
 ### 4. 一个自己的坑：ego 与 `pytest` 抢同一个浏览器会假红
 
 第一次跑全量时我同时开着 ego 脚本，结果 2 条布局用例红（`test_layout_persistent_rail` / `test_layout_sticky_rail`，`missing shell elements`）。单独重跑这两条 **2 passed**。结论：跑全量时不要同时用 ego；遇到这两条红先看是不是自己占了浏览器，别当成回归。
+
+## 九、`review_stage` 写实签级别 —— 演示站两条分支各走一遍（`1ad65d2` 之后，2026-10-31 04:3x）
+
+**为什么走这一遍**：`1ad65d2` 只改「启用时往行上写哪一级」，页面看不出差别，pytest 也验不到「点下去之后库里长什么样」。而这轮的教训恰好是「pytest 全绿但页面点不通」，所以两条分支都在真站点上点了一遍。
+
+**站点状态**：`127.0.0.1:8000`，库 `55460`（`workhub-live`），重启到 `1ad65d2` 之后的新进程 `95896`（上一轮 92776 跑的还不是这一笔，第一次走的结果是旧值，这条也留在这儿当教训：**演示站不重启，验的是旧代码**）。
+
+**走法**：ADMIN002 在 `/departments/<设计部>/new` 建两页（一页 `visibility=public`、一页 `visibility=department`，描述符 `meta.review` 只有 `{"status":"draft"}`）→ 各自在页详情点「提交审核」→ DESIGN001 在 `/reviews` 对两页点「初审通过」→ ADMIN001 对公开那页点「通过并启用」。每一步都按 interface_id / 页面名锁定，页面上只允许命中 1 张卡或 1 个表单，不命中就中止。
+
+**结果**
+
+| 页面 | 谁签 | 行 `review_stage` | 描述符 `meta.review.stage` | 审计 `stage` / `acting` | 状态 |
+| --- | --- | --- | --- | --- | --- |
+| `stage-truth-company-075497`（公开） | ADMIN001 | **company** | **company** | company / company | active，页头「设计部 · 版本 v1 · 全公司公共模板」 |
+| `stage-truth-dept-075497`（仅本部门） | DESIGN001 | **department** | **department** | department / department | active，页头「设计部 · 版本 v1 · 仅本部门」 |
+
+两页的作者都是 ADMIN002，两处签字人都不等于作者；`reviewed_at` 都非空。**行、描述符里的章、审计三处说同一句话**——这就是这一笔要的效果，部门签的那页没有被写成公司签过，公司签的那页也没有退回部门。
+
+**中间提示语**（真站点原话，做文案的同学习惯照抄）：公开那页初审后是「部门初审通过。这一页要进公司汇总/对外公开，已转到公司终审。」；部门那页初审后直接「已通过。该页面现在正式使用，数据进入公司汇总。」
+
+**截图**：`assets/screenshots/20261031-stage-truth/01-design001-after.png`（初审后队列）、`02-admin001-after.png`（终审后）、`03-open-stage-truth-company-075497.png`、`03-open-stage-truth-dept-075497.png`（两页打开）。不进库。
+
+**清理**：两页与它们的 7 条审计按 id 删除，库回基线 **16 行 / 待审 1 / 审计 370**，残留 0。中途还删掉一条上一轮遗留的 `interface.created`（`73ab627c`，那条页先被删、审计留着没跟上），一并记在这里：删页面要连着删它的审计，先删页面后删审计容易漏。
+
+**同一时间我自己跑的全量**：`781 passed / 0 skipped`（188s，无 ego 并发）。
