@@ -107,4 +107,4 @@
 
 1. 第一节「管理员也打不开」的第二原因，等后端核实结论；核实后我按结论改手册那一段。
 2. 种子数据补 `reports/read` 是后端的活（`data/` 不在我的写区），补完我复跑一遍确认设计师能进。
-3. `workhub plugin preview` 的产物（假数据 HTML）目前没在任何手册里给示例截图或判断标准，要不要补一句「看什么算对」，等下次派活。
+3. `workhub plugin preview` 的判断标准已补进 `department-page-lifecycle.md`「preview 的产物怎么算「对」」（四条：模块齐、控件 disabled、字段有假数据、空汇总显示「—」），并写明产物是无 `<style>` 的 HTML 片段（清单 G16 下轮补）。
