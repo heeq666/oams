@@ -23,7 +23,7 @@
 | --- | --- |
 | `app/workhub/templates/modules/flow_strip.html:7` | 段间 `&rarr;` 换成内联 `<svg class="wh-icon wh-icon-arrow">`（`arrow-right` path，16 见方，`stroke="currentColor"`） |
 | `app/workhub/templates/modules/evidence_gallery.html:12` | 证据链接改 `inline-flex`，文字后跟 `<svg class="wh-icon wh-icon-external">`（`external-link`） |
-| `app/workhub/static/workhub-modules.css` | `.wh-link` 改 `inline-flex` + `align-items:center` + `gap:6`；新增 `.wh-icon`（16×16、`vertical-align:-0.2em` 对 13 号正文、`color:var(--wh-muted)`）、`.wh-icon-external`（`--wh-info`）；`.wh-arrow` 改成 `.wh-flow-strip .wh-icon-arrow` 的颜色规则 |
+| `app/workhub/static/workhub-modules.css` | `.wh-link` 改 `inline-flex` + `align-items:center` + `gap:6`；新增 `.wh-icon`（16×16、`vertical-align:-0.2em` 对 13 号正文、`color:var(--wh-muted)`）、`.wh-icon-external`（回退为 `--wh-muted`，四枚一律 muted：图标是辅助标记不是状态，语义色留给状态提示）；`.wh-arrow` 改成 `.wh-flow-strip .wh-icon-arrow` 的颜色规则 |
 
 ## 三、验证
 
