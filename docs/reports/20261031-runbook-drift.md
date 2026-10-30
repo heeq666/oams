@@ -19,8 +19,8 @@
 
 | 手册 | 手册怎么说 | 实际 |
 |---|---|---|
-| `local-trial.md:110` | 部门界面 `/interfaces` —— 部门成员打开本部门界面填写 | `STAFF001`（设计师岗）打开 → **303 送回 `/progress`** |
-| `local-trial.md:111` | 填写页 `/interfaces/<id>` —— 按描述渲染出的表单 | 同上，303 送回 `/progress` |
+| `local-trial.md:140` | 部门界面 `/interfaces` —— 部门成员打开本部门界面填写 | `STAFF001`（设计师岗）打开 → **303 送回 `/progress`** |
+| `local-trial.md:141` | 填写页 `/interfaces/<id>` —— 按描述渲染出的表单 | 同上，303 送回 `/progress` |
 | `department-page-lifecycle.md:21` | 打开「进度中心」，左侧选中自己的部门 | `/departments/<设计部>` 同样 303 送回 `/progress` |
 
 **根因**：这三处路由都要 `workforce.reports/read`（`app/workhub/web.py:1177` 的 `/interfaces`、`:600` 的 `/departments/{id}`、`:1252` 的 `/interfaces/{id}`），而种子数据里 `DESIGNER` 岗位只有 `workforce.reports/submit` + `workforce.interfaces/read`（`data/live-design-department.json` 的 grants 段，`load_department_data.py` dry-run 输出可核）。缺 `reports/read` 就被 `_denied` 接管，303 到第一个能看的页面（`web.py:200-217`），不留提示条。
@@ -39,7 +39,7 @@
 |---|---|---|---|---|
 | 1 | `:11-13` | `docker run … -p 55460:5432` | 绑到 **0.0.0.0**（`docker ps` 显示 `0.0.0.0:55460->5432/tcp, [::]:55460->5432/tcp`），与「数据库只监听本机端口」自相矛盾 | **已改**：`-p 127.0.0.1:55460:5432` |
 | 2 | `:19-20` `:23` | `bootstrap-admin`「只做一次」，记下打印的 `member_id` | 重复执行直接拒绝并退出：`An all-scope administrator grant already exists; refusing to bootstrap another administrator.`，此时没有 `member_id` 可记 | **已改**：补了拒绝后的取号办法 |
-| 3 | `:32` `:120` | 描述是旧版就重跑 `seed-live-interface.py` | 重跑会归档旧版并新建一行，`interface_id` 变了（v2 `c054da3e…` → archived，v3 `43003e56…` → active），旧地址变 303 | **已改**：两处都写明「地址会变」 |
+| 3 | `:34` `:158` | 描述是旧版就重跑 `seed-live-interface.py` | 重跑会归档旧版并新建一行，`interface_id` 变了（v2 `c054da3e…` → archived，v3 `43003e56…` → active），旧地址变 303 | **已改**：两处都写明「地址会变」 |
 | 4 | `:31` | 只给 `… --apply` | 不带 `--apply` 是 dry run（`scripts/load_department_data.py:321-322`），实测输出 `0 new, 30 already present, session revoked` | **已改**：补了先预演 |
 | 5 | `:35` | 默认 127.0.0.1:8126、`WORKHUB_LOADER_PORT`、两个环境变量缺一即退出 | ✅ 与代码一致（`scripts/load_department_data.py:55`、`:326-329`） | 不用改 |
 | 6 | `:43` `:57` | uvicorn 直启 / `start-local-trial.sh` | 8000 被占时手册没说怎么办（对账时就被占着）；换端口后下文所有地址都得跟着换 | **已改**：补了「被占就换端口，下文地址一起换」 |
@@ -48,7 +48,7 @@
 | 9 | `:74-78` | 授权写 `workforce.grants:manage`、`*:manage`、`workforce.interfaces:review`（冒号） | 同一系统两种写法：代码 `security.py:102` 冒号，loader 输出与界面拒绝文案斜杠 | **已改**：三行统一成 `workforce.<资源>/<动作>` |
 | 10 | `:107` | 页面叫「汇报汇总」 | 顶部导航是「汇报中心」，页面标题是「部门汇报汇总」 | **已改**：表格改成「汇报中心」 |
 | 11 | `:117` | 有效期 8 小时（默认） | 8 小时 ✅（`config.py:11`、`security.py:28`），但 `issue-token` 没有 TTL 参数，只能设 `SESSION_TTL_HOURS` | **已改**：注明环境变量 |
-| 12 | `:118` | 数据库只监听本机端口 | 见第 1 条 | **已改**（随第 1 条生效） |
+| 12 | `:156` | 数据库只监听本机端口 | 见第 1 条 | **已改**（随第 1 条生效） |
 | 13 | 新增 | —— | 读者不知道填写页要 `reports/read`，也不知道两条建号路径权限集不同 | **已补**：「四个页面」一节加了整段说明 |
 
 ---
@@ -82,14 +82,14 @@
 
 ---
 
-## 五、系统有、手册没写（未改，等负责人派）
+## 五、系统有、手册没写（已按 2026-10-31 拍板补进手册）
 
-| # | 东西 | 在哪 | 为什么值得写进手册 |
-|---|---|---|---|
-| 29 | `workhub serve` | `app/workhub/cli.py:99`，读 `bind_host` / `bind_port`（默认 `127.0.0.1:8000`，`config.py:12-13`） | `AGENTS.md`「运行」提了，三份手册都只教 `uvicorn` 直启 |
-| 30 | `workhub plugin check / preview / upgrade` | `app/workhub/plugin_cli.py`，**全离线**（不连库、不联网） | `/setup/interfaces` 之外另一条制作路径，可在提交前自检。实测 `workhub plugin check examples/production-dept.yaml` → 通过 |
-| 31 | `/setup` 引导页 | `app/workhub/web.py:1659` 起 | `local-trial.md` 一次没提它，但它是本机试用里建部门/岗位/成员最快的路径 |
-| 32 | `SESSION_TTL_HOURS` | `app/workhub/config.py:11` | 已在 `local-trial.md:117` 括注，但没单独说明这个变量的作用域（见第 11 条） |
+| # | 东西 | 在哪 | 为什么值得写进手册 | 状态 |
+|---|---|---|---|---|
+| 29 | `workhub serve` | `app/workhub/cli.py:99`，读 `bind_host` / `bind_port`（默认 `127.0.0.1:8000`，`config.py:12-13`） | `AGENTS.md`「运行」提了，三份手册都只教 `uvicorn` 直启 | **已改**：`local-trial.md`「启动服务」改成推荐 `workhub serve`，`uvicorn` 直启降为备选；实测 `WORKHUB_BIND_PORT=8011 … cli serve` 起在 8011 |
+| 30 | `workhub plugin check / preview / upgrade` | `app/workhub/plugin_cli.py`，**全离线**（不连库、不联网） | `/setup/interfaces` 之外另一条制作路径，可在提交前自检 | **已改**：`department-page-lifecycle.md` 新增「提交前自检（离线，不连库）」一节 + 第 3 步前一句提醒。实测 `check` 输出「OK 通过…」退出码 0，`preview --out` 写出 5218 字节 HTML |
+| 31 | `/setup` 引导页 | `app/workhub/web.py:1659` 起 | `local-trial.md` 一次没提它，但它是本机试用里建部门/岗位/成员最快的路径 | **已改**：`local-trial.md` 新增「建部门、岗位、成员：用 `/setup` 引导页（最快）」一节，「准备一个部门」处加了指引 |
+| 32 | `SESSION_TTL_HOURS` | `app/workhub/config.py:11` | 已在 `local-trial.md:155` 括注，但没单独说明这个变量的作用域（见第 11 条） | **已改**：`local-trial.md`「注意」第一条补一句——管登录会话过期（链接与 cookie 一起失效），不管请求超时与任务时限 |
 
 ---
 
@@ -105,6 +105,6 @@
 
 ## 还剩下的
 
-1. 第 29-31 条要不要补进手册（我建议补，尤其 `workhub plugin check`——离线自检最省事）。
-2. 第一节「管理员也打不开」的第二原因，等后端核实结论；核实后我按结论改手册那一段。
-3. 种子数据补 `reports/read` 是后端的活（`data/` 不在我的写区），补完我复跑一遍确认设计师能进。
+1. 第一节「管理员也打不开」的第二原因，等后端核实结论；核实后我按结论改手册那一段。
+2. 种子数据补 `reports/read` 是后端的活（`data/` 不在我的写区），补完我复跑一遍确认设计师能进。
+3. `workhub plugin preview` 的产物（假数据 HTML）目前没在任何手册里给示例截图或判断标准，要不要补一句「看什么算对」，等下次派活。
