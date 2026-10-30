@@ -184,3 +184,36 @@ an active member: reviewed_by 'FAKE-999' is not an employee code in this company
 **清理**：两页与它们的 7 条审计按 id 删除，库回基线 **16 行 / 待审 1 / 审计 370**，残留 0。中途还删掉一条上一轮遗留的 `interface.created`（`73ab627c`，那条页先被删、审计留着没跟上），一并记在这里：删页面要连着删它的审计，先删页面后删审计容易漏。
 
 **同一时间我自己跑的全量**：`781 passed / 0 skipped`（188s，无 ego 并发）。
+
+## 十、间距对齐与静态版本串在演示站上的复核（`ab31675`，2026-10-31 05:2x，我本人）
+
+**站点 / 库 / 版本**：`127.0.0.1:8000`，库 `55460`（`workhub-live`），重启到 `ab31675` 之后（旧进程 `95896` 已停）。上一轮我在旧进程上验 `review_stage` 时栽过一次，这次先重启再验。
+
+**一、静态资源版本串（后端 `7245bd5` + 界面 `9e7378a`）**
+
+`/progress` 的 HTML 里六个静态引用全带内容哈希：
+
+```
+/static/vendor/htmx.min.js?v=449317ad      /static/wh-popover.js?v=4b0f85c9
+/static/wh-select.js?v=5b04faea            /static/workhub-modules.css?v=674893c4
+/static/workhub-collab.css?v=20542d08      /static/brand/logo.png?v=10409f3f
+```
+
+响应头两边都对：
+
+| 请求 | 结果 |
+| --- | --- |
+| `/static/workhub-modules.css?v=674893c4` | `cache-control: public, max-age=31536000, immutable` |
+| `/static/workhub-modules.css`（裸地址） | `cache-control: no-cache` |
+
+**为什么值得单独验**：界面第一遍截「改后」图时被浏览器缓存骗成了旧值——那不只是她自己的工具问题，**真实用户在这次间距改动里也会短暂看到旧样式**。现在 URL 随内容变，浏览器不可能拿旧缓存去配新页面。
+
+**二、间距对齐（界面 `f7ff703` + `ab31675`）**
+
+三档 × 五个页面 = 15 个页次（`/board`、`/progress`、`/reviews`、`/setup/interfaces`、`/interfaces`）：`documentElement.scrollWidth === clientWidth` 全成立，`overflowX` 全 0，越界元素 `n=0`。
+
+这一笔里最值得记的不是「21 处都改成 8」，而是测试复核揪出的三件事：**四条 `padding: 6px` 是死声明**（后面被「高 30 + 内距 0」整条覆盖）、**`.diff-list` 是死选择器**（页面真正用的是 `.diff-row`，那次改动在页面上等于没改）、以及 `.wh-input` 对文本域和外壳 textarea 内距不一致。死声明和死选择器都在 `ab31675` 里删了，测试补了两条保护：死类名被捡回来要用会红，真类名的间距改回 6 也会红。
+
+**三、全量与库**
+
+我自己跑的全量：`792 passed / 0 skipped`（182.88s，无 ego 并发）。演示库仍是 **16 行 / 待审 1 / 审计 370**，这轮全是前端与测试，没写库。
