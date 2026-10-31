@@ -73,23 +73,45 @@ git clone --no-local --quiet "$ROOT" "$TARGET_ABS"
 cd "$TARGET_ABS"
 
 count_before=$(git rev-list --all --count)
-first_before=$(git log --all --reverse --format=%ad --date=short | head -1)
-last_before=$(git log --all --format=%ad --date=short | head -1)
+first_before=$(git log --all --reverse --format=%ad --date=short | sed -n '1p')
+last_before=$(git log --all --format=%ad --date=short | sed -n '1p')
 size_before=$(du -sh .git | cut -f1)
 
 # ---- 2. 要删的路径：品牌资产 + 品牌流水线脚本 + 真实数据截图 ---------------
 PATHS=()
 PATHS+=("assets/brand/nicebad-2026")          # 43 个品牌标识文件（含 1.35 MB .ai 源文件）
 
-# logo-src/ 的判据：这个目录里凡是「内容提到该品牌源文件或品牌输出目录」的脚本都算
-# 品牌流水线，一起删；不提到的（通用工具）留下。下面列出命中的，供复核。
+# logo-src/ 的判据：目录里凡是「内容提到该品牌源文件或品牌输出目录」的脚本都算品牌
+# 流水线，一起删；不提到的（通用工具）留下。这些文件现在可能只在历史里存在，所以候选
+# 路径从全部历史取，再逐个用「最后一次含它的提交」里的内容判一次。
+LOGO_PATTERN='2026nicebad新logo\.ai|assets/brand/nicebad-2026|nicebad-(mark|wordmark|lockup|alphabet|sprite)'
 LOGO_SCRIPTS=()
+KEPT_SCRIPTS=()
 while IFS= read -r p; do
-  [ -n "$p" ] && LOGO_SCRIPTS+=("$p")
-done < <(git grep -l -E '2026nicebad新logo\.ai|assets/brand/nicebad-2026|nicebad-(mark|wordmark|lockup)' -- logo-src 2>/dev/null || true)
-echo "logo-src 判定：$(( ${#LOGO_SCRIPTS[@]} )) 个文件命中品牌判据，随之删除："
-printf '  - %s\n' "${LOGO_SCRIPTS[@]:-（无）}"
-PATHS+=("${LOGO_SCRIPTS[@]}")
+  [ -z "$p" ] && continue
+  c=""
+  while IFS= read -r cand; do
+    if git cat-file -e "$cand:$p" 2>/dev/null; then c="$cand"; break; fi
+  done < <(git rev-list --all -- "$p" 2>/dev/null || true)
+  [ -z "$c" ] && continue
+  if git grep -q -E "$LOGO_PATTERN" "$c" -- "$p" 2>/dev/null; then
+    LOGO_SCRIPTS+=("$p")
+  else
+    KEPT_SCRIPTS+=("$p")
+  fi
+done < <(git log --all --pretty=format: --name-only -- logo-src | sort -u)
+echo "logo-src 判定（判据：内容提到品牌源文件/品牌输出目录/品牌文件名）"
+if [ "${#LOGO_SCRIPTS[@]}" -gt 0 ]; then
+  echo "  随之删除 ${#LOGO_SCRIPTS[@]} 个："
+  printf '    - %s\n' "${LOGO_SCRIPTS[@]}"
+else
+  echo "  随之删除 0 个（该目录在 HEAD 上已不存在，历史里也没有命中判据的脚本）"
+fi
+if [ "${#KEPT_SCRIPTS[@]}" -gt 0 ]; then
+  echo "  判据没命中、因此保留 ${#KEPT_SCRIPTS[@]} 个（通用工具，不含品牌内容）："
+  printf '    - %s\n' "${KEPT_SCRIPTS[@]}"
+fi
+if [ "${#LOGO_SCRIPTS[@]}" -gt 0 ]; then PATHS+=("${LOGO_SCRIPTS[@]}"); fi
 
 # 3 张带真实经营数据的截图（真实款号 / 内部预算 / 人名），见
 # docs/reports/20261101-opensource-assets-audit.md
@@ -126,19 +148,35 @@ echo "== 第二步：--replace-text 替换口令 / 内网地址 / 主机名 / �
 
 git reflog expire --expire=now --all >/dev/null 2>&1 || true
 git gc --prune=now --quiet >/dev/null 2>&1 || true
+git repack -adf --window=250 --depth=50 --quiet >/dev/null 2>&1 || true
 
 # ---- 5. 核对 --------------------------------------------------------------
+# 下面全是只读统计，grep 没命中时返回 1 是正常结果，不是错误——关掉 -e 免得统计
+# 反过来把脚本弄挂。
+set +e
 count_after=$(git rev-list --all --count)
-first_after=$(git log --all --reverse --format=%ad --date=short | head -1)
-last_after=$(git log --all --format=%ad --date=short | head -1)
+first_after=$(git log --all --reverse --format=%ad --date=short | sed -n '1p')
+last_after=$(git log --all --format=%ad --date=short | sed -n '1p')
 size_after=$(du -sh .git | cut -f1)
 
-hits() { git grep -l -I -E "$1" -- . 2>/dev/null | wc -l | tr -d ' '; }
-hits_all() { git rev-list --all | while read -r c; do git grep -l -I -E "$1" "$c" -- . 2>/dev/null; done | wc -l | tr -d ' '; }
+# 工具文件自己写着这些形状（正则、示例），扫自己必然命中，一律排除——
+# 与 scripts/opensource-check.sh 的做法一致。
+TOOL=':(exclude)scripts/opensource-redact.txt'
+TOOL2=':(exclude)scripts/opensource-rewrite.sh'
+hits() { git grep -l -I -E "$1" -- . "$TOOL" "$TOOL2" 2>/dev/null | wc -l | tr -d ' '; }
+hits_all() { git rev-list --all | while read -r c; do git grep -l -I -E "$1" "$c" -- . "$TOOL" "$TOOL2" 2>/dev/null; done | wc -l | tr -d ' '; }
 
-# 口令：连接串里凡是口令不是 change-me 的，都算残留
-leak_pw=$(git grep -h -I -o -E 'postgresql://(postgres|workhub):[^@[:space:]]+@' -- . 2>/dev/null | grep -v ':change-me@' | wc -l | tr -d ' ')
-leak_env=$(git grep -h -I -o -E 'POSTGRES_PASSWORD=[^[:space:]\\]+' -- . 2>/dev/null | grep -v -E '=(change-me|pw|workhub_test_pw)$' | wc -l | tr -d ' ')
+# 口令：连接串里凡是口令不是 change-me（或文档示例 pw / pass / workhub_test_pw）的都算残留
+# 占位符也要放过：文档里写成 `<口令>` / `PASSWORD` / 带省略号的一律不算残留，
+# 否则「描述形状的报告」会被自己的扫描器判成泄漏（本轮就踩过）。
+leak_pw=$(git grep -h -I -o -E 'postgresql://[a-z]+:[^@]+@' -- . "$TOOL" "$TOOL2" 2>/dev/null \
+  | grep -v -E ':(change-me|pw|pass|workhub_test_pw)@' \
+  | grep -v -E '(<|>|…|\.\.\.|PASSWORD|口令)' | wc -l | tr -d ' ')
+leak_env=$(git grep -h -I -o -E 'POSTGRES_PASSWORD=[^[:space:]\\]+' -- . "$TOOL" "$TOOL2" 2>/dev/null \
+  | grep -v -E '=(change-me|pw|workhub_test_pw)$' \
+  | grep -v -E '(<|>|…|PASSWORD|口令)' | wc -l | tr -d ' ')
+# 内网地址用严格四段判，避免把文档里描述形状的 `192.168.x.x` 也算成泄漏
+LAN='(192\.168|10|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}'
 
 cat <<EOF
 
@@ -152,14 +190,14 @@ cat <<EOF
   HEAD 命中数（应为 0）
     品牌词        : $(hits 'nicebad|NICEBAD|Nicebad') 个文件
     未替换口令    : $leak_pw 处连接串 + $leak_env 处 POSTGRES_PASSWORD
-    内网地址      : $(hits '192\.168\.|10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.') 个文件
+    内网地址      : $(hits "$LAN") 个文件
     主机名        : $(hits 'CHINAMI-') 个文件
     本机用户名    : $(hits 'heeq') 个文件
     品牌目录      : $(git ls-files | grep -c -E '^(assets/brand|logo-src)/' || true) 个文件
 
   全部历史命中数（应为 0）
     品牌词        : $(hits_all 'nicebad|NICEBAD|Nicebad') 个文件次
-    内网地址      : $(hits_all '192\.168\.') 个文件次
+    内网地址      : $(hits_all "$LAN") 个文件次
     本机用户名    : $(hits_all 'heeq') 个文件次
 EOF
 
@@ -171,5 +209,6 @@ echo
 echo "== 交付物：git count-objects"
 git count-objects -vH | sed 's/^/  /'
 echo
-echo "重写完成：$TARGET_ABS（未推送、主仓未动）"
+set -e
+echo "重写完成：${TARGET_ABS}（未推送、主仓未动）"
 echo "下一步自检：cd $TARGET_ABS && bash scripts/opensource-check.sh"
