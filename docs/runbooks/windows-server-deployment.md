@@ -67,7 +67,7 @@ Obstacles hit during the run, each of which cost real time:
 - `pgcrypto` and `btree_gist` are not trusted extensions, so `workhub_migrator` cannot create them. Step 02 installs them as the superuser; the migration's `IF NOT EXISTS` then skips them.
 - `pypi.org` fails with an SSL handshake timeout from this host. Use the Aliyun or Tsinghua mirror. Build isolation also fails to fetch `setuptools`, so install `setuptools` and `wheel` first and then install the project with `--no-build-isolation`.
 - In `cmd`, `set VAR=value & command` swallows the space before `&` into the value, which silently corrupts passwords and produces a bare "password authentication failed". Always write `set "VAR=value"`.
-- Running `psql "postgresql://user:pass@host/db"` over SSH hangs. Use `-h 127.0.0.1 -U <user> -d <db>` together with `PGPASSWORD`.
+- Running `psql "postgresql://<user>:<password>@<host>/<db>"` over SSH hangs. Use `-h 127.0.0.1 -U <user> -d <db>` together with `PGPASSWORD`.
 - If the `postgres` password is unknown, the least invasive workaround is to insert `host all postgres 127.0.0.1/32 trust` as the first line of `pg_hba.conf`, run `pg_ctl reload -D D:\pgdata` (a reload does not disconnect existing sessions), finish the work, then restore the backed-up file and reload again. Note this narrows the exemption to a single role rather than `all all`.
 
 Still not done after this run: there is no first administrator yet; the Windows service wrapper, backup and restore rehearsal, account-center callback, and TLS are all untouched.
