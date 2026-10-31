@@ -15,7 +15,7 @@
 #
 # 真名不放这里：客户名 / 用户名 / 真主机名写在本机私有规则里（不进仓库），本脚本
 # 从那里读词表。私有规则路径（按顺序取第一个存在的）：
-#   $WORKHUB_OPENSOURCE_RULES
+#   $OAMS_OPENSOURCE_RULES
 #   tmp/opensource-rules.txt
 #   .artifacts/opensource-rules.txt
 # 没有私有规则时，第 5 项报 SKIP —— 所以整体结论记「未验」、退出码 2，**不当作通过**：
@@ -44,7 +44,7 @@ cd "$ROOT" || { echo "进不去仓库根目录：$ROOT"; exit 2; }
 
 # ---- 本机私有规则（含真名，不进仓库）-------------------------------------
 LOCAL_RULES=""
-for candidate in "${WORKHUB_OPENSOURCE_RULES:-}" \
+for candidate in "${OAMS_OPENSOURCE_RULES:-}" \
                  "$ROOT/tmp/opensource-rules.txt" \
                  "$ROOT/.artifacts/opensource-rules.txt"; do
   if [ -n "$candidate" ] && [ -f "$candidate" ]; then LOCAL_RULES="$candidate"; break; fi
@@ -139,7 +139,7 @@ printf '口径：仓库重写后必须全部 0；原始工作区只要求「现�
 if [ -n "$LOCAL_RULES" ]; then
   printf '私有词表：%s（不进仓库）\n' "${LOCAL_RULES#"$ROOT"/}"
 else
-  printf '私有词表：未提供 —— 第 5 项将 SKIP（设 WORKHUB_OPENSOURCE_RULES 或放 tmp/opensource-rules.txt）\n'
+  printf '私有词表：未提供 —— 第 5 项将 SKIP（设 OAMS_OPENSOURCE_RULES 或放 tmp/opensource-rules.txt）\n'
 fi
 
 # ---------------------------------------------------------------------------
@@ -174,13 +174,13 @@ fi
 # ---------------------------------------------------------------------------
 section "3. 口令 / 凭据（只报位置，不打印命中值）"
 # 只认真口令：连接串里的口令段、赋给口令变量的字符串、像样的 API key。
-# 占位值（change-me / *** / ${…} / <…> / xxx / workhub_test_pw / user:pass@host）不算 —— 那些本就该写在文档里。
+# 占位值（change-me / *** / ${…} / <…> / xxx / (workhub|oams)_test_pw / user:pass@host）不算 —— 那些本就该写在文档里。
 CRED_PATTERNS='postgresql://[^:/@[:space:]]+:[^@[:space:]]+@|(PASSWORD|password|_pw[a-z_]*)[[:space:]]*=[[:space:]]*[^[:space:]"'"'"']+|sk-[A-Za-z0-9_-]{16,}'
 cred_raw=$(git grep -nIoE "$CRED_PATTERNS" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | sed '/^$/d')
 # 命中值就地丢掉，只留「文件:行」——别把口令打到终端里。
 # `:pass@` 与脱敏规则里的占位口径一致（`user:pass@host/db` 是通用示例，不是口令）。
 cred_hits=$(printf '%s\n' "$cred_raw" |
-  perl -ne 'chomp; next if /(change[-_]?me|\*\*\*|workhub_test_pw|<[^>]*>|\$\{[^}]*\}|example|xxx+|placeholder|:pw@|:pass@|=pw$)/i;
+  perl -ne 'chomp; next if /(change[-_]?me|\*\*\*|(workhub|oams)_test_pw|<[^>]*>|\$\{[^}]*\}|example|xxx+|placeholder|:pw@|:pass@|=pw$)/i;
             my @p = split /:/; print "$p[0]:$p[1]\n" if @p >= 2;' |
   sort -u | sed '/^$/d')
 report_groups "口令/凭据" <<< "$cred_hits"
