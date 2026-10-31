@@ -15,7 +15,7 @@
 ## 原始工作区当前数字
 
 ```
-分组合计：现行文件 20 处（必须 0）· docs/reports/ 历史 82 处（重写后必须 0）
+分组合计：现行文件 20 处（必须 0）· docs/reports/ 历史 77 处（重写后必须 0）
 ```
 
 现行文件 20 处全部不在我的写区（`tests/`、`scripts/`、`data/` 已是 0）：
@@ -55,7 +55,7 @@
    - `scripts/start-local-trial.sh`：环境变量 → `tmp/demo-db-url`（已忽略）→ 缺就报错退出，
      不再把演示库口令写死在仓库里。
 
-## 两个坑（都是实测出来的，写进脚本注释了）
+## 三个坑（都是实测出来的，写进脚本注释了）
 
 1. **规则文件不能有注释。** `git-filter-repo --replace-text` 不认 `#` 注释：任何不带 `==>` 的行
    都会被当成「裸字面量 → `***REMOVED***`」规则。我最初在规则文件里用单独一行 `#` 分节，结果
@@ -71,7 +71,15 @@
 | 项 | 命令 | 结果 |
 | --- | --- | --- |
 | 自检（原始工作区） | `bash scripts/opensource-check.sh; echo exit=$?` | exit=1；现行 20 / 历史 82，我的写区全 0 |
-| 自检（重写后仓库） | 同上，在 `/tmp/wh-rewrite-verify` 里 | 见下 |
+| 自检（重写后仓库） | 同上，在 `/tmp/wh-rewrite-verify` 里 | **exit=0**：现行 0 / 历史 0，七项全 PASS |
 | 全量真库 | `PYTHONPATH=app .venv/bin/python -m pytest -q`（不设 `WORKHUB_DATABASE_URL`，走 `.env`） | **792 passed / 0 skipped**（207.28s） |
 | 不连库 | 指向 `127.0.0.1:1` | **635 passed / 157 skipped** |
 | 历史重写干跑 | `bash scripts/opensource-rewrite.sh /tmp/wh-rewrite-verify` | 提交数 180 → 180，`.git` 6.7M → 2.8M，HEAD 与全历史命中全 0，fsck OK |
+
+重写后的仓库里跑自检是这套东西的真验收：**现行 0 / 历史 0 / exit 0**。原始工作区那 20 处
+不是这套工具漏了，是那些文件还没改（归属见上表）。
+3. **「描述形状」的文本会被当成泄漏。** 体检报告里写 `192.168.x.x`、`10./172.16-31.` 是在说
+   「扫了哪些形状」，用宽松正则扫会一直红。内网判定现在与 `rewrite.sh` 一致改成严格四段
+   （每段必须是数字），这类描述不再命中；真地址（`.env.example` 里那条）照样拦得住。
+   同理补了一条通用连接串规则（`postgresql://用户名:非占位口令@` → 口令换成 `change-me`），
+   这样 runbook 里 `psql "postgresql://user:…@host/db"` 这种示例在重写后也会被脱敏。
