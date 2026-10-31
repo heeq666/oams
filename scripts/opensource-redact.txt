@@ -6,3 +6,4 @@ regex:http://192\.168\.\d+\.\d+:8791==>http://product-hub.example.com:8791
 regex:192\.168\.\d+\.\d+==>198.51.100.10
 regex:10\.\d{1,3}\.\d{1,3}\.\d{1,3}==>198.51.100.11
 regex:172\.(1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3}==>198.51.100.12
+regex:postgresql://([^:/@\s(]+):(?!\(|change-me|pw|pass|<|\$\{)[^@\s]+@==>postgresql://\1:change-me@
