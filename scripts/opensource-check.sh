@@ -106,8 +106,18 @@ info()    { printf '         %s\n' "$*"; }
 skip()    { printf '  [SKIP] %s\n' "$*"; skips=$((skips + 1)); }
 count_lines() { if [ -z "${1:-}" ]; then echo 0; else printf '%s\n' "$1" | wc -l | tr -d ' '; fi; }
 
+# 历史组能不能查，取决于目录在不在。缺席时整份报告记「未验」（退出码 2），
+# 见 report_groups 的注释。
+history_present=0
+[ -d "$HISTORY_PREFIX" ] && history_present=1
+
 # 把命中按「现行文件 / docs/reports/ 历史」分两组报数。
 # 用法：report_groups "口令/凭据" <<< "$hits"
+#
+# `docs/reports/` 是发布时整体剥出去的那一批（发布清单 §3）。剥离之后这个目录
+# 不存在，历史组就一定 0 命中——**那不是「历史干净」，是「没有东西可查」**。
+# 所以目录缺席时这一组记「未验」，并且绝不打 [PASS]：这个脚本最怕的就是把
+# 「没检查」显示成「检查通过」。
 report_groups() {
   local label="$1" all cur his n_cur n_his
   all=$(cat)
@@ -128,7 +138,9 @@ report_groups() {
     [ "$n_cur" -gt 10 ] && info "…（共 $n_cur 处，只列前 10 个位置）"
   fi
 
-  if [ "$n_his" -eq 0 ]; then
+  if [ "$history_present" -eq 0 ]; then
+    info "${label}：本仓无 ${HISTORY_PREFIX} 历史组（已剥离，不判定）"
+  elif [ "$n_his" -eq 0 ]; then
     pass "${label}：docs/reports/ 历史 0 处"
   else
     fail "${label}：docs/reports/ 历史 $n_his 处（仓库重写后必须 0；原始工作区不要求）"
@@ -143,6 +155,9 @@ if [ -n "$LOCAL_RULES" ]; then
   printf '私有词表：%s（不进仓库）\n' "${LOCAL_RULES#"$ROOT"/}"
 else
   printf '私有词表：未提供 —— 第 5 项将 SKIP（设 OAMS_OPENSOURCE_RULES 或放 tmp/opensource-rules.txt）\n'
+fi
+if [ "$history_present" -eq 0 ]; then
+  skip "本仓无 ${HISTORY_PREFIX}（发布时已剥离）：历史组无法检查，记未验，不当通过"
 fi
 
 # ---------------------------------------------------------------------------
@@ -283,7 +298,12 @@ for entry in '.local-backups/' '.venv/' 'tmp/' '.env'; do
 done
 
 # ---------------------------------------------------------------------------
-printf '\n分组合计：现行文件 %d 处（必须 0）· docs/reports/ 历史 %d 处（重写后必须 0）\n' "$cur_total" "$his_total"
+# 汇总里也别把「没有历史可查」写成「历史 0 处」——那是同一个假绿，只是换了个位置。
+if [ "$history_present" -eq 1 ]; then
+  printf '\n分组合计：现行文件 %d 处（必须 0）· docs/reports/ 历史 %d 处（重写后必须 0）\n' "$cur_total" "$his_total"
+else
+  printf '\n分组合计：现行文件 %d 处（必须 0）· docs/reports/ 历史未验（本仓已剥离该目录）\n' "$cur_total"
+fi
 if [ "$fails" -gt 0 ]; then
   printf '结论：%d 项 FAIL（现行文件 %d 处；重写后历史也要归零）\n' "$fails" "$cur_total"
   exit 1
@@ -291,7 +311,7 @@ fi
 # SKIP 不能算通过：缺私有词表时第 5 项根本没跑，打「全部通过」等于假绿。
 # 用退出码 2 与「FAIL=1」区分：「未验」和「有泄漏」是两件事，别混。
 if [ "$skips" -gt 0 ]; then
-  printf '结论：未验 —— %d 项 SKIP（最常见原因：缺私有词表，第 5 项没跑）。这不是通过，补齐后再跑。\n' "$skips"
+  printf '结论：未验 —— %d 项 SKIP（缺私有词表，或本仓已剥离 %s 使历史组无从检查）。这不是通过。\n' "$skips" "$HISTORY_PREFIX"
   exit 2
 fi
 printf '结论：全部通过（可以进入开源发布流程）\n'
