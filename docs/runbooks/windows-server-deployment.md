@@ -30,7 +30,7 @@ Before starting the API, check the Windows firewall and PostgreSQL `pg_hba.conf`
 
 ## Install and start the service
 
-1. Copy a tagged source release to a dedicated directory such as `D:\CompanyWorkhub\app`.
+1. Copy a tagged source release to a dedicated directory such as `D:\oams\app`. The directory name is arbitrary; the rest of this runbook assumes `D:\oams`.
 2. Install Python 3.11 or newer and create a virtual environment; install the project with `pip install --no-build-isolation -e .`. The editable install matters: a non-editable `pip install .` copies the package into `site-packages`, so every later source update has to be reinstalled before it takes effect.
 3. Set `WORKHUB_BIND_HOST=127.0.0.1` and `WORKHUB_BIND_PORT=8000` through the approved service configuration mechanism.
 4. Temporarily set `WORKHUB_DATABASE_URL` for `workhub_migrator` through the approved secret/configuration mechanism and run `workhub migrate`. Then set `WORKHUB_DATABASE_URL` to `workhub_runtime` before bootstrapping or starting the service.
@@ -84,6 +84,6 @@ Measured result: `/v1/me`, `/v1/org-units`, `/v1/members`, `/v1/positions`, `/v1
 
 Bug found and fixed while issuing the first token: `issue_session` wrote `jsonb_build_object('provider', %s)`, which psycopg rejects with `IndeterminateDatatype` because the parameter type cannot be inferred. Construct the JSON in Python (`Jsonb({"provider": provider})`) instead. Any future SQL that builds jsonb from a bound parameter needs either an explicit cast or a `Jsonb` wrapper.
 
-Also switched the deployment from `pip install .` to `pip install --no-deps --no-build-isolation -e .`, verified because the package import resolved to `D:\CompanyWorkhub\app\app\workhub\__init__.py` afterwards. Source files can now be updated in place.
+Also switched the deployment from `pip install .` to `pip install --no-deps --no-build-isolation -e .`, verified because the package import resolved to `D:\oams\app\app\workhub\__init__.py` afterwards. Source files can now be updated in place.
 
 Still not done: the Windows service wrapper, backup and restore rehearsal, account-center callback, and TLS. The service has been started only from an ad-hoc shell, never under a service manager.

@@ -30,8 +30,8 @@
 | 位置 | 内容 | 判定 | 理由 |
 | --- | --- | --- | --- |
 | `docs/design/design-system-v1.md:1` | `# Workhub 设计规范 v1` | **未改** | `docs/design/` 是界面写区，不归我 |
-| `docs/runbooks/windows-server-deployment.md:33` | `D:\CompanyWorkhub\app` | **保留** | 服务器上的**真实部署目录名**，改了这条命令就照抄不到了；目录要不要改由运维定 |
-| `docs/runbooks/windows-server-deployment.md:87` | `D:\CompanyWorkhub\app\app\workhub\__init__.py` | **保留** | 同上，是当时的验证输出原文 |
+| `docs/runbooks/windows-server-deployment.md:33` | `D:\CompanyWorkhub\app` | **已改** `D:\oams\app` | 负责人 2026-11-01 定：这是文档口径不是运维决策——开源版照抄能跑通又不带旧名；目录名本身随意，已补一句「下文按 `D:\oams` 写」 |
+| `docs/runbooks/windows-server-deployment.md:87` | `D:\CompanyWorkhub\app\app\workhub\__init__.py` | **已改** `D:\oams\…` | 同一口径，验证输出里的路径一起换 |
 | `docs/reports/*.md`（10 个文件 12 处） | `Workhub负责人` / `Workhub测试` / `Workhub后端` | **保留** | Bot 的名字，不是项目名 |
 | `docs/reports/20261031-runbook-drift.md:60` | 「试用设置 · Workhub」 | **保留** | 引用当时页面标题的证据，改了就不是当时的证据了 |
 | `docs/reports/20261031-review-approval-stamp.md:92` | 「章检查·部门页 · Workhub」 | **保留** | 同上 |
@@ -58,11 +58,11 @@
 - `LICENSING.md:7`：新增「版权署名 heeq666 为作者的 GitHub 账号（https://github.com/heeq666）。」
 - `README.md:3` / `:114`：作者改成 `@heeq666` 并链到 `https://github.com/heeq666`。
 
-改完后自检**现行文件组已全部归零**（口令 0 / 内网 0 / 客户名 0）。剩下 3 项 FAIL 都在历史组与人工确认项：跟踪的大文件 3 个（>200KB，公开前逐个确认）、`docs/reports/` 历史口令 7 处、历史客户名 72 处——都要靠仓库重写，不是写区能清的。
+改完后自检**现行文件组已全部归零**（口令 0 / 内网 0 / 客户名 0）。剩下 3 项 FAIL 全是**预期残留**，口径一致（现行组允许存在、重写后必须为 0）：跟踪的大文件 3 个（由重写脚本移出历史，定案见 `docs/reports/20261101-opensource-rewrite-dryrun.md:107`）、`docs/reports/` 历史口令 7 处、历史客户名 72 处。
 
 ## 四、发布前还欠什么
 
 | 不补不能发 | 发布前应该补 | 发布后跟进 |
 | --- | --- | --- |
 | 仓库历史里的内网地址与口令（`docs/reports/` 历史组：口令 7 处 + 客户名/主机 72 处），要按 `scripts/opensource-rewrite.sh` 重写历史才能清；**公开仓库前必须先重写** | `docs/design/design-system-v1.md:1` 标题仍是旧名（界面写区）；`oams.dev` 还没有站点 | `scripts/opensource-check.sh` 脱敏规则加白 `heeq666`（负责人派人）；`tests/layout_browser.py:4` 过期注释（测试写区）；`app/workhub/static/workhub-modules.css:363` 过期注释（界面写区） |
-| 服务器部署目录 `D:\CompanyWorkhub\app` 仍是旧名（运维决定要不要改，改了 runbook 两处要同步） | 3 个被跟踪的大文件 >200KB，公开前逐个确认要不要随仓库发布 | 改名后重跑 `pytest`（本轮未跑，纯文档改动；上一轮 792 passed / 0 skipped） |
+| ——（部署目录已改 `D:\oams\app`；仓库历史里的内网地址与口令仍需重写才能清） | `docs/design/design-system-v1.md:1` 旧标题（界面在改）、`oams.dev` 还没站点 | `scripts/opensource-check.sh` 与脱敏规则加白 `heeq666`（负责人派人）；`tests/layout_browser.py:4`、`app/workhub/static/workhub-modules.css:363` 过期注释（别人写区） |

@@ -119,8 +119,8 @@ URL 形如: postgresql://***@127.0.0.1:55460/workhub
 
 ## 四、剩下什么
 
-- **现行文件组 4 处，全是本机用户名**：`LICENSE:1`、`CLA.md:5`、`README.md:3`、`README.md:115`。**等版权名**——负责人明示冻结，一个字都不改；名字一到手这四处一起替换，再跑一遍自检就全绿。
-- 第 1 项 3 个大文件（`board-1024.png`、`board-768.png`、`docs/prototypes/glass-board.png`）要不要随仓库发布，得有人拍板——不是我这轮的范围。
+- **现行文件组 5 处，全是版权署名**：`LICENSE:1`、`CLA.md:5`、`LICENSING.md:7`、`README.md:3`、`README.md:114`。署名已定为 **`heeq666`**（GitHub 账号，2026-11-01 更正）并已改完；这 5 处**故意保留、不在脱敏范围内**，自检脚本与脱敏规则由负责人另派人加白。
+- 第 1 项 3 个大文件（`assets/screenshots/2026-10-26-tokens/board-1024.png`、`board-768.png`、`docs/prototypes/glass-board.png`）**是预期残留**，口径与凭据、客户名两组相同：**现行组允许存在，重写后必须为 0**。定案见 `docs/reports/20261101-opensource-rewrite-dryrun.md:107`（由重写脚本移出历史），不是待拍板项。
 - `docs/reports/` 历史 79 处按口径要等仓库重写时脱敏，这轮不动。
 
 ## 五、验证
@@ -128,9 +128,9 @@ URL 形如: postgresql://***@127.0.0.1:55460/workhub
 - `bash scripts/opensource-check.sh`：第 3 项现行 0 处、第 4 项现行 0 处（改动前 8 处 / 6 处）。
 - `.venv/bin/python -m pytest tests/ -q` → **792 passed / 0 skipped**，216.00s。
 
-## 六、版权署名定为 `heeq`：本机用户名改成「只判外泄形态」（2026-11-01）
+## 六、版权署名定为公开账号：本机用户名改成「只判外泄形态」（2026-11-01）
 
-负责人裁决：作者署名就是 **`heeq`**（老大的 GitHub 账号，**故意保留**）。上一节冻结的那 4 处
+负责人裁决：作者署名就是老大的 GitHub 账号（**故意保留**）。上一节冻结的那 4 处
 署名行因此不动，改的是**判据**——第 5 项原来把裸词当敏感串，署名一写就永远 FAIL，真问题被淹掉。
 
 ### 判据
@@ -161,8 +161,7 @@ URL 形如: postgresql://***@127.0.0.1:55460/workhub
 - 原始工作区：**现行文件 0 处**（版权行 5 处都在的前提下），第 3 项口令现行 0、第 4 项内网现行 0；
   `docs/reports/` 历史从 79 处降到 72 处（署名行不再算命中）。
 - 全仓重写干跑（`bash scripts/opensource-rewrite.sh`）后在 `/tmp/workhub-rewrite` 里跑自检：
-  **现行 0 / 历史 0，七项全 PASS，exit=0**；署名行原样保留（`Copyright (c) 2026 heeq`、
-  `作者：[@heeq](https://github.com/heeq)`），五种外泄形态全部被脱敏。
+  **现行 0 / 历史 0，七项全 PASS，exit=0**；署名行原样保留（当时署名还是旧的公开账号，见下一节），五种外泄形态全部被脱敏。
 
 ### 反向验证（两条，都做了）
 
@@ -174,25 +173,25 @@ URL 形如: postgresql://***@127.0.0.1:55460/workhub
 ### 还剩什么
 
 - 退出码仍是 1，**只因第 1 项 3 个大文件**（`assets/screenshots/2026-10-26-tokens/board-1024.png`、
-  `board-768.png`、`docs/prototypes/glass-board.png`）——要不要随仓库发布得有人拍板，不在这一轮。
+  `board-768.png`、`docs/prototypes/glass-board.png`）——**预期残留**，口径同凭据、客户名两组：现行组允许存在，重写后必须为 0（定案见 `docs/reports/20261101-opensource-rewrite-dryrun.md:107`）。
 - 重写仓里跑的那份脚本是提交前的副本（标题文案还是旧的），判据相同；提交后重跑重写即为最新文案。
 
-## 七、更正：署名是 `heeq666`，本机账户名是 `heeq`，两者要分开判（2026-11-01）
+## 七、更正：署名是 `heeq666`，本机账户名要单独判，两者不能混（2026-11-01）
 
-上一节按「署名 = `heeq`」写的，负责人更正：**署名是 `heeq666`**（老大 GitHub 号）。关键在子串——
-`heeq666` 含 `heeq`，所以判据不能是「出现 `heeq`」，只能是「出现本机账户名的**外泄形态**」，
+上一节按「署名就是本机账户名」写的，负责人更正：**署名是 `heeq666`**（老大 GitHub 号）。关键在子串——
+`heeq666` 含本机账户名，所以判据不能是「出现账户名」，只能是「出现账户名的**外泄形态**」，
 而且每种形态都要带边界，不能把 `heeq666` 连带判成泄漏。
 
-### 判据（`heeq` = 本机账户名，`heeq666` = 公开署名）
+### 判据（`<账户名>` = 本机账户名，`heeq666` = 公开署名）
 
 | 形态 | 判 | 例子 |
 |---|---|---|
-| 本机绝对路径 | 命中 | `/Users/heeq/Desktop` |
-| Windows 路径 | 命中（**后面不能跟字母数字**） | `\Users\heeq\Desktop`；`\Users\heeq666\…` 不命中 |
-| 邮箱 | 命中 | `heeq@example.com` |
-| `@<名>:` | 命中 | `user@heeq:5432` |
-| `<名>:` | 命中 | `heeq:5432` |
-| 主机后缀 | 命中 | `heeq.local` |
+| 本机绝对路径 | 命中 | `/Users/<账户名>/Desktop` |
+| Windows 路径 | 命中（**后面不能跟字母数字**） | `\Users\<账户名>\Desktop`；`\Users\heeq666\…` 不命中 |
+| 邮箱 | 命中 | `<账户名>@example.com` |
+| `@<名>:` | 命中 | `user@<账户名>:5432` |
+| `<名>:` | 命中 | `<账户名>:5432` |
+| 主机后缀 | 命中 | `<账户名>.local` |
 | 署名 / 账号 / 仓库地址 | **不命中** | `Copyright (c) 2026 heeq666`、`@heeq666`、`github.com/heeq666`、`heeq666@…`、`heeq666.local` |
 
 > `heeq666.local` 这种**任何** `.local` 主机名仍会被第 4 项（内网地址/真实主机）判红——那是主机名规则，
@@ -201,8 +200,8 @@ URL 形如: postgresql://***@127.0.0.1:55460/workhub
 ### 改了什么
 
 - 私有规则（`tmp/opensource-rules.txt`，不进仓库）：六条形态规则。Windows 路径那条加了
-  `([^A-Za-z0-9]|$)` 边界（原来 `\Users\heeq` 会把 `\Users\heeq666` 一起吃掉，这正是子串坑）；
-  新增 `heeq:` 一条。名字仍写成 `[h]eeq`，避免规则改到自己。
+  `([^A-Za-z0-9]|$)` 边界（原来 `\Users\<账户名>` 会把 `\Users\heeq666` 一起吃掉，这正是子串坑）；
+  新增 `<账户名>:` 一条。名字仍写成 `[h]eeq` 这种字符类写法，避免规则改到自己。
 - `scripts/opensource-check.sh`：文件头写清「两个名字别混 + 每种形态都带边界」，第 5 项标题改成
   「客户名 / 真主机名 / **本机账户名**外泄形态」。
 
@@ -210,8 +209,8 @@ URL 形如: postgresql://***@127.0.0.1:55460/workhub
 
 1. **署名形态必须 PASS**：临时跟踪一个文件，写 `Copyright (c) 2026 heeq666`、`@heeq666`、
    `heeq666@example.com`、`\Users\heeq666\Desktop` → 第 3/4/5 项现行**全 0 处 PASS**。
-2. **泄漏形态必须 FAIL**：`/Users/heeq/Desktop`、`\Users\heeq\Desktop`、`heeq@example.com`、
-   `user@heeq:5432`、`heeq:5432`、`heeq.local` 逐个造 → 第 5 项现行**每次 1 处 FAIL**（`heeq.local`
+2. **泄漏形态必须 FAIL**：`/Users/<账户名>/Desktop`、`\Users\<账户名>\Desktop`、`<账户名>@example.com`、
+   `user@<账户名>:5432`、`<账户名>:5432`、`<账户名>.local` 逐个造 → 第 5 项现行**每次 1 处 FAIL**（`<账户名>.local`
    同时被第 4 项判红）。删掉即回 0。
 3. **重写不误伤**：小仓库里跑 `git-filter-repo --replace-text`（通用规则 + 私有规则）→ 署名行与
    `\Users\heeq666\…` **原样保留**，六种泄漏形态全部替换成 `example-user`。
@@ -220,8 +219,8 @@ URL 形如: postgresql://***@127.0.0.1:55460/workhub
 
 ### 还剩什么
 
-- 仓库里五处署名仍写 `heeq`（`LICENSE:1`、`CLA.md:5`、`README.md:3`、`README.md:114`、
-  `LICENSING.md:7`），按更正应当是 `heeq666`——**不在我的写区**，请文档/负责人改；改完重写后照样保留，
-  上面第 3 条已经验过。
+- 五处署名（`LICENSE:1`、`CLA.md:5`、`README.md:3`、`README.md:114`、`LICENSING.md:7`）已由文档在
+  `0a1523c` 改成 `heeq666`；改完重写后照样保留，上面第 3 条已经验过。
 - 退出码仍是 1，只因第 1 项 3 个大文件（`board-1024.png`、`board-768.png`、
-  `docs/prototypes/glass-board.png`），等拍板。
+  `docs/prototypes/glass-board.png`）——**预期残留**（现行组允许、重写后必须为 0，定案见
+  `docs/reports/20261101-opensource-rewrite-dryrun.md:107`）。
