@@ -88,8 +88,28 @@ emit 声明里取一个像样的名字，要么明说「部门指标没有名字
   `render.py` 内部互调，所以四件展示模块在真实页面上一个数都没显示过——一直没被发现，是
   因为看板那些数字走的是 `company_metrics_panel()` 另一条路。已派后端（P0，先于数据批）。
 
+## 九、已裁决：部门级与公司级的汇总门槛不是同一条（2026-11-02）
+
+中性演示数据落地时暴露：四张页面的指标恒为 0。根因是 `api.ROLLUP_PREDICATE`
+（`app/oams/api.py:936`）要求 `work_item_id IS NOT NULL`，而演示页按设计没有
+`entries:link:work_item` 能力，录入的条目永远是 `unlinked`。
+
+那条谓词原本回答的是**公司级**问题——「一条条目凭什么进公司汇总」，要求挂工作项是防止
+没有计划的填报把公司数字吹起来，这个理由在汇总面成立。但 `build_department_aggregates`
+是**部门看自己那一面**：一条报销「已打款」、一件快递「待取」，本来就不必先立项。
+
+**裁决**：新增 `DEPARTMENT_ROLLUP_PREDICATE`（只要求 `status_entry='active' AND
+entry_mode='live'`），部门页三处改用它；`ROLLUP_PREDICATE` 一字不改，留给公司级汇总。
+契约 §6 必须写明：**同一个条目在部门页算数、在公司汇总不算数**，`unlinked` 只是「进不了
+公司数字」，不是「不算数」。
+
+同时否掉「另开一个部门指标面板」的选项——那等于把刚拆掉的公司指标面板换个名字装回来。
+指标要露出来就靠**页面自己的展示模块**：`ops-weekly`（`dept.OPS.weekly_done`）、
+`fin-expense-ledger`（`dept.FIN.expense_total`）、`ga-parcel-lookup`（`dept.GA.parcel_pending`）
+各加一张 `metric_card`；`ops-campaign-schedule` 保持零指标（它的形态是展示不是汇报）。
+
 ## 排期
 
-上面第一至第八件都在「拆除收绿 → 中性演示数据落地 → 内部件剥离 → 重写历史」之后、
+上面第一至第九件都在「拆除收绿 → 中性演示数据落地 → 内部件剥离 → 重写历史」之后、
 **转公开之前**。第一、二、四、五、六件是同一个窗口（都改指标元数据面），第三、七件各独立
 一件，第八件两小步（规范先行、校验随后）。
