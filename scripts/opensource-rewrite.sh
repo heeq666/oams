@@ -141,6 +141,13 @@ PATHS+=("logo-src")
 # 整批评审图。「只漏几张」和「内部件不进公开仓」是两回事，所以按整目录删，不再逐张列举。
 PATHS+=("assets/review")
 
+# integrations/ 整目录走。商品中心接入的外壳插件（dsh-product-hub-mcp：package.json 里写着
+# 「局域网只读 MCP 查询商品、开发打样、SKC、核价…」、cordis.patch.yml、locale/zh.json），
+# b2bde5d 已从工作树删除，历史里一并删。删文件不等于删历史：只删工作树的话，公开仓里
+# git log --all 照样能翻出这份指向已下线服务的插件清单。整目录删（不只写子目录那一层），
+# 将来再往 integrations/ 放东西也一并走这条路。
+PATHS+=("integrations")
+
 # 大二进制整目录移出（负责人 m01606 定）：截图目录 5 张合 911K，原型图 1.05MB。
 # 核过没有文档内嵌引用它们，只在报告的表格里被提到，删了不出死链。这两条以前挂在
 # --with-brand-screenshots 开关下，现在无条件移出。
