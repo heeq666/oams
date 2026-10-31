@@ -83,7 +83,14 @@ bash scripts/opensource-rewrite.sh /tmp/oams-rewrite
 
 在**克隆**上分两阶段跑，主仓只读、一个字节不改：
 
-1. `--invert-paths` 从全部历史移出 **7 个路径**：`assets/brand/`（客户品牌资产）、`logo-src/`（整目录）、`assets/screenshots/2026-10-26-tokens/`（5 张带品牌顶栏的截图）、`docs/prototypes/glass-board.png`、`assets/review/2026-10-29-modules/` 下 3 张带真实经营数据的截图（`07-table.png`、`10-evidence_gallery.png`、`13-activity_feed.png`）。
+1. `--invert-paths` 从全部历史移出 **16 个路径**（默认；加 `--with-static-brand` 是 20 个）：
+
+   - **品牌资产**：`assets/brand/`（43 个标识文件，含 1.35 MB `.ai` 源文件）、`logo-src/`（整目录，历史里 22 条路径）；
+   - **带真实经营数据或品牌顶栏的截图**：`assets/screenshots/2026-10-26-tokens/`（5 张）、`docs/prototypes/glass-board.png`、`assets/review/2026-10-29-modules/` 下 3 张（`07-table.png`、`10-evidence_gallery.png`、`13-activity_feed.png`）；
+   - **内部记录与不公开的手册**：`docs/reports/`（整目录——当时的内部记录，写着真实款号、预算与真名）、`docs/runbooks/product-hub-data-access.md`、`docs/runbooks/product-hub-mcp-setup-journey.md`、`docs/runbooks/windows-server-deployment.md`、`docs/runbooks/opensource-publish.md`；
+   - **四个自检/重写工具文件**：`scripts/opensource-check.sh`、`scripts/opensource-redact.txt`、`scripts/opensource-rewrite.sh`、`scripts/opensource-mailmap.txt`——删的只是重写仓里的副本，脚本本身还在主仓跑；**要在重写仓里跑自检，得先把 `opensource-check.sh` 与 `opensource-redact.txt` 拷进去**。
+
+   数字以脚本自己打印的那行为准：`== 第一步：--invert-paths 删除 N 个路径`，`N` 是 `${#PATHS[@]}` 现算的，手册里的数只是取样。
 2. `--replace-text` 按规则替换全部历史里的口令、内网地址、主机名、本机用户名、品牌词。规则两份合并：
    - 通用规则 `scripts/opensource-redact.txt`（9 条，随仓库走）；
    - **本机私有规则**（真名、真主机名）——脚本从 `$OAMS_OPENSOURCE_RULES` → `tmp/opensource-rules.txt` → `.artifacts/opensource-rules.txt` 依次找，**这份按设计不进库**。
@@ -116,10 +123,15 @@ cp "$REPO/tmp/opensource-rules.txt" tmp/
 
 ### 3.1 自检脚本
 
+**先把它拷回来**——重写把四个 `scripts/opensource-*` 从历史里移出了，重写仓里没有这个脚本：
+
 ```sh
+cp "$REPO/scripts/opensource-check.sh" "$REPO/scripts/opensource-redact.txt" /tmp/oams-rewrite/scripts/
 cd /tmp/oams-rewrite
 bash scripts/opensource-check.sh; echo "exit=$?"
 ```
+
+拷进去的这两份是**工作副本、不提交**：验完删掉（`rm /tmp/oams-rewrite/scripts/opensource-check.sh /tmp/oams-rewrite/scripts/opensource-redact.txt`），否则它们会跟着 `git status` 出现在重写仓里，被误当成要发布的内容。
 
 期望**七项全 PASS、`exit=0`**，末尾两行必须是：
 
