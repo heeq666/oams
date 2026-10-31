@@ -90,6 +90,9 @@ TOOL_EXCLUDES=(
   ':(exclude)scripts/opensource-check.sh'
   ':(exclude)scripts/opensource-redact.txt'
   ':(exclude)scripts/opensource-rewrite.sh'
+  # mailmap 写着历史作者邮箱（含 ``ui@oams.local``），那是要被改写的形状本身；
+  # rewrite.sh 的 TOOL3 早就排除它，本条对齐，否则第 4 项把它判成内网主机。
+  ':(exclude)scripts/opensource-mailmap.txt'
 )
 
 fails=0
