@@ -84,7 +84,7 @@ regex:(?<![A-Za-z0-9_-])heeq(?![A-Za-z0-9_-])==>example-user
 | `Copyright (c) 2026 heeq666` | 原样 |
 | `@heeq666` / `github.com/heeq666` | 原样 |
 | `Copyright (c) 2026 heeq`（旧写法） | `Copyright (c) 2026 example-user` |
-| `/Users/heeq/x.py`、`C:\Users\heeq\Desktop`、`heeq@host`、`git@github.com:heeq/x`、`heeq.local:8000` | 全部换成 `example-user` 形态 |
+| `/Users/heeq/x.py`、`C:\Users\heeq\Desktop`、`heeq@host`、`git@github.com:heeq/x`、`<账户名>.local:8000` | 全部换成 `example-user` 形态 |
 
 ## 七、提交身份全部并线到 `heeq666`（`--mailmap`）
 
@@ -112,5 +112,6 @@ regex:(?<![A-Za-z0-9_-])heeq(?![A-Za-z0-9_-])==>example-user
 | ⑤ fsck 与体积 | `git fsck` **OK**；`.git` 6.8M → **2.8M**（`size-pack` 2.63 MiB、`in-pack` 2072） |
 | ⑥ 其余敏感串 | HEAD 与全历史：真名/品牌/主机 0、未替换口令 0、内网地址 0、品牌目录 0 |
 
-重写后仓库自检（`bash scripts/opensource-check.sh`）：**第 1、2、3、5、6、7 项全 PASS**（第 5 项在克隆里补进私有词表后也是 PASS，说明 `heeq666` 不再被判成泄漏）；**只剩第 4 项 1 处 FAIL**——`docs/reports/20261101-opensource-current-group.md` 的 `:195`/`:197` 两行在**描述规则形状**（写着 `heeq666.local`、`heeq666@…`），被自己的主机名正则判红。这不是真泄漏，是那份报告（测试/文档写区）该把形状写成 `heeq666[.]local` 之类；不在我这笔的写区。
+重写后仓库自检（`bash scripts/opensource-check.sh`）：**第 1、2、3、5、6、7 项全 PASS**（第 5 项在克隆里补进私有词表后也是 PASS，说明 `heeq666` 不再被判成泄漏）；**只剩第 4 项 1 处 FAIL**——`docs/reports/20261101-opensource-current-group.md` 的 `:195`/`:197` 两行在**描述规则形状**（写着 `heeq666.local`、`heeq666@…`），被自己的主机名正则判红。这不是真泄漏，是那份报告（测试/文档写区）该把形状写成占位形式；不在我这笔的写区。
+**（2026-11-01 文档侧已处理）**：`opensource-current-group.md` 已改成 `<账户名>.local` 占位写法，`:195`/`:197` 不再命中；本报告 `:87` 有同类问题（举例里写着 `heeq.local:8000`，重写时被脱敏成 `example-user.local` 仍匹配主机名规则），也已改成 `<账户名>.local:8000`。改完重跑干跑，七项应全 PASS。
 
