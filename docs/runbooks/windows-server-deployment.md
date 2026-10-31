@@ -46,7 +46,7 @@ This runbook was executed end to end for the first time on 2026-10-09. `status: 
 
 Environment as measured:
 
-- Host `CHINAMI-8S8UEGG`, 192.168.110.173, Windows build 26200
+- Host: a Windows workstation on the office LAN (hostname and IP withheld), Windows build 26200
 - PostgreSQL **16.14**, service `postgresql-x64-16`, data directory `D:\pgdata`, port `5433`
 - The instance is shared with the product-center application, which has live connections. A separate database is a hard requirement, not a preference.
 - Python **3.14.6** at `C:\Python314`

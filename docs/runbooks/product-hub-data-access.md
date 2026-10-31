@@ -7,7 +7,7 @@
 DSH 通过内置 MCP 连接器接入商品数据中心，**不需要手改配置文件**：
 
 - 连接名：`product-hub`
-- 地址：`http://192.168.110.173:8791/mcp`（Streamable HTTP，局域网，只读，无鉴权头）
+- 地址：`http://<商品中心主机>:8791/mcp`（Streamable HTTP，局域网，只读，无鉴权头；主机名与 IP 见本机连接器配置，不写进文档）
 - 工具前缀：`mcp__product-hub__<tool>`
 - 验证：连接状态 healthy，实测可取得生产数据
 

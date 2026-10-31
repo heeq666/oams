@@ -11,7 +11,7 @@ DSH **自带 MCP 连接器**（profile 里的 `dsh-mcp-connector` 插件），�
 ```
 mcp_connector_configure({
   name: "product-hub",
-  url: "http://192.168.110.173:8791/mcp",
+  url: "http://<商品中心主机>:8791/mcp",   // 主机名/IP 见本机连接器配置，不写进文档
   allowInsecurePrivateNetwork: true   // 局域网明文 HTTP 必须显式确认
 })
 ```
