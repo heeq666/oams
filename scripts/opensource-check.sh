@@ -19,6 +19,13 @@
 #   tmp/opensource-rules.txt
 #   .artifacts/opensource-rules.txt
 # 没有私有规则时，第 5 项报 SKIP（不算 FAIL）。
+#
+# 署名不算外泄（2026-11-01 定）：作者署名是**公开信息**，`LICENSE` / `CLA.md` /
+# `README.md` / `LICENSING.md` 里的 `Copyright (c) 2026 <作者>` 不该被判成泄漏。
+# 所以私有规则里对作者名**只写外泄形态**——本机绝对路径（`/Users/<名>/`）、Windows
+# 路径、邮箱（`<名>@`）、`@<名>:`、主机后缀（`<名>.local`）——**不写裸词**。
+# 裸词规则会把署名行一起判红，真问题就淹了；脚本发现私有规则里有裸词、且该词出现在
+# 上面那几个署名文件里时，会打一行提醒。
 
 set -u
 
@@ -44,16 +51,32 @@ fi
 
 # 从私有规则取「真名 / 真主机名」匹配式：字面量取字面量，regex: 取正则本身。
 names_pattern=""
+bare_literals=""
 if [ -n "$LOCAL_RULES" ]; then
   while IFS= read -r line; do
     case "$line" in ''|'#'*) continue ;; esac
     case "$line" in
       regex:*) body="${line#regex:}"; pattern="${body%%==>*}" ;;
-      *)       pattern="${line%%==>*}" ;;
+      *)       pattern="${line%%==>*}"; bare_literals="${bare_literals}${pattern}"$'\n' ;;
     esac
     [ -n "$pattern" ] || continue
     if [ -z "$names_pattern" ]; then names_pattern="$pattern"; else names_pattern="$names_pattern|$pattern"; fi
   done < "$LOCAL_RULES"
+fi
+
+# 裸词规则的副作用：它会把「作者署名」也判成外泄（署名是公开信息，见文件头）。
+# 只提醒、不算 FAIL——品牌名那种裸词是合理的，该不该收窄看它出现在哪儿。
+if [ -n "$bare_literals" ]; then
+  while IFS= read -r word; do
+    [ -n "$word" ] || continue
+    for signed in LICENSE CLA.md README.md LICENSING.md; do
+      [ -f "$signed" ] || continue
+      if grep -qF -- "$word" "$signed" 2>/dev/null; then
+        printf '         提醒：私有规则里有裸词，且同一个词出现在 %s 的署名/版权段——若那是作者本人，应只写外泄形态（路径 / 邮箱 / 主机名）\n' "$signed"
+        break
+      fi
+    done
+  done <<< "$bare_literals"
 fi
 
 # 工具文件自己写着这些形状（正则、示例），扫自己必然命中 —— 排除。
@@ -170,7 +193,7 @@ if [ -n "$local_ports" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-section "5. 客户名 / 真主机名（词表来自本机私有规则，仓库里没有这些词）"
+section "5. 客户名 / 真主机名 / 本机用户名外泄形态（词表来自本机私有规则，仓库里没有这些词）"
 if [ -z "$names_pattern" ]; then
   skip "没有私有词表，跳过品牌词扫描"
 else
