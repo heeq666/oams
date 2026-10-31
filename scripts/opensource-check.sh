@@ -18,7 +18,8 @@
 #   $WORKHUB_OPENSOURCE_RULES
 #   tmp/opensource-rules.txt
 #   .artifacts/opensource-rules.txt
-# 没有私有规则时，第 5 项报 SKIP（不算 FAIL）。
+# 没有私有规则时，第 5 项报 SKIP —— 所以整体结论记「未验」、退出码 2，**不当作通过**：
+# 缺词表时打「全部通过」是假绿，最关键的一项根本没跑（2026-11-01 修，见 282 行附近）。
 #
 # 署名不算外泄（2026-11-01 定）：作者署名是**公开信息**，`LICENSE` / `CLA.md` /
 # `README.md` / `LICENSING.md` 里的 `Copyright (c) 2026 <作者>` 不该被判成泄漏。
@@ -92,13 +93,14 @@ TOOL_EXCLUDES=(
 )
 
 fails=0
+skips=0
 cur_total=0
 his_total=0
 section() { printf '\n%s\n' "$*"; }
 pass()    { printf '  [PASS] %s\n' "$*"; }
 fail()    { printf '  [FAIL] %s\n' "$*"; fails=$((fails + 1)); }
 info()    { printf '         %s\n' "$*"; }
-skip()    { printf '  [SKIP] %s\n' "$*"; }
+skip()    { printf '  [SKIP] %s\n' "$*"; skips=$((skips + 1)); }
 count_lines() { if [ -z "${1:-}" ]; then echo 0; else printf '%s\n' "$1" | wc -l | tr -d ' '; fi; }
 
 # 把命中按「现行文件 / docs/reports/ 历史」分两组报数。
@@ -172,12 +174,13 @@ fi
 # ---------------------------------------------------------------------------
 section "3. 口令 / 凭据（只报位置，不打印命中值）"
 # 只认真口令：连接串里的口令段、赋给口令变量的字符串、像样的 API key。
-# 占位值（change-me / *** / ${…} / <…> / xxx / workhub_test_pw）不算 —— 那些本就该写在文档里。
+# 占位值（change-me / *** / ${…} / <…> / xxx / workhub_test_pw / user:pass@host）不算 —— 那些本就该写在文档里。
 CRED_PATTERNS='postgresql://[^:/@[:space:]]+:[^@[:space:]]+@|(PASSWORD|password|_pw[a-z_]*)[[:space:]]*=[[:space:]]*[^[:space:]"'"'"']+|sk-[A-Za-z0-9_-]{16,}'
 cred_raw=$(git grep -nIoE "$CRED_PATTERNS" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | sed '/^$/d')
 # 命中值就地丢掉，只留「文件:行」——别把口令打到终端里。
+# `:pass@` 与脱敏规则里的占位口径一致（`user:pass@host/db` 是通用示例，不是口令）。
 cred_hits=$(printf '%s\n' "$cred_raw" |
-  perl -ne 'chomp; next if /(change[-_]?me|\*\*\*|workhub_test_pw|<[^>]*>|\$\{[^}]*\}|example|xxx+|placeholder|:pw@|=pw$)/i;
+  perl -ne 'chomp; next if /(change[-_]?me|\*\*\*|workhub_test_pw|<[^>]*>|\$\{[^}]*\}|example|xxx+|placeholder|:pw@|:pass@|=pw$)/i;
             my @p = split /:/; print "$p[0]:$p[1]\n" if @p >= 2;' |
   sort -u | sed '/^$/d')
 report_groups "口令/凭据" <<< "$cred_hits"
@@ -278,9 +281,15 @@ done
 
 # ---------------------------------------------------------------------------
 printf '\n分组合计：现行文件 %d 处（必须 0）· docs/reports/ 历史 %d 处（重写后必须 0）\n' "$cur_total" "$his_total"
-if [ "$fails" -eq 0 ]; then
-  printf '结论：全部通过（可以进入开源发布流程）\n'
-  exit 0
+if [ "$fails" -gt 0 ]; then
+  printf '结论：%d 项 FAIL（现行文件 %d 处；重写后历史也要归零）\n' "$fails" "$cur_total"
+  exit 1
 fi
-printf '结论：%d 项 FAIL（现行文件 %d 处；重写后历史也要归零）\n' "$fails" "$cur_total"
-exit 1
+# SKIP 不能算通过：缺私有词表时第 5 项根本没跑，打「全部通过」等于假绿。
+# 用退出码 2 与「FAIL=1」区分：「未验」和「有泄漏」是两件事，别混。
+if [ "$skips" -gt 0 ]; then
+  printf '结论：未验 —— %d 项 SKIP（最常见原因：缺私有词表，第 5 项没跑）。这不是通过，补齐后再跑。\n' "$skips"
+  exit 2
+fi
+printf '结论：全部通过（可以进入开源发布流程）\n'
+exit 0
