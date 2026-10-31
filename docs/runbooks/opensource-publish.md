@@ -125,6 +125,25 @@ bash scripts/opensource-check.sh; echo "exit=$?"
 结论：全部通过（可以进入开源发布流程）
 ```
 
+**先验尺子是活的，再信它的 0。** 七项全过不等于扫得准——被扫的规则自己可能已经被改残。必须做一次正向对照：在重写仓里造一条真问题，重跑自检，**期望第 3 项 `[FAIL]` 且 `exit=1`**；删掉之后必须回到 0/0、`exit=0`。不红就说明尺子弯了，停，先修脚本。
+
+```sh
+# 造一条真问题（口令形状的连接串）。这一串只能生成在文件里，别把成品字面量抄进任何文档，
+# 否则文档自己就会被第 3 项判红——这个坑我们踩过两次。
+printf 'dsn = "%s://%s:%s@%s:%s/app"\n' postgresql svcuser Sup3rS3cretPw db.internal 5432 > poscheck.py
+git add poscheck.py
+bash scripts/opensource-check.sh; echo "exit=$?"
+#   期望：[FAIL] 口令/凭据：现行文件 1 处（必须 0）  +  exit=1
+
+git rm --cached poscheck.py && rm poscheck.py
+bash scripts/opensource-check.sh; echo "exit=$?"
+#   期望：分组合计 现行 0 / 历史 0  +  exit=0
+```
+
+另：缺私有词表时第 5 项 SKIP，脚本记「未验」并 `exit=2`（不再打「全部通过」）——**看到 `exit=2` 就是没验，不是通过**，补齐词表再跑。
+
+依据：2026-11-01 脱敏规则把 `opensource-check.sh` 自己的口令正则改残，重写仓一度误报「口令 0 处」，就是这条正向对照抓出来的。
+
 - 「现行文件」= 除 `docs/reports/` 外的全部文件，本来就该是 0（主仓阶段已清干净）。
 - 「`docs/reports/` 历史」在主仓里允许有残留（历史报告是当时的证据，不回头改），**重写后必须 0**——这一项归零，才说明脱敏真的把历史洗过了。
 
@@ -248,7 +267,7 @@ git rev-list --all --count      # 应与第 1 步基线相等
 
 ## 6. 红线
 
-1. **任一步失败就停。** 自检不是七项全 PASS、`fsck` 不干净、身份不唯一、提交数对不上——停，回到第 1 步重新冻结取基线，不许「先公开后面再补」。
+1. **任一步失败就停。** 自检不是七项全 PASS（含 3.1 的正向对照没红）、`fsck` 不干净、身份不唯一、提交数对不上——停，回到第 1 步重新冻结取基线，不许「先公开后面再补」。
 2. **不许跳过第 3 步直接公开。** 重写过的仓库一旦公开，历史就被人拉走了，删不回来。
 3. **先私有，后公开。** 第 4 步推完保持 Private，等本地主仓换完、跑过一轮 `pytest`（期望 792 passed / 0 skipped 以上）再改公开。
 4. **永远不在主仓里跑重写脚本。** 护栏会拒绝，但别去试 `FORCE=1`。
@@ -269,8 +288,8 @@ git rev-list --all --count      # 应与第 1 步基线相等
 | 作者 / 提交人唯一身份 | `heeq666 <263741288+heeq666@users.noreply.github.com>` |
 | `git fsck` | 无输出（OK） |
 | `.git` 体积 | 6.8M → 2.8M（`size-pack 2.64 MiB`、`in-pack 2091`） |
-| 自检七项 | 全 PASS，`exit=0` |
+| 自检七项 | 全 PASS，`exit=0`，**且正向对照已验（塞真问题会红）** |
 | 分组合计 | 现行文件 0 处 · `docs/reports/` 历史 0 处 |
 | `LICENSE:1` | `Copyright (c) 2026 heeq666`，原样 |
 
-踩到的唯一坑是 3.1 那条假阳性（`example-user.local`），已在源文档改成占位形式，重跑后归零。
+踩到的唯一坑是 3.1 那条假阳性（脱敏后变成 `example-user[.]local` 仍匹配主机名规则），已在源文档改成占位形式，重跑后归零。
