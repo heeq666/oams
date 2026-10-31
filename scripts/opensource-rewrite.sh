@@ -149,6 +149,32 @@ PATHS+=(
   "docs/prototypes/glass-board.png"
 )
 
+# 内部决策记录与产品中心手册（2026-11-02 定）：docs/reports/ 整目录移出——它是当时的
+# 内部记录，写着真实款号、内部预算、真名与主机名，本身就不该进开源仓；产品中心那两本
+# 手册描述的是已下线的数据中心接入，windows-server 与 opensource-publish 连着真主机名
+# 与发布路径，四本都整篇移出（不是删字，是那份文档不公开）。
+PATHS+=(
+  "docs/reports"
+  "docs/runbooks/product-hub-data-access.md"
+  "docs/runbooks/product-hub-mcp-setup-journey.md"
+  "docs/runbooks/windows-server-deployment.md"
+  "docs/runbooks/opensource-publish.md"
+)
+
+# 四个自检/重写工具文件本身也不进交付物：它们写着匹配用的正则、示例、开源账号与真名
+# 形状，公开出去等于把「我们怎么搜自己」一并公开。
+#
+# 删的只是重写仓里的副本，不影响本脚本运行：REDACT / MAILMAP 读的都是 $ROOT/scripts/
+# 下的主仓文件，filter-repo 的 --replace-text / --mailmap 用的就是主仓那一份。但要在
+# 重写仓里跑自检，必须先从主仓临时拷进去（这两条命令写在末尾「下一步」里）：
+#   cp scripts/opensource-check.sh scripts/opensource-redact.txt "$TARGET_ABS/scripts/"
+PATHS+=(
+  "scripts/opensource-check.sh"
+  "scripts/opensource-redact.txt"
+  "scripts/opensource-rewrite.sh"
+  "scripts/opensource-mailmap.txt"
+)
+
 # 顶栏与登录页那两张 logo：历史里有两段路径——改名（2246121）之前是
 # app/workhub/static/brand/，之后是 app/oams/static/brand/，两段都要删，
 # 只写新路径的话老提交里的客户 logo 会原样留下来。
@@ -252,4 +278,6 @@ git count-objects -vH | sed 's/^/  /'
 echo
 set -e
 echo "重写完成：${TARGET_ABS}（未推送、主仓未动）"
-echo "下一步自检：cd $TARGET_ABS && bash scripts/opensource-check.sh"
+echo "下一步自检（自检脚本与规则表已在重写时移出，先从主仓拷回临时副本）："
+echo "  cp scripts/opensource-check.sh scripts/opensource-redact.txt \"$TARGET_ABS/scripts/\""
+echo "  cd $TARGET_ABS && bash scripts/opensource-check.sh"
