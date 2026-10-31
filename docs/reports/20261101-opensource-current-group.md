@@ -220,7 +220,7 @@ URL 形如: postgresql://***@127.0.0.1:55460/workhub
 
 ### 还剩什么
 
-- 仓库里四处署名仍写 `heeq`（`LICENSE:1`、`CLA.md:5`、`README.md:3`、`README.md:114`、
+- 仓库里五处署名仍写 `heeq`（`LICENSE:1`、`CLA.md:5`、`README.md:3`、`README.md:114`、
   `LICENSING.md:7`），按更正应当是 `heeq666`——**不在我的写区**，请文档/负责人改；改完重写后照样保留，
   上面第 3 条已经验过。
 - 退出码仍是 1，只因第 1 项 3 个大文件（`board-1024.png`、`board-768.png`、
