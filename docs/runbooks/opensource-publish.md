@@ -34,12 +34,15 @@
 在**主仓根目录**执行，把输出原样贴进发布记录：
 
 ```sh
-cd /Volumes/工作/aiworkspace/company-workhub
+export REPO="/Volumes/工作/aiworkspace/company-workhub"   # 主仓根目录；仓库目录名是磁盘上的真名字，别改
+cd "$REPO"
 git rev-parse HEAD                 # 冻结点的提交哈希
 git rev-list --all --count         # 全部分支的提交总数
 git remote -v                      # 必须是 0 条输出
 git status --short                 # 记录未提交改动；理想状态是空
 ```
+
+> 后面每一节的命令都默认 `$REPO` 还在环境里（同一个终端）；新开终端要重跑上面那行 `export`。
 
 > **2026-11-01 01:30 实测**：`HEAD = c84c4096d00dc9ad2e28e3a22840eebf2fe4de6b`、`提交数 = 211`、`git remote -v` 空、`git status` 空。
 > 你这轮取到的数几乎一定比这个大——按你自己取的记。
@@ -63,7 +66,7 @@ git check-ignore -v tmp/opensource-rules.txt   # 必须输出「.gitignore:19:tm
 ### 命令
 
 ```sh
-cd /Volumes/工作/aiworkspace/company-workhub
+cd "$REPO"
 rm -rf /tmp/oams-rewrite          # 目标目录必须干净；已存在要 FORCE=1，别用，删了重来
 bash scripts/opensource-rewrite.sh /tmp/oams-rewrite
 ```
@@ -72,7 +75,7 @@ bash scripts/opensource-rewrite.sh /tmp/oams-rewrite
 
 护栏（撞上会直接退出，不是 bug）：
 
-- 目标等于主仓或在主仓里面 → 拒绝（**永远不要在 `/Volumes/工作/aiworkspace/company-workhub` 里跑**）；
+- 目标等于主仓或在主仓里面 → 拒绝（**永远不要在 `$REPO` 里跑**）；
 - 目标已有 `.git/filter-repo` → 拒绝二次重写；
 - 目标目录已存在 → 要 `FORCE=1`。
 
@@ -101,10 +104,10 @@ bash scripts/opensource-rewrite.sh /tmp/oams-rewrite
 ```sh
 cd /tmp/oams-rewrite
 mkdir -p tmp
-cp /Volumes/工作/aiworkspace/company-workhub/tmp/opensource-rules.txt tmp/
+cp "$REPO/tmp/opensource-rules.txt" tmp/
 ```
 
-也可以不拷，改用环境变量指回主仓：`OAMS_OPENSOURCE_RULES=/Volumes/工作/aiworkspace/company-workhub/tmp/opensource-rules.txt bash scripts/opensource-check.sh`。
+也可以不拷，改用环境变量指回主仓：`OAMS_OPENSOURCE_RULES="$REPO/tmp/opensource-rules.txt" bash scripts/opensource-check.sh`。
 `tmp/` 被忽略，拷进去不会进任何提交。
 
 ---
@@ -217,19 +220,22 @@ sed -n '1p' LICENSE      # 必须原样是：Copyright (c) 2026 heeq666
 ### 5.1 先把旧历史打包（这一步不做，后面没有退路）
 
 ```sh
-cd /Volumes/工作/aiworkspace/company-workhub
-git bundle create .local-backups/workhub-full-history-20261101.bundle --all
-git bundle verify .local-backups/workhub-full-history-20261101.bundle
+cd "$REPO"
+export BUNDLE="$REPO/.local-backups/workhub-full-history-$(date +%Y%m%d).bundle"
+git bundle create "$BUNDLE" --all
+git bundle verify "$BUNDLE"
 ```
 
 `.local-backups/` 已被忽略（`.gitignore:29`），bundle 不会被提交。记下 `git bundle verify` 输出里的提交数，应与第 1 步基线相等。
+
+> bundle 文件名里的 `workhub` 是**已有备份沿用的旧名**：`.local-backups/` 下 2026-11-01 生成的三份都叫 `workhub-full-history-*`，改名后按本节恢复就对不上已有文件。新生成的按同一条命名继续，别单独改名。
 
 ### 5.2 换 `.git`（推荐：保住 `.venv`、`.env`、`data/`、`tmp/`）
 
 整目录搬家会让 `.venv` 里所有脚本的 shebang 失效（绝对路径），所以推荐只换 `.git`：
 
 ```sh
-cd /Volumes/工作/aiworkspace/company-workhub
+cd "$REPO"
 mv .git /tmp/oams-old-git-20261101          # 先挪走，出问题能挪回来
 git clone /tmp/oams-rewrite /tmp/oams-fresh
 cp -R /tmp/oams-fresh/.git .git
@@ -243,8 +249,8 @@ git status --short                           # 应为空（.env / data / tmp / .
 ### 5.3 另一种做法（整目录搬家，要重建 venv）
 
 ```sh
-cd /Volumes/工作/aiworkspace
-mv company-workhub company-workhub-old-20261101
+cd "$(dirname "$REPO")"
+mv company-workhub company-workhub-old-20261101   # 目录名是磁盘上的真名字，按实际改
 git clone /tmp/oams-rewrite company-workhub
 cd company-workhub
 cp -R ../company-workhub-old-20261101/{.env,data,tmp} . 2>/dev/null   # 忽略项要手动带过来
@@ -256,8 +262,8 @@ python3.11 -m venv .venv && .venv/bin/pip install -e .               # venv 必�
 ### 5.4 怎么从 bundle 恢复
 
 ```sh
-git clone .local-backups/workhub-full-history-20261101.bundle /tmp/workhub-restored
-cd /tmp/workhub-restored
+git clone "$BUNDLE" /tmp/oams-restored
+cd /tmp/oams-restored
 git rev-list --all --count      # 应与第 1 步基线相等
 ```
 

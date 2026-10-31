@@ -2,6 +2,8 @@
 
 Status: preparation only. The commands below have not been run on the server. The known host is available through the local SSH alias `win`; PostgreSQL 16 runs from `D:\pgdata` on port `5433`. Keep the OAMS database separate from every existing product database.
 
+> **命名与角色现状（2026-11-01）**：库名与 schema 的目标名都是 `oams`；下面「Database and roles」按目标名写。「Verified run」两节是 2026-10-09/10 的实测记录，保留当时使用的库名与角色名——那是真跑过的东西，倒回去改等于改写记录。双角色（`workhub_migrator` / `workhub_runtime`）已定本轮移除、合并成单角色；代码删完后再统一改写本文件，在那之前双角色这条路径仍然可用。
+
 ## Database and roles
 
 Have the PostgreSQL administrator create a dedicated database and separate migration/runtime roles. Use the organization's approved secret manager to set passwords; do not put passwords in command history or this repository.
@@ -9,11 +11,11 @@ Have the PostgreSQL administrator create a dedicated database and separate migra
 ```sql
 CREATE ROLE workhub_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
 CREATE ROLE workhub_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
-CREATE DATABASE workhub OWNER workhub_migrator;
-GRANT CONNECT ON DATABASE workhub TO workhub_runtime;
+CREATE DATABASE oams OWNER workhub_migrator;
+GRANT CONNECT ON DATABASE oams TO workhub_runtime;
 ```
 
-Connect to `workhub` as `workhub_migrator`, apply the migration, then grant only runtime access:
+Connect to `oams` as `workhub_migrator`, apply the migration, then grant only runtime access:
 
 ```sql
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
