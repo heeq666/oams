@@ -128,7 +128,7 @@ bash scripts/opensource-check.sh; echo "exit=$?"
 - 「现行文件」= 除 `docs/reports/` 外的全部文件，本来就该是 0（主仓阶段已清干净）。
 - 「`docs/reports/` 历史」在主仓里允许有残留（历史报告是当时的证据，不回头改），**重写后必须 0**——这一项归零，才说明脱敏真的把历史洗过了。
 
-> 已知坑：脱敏会把 `heeq` 换成 `example-user`，于是文档里举例写的 `xxx.local` 会变成 `example-user.local`，**仍匹配 `.local` 主机名规则**——自检第 4 项会红，但那是脱敏自己造出来的假阳性，不是真泄漏。修法是在源文档里把这种举例写成占位形式（`<账户名>.local`）或方括号形式（`example-user[.]local`），不要在脱敏规则里为它开口子。2026-11-01 干跑就是被这一条卡住的，见 `docs/reports/20261101-rename-oams-cli.md:116`。
+> 已知坑：脱敏会把本机账户名（见 `scripts/opensource-redact.txt` 与私有词表）替换成 `example-user`，于是文档里举例写的 `xxx[.]local` 会变成 `example-user[.]local`，**仍匹配 `.local` 主机名规则**——自检第 4 项会红，但那是脱敏自己造出来的假阳性，不是真泄漏。修法是在源文档里把这种举例写成占位形式（`<账户名>.local`）或方括号形式（`example-user[.]local`），不要在脱敏规则里为它开口子。2026-11-01 干跑就是被这一条卡住的，见 `docs/reports/20261101-rename-oams-cli.md:116`。
 
 ### 3.2 仓库完整性
 
