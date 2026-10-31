@@ -133,13 +133,13 @@ PATHS+=("assets/brand")                       # 43 个品牌标识文件（含 1
 # 客户品牌生成资产的，生成对象都不在仓里了。历史里有 22 条 logo-src/ 路径，整棵删。
 PATHS+=("logo-src")
 
-# 3 张带真实经营数据的截图（真实款号 / 内部预算 / 人名），见
-# docs/reports/20261101-opensource-assets-audit.md
-PATHS+=(
-  "assets/review/2026-10-29-modules/07-table.png"
-  "assets/review/2026-10-29-modules/10-evidence_gallery.png"
-  "assets/review/2026-10-29-modules/13-activity_feed.png"
-)
+# assets/review/ 整目录走。这套东西是内部评审页（figma-reorg 的令牌表、模块评审图）：
+# 316cf3a 已经把整套从工作树搬去 .local-backups/internal-figma/assets-review/，HEAD 里
+# 本来就没有——它们只存在于历史。早先只删 2026-10-29-modules/ 下三张带真实经营数据的
+# 截图（真实款号 / 内部预算 / 人名，见 docs/reports/20261101-opensource-assets-audit.md），
+# 其余 13 个文件仍留在历史里：谁 clone 公开仓再 checkout 一个旧提交，就能看到令牌表与
+# 整批评审图。「只漏几张」和「内部件不进公开仓」是两回事，所以按整目录删，不再逐张列举。
+PATHS+=("assets/review")
 
 # 大二进制整目录移出（负责人 m01606 定）：截图目录 5 张合 911K，原型图 1.05MB。
 # 核过没有文档内嵌引用它们，只在报告的表格里被提到，删了不出死链。这两条以前挂在
