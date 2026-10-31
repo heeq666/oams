@@ -42,12 +42,12 @@
 | 类别 | 例子 | 判定 |
 | --- | --- | --- |
 | Python 包目录 | `app/workhub/…`、`db/migrations/0001_workforce_identity_position_permission.sql` | 保留 |
-| CLI 命令 | `workhub migrate` / `bootstrap-admin` / `serve` / `issue-token` / `plugin` | 保留（见下方待办） |
+| CLI 命令 | `oams migrate`（主名）/ `workhub`（兼容别名，`pyproject.toml:27-29`） | README 与 AGENTS.md 已改用 `oams`；runbook 里仍是 `workhub`，别名等价、照抄能跑 |
 | 环境变量 | `WORKHUB_DATABASE_URL`、`WORKHUB_DEV_AUTOLOGIN`、`WORKHUB_BIND_PORT` | 保留 |
 | 数据库名 / schema | `…:5432/workhub`、`workhub.interfaces` | 保留 |
 | 脚本 / skill / CSS | `scripts/start-local-trial.sh`、`skills/workhub-department-interface/`、`workhub-modules.css`、`--wh-*` 令牌前缀 | 保留 |
 
-判据：这些字符串**照抄要能跑**。改它们要同时改代码（`pyproject.toml` 的 entry point、包目录、迁移里的 schema 名、环境变量读取处），不是文档活。
+判据：这些字符串**照抄要能跑**。发布面（发行名 `oams`、命令入口 `oams` + 别名 `workhub`）已由后端在 `fcc17b3` 改完；包目录、迁移里的 schema 名、`WORKHUB_*` 环境变量按 `pyproject.toml:2-3` 的约定**一律不动**。
 
 ## 三、版权署名（m01508）
 
@@ -64,5 +64,5 @@
 
 | 不补不能发 | 发布前应该补 | 发布后跟进 |
 | --- | --- | --- |
-| 仓库历史里的内网地址与口令（`docs/reports/` 历史组：口令 7 处 + 客户名/主机 72 处），要按 `scripts/opensource-rewrite.sh` 重写历史才能清；**公开仓库前必须先重写** | `docs/design/design-system-v1.md:1` 标题仍是旧名（界面写区）；`oams.dev` 还没有站点；CLI 仍是 `workhub`，改名要动 `pyproject.toml` entry point + 包目录（代码写区） | `scripts/opensource-check.sh` 脱敏规则加白 `heeq666`（负责人派人）；`tests/layout_browser.py:4` 过期注释（测试写区）；`app/workhub/static/workhub-modules.css:363` 过期注释（界面写区） |
+| 仓库历史里的内网地址与口令（`docs/reports/` 历史组：口令 7 处 + 客户名/主机 72 处），要按 `scripts/opensource-rewrite.sh` 重写历史才能清；**公开仓库前必须先重写** | `docs/design/design-system-v1.md:1` 标题仍是旧名（界面写区）；`oams.dev` 还没有站点 | `scripts/opensource-check.sh` 脱敏规则加白 `heeq666`（负责人派人）；`tests/layout_browser.py:4` 过期注释（测试写区）；`app/workhub/static/workhub-modules.css:363` 过期注释（界面写区） |
 | 服务器部署目录 `D:\CompanyWorkhub\app` 仍是旧名（运维决定要不要改，改了 runbook 两处要同步） | 3 个被跟踪的大文件 >200KB，公开前逐个确认要不要随仓库发布 | 改名后重跑 `pytest`（本轮未跑，纯文档改动；上一轮 792 passed / 0 skipped） |
