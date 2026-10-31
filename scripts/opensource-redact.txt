@@ -1,0 +1,39 @@
+# 开源前历史脱敏规则（git filter-repo --replace-text 的输入）
+#
+# 为什么是正则而不是字面量：这个文件本身要进版本库，写进口令原文等于换个地方泄漏。
+# 所以每条规则都只描述「口令出现在什么形状里」，靠上下文定位，不靠值本身。
+#
+# 语法：`字面量==>替换值` 或 `regex:Python正则==>替换值`（替换值是字面量，不支持反向引用，
+# 所以正则必须把整段要替换的文本都吃掉）。
+# 顺序有意义：先长后短，先 URL 再裸值。
+#
+# 跑法见 scripts/opensource-rewrite.sh；这份文件由它调用，不单独使用。
+
+# ── 1. 数据库连接串里的口令（本机两个容器端口各一条） ───────────────────────
+# 演示库 55460：用户 postgres
+regex:postgresql://postgres:[^@\s"'`]+@127\.0\.0\.1:55460==>postgresql://postgres:change-me@127.0.0.1:55460
+# 开发/测试库 55433：用户 workhub
+regex:postgresql://workhub:[^@\s"'`]+@127\.0\.0\.1:55433==>postgresql://workhub:change-me@127.0.0.1:55433
+
+# ── 2. docker run 里的 POSTGRES_PASSWORD ──────────────────────────────────────
+# 排除文档里的示例值（pw / workhub_test_pw），只换真实口令那一处；反斜杠是
+# 续行符，不能一起吃掉，否则脚本断行。
+regex:POSTGRES_PASSWORD=(?!pw\b|workhub_test_pw\b)[^[:space:]\\]+==>POSTGRES_PASSWORD=change-me
+
+# ── 3. product-hub 内网地址（含端口）与裸 IP ─────────────────────────────────
+regex:http://192\.168\.\d+\.\d+:8791/mcp==>http://product-hub.example.com:8791/mcp
+regex:http://192\.168\.\d+\.\d+:8791==>http://product-hub.example.com:8791
+regex:192\.168\.\d+\.\d+==>198.51.100.10
+regex:10\.\d{1,3}\.\d{1,3}\.\d{1,3}==>198.51.100.11
+regex:172\.(1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3}==>198.51.100.12
+
+# ── 4. Windows 主机名 ────────────────────────────────────────────────────────
+regex:CHINAMI-[A-Z0-9]+==>EXAMPLE-HOST
+
+# ── 5. 本机用户名（同时是种子里系统管理员的名字，两边一起换） ─────────────────
+heeq==>example-user
+
+# ── 6. 品牌词（三个大小写变体；目录已在重写第一步整棵删掉，这里清残留文本） ─────
+nicebad==>example-co
+NICEBAD==>EXAMPLE-CO
+Nicebad==>Example-Co
