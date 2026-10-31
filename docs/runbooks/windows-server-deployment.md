@@ -1,6 +1,6 @@
 # Windows PostgreSQL deployment runbook
 
-Status: preparation only. The commands below have not been run on the server. The known host is available through the local SSH alias `win`; PostgreSQL 16 runs from `D:\pgdata` on port `5433`. Keep the Workhub database separate from every existing product database.
+Status: preparation only. The commands below have not been run on the server. The known host is available through the local SSH alias `win`; PostgreSQL 16 runs from `D:\pgdata` on port `5433`. Keep the OAMS database separate from every existing product database.
 
 ## Database and roles
 
