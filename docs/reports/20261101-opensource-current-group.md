@@ -1,0 +1,129 @@
+# 开源自检「现行文件组」清账（2026-11-01）
+
+谁要的：Workhub负责人（2026-11-01 派活，要求两笔分开提交 + 报告贴自检输出）
+对应 commit：`db55a01`（口令）、`aeed3d1`（内网地址/绝对路径）
+结论：**现行文件组的口令、内网两组已归零**；剩下 4 处是作者署名里的本机用户名，等真名定了再改（负责人已明示先别动）。
+
+## 一、改了什么
+
+### 第一笔：口令 / 凭据（8 处 → 0 处）`db55a01`
+
+| 位置 | 原文 | 改成 |
+|---|---|---|
+| `docs/runbooks/local-trial.md:11` | `postgresql://postgres:<真口令>@127.0.0.1:55460/workhub` | `postgresql://${WORKHUB_DB_USER}:${WORKHUB_DB_PASSWORD}@127.0.0.1:55460/workhub` |
+| `docs/runbooks/local-trial.md:12` | `postgresql://workhub:<真口令>@127.0.0.1:55433/workhub` | 同上变量形式（端口 55433） |
+| `docs/runbooks/local-trial.md:27` | `-e POSTGRES_PASSWORD=<真口令>` | `-e POSTGRES_PASSWORD="$WORKHUB_DB_PASSWORD"` |
+| `docs/runbooks/local-trial.md:30` | 连接串字面量 | 改为「一次性准备」里统一 `export` 四个变量 |
+| `docs/runbooks/local-trial.md:45` | 连接串字面量 | 沿用上面的变量，只留 `export WORKHUB_ADMIN_MEMBER_ID` |
+| `docs/runbooks/local-trial.md:65` | 连接串字面量 | 沿用上面的变量 |
+| `docs/runbooks/local-trial.md:141` | 连接串字面量 | 沿用上面的变量 |
+| `docs/runbooks/windows-server-deployment.md:70` | `psql "postgresql://user:pass@host/db"` | `psql "postgresql://<user>:<password>@<host>/<db>"` |
+
+手册里补了两句口径：
+
+- 表格下面：「连接串里的用户名和口令**一律用变量拼**：口令只放在你自己的环境变量或项目根目录的 `.env` 里，不写进文档、不提交、不贴群里。两个库的用户名口令各不相同。」
+- `export` 块后面：「上面那四行 `export` 只在当前终端有效：**新开终端要重跑一遍**。」后面三处命令（loader / serve / issue-token）各加一行注释，说明沿用哪个变量。
+
+### 第二笔：内网地址与带用户名的绝对路径 `aeed3d1`
+
+| 位置 | 原文 | 改成 |
+|---|---|---|
+| `AGENTS.md:40` | `/Users/<用户名>/.local/bin/ego-browser` | `ego-browser`（按你自己的安装路径，一般已在 PATH 里） |
+| `docs/runbooks/windows-server-deployment.md:49` | 真主机名 + `192.168.x.x` | 「a Windows workstation on the office LAN (hostname and IP withheld)」 |
+| `docs/runbooks/product-hub-data-access.md:10` | `http://192.168.x.x:8791/mcp` | `http://<商品中心主机>:8791/mcp` |
+| `docs/runbooks/product-hub-mcp-setup-journey.md:14` | `url: "http://192.168.x.x:8791/mcp"` | `url: "http://<商品中心主机>:8791/mcp"` |
+
+同一批里 `.env.example:9`、`app/workhub/datacenter.py:390`、`integrations/dsh-product-hub-mcp/cordis.patch.yml:10` 三处不在这轮改动里——`app/` 与 `integrations/` 不在我写区，`chore(opensource): 三处内网地址改成示例主机名`（`608449f`）已由别人改掉，现在一并 PASS。
+
+## 二、口令改成变量后，手册还能照着跑吗
+
+能。实测（变量拼出来的连接串真连了一次演示站库，口令没落盘、没打印）：
+
+```
+URL 形如: postgresql://***@127.0.0.1:55460/workhub
+连上演示站库，server_version = 16.15
+```
+
+`export` 那四行在 bash 里语法有效，`docker run` 用 `"$WORKHUB_DB_PASSWORD"` 与原来的字面量等价。后面三处命令改成「沿用变量」，读起来少三次复制粘贴，也就少三次串库机会。
+
+## 三、自检输出（`bash scripts/opensource-check.sh`，HEAD `608449f`）
+
+```
+开源前自检：/Volumes/工作/aiworkspace/company-workhub（HEAD 608449f）
+口径：仓库重写后必须全部 0；原始工作区只要求「现行文件」组为 0（docs/reports/ 是历史记录，重写时脱敏）。
+私有词表：tmp/opensource-rules.txt（不进仓库）
+
+1. 跟踪的大文件（> 200KB，公开前逐个确认要不要随仓库发布）
+            254 KB  assets/screenshots/2026-10-26-tokens/board-1024.png
+            229 KB  assets/screenshots/2026-10-26-tokens/board-768.png
+           1050 KB  docs/prototypes/glass-board.png
+  [FAIL] 3 个被跟踪的文件超过 200KB（上面已列出，需人工确认）
+
+2. 别家品牌资产（assets/brand/ 下被跟踪的文件一律 FAIL）
+  [PASS] assets/brand/ 下没有被跟踪的文件
+
+3. 口令 / 凭据（只报位置，不打印命中值）
+  [PASS] 口令/凭据：现行文件 0 处
+  [FAIL] 口令/凭据：docs/reports/ 历史 6 处（仓库重写后必须 0；原始工作区不要求）
+           2 处  docs/reports/20261101-opensource-check-groups.md
+           2 处  docs/reports/20261031-review-approval-stamp.md
+           2 处  docs/reports/20261031-approval-hardening.md
+
+4. 内网地址与真实主机（RFC1918 / .local）
+  [PASS] 内网地址/主机：现行文件 0 处
+  [PASS] 内网地址/主机：docs/reports/ 历史 0 处
+         本机开发端口（只提示，不算 FAIL）：
+           7 处  docs/runbooks/local-trial.md
+           3 处  docs/reports/20261101-opensource-rewrite-dryrun.md
+           2 处  docs/reports/20261031-review-approval-stamp.md
+           2 处  docs/reports/20261031-e2e-trial.md
+           2 处  docs/reports/20261031-approval-hardening.md
+
+5. 客户名 / 真主机名（词表来自本机私有规则，仓库里没有这些词）
+  [PASS] data/design-style-development.json 未命中词表
+  [PASS] data/design-weekly-test.json 未命中词表
+  [PASS] data/example-department.json 未命中词表
+  [PASS] data/mvp-demo-sales.json 未命中词表
+  [PASS] data/mvp-demo.json 未命中词表
+  [PASS] data/seed-hr-department.json 未命中词表
+  [FAIL] 客户名/真主机：现行文件 4 处（必须 0）
+           1 处  LICENSE
+           1 处  CLA.md
+           2 处  README.md
+         CLA.md:5
+         LICENSE:1
+         README.md:3
+         README.md:115
+  [FAIL] 客户名/真主机：docs/reports/ 历史 73 处（仓库重写后必须 0；原始工作区不要求）
+          57 处  docs/reports/20261101-opensource-assets-audit.md
+           5 处  docs/reports/20261101-opensource-rewrite-dryrun.md
+           5 处  docs/reports/20261101-opensource-history-audit.md
+           5 处  docs/reports/20261101-brand-neutral.md
+           1 处  docs/reports/20261101-opensource-check-groups.md
+
+6. 授权与出处（LICENSE / README 的作者版权段 / pyproject 的 license）
+  [PASS] 仓库根有 LICENSE
+  [PASS] README.md 有作者/版权段
+  [PASS] pyproject.toml 有 license 字段
+
+7. 敏感目录有没有被误跟踪（.local-backups/、.venv/、tmp/）
+  [PASS] 敏感目录都没有被跟踪
+         .gitignore 覆盖了 .local-backups/
+         .gitignore 覆盖了 .venv/
+         .gitignore 覆盖了 tmp/
+         .gitignore 覆盖了 .env
+
+分组合计：现行文件 4 处（必须 0）· docs/reports/ 历史 79 处（重写后必须 0）
+结论：4 项 FAIL（现行文件 4 处；重写后历史也要归零）
+```
+
+## 四、剩下什么
+
+- **现行文件组 4 处，全是本机用户名**：`LICENSE:1`、`CLA.md:5`、`README.md:3`、`README.md:115`。按负责人指示先不动，等真名/笔名定了统一替换。名字一到手是四处一起改，再跑一遍自检就全绿。
+- 第 1 项 3 个大文件（`board-1024.png`、`board-768.png`、`docs/prototypes/glass-board.png`）要不要随仓库发布，得有人拍板——不是我这轮的范围。
+- `docs/reports/` 历史 79 处按口径要等仓库重写时脱敏，这轮不动。
+
+## 五、验证
+
+- `bash scripts/opensource-check.sh`：第 3 项现行 0 处、第 4 项现行 0 处（改动前 8 处 / 6 处）。
+- `.venv/bin/python -m pytest tests/ -q` → **792 passed / 0 skipped**，216.00s。
