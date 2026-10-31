@@ -149,8 +149,16 @@ PATHS+=(
   "docs/prototypes/glass-board.png"
 )
 
+# 顶栏与登录页那两张 logo：历史里有两段路径——改名（2246121）之前是
+# app/workhub/static/brand/，之后是 app/oams/static/brand/，两段都要删，
+# 只写新路径的话老提交里的客户 logo 会原样留下来。
 if [ "$WITH_STATIC_BRAND" = "1" ]; then
-  PATHS+=("app/workhub/static/brand/logo.png" "app/workhub/static/brand/logo-login.png")
+  PATHS+=(
+    "app/workhub/static/brand/logo.png"
+    "app/workhub/static/brand/logo-login.png"
+    "app/oams/static/brand/logo.png"
+    "app/oams/static/brand/logo-login.png"
+  )
 fi
 
 FILTER_ARGS=()
