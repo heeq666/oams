@@ -25,7 +25,7 @@
 | 停 | 为什么 |
 |---|---|
 | `git commit` / `git push` / 新建分支 | 重写期间主仓 HEAD 一动，干跑基线就作废，重写出来的仓和主仓对不上 |
-| `workhub migrate` / 任何写库操作 | 重写只读 git 历史，但同一时间改库会让后面的验收分不清是文档问题还是数据问题 |
+| `oams db init` / 任何写库操作 | 重写只读 git 历史，但同一时间改库会让后面的验收分不清是文档问题还是数据问题 |
 | 改 `.env`、`.env.example`、`docker-compose*.yml`、CI 配置 | 这些文件里有口令与内网地址，正被脱敏规则扫，边改边扫结果不稳 |
 | 往 `data/`、`tmp/`、`.local-backups/` 塞文件 | 前两个被 git 忽略，但 `tmp/opensource-rules.txt` 是第 2 步的输入，动它会改脱敏结果 |
 
@@ -68,7 +68,7 @@ rm -rf /tmp/oams-rewrite          # 目标目录必须干净；已存在要 FORC
 bash scripts/opensource-rewrite.sh /tmp/oams-rewrite
 ```
 
-参数：唯一位置参数是**目标目录**（默认 `/tmp/workhub-rewrite`）。可选 `--with-static-brand`（连同静态品牌资源一起移出）、`FORCE=1`（覆盖已存在的目标）。
+参数：唯一位置参数是**目标目录**（默认 `/tmp/oams-rewrite`）。可选 `--with-static-brand`（连同静态品牌资源一起移出）、`FORCE=1`（覆盖已存在的目标）。
 
 护栏（撞上会直接退出，不是 bug）：
 
@@ -83,7 +83,7 @@ bash scripts/opensource-rewrite.sh /tmp/oams-rewrite
 1. `--invert-paths` 从全部历史移出 **7 个路径**：`assets/brand/`（客户品牌资产）、`logo-src/`（整目录）、`assets/screenshots/2026-10-26-tokens/`（5 张带品牌顶栏的截图）、`docs/prototypes/glass-board.png`、`assets/review/2026-10-29-modules/` 下 3 张带真实经营数据的截图（`07-table.png`、`10-evidence_gallery.png`、`13-activity_feed.png`）。
 2. `--replace-text` 按规则替换全部历史里的口令、内网地址、主机名、本机用户名、品牌词。规则两份合并：
    - 通用规则 `scripts/opensource-redact.txt`（9 条，随仓库走）；
-   - **本机私有规则**（真名、真主机名）——脚本从 `$WORKHUB_OPENSOURCE_RULES` → `tmp/opensource-rules.txt` → `.artifacts/opensource-rules.txt` 依次找，**这份按设计不进库**。
+   - **本机私有规则**（真名、真主机名）——脚本从 `$OAMS_OPENSOURCE_RULES` → `tmp/opensource-rules.txt` → `.artifacts/opensource-rules.txt` 依次找，**这份按设计不进库**。
 3. `--mailmap scripts/opensource-mailmap.txt` 用 4 条邮箱映射把历史里 5 个身份并线到 `heeq666 <263741288+heeq666@users.noreply.github.com>`（作者、提交人、tagger 一起改）。
 4. 收尾 `reflog expire` → `gc --prune=now` → `repack -adf`，然后打印提交数、首尾日期、体积、`fsck`、以及重写后 HEAD 与全历史的命中计数。
 
@@ -104,7 +104,7 @@ mkdir -p tmp
 cp /Volumes/工作/aiworkspace/company-workhub/tmp/opensource-rules.txt tmp/
 ```
 
-也可以不拷，改用环境变量指回主仓：`WORKHUB_OPENSOURCE_RULES=/Volumes/工作/aiworkspace/company-workhub/tmp/opensource-rules.txt bash scripts/opensource-check.sh`。
+也可以不拷，改用环境变量指回主仓：`OAMS_OPENSOURCE_RULES=/Volumes/工作/aiworkspace/company-workhub/tmp/opensource-rules.txt bash scripts/opensource-check.sh`。
 `tmp/` 被忽略，拷进去不会进任何提交。
 
 ---
