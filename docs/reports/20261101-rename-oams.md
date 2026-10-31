@@ -66,3 +66,40 @@
 | --- | --- | --- |
 | 仓库历史里的内网地址与口令（`docs/reports/` 历史组：口令 7 处 + 客户名/主机 72 处），要按 `scripts/opensource-rewrite.sh` 重写历史才能清；**公开仓库前必须先重写** | `docs/design/design-system-v1.md:1` 标题仍是旧名（界面写区）；`oams.dev` 还没有站点 | `scripts/opensource-check.sh` 脱敏规则加白 `heeq666`（负责人派人）；`tests/layout_browser.py:4` 过期注释（测试写区）；`app/workhub/static/workhub-modules.css:363` 过期注释（界面写区） |
 | ——（部署目录已改 `D:\oams\app`；仓库历史里的内网地址与口令仍需重写才能清） | `docs/design/design-system-v1.md:1` 旧标题（界面在改）、`oams.dev` 还没站点 | `scripts/opensource-check.sh` 与脱敏规则加白 `heeq666`（负责人派人）；`tests/layout_browser.py:4`、`app/workhub/static/workhub-modules.css:363` 过期注释（别人写区） |
+
+## 五、界面侧（`app/workhub/templates/` + `docs/design/`，界面提供、本文代提交）
+
+### 5.1 模板：提交 `705f34a`（18 个文件 23 处）
+
+改了用户看得见的产品名，共 23 处：
+
+- **17 个页面的 `<title>` 后缀**：`登录 · OAMS`、`看板 · OAMS`、`进度中心 · OAMS`、`页面审核 · OAMS`、`设置 · OAMS`、`部门汇报 · OAMS`、`部门界面 · OAMS`、`界面制作 · OAMS`、`岗位 · OAMS`、`工作项 · OAMS`、`审计 · OAMS`、`试用设置 · OAMS`、`无权限 · OAMS`、`这一页现在打不开 · OAMS`、`部门汇报汇总 · OAMS`、`{{ unit.name }} · OAMS`、`{{ interface.name }} · OAMS`
+- **`base.html:6` 的默认 `<title>`**、**`:821` 品牌链接 `aria-label="OAMS 首页"`**、**`:823` 顶栏 wordmark（`OAMS`）**
+- **登录页**：`:10` 品牌链接 `aria-label`、`:11` logo `alt`、`:26` 页脚「OAMS · 内部系统，仅限公司网络访问」
+
+**没动**的（都是代码标识，不是显示名）：`wh-*` 类名、`workhub-modules.css` / `workhub-collab.css` 文件名、`WORKHUB_DATABASE_URL` 等环境变量、Python 包目录 `app/workhub/`。全部换名会让 diff 淹没整仓，且与后端「主名 oams、workhub 作兼容别名」的口径一致。
+
+验收：三档 1440 / 1024 / 768 × 登录、看板、进度中心、设置 = 12 页次，`overflowX=0`、`offenders=[]`，`document.title` 与顶栏 wordmark 实测都是 `OAMS`；截图 `assets/screenshots/rename-oams/`（12 张，自检用、不入库）；全量 `pytest` 792 passed / 0 skipped。
+
+### 5.2 `docs/design/`
+
+| 位置 | 改前 | 改后 | 判据 |
+|---|---|---|---|
+| `design-system-v1.md:1` | `# Workhub 设计规范 v1（界面口径 / 供人 + AI 共用）` | `# OAMS 设计规范 v1（…）` | 首行标题，产品名 |
+| `design-system-v1.md:441` | 「之后说『按 workhub 设计规范做这个页面』即可」 | 「按 OAMS 设计规范做这个页面」 | 正文里的产品名（同句 `skills/workhub-design-system/` 是 skill 目录名，保留） |
+| `module-refinement-checklist.md:35` | `` `workhub plugin preview` `` | `` `oams plugin preview` `` | 命令行主名已换（`pyproject.toml:28` 主名 `oams`、`:29` 兼容别名 `workhub`），文档跟主名 |
+
+### 5.3 `grep -rniE "workhub" docs/design/` 剩下的逐条判：全部是代码标识，**一条都不用改**
+
+改完后 `docs/design/` 里大写 `Workhub` **0 处**；小写命中 56 个 token，分布 6 个文件，分类如下：
+
+| 类别 | 数量 | 例子 | 为什么不改 |
+|---|---|---|---|
+| CSS 文件名 | 40 | `workhub-modules.css`、`workhub-collab.css` | 文件名/路径，改名要连带改 `<link>`、`static_url()`、测试断言，与「只改显示名」的范围不符 |
+| 仓库内路径 | 12 | `app/workhub/static/…`、`app/workhub/templates/base.html:223` | 代码目录，同上 |
+| skill 目录名 | 2 | `skills/workhub-design-system/SKILL.md`、`~/.dsh/skills/workhub-design-system/` | 已发布的 skill 目录名，改了两边路径要同步迁移 |
+| 仓库目录名 | 1 | `# Figma 文件规约（company-workhub）` | 指仓库所在的本地目录名，不是产品显示名 |
+| 表单用途串 | 1 | `COLLAB_FORM_PURPOSE = "workhub:collab-form:v1"` | 协作室 CSRF 的 purpose 串，改它会让在途发言表单直接 403 |
+
+结论：`docs/design/` 的改名只有 2 处正文 + 1 处命令名，其余留作代码标识。
+
