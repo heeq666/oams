@@ -5,7 +5,6 @@
 #   bash scripts/opensource-rewrite.sh                 # clone 到 /tmp/workhub-rewrite 并重写
 #   bash scripts/opensource-rewrite.sh /tmp/别的目录     # 指定目标
 #   FORCE=1 bash scripts/opensource-rewrite.sh         # 目标已存在时先删掉重建
-#   bash scripts/opensource-rewrite.sh --with-brand-screenshots   # 额外删 5 张顶栏带品牌的截图
 #   bash scripts/opensource-rewrite.sh --with-static-brand        # 额外删 2 张随程序发布的品牌 logo
 #
 # 这个脚本只做三件事：clone、删路径、替换文本。它**不推送、不改主仓**——所有操作都在
@@ -20,11 +19,9 @@ ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "不在 git 仓库
 
 # ---- 目标目录与开关 -------------------------------------------------------
 TARGET=""
-WITH_BRAND_SCREENSHOTS=0
 WITH_STATIC_BRAND=0
 for arg in "$@"; do
   case "$arg" in
-    --with-brand-screenshots) WITH_BRAND_SCREENSHOTS=1 ;;
     --with-static-brand)      WITH_STATIC_BRAND=1 ;;
     -h|--help)                sed -n '2,20p' "$0"; exit 0 ;;
     -*)                       echo "不认识的参数：$arg" >&2; exit 2 ;;
@@ -81,37 +78,10 @@ size_before=$(du -sh .git | cut -f1)
 PATHS=()
 PATHS+=("assets/brand/nicebad-2026")          # 43 个品牌标识文件（含 1.35 MB .ai 源文件）
 
-# logo-src/ 的判据：目录里凡是「内容提到该品牌源文件或品牌输出目录」的脚本都算品牌
-# 流水线，一起删；不提到的（通用工具）留下。这些文件现在可能只在历史里存在，所以候选
-# 路径从全部历史取，再逐个用「最后一次含它的提交」里的内容判一次。
-LOGO_PATTERN='2026nicebad新logo\.ai|assets/brand/nicebad-2026|nicebad-(mark|wordmark|lockup|alphabet|sprite)'
-LOGO_SCRIPTS=()
-KEPT_SCRIPTS=()
-while IFS= read -r p; do
-  [ -z "$p" ] && continue
-  c=""
-  while IFS= read -r cand; do
-    if git cat-file -e "$cand:$p" 2>/dev/null; then c="$cand"; break; fi
-  done < <(git rev-list --all -- "$p" 2>/dev/null || true)
-  [ -z "$c" ] && continue
-  if git grep -q -E "$LOGO_PATTERN" "$c" -- "$p" 2>/dev/null; then
-    LOGO_SCRIPTS+=("$p")
-  else
-    KEPT_SCRIPTS+=("$p")
-  fi
-done < <(git log --all --pretty=format: --name-only -- logo-src | sort -u)
-echo "logo-src 判定（判据：内容提到品牌源文件/品牌输出目录/品牌文件名）"
-if [ "${#LOGO_SCRIPTS[@]}" -gt 0 ]; then
-  echo "  随之删除 ${#LOGO_SCRIPTS[@]} 个："
-  printf '    - %s\n' "${LOGO_SCRIPTS[@]}"
-else
-  echo "  随之删除 0 个（该目录在 HEAD 上已不存在，历史里也没有命中判据的脚本）"
-fi
-if [ "${#KEPT_SCRIPTS[@]}" -gt 0 ]; then
-  echo "  判据没命中、因此保留 ${#KEPT_SCRIPTS[@]} 个（通用工具，不含品牌内容）："
-  printf '    - %s\n' "${KEPT_SCRIPTS[@]}"
-fi
-if [ "${#LOGO_SCRIPTS[@]}" -gt 0 ]; then PATHS+=("${LOGO_SCRIPTS[@]}"); fi
+# logo-src/ 整目录走。曾经想过按内容判据只删「提到品牌源文件」的那几个，负责人否了，
+# 理由是对的：判据只覆盖正则写到的部分，没命中不等于干净——这些脚本本来就是给那个
+# 客户品牌生成资产的，生成对象都不在仓里了。历史里有 22 条 logo-src/ 路径，整棵删。
+PATHS+=("logo-src")
 
 # 3 张带真实经营数据的截图（真实款号 / 内部预算 / 人名），见
 # docs/reports/20261101-opensource-assets-audit.md
@@ -121,15 +91,14 @@ PATHS+=(
   "assets/review/2026-10-29-modules/13-activity_feed.png"
 )
 
-if [ "$WITH_BRAND_SCREENSHOTS" = "1" ]; then
-  PATHS+=(
-    "assets/screenshots/2026-10-26-tokens/board-1024.png"
-    "assets/screenshots/2026-10-26-tokens/board-1440.jpg"
-    "assets/screenshots/2026-10-26-tokens/board-768.png"
-    "assets/screenshots/2026-10-26-tokens/reviews-1440.jpg"
-    "assets/screenshots/2026-10-26-tokens/settings-1440.jpg"
-  )
-fi
+# 大二进制整目录移出（负责人 m01606 定）：截图目录 5 张合 911K，原型图 1.05MB。
+# 核过没有文档内嵌引用它们，只在报告的表格里被提到，删了不出死链。这两条以前挂在
+# --with-brand-screenshots 开关下，现在无条件移出。
+PATHS+=(
+  "assets/screenshots/2026-10-26-tokens"
+  "docs/prototypes/glass-board.png"
+)
+
 if [ "$WITH_STATIC_BRAND" = "1" ]; then
   PATHS+=("app/workhub/static/brand/logo.png" "app/workhub/static/brand/logo-login.png")
 fi
