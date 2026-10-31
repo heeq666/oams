@@ -7,9 +7,11 @@
 #   FORCE=1 bash scripts/opensource-rewrite.sh         # 目标已存在时先删掉重建
 #   bash scripts/opensource-rewrite.sh --with-static-brand        # 额外删 2 张随程序发布的品牌 logo
 #
-# 这个脚本只做三件事：clone、删路径、替换文本。它**不推送、不改主仓**——所有操作都在
-# 目标目录里。重写保留作者与提交日期（filter-repo 默认行为），并且用 --prune-empty never
+# 这个脚本只做四件事：clone、删路径、替换文本、统一提交身份。它**不推送、不改主仓**——所有
+# 操作都在目标目录里。重写保留提交日期（filter-repo 默认行为），并且用 --prune-empty never
 # 保证提交数不变（删路径后变成空提交的那些也留着，好核对）。
+#
+# 身份映射表在 scripts/opensource-mailmap.txt（--mailmap，作者与提交人一起改）。
 #
 # 依赖：git-filter-repo。脚本按这个顺序找：$GIT_FILTER_REPO → PATH → .venv/bin/。
 
@@ -64,42 +66,49 @@ if [ -z "$FILTER_REPO" ]; then
 fi
 REDACT="$ROOT/scripts/opensource-redact.txt"
 [ -f "$REDACT" ] || { echo "缺少规则文件：$REDACT" >&2; exit 4; }
+# 提交身份映射表（作者与提交人都并线到开源账号），与规则表一样进版本库。
+MAILMAP="$ROOT/scripts/opensource-mailmap.txt"
+[ -f "$MAILMAP" ] || { echo "缺少身份映射文件：$MAILMAP" >&2; exit 4; }
 
-# 真名 / 用户名 / 真主机名不写在仓库里：它们在**本机私有规则**中，这里合并进
-# --replace-text。私有规则必须存在（否则重写完还是带着真名），且必须被 git 忽略。
+# 真名 / 用户名 / 真主机名**不写进仓库**：它们在「本机私有规则」里（gitignore 掉的那份），
+# 运行时与公开规则拼成一份临时文件再喂给 --replace-text。拿不到私有规则时脚本照样能跑
+# （克隆出来的仓库、别人机器上就是没有），只是第 5 步会明说「真名没验」。
 LOCAL_RULES=""
 for candidate in "${WORKHUB_OPENSOURCE_RULES:-}" \
                  "$ROOT/tmp/opensource-rules.txt" \
                  "$ROOT/.artifacts/opensource-rules.txt"; do
   if [ -n "$candidate" ] && [ -f "$candidate" ]; then LOCAL_RULES="$candidate"; break; fi
 done
-if [ -z "$LOCAL_RULES" ]; then
-  echo "找不到本机私有规则（真名/真主机名）。放一份到 tmp/opensource-rules.txt，或设 WORKHUB_OPENSOURCE_RULES。" >&2
-  exit 4
-fi
-if ! git check-ignore -q -- "$LOCAL_RULES" 2>/dev/null; then
-  echo "拒绝执行：私有规则 $LOCAL_RULES 没有被 git 忽略，可能被提交。" >&2
-  exit 2
-fi
 # 从私有规则取「真名 / 真主机名」匹配式，供第 5 步核对用（字面量取字面量，regex: 取正则）。
 names_pattern=""
-while IFS= read -r line; do
-  case "$line" in ''|'#'*) continue ;; esac
-  case "$line" in
-    regex:*) body="${line#regex:}"; pat="${body%%==>*}" ;;
-    *)       pat="${line%%==>*}" ;;
-  esac
-  [ -n "$pat" ] || continue
-  if [ -z "$names_pattern" ]; then names_pattern="$pat"; else names_pattern="$names_pattern|$pat"; fi
-done < "$LOCAL_RULES"
-[ -n "$names_pattern" ] || { echo "私有规则是空的：$LOCAL_RULES" >&2; exit 4; }
+if [ -n "$LOCAL_RULES" ]; then
+  if ! git check-ignore -q -- "$LOCAL_RULES" 2>/dev/null; then
+    echo "拒绝执行：私有规则 $LOCAL_RULES 没有被 git 忽略，可能被提交。" >&2
+    exit 2
+  fi
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) continue ;; esac
+    case "$line" in
+      regex:*) body="${line#regex:}"; pat="${body%%==>*}" ;;
+      *)       pat="${line%%==>*}" ;;
+    esac
+    [ -n "$pat" ] || continue
+    if [ -z "$names_pattern" ]; then names_pattern="$pat"; else names_pattern="$names_pattern|$pat"; fi
+  done < "$LOCAL_RULES"
+else
+  echo "提醒：没有本机私有规则（真名 / 真主机名 / 本机账户名的形状）。这次只喂公开规则，" >&2
+  echo "      重写后仍会带着真名，只能用于试跑；正式执行必须放一份到 tmp/opensource-rules.txt" >&2
+  echo "      或设 WORKHUB_OPENSOURCE_RULES。" >&2
+fi
 
-# 通用规则 + 私有规则拼成一份临时文件交给 filter-repo。
-RULES_ALL="$(mktemp -t wh-redact)"
+# 通用规则 + 私有规则拼成一份临时文件交给 filter-repo；临时文件放 /tmp，绝不落进仓库。
+RULES_ALL="$(mktemp -t oams-redact)"
 trap 'rm -f "$RULES_ALL"' EXIT
 cat "$REDACT" >"$RULES_ALL"
-echo "" >>"$RULES_ALL"
-cat "$LOCAL_RULES" >>"$RULES_ALL"
+if [ -n "$LOCAL_RULES" ]; then
+  printf '\n' >>"$RULES_ALL"
+  cat "$LOCAL_RULES" >>"$RULES_ALL"
+fi
 
 echo "源仓库 : $ROOT"
 echo "目标   : $TARGET_ABS"
@@ -152,9 +161,12 @@ echo
 echo "== 第一步：--invert-paths 删除 ${#PATHS[@]} 个路径"
 "$FILTER_REPO" --invert-paths "${FILTER_ARGS[@]}" --prune-empty never --force >/dev/null
 
-# ---- 4. 第二步：全历史替换文本（规则见 scripts/opensource-redact.txt） ------
+# ---- 4. 第二步：全历史替换文本 + 统一提交身份 ------------------------------
+# 同一次 filter-repo 跑里做两件事：--replace-text 只动文件内容，--mailmap 只动
+# 作者/提交人/tagger 三个字段，两者互不干扰；顺序上先内容后身份（参数顺序即语义）。
 echo "== 第二步：--replace-text 替换口令 / 内网地址 / 真名与真主机名（通用规则 + 本机私有规则）"
-"$FILTER_REPO" --replace-text "$RULES_ALL" --prune-empty never --force >/dev/null
+echo "   --mailmap 把 5 个历史身份并线到 heeq666 <263741288+heeq666@users.noreply.github.com>"
+"$FILTER_REPO" --replace-text "$RULES_ALL" --mailmap "$MAILMAP" --prune-empty never --force >/dev/null
 
 git reflog expire --expire=now --all >/dev/null 2>&1 || true
 git gc --prune=now --quiet >/dev/null 2>&1 || true
@@ -168,13 +180,17 @@ count_after=$(git rev-list --all --count)
 first_after=$(git log --all --reverse --format=%ad --date=short | sed -n '1p')
 last_after=$(git log --all --format=%ad --date=short | sed -n '1p')
 size_after=$(du -sh .git | cut -f1)
+# 身份并线后应当只剩一个「名字 <邮箱>」——作者与提交人各查一次。
+authors_after=$(git log --all --format='%an <%ae>' | sort -u | tr '\n' ';' | sed 's/;$//')
+committers_after=$(git log --all --format='%cn <%ce>' | sort -u | tr '\n' ';' | sed 's/;$//')
 
-# 工具文件自己写着这些形状（正则、示例），扫自己必然命中，一律排除——
+# 工具文件自己写着这些形状（正则、示例、开源账号），扫自己必然命中，一律排除——
 # 与 scripts/opensource-check.sh 的做法一致。
 TOOL=':(exclude)scripts/opensource-redact.txt'
 TOOL2=':(exclude)scripts/opensource-rewrite.sh'
-hits() { git grep -l -I -E "$1" -- . "$TOOL" "$TOOL2" 2>/dev/null | wc -l | tr -d ' '; }
-hits_all() { git rev-list --all | while read -r c; do git grep -l -I -E "$1" "$c" -- . "$TOOL" "$TOOL2" 2>/dev/null; done | wc -l | tr -d ' '; }
+TOOL3=':(exclude)scripts/opensource-mailmap.txt'
+hits() { git grep -l -I -E "$1" -- . "$TOOL" "$TOOL2" "$TOOL3" 2>/dev/null | wc -l | tr -d ' '; }
+hits_all() { git rev-list --all | while read -r c; do git grep -l -I -E "$1" "$c" -- . "$TOOL" "$TOOL2" "$TOOL3" 2>/dev/null; done | wc -l | tr -d ' '; }
 
 # 口令：连接串里凡是口令不是 change-me（或文档示例 pw / pass / workhub_test_pw）的都算残留
 # 占位符也要放过：文档里写成 `<口令>` / `PASSWORD` / 带省略号的一律不算残留，
@@ -187,6 +203,14 @@ leak_env=$(git grep -h -I -o -E 'POSTGRES_PASSWORD=[^[:space:]\\]+' -- . "$TOOL"
   | grep -v -E '(<|>|…|PASSWORD|口令)' | wc -l | tr -d ' ')
 # 内网地址用严格四段判，避免把文档里描述形状的 `192.168.x.x` 也算成泄漏
 LAN='(192\.168|10|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}'
+# 真名那一栏要看有没有私有规则：没有就不扫（空正则会匹配一切），明说「未验」。
+if [ -n "$names_pattern" ]; then
+  names_head="$(hits "$names_pattern") 个文件"
+  names_all="$(hits_all "$names_pattern") 个文件次"
+else
+  names_head="未验（没有本机私有规则）"
+  names_all="未验（没有本机私有规则）"
+fi
 
 cat <<EOF
 
@@ -196,15 +220,17 @@ cat <<EOF
   最早提交日期    : $first_before → $first_after
   最新提交日期    : $last_before → $last_after
   .git 体积       : $size_before → $size_after
+  作者唯一身份    : $authors_after
+  提交人唯一身份  : $committers_after
 
   HEAD 命中数（应为 0）
-    真名/品牌/主机: $(hits "$names_pattern") 个文件（词表见私有规则）
+    真名/品牌/主机: $names_head （词表来自本机私有规则）
     未替换口令    : $leak_pw 处连接串 + $leak_env 处 POSTGRES_PASSWORD
     内网地址      : $(hits "$LAN") 个文件
     品牌目录      : $(git ls-files | grep -c -E '^(assets/brand|logo-src)/' || true) 个文件
 
   全部历史命中数（应为 0）
-    真名/品牌/主机: $(hits_all "$names_pattern") 个文件次
+    真名/品牌/主机: $names_all
     内网地址      : $(hits_all "$LAN") 个文件次
 EOF
 

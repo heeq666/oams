@@ -1,0 +1,9 @@
+# 开源版的提交身份：统一到作者本人 heeq666（GitHub 账号，2026-11-01 老大定）。
+# 邮箱用 GitHub 给新账号的 noreply 形式「ID+用户名」，比裸 heeq666@ 更能挂到账号上。
+# 格式见 git-shortlog(1)：只写 <作者邮箱> 的那种条目，对「同一个邮箱下的所有名字」都生效，
+# 所以 workhub-dev / Workhub 这类名字变体不用逐条列。
+# git-filter-repo --mailmap 会把作者、提交人、tagger 三个字段一起改。
+heeq666 <263741288+heeq666@users.noreply.github.com> <workhub@localhost>
+heeq666 <263741288+heeq666@users.noreply.github.com> <workhub-ui@local>
+heeq666 <263741288+heeq666@users.noreply.github.com> <workhub@local>
+heeq666 <263741288+heeq666@users.noreply.github.com> <lead@localhost>
