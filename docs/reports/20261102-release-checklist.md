@@ -177,6 +177,49 @@ git grep -n 'docs/reports' -- . ':!docs/reports' ':!scripts/opensource-*'
 
 这条比人眼逐个文件找靠谱，也正是「公开仓不许出现指向内部件的路径」的机器判据。2026-11-01 实测：`local-trial.md` 那处已清零，只剩 `design-system-v1.md:106`（界面）。
 
+**判据二：文档里提到的路径，是否真在 `HEAD` 里（2026-11-01 负责人给的，比手 grep 硬）**
+
+`local-trial.md` 那两行就是这条判据抓出来的：`data/live-design-*.json` **在本机磁盘上有**，肉眼看着没问题，但它们被 `.gitignore:23` 忽略、**不在 HEAD 里**——克隆下来就没有。这正是公开仓最典型的一类坑。
+
+```sh
+python3 - <<'PY'
+import re, pathlib, subprocess
+files = ['README.md','AGENTS.md'] + [str(p) for p in pathlib.Path('docs/runbooks').glob('*.md')]
+strip = {'docs/runbooks/product-hub-data-access.md','docs/runbooks/product-hub-mcp-setup-journey.md',
+         'docs/runbooks/windows-server-deployment.md','docs/runbooks/opensource-publish.md'}
+pat = re.compile(r'(?<![\w/.-])((?:data|docs|scripts|app|tests)/[\w./-]*[\w/])')
+def tracked(p):
+    return subprocess.run(['git','cat-file','-e','HEAD:'+p], capture_output=True).returncode == 0
+missing = {}
+for f in files:
+    if f in strip: continue
+    for m in pat.finditer(pathlib.Path(f).read_text(encoding='utf-8')):
+        p = m.group(1).rstrip('.')
+        if p.endswith('/'): p = p[:-1]
+        if p.startswith('docs/reports'): continue
+        if not tracked(p):
+            d = subprocess.run(['git','ls-tree','-d','HEAD',p+'/'], capture_output=True)
+            if d.returncode != 0 or not d.stdout.strip(): missing.setdefault(p, set()).add(f)
+for p, fs in sorted(missing.items()): print(p, '<-', ', '.join(sorted(fs)))
+print('total:', len(missing))
+PY
+```
+
+**期望值**：只剩 **1 条** —— `scripts/xxx.mjs <- AGENTS.md`（`AGENTS.md` 里「脚本写到 `/tmp/xxx.mjs`」那种占位写法，属预期，不是漏），末行 `total: 1`。
+
+2026-11-01 实测（改完 `local-trial.md:59`/`:69` 之后）：`scripts/xxx.mjs <- AGENTS.md` / `total: 1`，与期望一致。
+
+**这一组的一并处理（同批，2026-11-01）**：
+
+| 位置 | 改前 | 处置 |
+|---|---|---|
+| `local-trial.md:59` | `data/live-design-department.json`（被忽略、克隆不存在） | 改成 `data/neutral-demo-departments.json`（已入库） |
+| `local-trial.md:60` | `seed-live-interface.py` 不带参数 | 补上 `data/neutral-demo-ops-weekly.json`——**不带参数时脚本用内建默认样本**（`tests/fixtures/live-design-interface.json`，见脚本 `:29`），正文说「运维周报」就与实跑对不上 |
+| `local-trial.md:69` | 「设计部打样进度界面」+ `data/live-design-interface.json` | 改成「运维周报界面」+ `../../data/neutral-demo-ops-weekly.json`；「归档上一版、启用新版、`/interfaces/<id>` 会变」那段机制说明一字未改 |
+| `local-trial.md:26` | 「与 `.local-backups/` 里已有的历史 bundle…」 | 改成「与本机备份目录里已有的历史 bundle…（备份不在仓库里）」——公开仓没有这个目录 |
+
+链接写法说明：`docs/runbooks/local-trial.md` 里的相对链接按**文件所在目录**解析，指向仓库根的 `data/` 要写 `../../data/…`；写成 `data/…` 会解析成 `docs/runbooks/data/…`，文件入库了也点不开。
+
 ### 2.4.1 README 已经改完（2026-11-01，`README.md`）
 
 删了 4 行、改写 1 行：
