@@ -2,31 +2,21 @@
 
 Status: preparation only. The commands below have not been run on the server. The known host is available through the local SSH alias `win`; PostgreSQL 16 runs from `D:\pgdata` on port `5433`. Keep the OAMS database separate from every existing product database.
 
-> **命名与角色现状（2026-11-01）**：库名与 schema 的目标名都是 `oams`；下面「Database and roles」按目标名写。「Verified run」两节是 2026-10-09/10 的实测记录，保留当时使用的库名与角色名——那是真跑过的东西，倒回去改等于改写记录。双角色（`workhub_migrator` / `workhub_runtime`）已定本轮移除、合并成单角色；代码删完后再统一改写本文件，在那之前双角色这条路径仍然可用。
+> **命名与角色（2026-11-01）**：库名与 schema 都叫 `oams`（演示库与开发库已在真机上改名，数据一条没动）。双角色方案已于 2026-11-01 移除，现在是单角色。下面「Verified run」两节是 2026-10-09/10 的实测记录，角色一律按职能称呼（建表角色 / 运行时角色）；当时的旧名字只留在 `docs/reports/`，不回改历史。
 
 ## Database and roles
 
-Have the PostgreSQL administrator create a dedicated database and separate migration/runtime roles. Use the organization's approved secret manager to set passwords; do not put passwords in command history or this repository.
+建库只需一条命令，用**拥有这个数据库**的角色（或 DBA）执行：
 
-```sql
-CREATE ROLE workhub_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
-CREATE ROLE workhub_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
-CREATE DATABASE oams OWNER workhub_migrator;
-GRANT CONNECT ON DATABASE oams TO workhub_runtime;
+```sh
+oams db init        # 按 app/oams/schema.sql 建出整套对象；幂等，可重复执行
 ```
 
-Connect to `oams` as `workhub_migrator`, apply the migration, then grant only runtime access:
+- `app/oams/schema.sql` 是**唯一一份** schema 定义，不再有增量建表文件。
+- 运行时角色故意不给 DDL 权限：建库与运行用两个不同账号，运行时只读写。
+- `pgcrypto`、`btree_gist` 不是 trusted extension，建库角色建不了它们；让 DBA 先装进 `oams` schema，`schema.sql` 里的 `IF NOT EXISTS` 会跳过。
 
-```sql
-REVOKE ALL ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA oams TO workhub_runtime;
-GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA oams TO workhub_runtime;
-REVOKE UPDATE, DELETE ON oams.workforce_audit_events FROM workhub_runtime;
-ALTER DEFAULT PRIVILEGES FOR ROLE workhub_migrator IN SCHEMA oams
-  GRANT SELECT, INSERT, UPDATE ON TABLES TO workhub_runtime;
-```
-
-The migration uses `pgcrypto` and `btree_gist`. If extension creation is restricted by the PostgreSQL installation, the DBA should install them into the `oams` schema before applying the migration. The application role must not own the schema, create objects, or delete audit history.
+> 历史：2026-11 之前是「建表角色建表 + 运行时角色运行」再加 `db/deploy/` 三步脚本。双角色已移除，`db/deploy/` 里那三个脚本是那一时期的遗留，**新部署不要照它建两个角色**。
 
 Before starting the API, check the Windows firewall and PostgreSQL `pg_hba.conf`. PostgreSQL currently listens on `0.0.0.0:5433`; this means it binds every IPv4 interface, and network reachability depends on firewall and host policy. The API should connect over loopback. Keep port 5433 limited to approved administration/application hosts and never forward it through the public edge.
 
@@ -35,8 +25,8 @@ Before starting the API, check the Windows firewall and PostgreSQL `pg_hba.conf`
 1. Copy a tagged source release to a dedicated directory such as `D:\oams\app`. The directory name is arbitrary; the rest of this runbook assumes `D:\oams`.
 2. Install Python 3.11 or newer and create a virtual environment; install the project with `pip install --no-build-isolation -e .`. The editable install matters: a non-editable `pip install .` copies the package into `site-packages`, so every later source update has to be reinstalled before it takes effect.
 3. Set `OAMS_BIND_HOST=127.0.0.1` and `OAMS_BIND_PORT=8000` through the approved service configuration mechanism.
-4. Temporarily set `OAMS_DATABASE_URL` for `workhub_migrator` through the approved secret/configuration mechanism and run `oams db init`. Then set `OAMS_DATABASE_URL` to `workhub_runtime` before bootstrapping or starting the service.
-5. Run `oams bootstrap-admin` **once**, while `OAMS_DATABASE_URL` points at `workhub_migrator`; record its member ID securely. Bootstrap creates the company org unit, the administrator member, the administrator position and its grants, so it is an operator action rather than something the service can do to itself. The command refuses to run a second time while an all-scope administrator grant exists. Use `oams issue-token --member-id ...` only for controlled initial administration until the independent account center is integrated. Treat the printed token as a password and deliver/store it through an approved secret channel.
+4. Set `OAMS_DATABASE_URL` for the **建库角色** through the approved secret/configuration mechanism and run `oams db init`. Then point `OAMS_DATABASE_URL` at the **运行时角色** before bootstrapping or starting the service.
+5. Run `oams bootstrap-admin` **once**, while `OAMS_DATABASE_URL` points at the 建库角色; record its member ID securely. Bootstrap creates the company org unit, the administrator member, the administrator position and its grants, so it is an operator action rather than something the service can do to itself. The command refuses to run a second time while an all-scope administrator grant exists. Use `oams issue-token --member-id ...` only for controlled initial administration until the independent account center is integrated. Treat the printed token as a password and deliver/store it through an approved secret channel.
 6. Run `oams serve` under a dedicated low-privilege Windows service account and service manager. Put HTTPS termination and the account-center callback endpoint behind the approved reverse proxy when identity integration is implemented.
 7. Verify `/health/live` and `/health/ready`, then perform a backup and restore rehearsal before loading real personnel data.
 
@@ -57,16 +47,16 @@ Path that worked, in order:
 
 1. `psql -f db/deploy/01_create_database.sql` as the superuser
 2. set both role passwords
-3. `psql -f db/deploy/02_prepare_schema.sql` as the superuser (**before** migrating)
-4. `oams db init` as `workhub_migrator`
-5. `psql -f db/deploy/03_grant_runtime.sql` as `workhub_migrator` (after migrating)
-6. point `.env` at `workhub_runtime`, run `oams serve`, confirm `/health/ready` reports `"database":"connected"`
+3. `psql -f db/deploy/02_prepare_schema.sql` as the superuser (**before** creating tables)
+4. `oams db init` as the 建表角色
+5. `psql -f db/deploy/03_grant_runtime.sql` as the 建表角色 (after creating tables)
+6. point `.env` at the 运行时角色, run `oams serve`, confirm `/health/ready` reports `"database":"connected"`
 
 Obstacles hit during the run, each of which cost real time:
 
 - `pg_hba.conf` permits only `127.0.0.1/32` and `::1/128`. **The database cannot be reached from a developer machine.** Every database step must run on the server itself, and the API must connect over loopback.
 - `psql` and `pg_ctl` are not on PATH. Use `C:\Program Files\PostgreSQL\16\bin\`.
-- `pgcrypto` and `btree_gist` are not trusted extensions, so `workhub_migrator` cannot create them. Step 02 installs them as the superuser; the migration's `IF NOT EXISTS` then skips them.
+- `pgcrypto` and `btree_gist` are not trusted extensions, so the 建表角色 cannot create them. Step 02 installs them as the superuser; `schema.sql` 的 `IF NOT EXISTS` then skips them.
 - `pypi.org` fails with an SSL handshake timeout from this host. Use the Aliyun or Tsinghua mirror. Build isolation also fails to fetch `setuptools`, so install `setuptools` and `wheel` first and then install the project with `--no-build-isolation`.
 - In `cmd`, `set VAR=value & command` swallows the space before `&` into the value, which silently corrupts passwords and produces a bare "password authentication failed". Always write `set "VAR=value"`.
 - Running `psql "postgresql://<user>:<password>@<host>/<db>"` over SSH hangs. Use `-h 127.0.0.1 -U <user> -d <db>` together with `PGPASSWORD`.
@@ -78,9 +68,9 @@ Still not done after this run: there is no first administrator yet; the Windows 
 
 `bootstrap-admin` and the administrator's first real authentication are now proven end to end.
 
-1. As `workhub_migrator`: `oams bootstrap-admin --name <name> --employee-code <code> --org-code <code> --org-name <name>` → creates one `company` org unit, one active member, one "System Administrator" position (`SYSADMIN`), one primary assignment, 14 permission grants, and one `system.bootstrapped` audit event. It prints the three IDs.
-2. As `workhub_migrator`: `oams issue-token --member-id <member_id>` → prints a bearer token and its expiry (`session_ttl_hours`, default 8).
-3. As `workhub_runtime`: start `oams serve` and call the endpoints with the token.
+1. As 建表角色: `oams bootstrap-admin --name <name> --employee-code <code> --org-code <code> --org-name <name>` → creates one `company` org unit, one active member, one "System Administrator" position (`SYSADMIN`), one primary assignment, 14 permission grants, and one `system.bootstrapped` audit event. It prints the three IDs.
+2. As 建表角色: `oams issue-token --member-id <member_id>` → prints a bearer token and its expiry (`session_ttl_hours`, default 8).
+3. As 运行时角色: start `oams serve` and call the endpoints with the token.
 
 Measured result: `/v1/me`, `/v1/org-units`, `/v1/members`, `/v1/positions`, `/v1/audit-events` all return 200; the same request without a token returns 401 `Bearer session required`. A second `bootstrap-admin` attempt is refused with "An all-scope administrator grant already exists".
 
