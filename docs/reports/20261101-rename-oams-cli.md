@@ -57,7 +57,7 @@
 
 ## 六、脱敏规则：署名 `heeq666` 不再被抹（接 `os-redact-drop-heeq`）
 
-负责人定了署名是 **`heeq666`**（GitHub 账号），而 `heeq666` 里**含着**本机账户名 `heeq`。原来的脱敏规则是裸字面量，会把署名打成 `example-usere66`——这一节把它改成带边界。
+负责人定了署名是 **`heeq666`**（GitHub 账号），而 `heeq666` 里**含着**本机账户名。原来的脱敏规则是裸字面量，会把署名打成「`example-user` 后面接 `e66`」的残缺形式——这一节把它改成带边界。
 
 **一处指令纠正（负责人 2026-11-01 亲自改口，测试已按新口径落地）**：一开始定的是把边界规则写进**公开发进仓库的** `scripts/opensource-redact.txt`。这不成立——那个文件随仓库开源，把账户名写进去等于把要脱敏的词本身刻在开源文件里，与「真名只放私有词表」直接冲突。现在的分工：
 
@@ -101,15 +101,15 @@ regex:(?<![A-Za-z0-9_-])heeq(?![A-Za-z0-9_-])==>example-user
 
 邮箱用 GitHub 的 **ID+用户名** noreply 形式，比裸 `heeq666@` 更能挂到账号上。`scripts/opensource-rewrite.sh` 里 `--replace-text` 与 `--mailmap` 放在**同一次** filter-repo 调用里（内容与身份互不干扰），并在核对段直接打印「作者唯一身份 / 提交人唯一身份」，以后谁跑都能一眼看出有没有并干净。
 
-## 八、干跑验收（HEAD `c2918df`，198 提交，落 `/tmp/workhub-rewrite-5`）
+## 八、干跑验收（最终一轮：HEAD `65da242`，202 提交，落 `/tmp/workhub-rewrite-6`）
 
 | 验收 | 结果 |
 | --- | --- |
-| ① 提交数与日期 | **198 → 198**；最早 2026-10-09 → 2026-10-09，最新 2026-11-01 → 2026-11-01 |
+| ① 提交数与日期 | **202 → 202**；最早 2026-10-09 → 2026-10-09，最新 2026-11-01 → 2026-11-01 |
 | ② 作者 | `git log --format='%an <%ae>' \| sort -u` **只剩一行**：`heeq666 <263741288+heeq666@users.noreply.github.com>` |
 | ③ 提交人 | 同上，**只剩一行**，与作者一致 |
-| ④ 版权行 | `LICENSE:1`、`CLA.md:5`、`LICENSING.md:7`、`README.md:3`、`README.md:114` 五处 `heeq666` **原样保留**；`example-usere66` 命中 **0**；全仓 `heeq` 只以 `heeq666` 出现（42 次，无裸 `heeq`） |
-| ⑤ fsck 与体积 | `git fsck` **OK**；`.git` 6.8M → **2.8M**（`size-pack` 2.62 MiB、`in-pack` 2048） |
+| ④ 版权行 | `LICENSE:1`、`CLA.md:5`、`LICENSING.md:7`、`README.md:3`、`README.md:114` 五处 `heeq666` **原样保留**；旧规则会打成「`example-user`+`e66`」的残缺形式，命中 **0**；全仓账户名只以 `heeq666` 出现（42 次，无裸词）。这一栏刻意不写残缺串原文——写进去，扫描器就会扫到这份报告自己（也正是测试那份报告残留 FAIL 的成因） |
+| ⑤ fsck 与体积 | `git fsck` **OK**；`.git` 6.8M → **2.8M**（`size-pack` 2.63 MiB、`in-pack` 2072） |
 | ⑥ 其余敏感串 | HEAD 与全历史：真名/品牌/主机 0、未替换口令 0、内网地址 0、品牌目录 0 |
 
 重写后仓库自检（`bash scripts/opensource-check.sh`）：**第 1、2、3、5、6、7 项全 PASS**（第 5 项在克隆里补进私有词表后也是 PASS，说明 `heeq666` 不再被判成泄漏）；**只剩第 4 项 1 处 FAIL**——`docs/reports/20261101-opensource-current-group.md` 的 `:195`/`:197` 两行在**描述规则形状**（写着 `heeq666.local`、`heeq666@…`），被自己的主机名正则判红。这不是真泄漏，是那份报告（测试/文档写区）该把形状写成 `heeq666[.]local` 之类；不在我这笔的写区。
