@@ -187,7 +187,16 @@ section "4. 内网地址与真实主机（RFC1918 / .local）"
 # 严格四段判（与 rewrite.sh 的核对一致）：报告里描述形状的 `192.168.x.x`、`10./172.16-31.`
 # 不算命中——那些是在说「扫了哪些形状」，不是真地址。
 HOST_PATTERNS='192\.168\.[0-9]{1,3}\.[0-9]{1,3}|(^|[^0-9.])10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|[A-Za-z0-9-]\.local([^A-Za-z0-9/-]|$)'
-host_hits=$(git grep -nIE "$HOST_PATTERNS" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | sed '/^$/d')
+# `.local` 那一支要放过占位主机名：报告里举例写 `example-user.local`、`example-host.local`
+# 是在讲规则形状（跟上面 `192.168.x.x` 同一类），不是真主机。占位词只有 example- 这一族，
+# 真主机名（含本机账户名那种）照旧命中。
+# 注意按**命中片段**放过，不能整行放过——同一行里既有占位主机又有真主机时，整行放过会漏。
+host_hits=$(git grep -nIE "$HOST_PATTERNS" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | sed '/^$/d' \
+  | while IFS= read -r line; do
+      if printf '%s' "$line" | sed -E 's/example-(user|host|co)\.local//g' | grep -qE "$HOST_PATTERNS"; then
+        printf '%s\n' "$line"
+      fi
+    done)
 report_groups "内网地址/主机" <<< "$host_hits"
 # 本机端口只提示不拦：127.0.0.1:55433 / :55460 是本地开发端口，写进手册合理；
 # 真正的风险是跟它们一起出现的口令，那由第 3 项管。
