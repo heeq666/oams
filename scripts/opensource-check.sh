@@ -8,36 +8,109 @@
 # 东西」——被 git 跟踪的文件。本地有、但没被跟踪的（.venv/、.env、备份）不会被
 # 发布，不在这里判（第 7 项会提醒它们有没有被误跟踪）。
 #
-# 判据按需改：品牌词表在下面，新增一家就往里加。
+# 口径（两档）：
+#   仓库重写后跑 → 必须全部 0；
+#   原始工作区跑 → 只要求「现行文件」组为 0。docs/reports/ 是当时的决策记录，按
+#   AGENTS.md 不回头改，重写时由脱敏规则处理，所以它们单独成组、单独报数。
+#
+# 真名不放这里：客户名 / 用户名 / 真主机名写在本机私有规则里（不进仓库），本脚本
+# 从那里读词表。私有规则路径（按顺序取第一个存在的）：
+#   $WORKHUB_OPENSOURCE_RULES
+#   tmp/opensource-rules.txt
+#   .artifacts/opensource-rules.txt
+# 没有私有规则时，第 5 项报 SKIP（不算 FAIL）。
 
 set -u
 
-# ---- 词表：判「真实业务 / 品牌词」，按需增删 ----
-# 命中即 FAIL：data/ 下的样本应当是虚构数据，出现真品牌就要人工确认。
-BRAND_WORDS=(
-  nicebad
-  NICEBAD
-  # 例：某某集团、某某服饰 …（真实客户/供应商名往这里加）
-)
-
 # ---- 阈值 ----
 BIG_FILE_BYTES=204800   # 200KB
-
-# 脚本自己就写着下面那些正则（口令、内网地址），扫自己必然命中 —— 把它排除掉，
-# 否则每次跑都会多出两处「命中」，还得人工解释一遍。
-SELF_EXCLUDE=':(exclude)scripts/opensource-check.sh'
+HISTORY_PREFIX='docs/reports/'
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$ROOT" || { echo "进不去仓库根目录：$ROOT"; exit 2; }
 
+# ---- 本机私有规则（含真名，不进仓库）-------------------------------------
+LOCAL_RULES=""
+for candidate in "${WORKHUB_OPENSOURCE_RULES:-}" \
+                 "$ROOT/tmp/opensource-rules.txt" \
+                 "$ROOT/.artifacts/opensource-rules.txt"; do
+  if [ -n "$candidate" ] && [ -f "$candidate" ]; then LOCAL_RULES="$candidate"; break; fi
+done
+if [ -n "$LOCAL_RULES" ] && ! git check-ignore -q -- "$LOCAL_RULES" 2>/dev/null; then
+  echo "拒绝执行：私有规则 $LOCAL_RULES 没有被 git 忽略，可能被提交。" >&2
+  echo "把它放进 tmp/ 或 .artifacts/，或在 .gitignore 里加一条。" >&2
+  exit 2
+fi
+
+# 从私有规则取「真名 / 真主机名」匹配式：字面量取字面量，regex: 取正则本身。
+names_pattern=""
+if [ -n "$LOCAL_RULES" ]; then
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) continue ;; esac
+    case "$line" in
+      regex:*) body="${line#regex:}"; pattern="${body%%==>*}" ;;
+      *)       pattern="${line%%==>*}" ;;
+    esac
+    [ -n "$pattern" ] || continue
+    if [ -z "$names_pattern" ]; then names_pattern="$pattern"; else names_pattern="$names_pattern|$pattern"; fi
+  done < "$LOCAL_RULES"
+fi
+
+# 工具文件自己写着这些形状（正则、示例），扫自己必然命中 —— 排除。
+TOOL_EXCLUDES=(
+  ':(exclude)scripts/opensource-check.sh'
+  ':(exclude)scripts/opensource-redact.txt'
+  ':(exclude)scripts/opensource-rewrite.sh'
+)
+
 fails=0
+cur_total=0
+his_total=0
 section() { printf '\n%s\n' "$*"; }
 pass()    { printf '  [PASS] %s\n' "$*"; }
 fail()    { printf '  [FAIL] %s\n' "$*"; fails=$((fails + 1)); }
 info()    { printf '         %s\n' "$*"; }
-bullets() { sed 's/^/         /'; }
+skip()    { printf '  [SKIP] %s\n' "$*"; }
+count_lines() { if [ -z "${1:-}" ]; then echo 0; else printf '%s\n' "$1" | wc -l | tr -d ' '; fi; }
+
+# 把命中按「现行文件 / docs/reports/ 历史」分两组报数。
+# 用法：report_groups "口令/凭据" <<< "$hits"
+report_groups() {
+  local label="$1" all cur his n_cur n_his
+  all=$(cat)
+  cur=$(printf '%s\n' "$all" | grep -v "^${HISTORY_PREFIX}" | sed '/^$/d')
+  his=$(printf '%s\n' "$all" | grep "^${HISTORY_PREFIX}" | sed '/^$/d')
+  n_cur=$(count_lines "$cur")
+  n_his=$(count_lines "$his")
+  cur_total=$((cur_total + n_cur))
+  his_total=$((his_total + n_his))
+
+  if [ "$n_cur" -eq 0 ]; then
+    pass "${label}：现行文件 0 处"
+  else
+    fail "${label}：现行文件 $n_cur 处（必须 0）"
+    printf '%s\n' "$cur" | cut -d: -f1 | sort | uniq -c | sort -rn | head -8 |
+      awk '{printf "         %3d 处  %s\n", $1, $2}'
+    printf '%s\n' "$cur" | cut -d: -f1,2 | head -10 | sed 's/^/         /'
+    [ "$n_cur" -gt 10 ] && info "…（共 $n_cur 处，只列前 10 个位置）"
+  fi
+
+  if [ "$n_his" -eq 0 ]; then
+    pass "${label}：docs/reports/ 历史 0 处"
+  else
+    fail "${label}：docs/reports/ 历史 $n_his 处（仓库重写后必须 0；原始工作区不要求）"
+    printf '%s\n' "$his" | cut -d: -f1 | sort | uniq -c | sort -rn | head -8 |
+      awk '{printf "         %3d 处  %s\n", $1, $2}'
+  fi
+}
 
 printf '开源前自检：%s（HEAD %s）\n' "$ROOT" "$(git rev-parse --short HEAD 2>/dev/null || echo '-')"
+printf '口径：仓库重写后必须全部 0；原始工作区只要求「现行文件」组为 0（docs/reports/ 是历史记录，重写时脱敏）。\n'
+if [ -n "$LOCAL_RULES" ]; then
+  printf '私有词表：%s（不进仓库）\n' "${LOCAL_RULES#"$ROOT"/}"
+else
+  printf '私有词表：未提供 —— 第 5 项将 SKIP（设 WORKHUB_OPENSOURCE_RULES 或放 tmp/opensource-rules.txt）\n'
+fi
 
 # ---------------------------------------------------------------------------
 section "1. 跟踪的大文件（> 200KB，公开前逐个确认要不要随仓库发布）"
@@ -62,60 +135,60 @@ brand_files=$(git ls-files -- 'assets/brand' | sed '/^$/d')
 if [ -z "$brand_files" ]; then
   pass "assets/brand/ 下没有被跟踪的文件"
 else
-  brand_count=$(printf '%s\n' "$brand_files" | wc -l | tr -d ' ')
+  brand_count=$(count_lines "$brand_files")
   fail "assets/brand/ 下有 $brand_count 个被跟踪的文件（不是我们的资产，公开前必须移除）"
-  printf '%s\n' "$brand_files" | head -5 | bullets
+  printf '%s\n' "$brand_files" | head -5 | sed 's/^/         /'
   [ "$brand_count" -gt 5 ] && info "…（共 $brand_count 个，只列前 5）"
 fi
 
 # ---------------------------------------------------------------------------
 section "3. 口令 / 凭据（只报位置，不打印命中值）"
-CRED_PATTERNS='password=|_pw|postgresql://[^:/@[:space:]]+:[^@[:space:]]+@|sk-[A-Za-z0-9_-]{8,}|token='
-cred_hits=$(git grep -nIE "$CRED_PATTERNS" -- . "$SELF_EXCLUDE" 2>/dev/null | sed '/^$/d')
-if [ -z "$cred_hits" ]; then
-  pass "被跟踪的文件里没有口令/凭据形态的字符串"
-else
-  cred_count=$(printf '%s\n' "$cred_hits" | wc -l | tr -d ' ')
-  fail "$cred_count 处命中（下面只有文件与行号，值不打印）"
-  printf '%s\n' "$cred_hits" | cut -d: -f1 | sort | uniq -c | sort -rn | head -10 |
-    awk '{printf "         %3d 处  %s\n", $1, $2}'
-  printf '%s\n' "$cred_hits" | cut -d: -f1,2 | head -12 | bullets
-  [ "$cred_count" -gt 12 ] && info "…（共 $cred_count 处，只列前 12 个位置）"
+# 只认真口令：连接串里的口令段、赋给口令变量的字符串、像样的 API key。
+# 占位值（change-me / *** / ${…} / <…> / xxx / workhub_test_pw）不算 —— 那些本就该写在文档里。
+CRED_PATTERNS='postgresql://[^:/@[:space:]]+:[^@[:space:]]+@|(PASSWORD|password|_pw[a-z_]*)[[:space:]]*=[[:space:]]*[^[:space:]"'"'"']+|sk-[A-Za-z0-9_-]{16,}'
+cred_raw=$(git grep -nIoE "$CRED_PATTERNS" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | sed '/^$/d')
+# 命中值就地丢掉，只留「文件:行」——别把口令打到终端里。
+cred_hits=$(printf '%s\n' "$cred_raw" |
+  perl -ne 'chomp; next if /(change[-_]?me|\*\*\*|workhub_test_pw|<[^>]*>|\$\{[^}]*\}|example|xxx+|placeholder|:pw@|=pw$)/i;
+            my @p = split /:/; print "$p[0]:$p[1]\n" if @p >= 2;' |
+  sort -u | sed '/^$/d')
+report_groups "口令/凭据" <<< "$cred_hits"
+
+# ---------------------------------------------------------------------------
+section "4. 内网地址与真实主机（RFC1918 / .local）"
+HOST_PATTERNS='192\.168\.|(^|[^0-9.])10\.[0-9]+\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+|[A-Za-z0-9-]\.local([^A-Za-z0-9/-]|$)'
+host_hits=$(git grep -nIE "$HOST_PATTERNS" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | sed '/^$/d')
+report_groups "内网地址/主机" <<< "$host_hits"
+# 本机端口只提示不拦：127.0.0.1:55433 / :55460 是本地开发端口，写进手册合理；
+# 真正的风险是跟它们一起出现的口令，那由第 3 项管。
+local_ports=$(git grep -nIE -- ':55460|:55433' -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | cut -d: -f1 | sort | uniq -c | sort -rn | head -5)
+if [ -n "$local_ports" ]; then
+  info "本机开发端口（只提示，不算 FAIL）："
+  printf '%s\n' "$local_ports" | awk '{printf "         %3d 处  %s\n", $1, $2}'
 fi
 
 # ---------------------------------------------------------------------------
-section "4. 内网地址与真实主机（192.168./10.x/.local/固定端口）"
-HOST_PATTERNS='192\.168\.|(^|[^0-9.])10\.[0-9]+\.[0-9]+\.[0-9]+|\.local([^A-Za-z0-9-]|$)|:55460|:55433'
-host_hits=$(git grep -nIE "$HOST_PATTERNS" -- . "$SELF_EXCLUDE" 2>/dev/null | sed '/^$/d')
-if [ -z "$host_hits" ]; then
-  pass "没有内网地址、真实主机名或固定端口"
+section "5. 客户名 / 真主机名（词表来自本机私有规则，仓库里没有这些词）"
+if [ -z "$names_pattern" ]; then
+  skip "没有私有词表，跳过品牌词扫描"
 else
-  host_count=$(printf '%s\n' "$host_hits" | wc -l | tr -d ' ')
-  fail "$host_count 处命中（内网地址/主机名/端口不该随开源代码发布）"
-  printf '%s\n' "$host_hits" | cut -d: -f1 | sort | uniq -c | sort -rn | head -10 |
-    awk '{printf "         %3d 处  %s\n", $1, $2}'
-  printf '%s\n' "$host_hits" | cut -d: -f1,2 | head -12 | bullets
-  [ "$host_count" -gt 12 ] && info "…（共 $host_count 处，只列前 12 个位置）"
-fi
-
-# ---------------------------------------------------------------------------
-section "5. 样本数据（data/*.json 逐个确认有没有真实业务/品牌词）"
-data_files=$(git ls-files -- 'data/*.json' | sed '/^$/d')
-if [ -z "$data_files" ]; then
-  pass "没有 data/*.json"
-else
-  while IFS= read -r f; do
-    [ -f "$f" ] || continue
-    hit=""
-    for word in "${BRAND_WORDS[@]}"; do
-      if grep -qIF -- "$word" "$f" 2>/dev/null; then hit="$hit $word"; fi
-    done
-    if [ -z "$hit" ]; then
-      pass "$f 未命中品牌词表"
-    else
-      fail "$f 命中品牌词：${hit# }（确认是虚构数据还是真实业务）"
-    fi
-  done <<< "$data_files"
+  # 5a：样本数据逐个确认
+  data_files=$(git ls-files -- 'data/*.json' | sed '/^$/d')
+  if [ -z "$data_files" ]; then
+    pass "没有 data/*.json"
+  else
+    while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      if grep -qIE -- "$names_pattern" "$f" 2>/dev/null; then
+        fail "$f 命中客户名/真主机（确认是虚构数据还是真实业务）"
+      else
+        pass "$f 未命中词表"
+      fi
+    done <<< "$data_files"
+  fi
+  # 5b：全仓跟踪文件，分两组
+  name_hits=$(git grep -nIE "$names_pattern" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | sed '/^$/d')
+  report_groups "客户名/真主机" <<< "$name_hits"
 fi
 
 # ---------------------------------------------------------------------------
@@ -152,9 +225,8 @@ leaked=$(git ls-files | grep -E '^(\.local-backups/|\.venv/|tmp/)' | sed '/^$/d'
 if [ -z "$leaked" ]; then
   pass "敏感目录都没有被跟踪"
 else
-  leak_count=$(printf '%s\n' "$leaked" | wc -l | tr -d ' ')
-  fail "$leak_count 个敏感目录下的文件被跟踪了"
-  printf '%s\n' "$leaked" | head -5 | bullets
+  fail "$(count_lines "$leaked") 个敏感目录下的文件被跟踪了"
+  printf '%s\n' "$leaked" | head -5 | sed 's/^/         /'
 fi
 # 只提醒，不算 FAIL：被忽略的目录不会发布，但忽略规则漏了迟早会误跟踪。
 for entry in '.local-backups/' '.venv/' 'tmp/' '.env'; do
@@ -166,10 +238,10 @@ for entry in '.local-backups/' '.venv/' 'tmp/' '.env'; do
 done
 
 # ---------------------------------------------------------------------------
-printf '\n'
+printf '\n分组合计：现行文件 %d 处（必须 0）· docs/reports/ 历史 %d 处（重写后必须 0）\n' "$cur_total" "$his_total"
 if [ "$fails" -eq 0 ]; then
   printf '结论：全部通过（可以进入开源发布流程）\n'
   exit 0
 fi
-printf '结论：%d 项 FAIL（修完再跑一遍）\n' "$fails"
+printf '结论：%d 项 FAIL（现行文件 %d 处；重写后历史也要归零）\n' "$fails" "$cur_total"
 exit 1

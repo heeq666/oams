@@ -49,6 +49,11 @@ if [ -e "$TARGET_ABS" ]; then
   fi
 fi
 
+# 规则文件是**纯规则行**：filter-repo 不认注释，任何不带 ==> 的行都会被当成
+# 「裸字面量 → ***REMOVED***」规则（踩过：规则文件里写了单独一行 #，结果全仓的 #
+# 都被替换成 ***REMOVED***，脚本第一行 shebang 当场坏掉）。所以
+# scripts/opensource-redact.txt 与本机私有规则里只放规则，说明文字放脚本里。
+#
 # ---- filter-repo ----------------------------------------------------------
 FILTER_REPO="${GIT_FILTER_REPO:-}"
 if [ -z "$FILTER_REPO" ]; then
@@ -59,6 +64,42 @@ if [ -z "$FILTER_REPO" ]; then
 fi
 REDACT="$ROOT/scripts/opensource-redact.txt"
 [ -f "$REDACT" ] || { echo "缺少规则文件：$REDACT" >&2; exit 4; }
+
+# 真名 / 用户名 / 真主机名不写在仓库里：它们在**本机私有规则**中，这里合并进
+# --replace-text。私有规则必须存在（否则重写完还是带着真名），且必须被 git 忽略。
+LOCAL_RULES=""
+for candidate in "${WORKHUB_OPENSOURCE_RULES:-}" \
+                 "$ROOT/tmp/opensource-rules.txt" \
+                 "$ROOT/.artifacts/opensource-rules.txt"; do
+  if [ -n "$candidate" ] && [ -f "$candidate" ]; then LOCAL_RULES="$candidate"; break; fi
+done
+if [ -z "$LOCAL_RULES" ]; then
+  echo "找不到本机私有规则（真名/真主机名）。放一份到 tmp/opensource-rules.txt，或设 WORKHUB_OPENSOURCE_RULES。" >&2
+  exit 4
+fi
+if ! git check-ignore -q -- "$LOCAL_RULES" 2>/dev/null; then
+  echo "拒绝执行：私有规则 $LOCAL_RULES 没有被 git 忽略，可能被提交。" >&2
+  exit 2
+fi
+# 从私有规则取「真名 / 真主机名」匹配式，供第 5 步核对用（字面量取字面量，regex: 取正则）。
+names_pattern=""
+while IFS= read -r line; do
+  case "$line" in ''|'#'*) continue ;; esac
+  case "$line" in
+    regex:*) body="${line#regex:}"; pat="${body%%==>*}" ;;
+    *)       pat="${line%%==>*}" ;;
+  esac
+  [ -n "$pat" ] || continue
+  if [ -z "$names_pattern" ]; then names_pattern="$pat"; else names_pattern="$names_pattern|$pat"; fi
+done < "$LOCAL_RULES"
+[ -n "$names_pattern" ] || { echo "私有规则是空的：$LOCAL_RULES" >&2; exit 4; }
+
+# 通用规则 + 私有规则拼成一份临时文件交给 filter-repo。
+RULES_ALL="$(mktemp -t wh-redact)"
+trap 'rm -f "$RULES_ALL"' EXIT
+cat "$REDACT" >"$RULES_ALL"
+echo "" >>"$RULES_ALL"
+cat "$LOCAL_RULES" >>"$RULES_ALL"
 
 echo "源仓库 : $ROOT"
 echo "目标   : $TARGET_ABS"
@@ -76,7 +117,7 @@ size_before=$(du -sh .git | cut -f1)
 
 # ---- 2. 要删的路径：品牌资产 + 品牌流水线脚本 + 真实数据截图 ---------------
 PATHS=()
-PATHS+=("assets/brand/nicebad-2026")          # 43 个品牌标识文件（含 1.35 MB .ai 源文件）
+PATHS+=("assets/brand")                       # 43 个品牌标识文件（含 1.35 MB .ai 源文件）
 
 # logo-src/ 整目录走。曾经想过按内容判据只删「提到品牌源文件」的那几个，负责人否了，
 # 理由是对的：判据只覆盖正则写到的部分，没命中不等于干净——这些脚本本来就是给那个
@@ -112,8 +153,8 @@ echo "== 第一步：--invert-paths 删除 ${#PATHS[@]} 个路径"
 "$FILTER_REPO" --invert-paths "${FILTER_ARGS[@]}" --prune-empty never --force >/dev/null
 
 # ---- 4. 第二步：全历史替换文本（规则见 scripts/opensource-redact.txt） ------
-echo "== 第二步：--replace-text 替换口令 / 内网地址 / 主机名 / 用户名 / 品牌词"
-"$FILTER_REPO" --replace-text "$REDACT" --prune-empty never --force >/dev/null
+echo "== 第二步：--replace-text 替换口令 / 内网地址 / 真名与真主机名（通用规则 + 本机私有规则）"
+"$FILTER_REPO" --replace-text "$RULES_ALL" --prune-empty never --force >/dev/null
 
 git reflog expire --expire=now --all >/dev/null 2>&1 || true
 git gc --prune=now --quiet >/dev/null 2>&1 || true
@@ -157,17 +198,14 @@ cat <<EOF
   .git 体积       : $size_before → $size_after
 
   HEAD 命中数（应为 0）
-    品牌词        : $(hits 'nicebad|NICEBAD|Nicebad') 个文件
+    真名/品牌/主机: $(hits "$names_pattern") 个文件（词表见私有规则）
     未替换口令    : $leak_pw 处连接串 + $leak_env 处 POSTGRES_PASSWORD
     内网地址      : $(hits "$LAN") 个文件
-    主机名        : $(hits 'CHINAMI-') 个文件
-    本机用户名    : $(hits 'heeq') 个文件
     品牌目录      : $(git ls-files | grep -c -E '^(assets/brand|logo-src)/' || true) 个文件
 
   全部历史命中数（应为 0）
-    品牌词        : $(hits_all 'nicebad|NICEBAD|Nicebad') 个文件次
+    真名/品牌/主机: $(hits_all "$names_pattern") 个文件次
     内网地址      : $(hits_all "$LAN") 个文件次
-    本机用户名    : $(hits_all 'heeq') 个文件次
 EOF
 
 echo
