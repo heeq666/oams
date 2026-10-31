@@ -176,3 +176,52 @@ URL 形如: postgresql://***@127.0.0.1:55460/workhub
 - 退出码仍是 1，**只因第 1 项 3 个大文件**（`assets/screenshots/2026-10-26-tokens/board-1024.png`、
   `board-768.png`、`docs/prototypes/glass-board.png`）——要不要随仓库发布得有人拍板，不在这一轮。
 - 重写仓里跑的那份脚本是提交前的副本（标题文案还是旧的），判据相同；提交后重跑重写即为最新文案。
+
+## 七、更正：署名是 `heeq666`，本机账户名是 `heeq`，两者要分开判（2026-11-01）
+
+上一节按「署名 = `heeq`」写的，负责人更正：**署名是 `heeq666`**（老大 GitHub 号）。关键在子串——
+`heeq666` 含 `heeq`，所以判据不能是「出现 `heeq`」，只能是「出现本机账户名的**外泄形态**」，
+而且每种形态都要带边界，不能把 `heeq666` 连带判成泄漏。
+
+### 判据（`heeq` = 本机账户名，`heeq666` = 公开署名）
+
+| 形态 | 判 | 例子 |
+|---|---|---|
+| 本机绝对路径 | 命中 | `/Users/heeq/Desktop` |
+| Windows 路径 | 命中（**后面不能跟字母数字**） | `\Users\heeq\Desktop`；`\Users\heeq666\…` 不命中 |
+| 邮箱 | 命中 | `heeq@example.com` |
+| `@<名>:` | 命中 | `user@heeq:5432` |
+| `<名>:` | 命中 | `heeq:5432` |
+| 主机后缀 | 命中 | `heeq.local` |
+| 署名 / 账号 / 仓库地址 | **不命中** | `Copyright (c) 2026 heeq666`、`@heeq666`、`github.com/heeq666`、`heeq666@…`、`heeq666.local` |
+
+> `heeq666.local` 这种**任何** `.local` 主机名仍会被第 4 项（内网地址/真实主机）判红——那是主机名规则，
+> 与账户名无关，本来就该拦。
+
+### 改了什么
+
+- 私有规则（`tmp/opensource-rules.txt`，不进仓库）：六条形态规则。Windows 路径那条加了
+  `([^A-Za-z0-9]|$)` 边界（原来 `\Users\heeq` 会把 `\Users\heeq666` 一起吃掉，这正是子串坑）；
+  新增 `heeq:` 一条。名字仍写成 `[h]eeq`，避免规则改到自己。
+- `scripts/opensource-check.sh`：文件头写清「两个名字别混 + 每种形态都带边界」，第 5 项标题改成
+  「客户名 / 真主机名 / **本机账户名**外泄形态」。
+
+### 反向验证（四条，都做了）
+
+1. **署名形态必须 PASS**：临时跟踪一个文件，写 `Copyright (c) 2026 heeq666`、`@heeq666`、
+   `heeq666@example.com`、`\Users\heeq666\Desktop` → 第 3/4/5 项现行**全 0 处 PASS**。
+2. **泄漏形态必须 FAIL**：`/Users/heeq/Desktop`、`\Users\heeq\Desktop`、`heeq@example.com`、
+   `user@heeq:5432`、`heeq:5432`、`heeq.local` 逐个造 → 第 5 项现行**每次 1 处 FAIL**（`heeq.local`
+   同时被第 4 项判红）。删掉即回 0。
+3. **重写不误伤**：小仓库里跑 `git-filter-repo --replace-text`（通用规则 + 私有规则）→ 署名行与
+   `\Users\heeq666\…` **原样保留**，六种泄漏形态全部替换成 `example-user`。
+4. **全仓重写干跑**：`bash scripts/opensource-rewrite.sh` → 在 `/tmp/workhub-rewrite` 里跑自检
+   **现行 0 / 历史 0，七项全 PASS，exit=0**（`.git` 2.61 MiB、fsck OK、真名与内网全历史命中 0）。
+
+### 还剩什么
+
+- 仓库里四处署名仍写 `heeq`（`LICENSE:1`、`CLA.md:5`、`README.md:3`、`README.md:114`、
+  `LICENSING.md:7`），按更正应当是 `heeq666`——**不在我的写区**，请文档/负责人改；改完重写后照样保留，
+  上面第 3 条已经验过。
+- 退出码仍是 1，只因第 1 项 3 个大文件（`board-1024.png`、`board-768.png`、
+  `docs/prototypes/glass-board.png`），等拍板。
