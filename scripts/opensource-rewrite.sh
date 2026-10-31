@@ -74,7 +74,7 @@ MAILMAP="$ROOT/scripts/opensource-mailmap.txt"
 # 运行时与公开规则拼成一份临时文件再喂给 --replace-text。拿不到私有规则时脚本照样能跑
 # （克隆出来的仓库、别人机器上就是没有），只是第 5 步会明说「真名没验」。
 LOCAL_RULES=""
-for candidate in "${WORKHUB_OPENSOURCE_RULES:-}" \
+for candidate in "${OAMS_OPENSOURCE_RULES:-}" \
                  "$ROOT/tmp/opensource-rules.txt" \
                  "$ROOT/.artifacts/opensource-rules.txt"; do
   if [ -n "$candidate" ] && [ -f "$candidate" ]; then LOCAL_RULES="$candidate"; break; fi
@@ -98,7 +98,7 @@ if [ -n "$LOCAL_RULES" ]; then
 else
   echo "提醒：没有本机私有规则（真名 / 真主机名 / 本机账户名的形状）。这次只喂公开规则，" >&2
   echo "      重写后仍会带着真名，只能用于试跑；正式执行必须放一份到 tmp/opensource-rules.txt" >&2
-  echo "      或设 WORKHUB_OPENSOURCE_RULES。" >&2
+  echo "      或设 OAMS_OPENSOURCE_RULES。" >&2
 fi
 
 # 通用规则 + 私有规则拼成一份临时文件交给 filter-repo；临时文件放 /tmp，绝不落进仓库。
