@@ -51,18 +51,18 @@
 
 ## 三、版权署名（m01508）
 
-版权署名 = **GitHub 账号 `heeq`**（`login=heeq`，id 1661162，负责人用 GitHub API 核过）。这是**故意保留、不在脱敏范围内**的，等自检脚本与脱敏规则那边加白名单（负责人另派人）。
+版权署名 = **GitHub 账号 `heeq666`**（`login=heeq666`；负责人先报过 `heeq`，后更正——`heeq` 是另一个老号，不是老大的）。这是**故意保留、不在脱敏范围内**的，等自检脚本与脱敏规则那边加白名单（负责人另派人）。
 
-- `LICENSE:1`：`Copyright (C) 2026 heeq` → `Copyright (c) 2026 heeq`（无 AGPL 前缀句，正文未动，`tail -n +3 LICENSE | diff` 仍与官方原文一致）。
-- `CLA.md:5`：权利人写成 `heeq（Copyright (c) 2026 heeq）`。
-- `LICENSING.md:7`：新增「版权署名 heeq 为作者的 GitHub 账号（https://github.com/heeq）。」
-- `README.md:3` / `:114`：作者改成 `@heeq` 并链到 `https://github.com/heeq`。
+- `LICENSE:1`：`Copyright (C) 2026 heeq` → `Copyright (c) 2026 heeq666`（无 AGPL 前缀句，正文未动，`tail -n +3 LICENSE | diff` 仍与官方原文一致）。
+- `CLA.md:5`：权利人写成 `heeq666（Copyright (c) 2026 heeq666）`。
+- `LICENSING.md:7`：新增「版权署名 heeq666 为作者的 GitHub 账号（https://github.com/heeq666）。」
+- `README.md:3` / `:114`：作者改成 `@heeq666` 并链到 `https://github.com/heeq666`。
 
-自检第 5 项现在报「现行文件 5 处」，**全部是这 5 行 `heeq` 署名**；规则加白后应归零。
+改完后自检**现行文件组已全部归零**（口令 0 / 内网 0 / 客户名 0）。剩下 3 项 FAIL 都在历史组与人工确认项：跟踪的大文件 3 个（>200KB，公开前逐个确认）、`docs/reports/` 历史口令 7 处、历史客户名 72 处——都要靠仓库重写，不是写区能清的。
 
 ## 四、发布前还欠什么
 
 | 不补不能发 | 发布前应该补 | 发布后跟进 |
 | --- | --- | --- |
-| 仓库历史里的内网地址与口令（`docs/reports/` 历史组 80 处），要按 `scripts/opensource-rewrite.sh` 重写历史才能清；**公开仓库前必须先重写** | `docs/design/design-system-v1.md:1` 标题仍是旧名（界面写区）；`oams.dev` 还没有站点；CLI 仍是 `workhub`，改名要动 `pyproject.toml` entry point + 包目录（代码写区） | `scripts/opensource-check.sh` 脱敏规则加白 `heeq`（负责人派人）；`tests/layout_browser.py:4` 过期注释（测试写区）；`app/workhub/static/workhub-modules.css:363` 过期注释（界面写区） |
-| 服务器部署目录 `D:\CompanyWorkhub\app` 仍是旧名（运维决定要不要改，改了 runbook 两处要同步） | `data/seed-hr-department.json` 仍命中品牌词（第 5 项历史组），要脱敏 | 改名后重跑 `pytest`（本轮未跑，纯文档改动；上一轮 792 passed / 0 skipped） |
+| 仓库历史里的内网地址与口令（`docs/reports/` 历史组：口令 7 处 + 客户名/主机 72 处），要按 `scripts/opensource-rewrite.sh` 重写历史才能清；**公开仓库前必须先重写** | `docs/design/design-system-v1.md:1` 标题仍是旧名（界面写区）；`oams.dev` 还没有站点；CLI 仍是 `workhub`，改名要动 `pyproject.toml` entry point + 包目录（代码写区） | `scripts/opensource-check.sh` 脱敏规则加白 `heeq666`（负责人派人）；`tests/layout_browser.py:4` 过期注释（测试写区）；`app/workhub/static/workhub-modules.css:363` 过期注释（界面写区） |
+| 服务器部署目录 `D:\CompanyWorkhub\app` 仍是旧名（运维决定要不要改，改了 runbook 两处要同步） | 3 个被跟踪的大文件 >200KB，公开前逐个确认要不要随仓库发布 | 改名后重跑 `pytest`（本轮未跑，纯文档改动；上一轮 792 passed / 0 skipped） |
