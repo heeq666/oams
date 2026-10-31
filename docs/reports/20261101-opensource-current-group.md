@@ -224,3 +224,32 @@ URL 形如: postgresql://***@127.0.0.1:55460/workhub
 - 退出码仍是 1，只因第 1 项 3 个大文件（`board-1024.png`、`board-768.png`、
   `docs/prototypes/glass-board.png`）——**预期残留**（现行组允许、重写后必须为 0，定案见
   `docs/reports/20261101-opensource-rewrite-dryrun.md:107`）。
+
+## 八、`--mailmap` 版重写复核（2026-11-01 01:3x，后端 `65da242`）
+
+后端把身份并线并进重写脚本（`scripts/opensource-rewrite.sh` 加 `--mailmap`，映射表
+`scripts/opensource-mailmap.txt` 进版本库），我按负责人要求用**他的新脚本**又跑了一次全仓干跑。
+
+```sh
+FORCE=1 bash scripts/opensource-rewrite.sh /tmp/wh-mailmap   # exit=0
+cd /tmp/wh-mailmap && cp <主仓>/tmp/opensource-rules.txt tmp/ && bash scripts/opensource-check.sh
+```
+
+四项逐条：
+
+| # | 要看的 | 结果 |
+|---|--------|------|
+| ① | 版权行原样 | `LICENSE:1` = `Copyright (c) 2026 heeq666`，没被当成账户名脱敏 |
+| ② | 六种外泄形态全替 | HEAD 与**全历史**都 0 命中：`/Users/<账户名>/`、`\Users\<账户名>`、`<账户名>@`、`@<账户名>:`、`<账户名>:`、`<账户名>.local`；痕迹全部变成 `example-user` |
+| ③ | 合并规则确实生效 | 私有那份没被漏：品牌词替换痕迹 `example-co` / `EXAMPLE-CO` 出现在 6 份报告里；公开那份也还在：`postgresql://…:change-me@` 9 个文件、RFC1918 残留 0 |
+| ④ | 作者只剩一行 | 作者与提交人**各**只有 `heeq666 <263741288+heeq666@users.noreply.github.com>` |
+
+自检（在重写仓里跑）：**现行文件 0 处 · `docs/reports/` 历史 0 处，七项全 PASS，exit=0**。
+私有词表要手工从主仓 `tmp/opensource-rules.txt` 拷进去——它按设计不进仓库。
+
+规模与完整性：提交数 180 → 180，`.git` 6.8M → 2.8M，`size-pack` 2.62 MiB，`git fsck` OK。
+
+两条给后人的判据：
+
+- **核身份别只看作者**。`--mailmap` 同时改作者、提交人、tagger，只查 `%an` 会漏掉提交人还是旧邮箱的情形；这次两个字段各查了一遍。
+- **mailmap 只动元数据、不动内容**。它管不了正文里的账户名与真名，那部分仍靠规则表 + 自检脚本兜底，两者不能互相替代。
