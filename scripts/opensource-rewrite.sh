@@ -41,8 +41,16 @@ case "$TARGET_ABS" in
 esac
 # 自我嵌套：已经重写过的克隆里 assets/brand 早就没了，再跑一次没有意义，且容易把
 # 「重写后的仓库」当成源。判据是 filter-repo 留下的记账目录。
+# 这一道**故意不受 FORCE 影响**（FORCE 只覆盖「普通目录已存在」）：判定「已经是重写产物」
+# 靠的是克隆里的记账目录，删了重跑就等于拿产物当源。所以报错要把下一步说明白。
 if [ -d "$TARGET_ABS/.git/filter-repo" ]; then
-  echo "拒绝执行：$TARGET_ABS 已经是重写过的仓库（有 .git/filter-repo）。换个目标目录。" >&2
+  cat >&2 <<REFUSED
+拒绝执行：$TARGET_ABS 里已经有一个重写过的仓库（它自带 .git/filter-repo 记账目录）。
+这个目录是上一次的产物，不是可以再重写的源；FORCE=1 也覆盖不了这一道，免得拿产物当源。
+下一步（二选一）：
+  rm -rf "$TARGET_ABS"    # 删掉旧产物，再按原命令重跑
+  bash $0 "${TARGET_ABS%/}-$(date +%m%d%H%M)"   # 或者直接换个目标目录
+REFUSED
   exit 3
 fi
 if [ -e "$TARGET_ABS" ]; then
