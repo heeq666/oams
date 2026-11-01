@@ -13,10 +13,10 @@ oams db init        # 按 app/oams/schema.sql 建出整套对象；幂等，可�
 ```
 
 - `app/oams/schema.sql` 是**唯一一份** schema 定义，不再有增量建表文件。
-- 运行时角色故意不给 DDL 权限：建库与运行用两个不同账号，运行时只读写。
-- `pgcrypto`、`btree_gist` 不是 trusted extension，建库角色建不了它们；让 DBA 先装进 `oams` schema，`schema.sql` 里的 `IF NOT EXISTS` 会跳过。
+- 现在只有单角色：`db init`、`bootstrap-admin`、`oams serve` 都读同一个 `OAMS_DATABASE_URL`，程序不再区分建表角色与运行时角色。
+- `pgcrypto`、`btree_gist` 不是 trusted extension，普通账号建不了它们；让 DBA 用超级用户先装进 `oams` schema，`schema.sql` 里的 `IF NOT EXISTS` 会跳过。
 
-> 历史：2026-11 之前是「建表角色建表 + 运行时角色运行」再加 `db/deploy/` 三步脚本。双角色已移除，`db/deploy/` 里那三个脚本是那一时期的遗留，**新部署不要照它建两个角色**。
+> 历史：2026-11 之前是「建表角色建表 + 运行时角色运行」再加三步 `psql` 建库脚本（建库、装扩展、授运行时角色）。双角色已移除，那三个脚本也已删除（2026-11-02）；**新部署只有单角色：`oams db init` + `bootstrap-admin`**，不要照着历史记录去建两个角色。
 
 Before starting the API, check the Windows firewall and PostgreSQL `pg_hba.conf`. PostgreSQL currently listens on `0.0.0.0:5433`; this means it binds every IPv4 interface, and network reachability depends on firewall and host policy. The API should connect over loopback. Keep port 5433 limited to approved administration/application hosts and never forward it through the public edge.
 
@@ -25,8 +25,8 @@ Before starting the API, check the Windows firewall and PostgreSQL `pg_hba.conf`
 1. Copy a tagged source release to a dedicated directory such as `D:\oams\app`. The directory name is arbitrary; the rest of this runbook assumes `D:\oams`.
 2. Install Python 3.11 or newer and create a virtual environment; install the project with `pip install --no-build-isolation -e .`. The editable install matters: a non-editable `pip install .` copies the package into `site-packages`, so every later source update has to be reinstalled before it takes effect.
 3. Set `OAMS_BIND_HOST=127.0.0.1` and `OAMS_BIND_PORT=8000` through the approved service configuration mechanism.
-4. Set `OAMS_DATABASE_URL` for the **建库角色** through the approved secret/configuration mechanism and run `oams db init`. Then point `OAMS_DATABASE_URL` at the **运行时角色** before bootstrapping or starting the service.
-5. Run `oams bootstrap-admin` **once**, while `OAMS_DATABASE_URL` points at the 建库角色; record its member ID securely. Bootstrap creates the company org unit, the administrator member, the administrator position and its grants, so it is an operator action rather than something the service can do to itself. The command refuses to run a second time while an all-scope administrator grant exists. Use `oams issue-token --member-id ...` only for controlled initial administration until the independent account center is integrated. Treat the printed token as a password and deliver/store it through an approved secret channel.
+4. Set `OAMS_DATABASE_URL` through the approved secret/configuration mechanism and run `oams db init`.
+5. Run `oams bootstrap-admin` **once**; record its member ID securely. Bootstrap creates the company org unit, the administrator member, the administrator position and its grants, so it is an operator action rather than something the service can do to itself. The command refuses to run a second time while an all-scope administrator grant exists. Use `oams issue-token --member-id ...` only for controlled initial administration until the independent account center is integrated. Treat the printed token as a password and deliver/store it through an approved secret channel.
 6. Run `oams serve` under a dedicated low-privilege Windows service account and service manager. Put HTTPS termination and the account-center callback endpoint behind the approved reverse proxy when identity integration is implemented.
 7. Verify `/health/live` and `/health/ready`, then perform a backup and restore rehearsal before loading real personnel data.
 
@@ -43,20 +43,17 @@ Environment as measured:
 - The instance is shared with the product-center application, which has live connections. A separate database is a hard requirement, not a preference.
 - Python **3.14.6** at `C:\Python314`
 
-Path that worked, in order:
+Path that worked, in order — a record of the dual-role era, not an instruction: the three `psql` scripts used then were deleted on 2026-11-02.
 
-1. `psql -f db/deploy/01_create_database.sql` as the superuser
-2. set both role passwords
-3. `psql -f db/deploy/02_prepare_schema.sql` as the superuser (**before** creating tables)
-4. `oams db init` as the 建表角色
-5. `psql -f db/deploy/03_grant_runtime.sql` as the 建表角色 (after creating tables)
-6. point `.env` at the 运行时角色, run `oams serve`, confirm `/health/ready` reports `"database":"connected"`
+1. three `psql` scripts as the superuser: create the database, install `pgcrypto` / `btree_gist`, then grant the runtime role (脚本已删除，新部署不需要)
+2. `oams db init` as the 建表角色
+3. point `.env` at the 运行时角色, run `oams serve`, confirm `/health/ready` reports `"database":"connected"`
 
 Obstacles hit during the run, each of which cost real time:
 
 - `pg_hba.conf` permits only `127.0.0.1/32` and `::1/128`. **The database cannot be reached from a developer machine.** Every database step must run on the server itself, and the API must connect over loopback.
 - `psql` and `pg_ctl` are not on PATH. Use `C:\Program Files\PostgreSQL\16\bin\`.
-- `pgcrypto` and `btree_gist` are not trusted extensions, so the 建表角色 cannot create them. Step 02 installs them as the superuser; `schema.sql` 的 `IF NOT EXISTS` then skips them.
+- `pgcrypto` and `btree_gist` are not trusted extensions, so a normal account cannot create them. 当时那版的第二步用超级用户装上它们，`schema.sql` 的 `IF NOT EXISTS` 会跳过。
 - `pypi.org` fails with an SSL handshake timeout from this host. Use the Aliyun or Tsinghua mirror. Build isolation also fails to fetch `setuptools`, so install `setuptools` and `wheel` first and then install the project with `--no-build-isolation`.
 - In `cmd`, `set VAR=value & command` swallows the space before `&` into the value, which silently corrupts passwords and produces a bare "password authentication failed". Always write `set "VAR=value"`.
 - Running `psql "postgresql://<user>:<password>@<host>/<db>"` over SSH hangs. Use `-h 127.0.0.1 -U <user> -d <db>` together with `PGPASSWORD`.
