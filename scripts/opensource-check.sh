@@ -364,12 +364,13 @@ section "8. 内部名 / 内部痕迹（旧目录名、内部仓与容器名、�
 #   oams-pg         README:19 与 scripts/start-local-trial.sh 给用户抄的示例容器名，是产品口径
 #   .local-backups/ .gitignore 与协作约定里的通用备份目录名，公开无害
 #   heeq666         作者公开的 GitHub 号，署名不算外泄（见文件头）
-#   workhub / wh-   `workhub` 是**兼容入口别名**（app/oams/cli.py:178），合法存在，扫它满屏误伤
+#   wh-            模块层 CSS 类名前缀（`.wh-interface` / `.wh-meta`…），合法，扫它满屏误伤
 #   :55433/:55460   本机开发端口，第 4 项已经按「只提示不拦」处理
-# 还没收、但确实是旧内部名的（要不要一起收由负责人定，不擅自扩大）：
-#   workhub_migrator / workhub_runtime / workhub_test / workhub-mig-test —— 旧角色名与旧库名，
-#   集中在 db/deploy/*.sql、db/verify/*.sql（2026-11-02 首跑 26 处）；那是「废弃脚本里还留着
-#   旧名」，属于另一件事（改写，或随废弃脚本一起移出），不混进这一组。
+# 已清掉的旧内部名（2026-11-02）：`workhub_migrator` / `workhub_runtime` / `workhub_test` /
+# `workhub-mig-test`。做法是删掉废弃的双角色脚本 db/deploy/ 三个 .sql、把 db/verify/*.sql 换成
+# `<测试容器>`/`<测试库>` 占位写法；同时摘掉 `workhub` 兼容入口别名（pyproject + cli.py）。
+# 现在 app/ db/ scripts/ 里 `workhub` 0 命中。要不要把 `workhub` 本身收进 INTERNAL_PATTERN
+# （防止别名被加回来）由负责人定，不擅自扩大。
 INTERNAL_PATTERN='company-workhub([^a-z0-9-]|$)|oams-client-[a-z0-9-]+|oams-live([^a-z0-9-]|$)|oams-internal([^a-z0-9-]|$)|/Volumes/[^/[:space:]]+/aiworkspace'
 # 只打「文件:行」，不打印命中值（跟第 3 项同样的理由：位置足够定位，不必把内部名再抄一遍）。
 internal_hits=$(git grep -nIE "$INTERNAL_PATTERN" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null |
