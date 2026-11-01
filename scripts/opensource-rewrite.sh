@@ -127,6 +127,14 @@ echo
 git clone --no-local --quiet "$ROOT" "$TARGET_ABS"
 cd "$TARGET_ABS"
 
+# 钉住被重写的提交：不钉就取克隆那一刻的分支顶端——别人在同一分钟里提交一笔，
+# 产物与主仓树在 tree-diff 上就会出现「规则解释不了的差异」（2026-11-02 红了 2 处）。
+# REF 只在临时克隆里 reset --hard，绝不碰主仓。
+if [ -n "${OAMS_REWRITE_REF:-}" ]; then
+  git reset --hard --quiet "$OAMS_REWRITE_REF"
+  echo "钉住提交: $OAMS_REWRITE_REF → $(git rev-parse --short HEAD)"
+fi
+
 count_before=$(git rev-list --all --count)
 first_before=$(git log --all --reverse --format=%ad --date=short | sed -n '1p')
 last_before=$(git log --all --format=%ad --date=short | sed -n '1p')
