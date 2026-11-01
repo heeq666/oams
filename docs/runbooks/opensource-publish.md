@@ -60,7 +60,7 @@ git check-ignore -v tmp/opensource-rules.txt   # 必须输出「.gitignore:19:tm
 ```
 
 - `git-filter-repo` 找不到时，脚本会依次找 `$GIT_FILTER_REPO` → PATH → `.venv/bin/git-filter-repo`。
-  本机装在 `.venv/bin/`（2.47.0，装法见 `docs/reports/20261101-opensource-rewrite-dryrun.md` 第 1 节）。
+  本机装在 `.venv/bin/`（2.47.0，装法见 `/Volumes/工作/aiworkspace/oams-internal/docs/reports/20261101-opensource-rewrite-dryrun.md` 第 1 节）。
 - **私有词表必须被 git 忽略**（`tmp/` 已在 `.gitignore:19`）。没被忽略脚本会直接拒绝执行——这是防止真名/主机名被提交进库的设计，别绕过。
 
 ### 命令
@@ -135,25 +135,29 @@ bash scripts/opensource-check.sh; echo "exit=$?"
 
 **私有词表也要放进重写仓**：`cp tmp/opensource-rules.txt /tmp/oams-rewrite/tmp/`，然后在重写仓里直接跑（不要用 `OAMS_OPENSOURCE_RULES` 指回主仓的路径）。脚本会用 `git check-ignore` 确认规则文件属于被忽略的位置，**指向仓外或未忽略路径会被直接拒绝执行**（实测报「没有被 git 忽略，可能被提交」，`exit=2`）——这是防止真名被提交的设计，别绕过。验完同样 `rm` 掉。
 
-期望值分两种仓，别混——**在剥离过 `docs/reports/` 的重写仓里，`exit=0` 本身就是错的**：
+期望值分三种跑法，别混——**主仓里已经没有 `docs/reports/` 了**（2026-11-01 拆目录时整目录移进内部仓 `oams-internal`），所以「主仓七项全 PASS、`exit=0`」这个期望已经作废，也再不会出现：
 
-**主仓**（`docs/reports/` 还在，`bash scripts/opensource-check.sh`）：
-
-```
-分组合计：现行文件 0 处（必须 0）· docs/reports/ 历史 94 处（重写后必须 0）
-结论：4 项 FAIL（现行文件 0 处；重写后历史也要归零）
-```
-
-`exit=1`。这 4 项 FAIL 是**预期的**：3 个超 200KB 的被跟踪大文件，加上历史组的三组命中（口令 4 / 内网 1 / 客户名 89），全都靠第 2 步的剥离解决——现行文件组是 0，说明主仓本来就没有新泄漏。
-
-**剥离后的重写仓**（没有 `docs/reports/` 目录）：
+**① 主仓正常态**（`bash scripts/opensource-check.sh`，不设 `OAMS_HISTORY_DIR`）：
 
 ```
 分组合计：现行文件 0 处（必须 0）· docs/reports/ 历史未验（本仓已剥离该目录）
 结论：未验 —— 1 项 SKIP（缺私有词表，或本仓已剥离 docs/reports/ 使历史组无从检查）。这不是通过。
 ```
 
-`exit=2`，历史组那几行是 `[SKIP]`「本仓无 `docs/reports/`（发布时已剥离）：历史组无法检查，记未验，不当通过」。**这里必须看到 `exit=2`**：看到 `exit=0` 就说明脚本把「没有东西可查」当成了「查过是干净的」，那是假绿。
+`exit=2`。**这不是失败**：历史组没有可检查的对象了（历史报告已移进内部仓），脚本按设计记「未验」并把退出码置 2。看到 `exit=0` 反而要停——那说明它把「没东西可查」当成了「查过是干净的」，是假绿。现行文件组必须是 0，这一条照旧。
+
+**② 剥离后的重写仓**：情况和 ① 一样（也没有 `docs/reports/`），期望完全相同——现行文件 0 处、历史组 `[SKIP]`、结论「未验」、`exit=2`。那几行原文是「本仓无 `docs/reports/`（发布时已剥离）：历史组无法检查，记未验，不当通过」。**这里必须看到 `exit=2`**：看到 `exit=0` 就说明脚本把「没有东西可查」当成了「查过是干净的」，那是假绿。
+
+> 公开树侧**不跑这套**：公开仓怎么保证干净，靠重写脚本 `--invert-paths` 逐路径剥离 + `tree-diff` 逐文件比对，不靠自检脚本；树侧本来就没有 `docs/reports/`。
+
+**③ 主仓要历史真数时**（把内部仓的历史目录指进去再跑）：
+
+```sh
+export OAMS_HISTORY_DIR=/Volumes/工作/aiworkspace/oams-internal/docs/reports
+bash scripts/opensource-check.sh; echo "exit=$?"
+```
+
+`exit=1`（**不是 0**），期望：现行文件 0 处（必须 0）· 历史组报出真数字 · **3 项 FAIL 全部落在历史组**——口令/凭据、内网地址/主机、客户名/真主机。结论行是「结论：3 项 FAIL（现行文件 0 处；重写后历史也要归零）」。这 3 项**在主仓是允许的**：历史材料本身就带真名、真主机、旧口令，改不了，只能靠第 2 步的 `--invert-paths` 把它们整个剥离掉。数字随时会随报告增加而滚动——**当场跑一遍取数，别照抄**（2026-11-01 实测 104 处 = 5 + 1 + 98）。
 
 **先验尺子是活的，再信它的 0。** 现行文件组全 PASS 不等于扫得准——被扫的规则自己可能已经被改残。必须做一次正向对照：在重写仓里造一条真问题，重跑自检，**期望第 3 项 `[FAIL]`、现行文件 1 处、`exit=1`**；删掉之后必须回到「现行文件 0 处」——**历史组不参与对照**（剥离后本来就 `[SKIP]`），所以重写仓里的期望仍然是 `exit=2`、结论「未验」。不红就说明尺子弯了，停，先修脚本。
 
@@ -174,10 +178,12 @@ bash scripts/opensource-check.sh; echo "exit=$?"
 
 依据：2026-11-01 脱敏规则把 `opensource-check.sh` 自己的口令正则改残，重写仓一度误报「口令 0 处」，就是这条正向对照抓出来的。
 
-- 「现行文件」= 除 `docs/reports/` 外的全部文件，本来就该是 0（主仓阶段已清干净）。
-- 「`docs/reports/` 历史」在主仓里允许有残留（历史报告是当时的证据，不回头改），**重写后必须 0**——这一项归零，才说明脱敏真的把历史洗过了。
+- 「现行文件」= 仓里除 `docs/reports/` 之外的全部文件，**任何情况下都必须 0 处**（主仓阶段已清干净）。
+- 「`docs/reports/` 历史」= 内部仓里那份历史报告，**在原工作区允许不干净**（它是当时的证据，带着真名真主机，不回头改），**只有重写出来的仓库必须归零**——归零由第 2 步的 `--invert-paths` 剥离 + 第 3 步之后的 `tree-diff` 逐文件比对保证。主仓已无该目录，历史组默认记未验；要数就按上面 ③ 指外部路径。
 
-> 已知坑：脱敏会把本机账户名（见 `scripts/opensource-redact.txt` 与私有词表）替换成 `example-user`，于是文档里举例写的 `xxx[.]local` 会变成 `example-user[.]local`，**仍匹配 `.local` 主机名规则**——自检第 4 项会红，但那是脱敏自己造出来的假阳性，不是真泄漏。修法是在源文档里把这种举例写成占位形式（`<账户名>.local`）或方括号形式（`example-user[.]local`），不要在脱敏规则里为它开口子。2026-11-01 干跑就是被这一条卡住的，见 `docs/reports/20261101-rename-oams-cli.md:116`。
+> 两个退出码都不是「主仓坏了」：`exit=2` 是「历史无从检查（本仓已无该目录）」，`exit=1` 是「历史里沿用旧名（上面 ③ 的预期残留）」。真正的坏只有一种——**现行文件组不是 0**。
+
+> 已知坑：脱敏会把本机账户名（见 `scripts/opensource-redact.txt` 与私有词表）替换成 `example-user`，于是文档里举例写的 `xxx[.]local` 会变成 `example-user[.]local`，**仍匹配 `.local` 主机名规则**——自检第 4 项会红，但那是脱敏自己造出来的假阳性，不是真泄漏。修法是在源文档里把这种举例写成占位形式（`<账户名>.local`）或方括号形式（`example-user[.]local`），不要在脱敏规则里为它开口子。2026-11-01 干跑就是被这一条卡住的，见 `/Volumes/工作/aiworkspace/oams-internal/docs/reports/20261101-rename-oams-cli.md:116`。
 
 ### 3.2 仓库完整性
 
