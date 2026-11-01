@@ -105,6 +105,11 @@ TOOL_EXCLUDES=(
   # mailmap 写着历史作者邮箱（含 ``ui@oams.local``），那是要被改写的形状本身；
   # rewrite.sh 的 TOOL3 早就排除它，本条对齐，否则第 4 项把它判成内网主机。
   ':(exclude)scripts/opensource-mailmap.txt'
+  # 内部发布手册：它本身就是**教怎么发版**的文档（含内部仓路径、发布删除清单），
+  # 和上面三个自检/重写工具同性质——不随源码发布。2026-11-02 在 /tmp/oams-pub-v21
+  # （公开仓快照）核过：该文件不在公开树里。只排这一个文件，不加目录级排除：
+  # 同目录的 windows-server-deployment.md 也移出，但那是靠改写成占位、不靠排除。
+  ':(exclude)docs/runbooks/opensource-publish.md'
 )
 
 fails=0
