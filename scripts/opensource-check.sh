@@ -369,9 +369,12 @@ section "8. 内部名 / 内部痕迹（旧目录名、内部仓与容器名、�
 # 已清掉的旧内部名（2026-11-02）：`workhub_migrator` / `workhub_runtime` / `workhub_test` /
 # `workhub-mig-test`。做法是删掉废弃的双角色脚本 db/deploy/ 三个 .sql、把 db/verify/*.sql 换成
 # `<测试容器>`/`<测试库>` 占位写法；同时摘掉 `workhub` 兼容入口别名（pyproject + cli.py）。
-# 现在 app/ db/ scripts/ 里 `workhub` 0 命中。要不要把 `workhub` 本身收进 INTERNAL_PATTERN
-# （防止别名被加回来）由负责人定，不擅自扩大。
-INTERNAL_PATTERN='company-workhub([^a-z0-9-]|$)|oams-client-[a-z0-9-]+|oams-live([^a-z0-9-]|$)|oams-internal([^a-z0-9-]|$)|/Volumes/[^/[:space:]]+/aiworkspace'
+# 现在 app/ db/ scripts/ 里 `workhub` 0 命中。
+# `workhub` 已收进 INTERNAL_PATTERN（2026-11-02，负责人定）：它就是改名前的仓名与旧命令名，
+# 收进来是防有人把兼容别名/旧目录名再加回去。模式里写 `work[h]ub` 不是花招：历史组按
+# `git log -p` 扫内容、排不掉文件，直接写 `workhub` 会把模式串自己命中，`[h]` 只挡自匹配，
+# 对外面那 7 个字母照样匹配。
+INTERNAL_PATTERN='company-workhub([^a-z0-9-]|$)|work[h]ub([^a-z0-9-]|$)|oams-client-[a-z0-9-]+|oams-live([^a-z0-9-]|$)|oams-internal([^a-z0-9-]|$)|/Volumes/[^/[:space:]]+/aiworkspace'
 # 只打「文件:行」，不打印命中值（跟第 3 项同样的理由：位置足够定位，不必把内部名再抄一遍）。
 internal_hits=$(git grep -nIE "$INTERNAL_PATTERN" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null |
                 cut -d: -f1,2 | sort -u | sed '/^$/d')
@@ -379,7 +382,7 @@ internal_n=$(count_lines "$internal_hits")
 # 计入分组合计，免得末尾出现「1 项 FAIL（现行文件 0 处）」这种自相矛盾的汇总。
 cur_total=$((cur_total + internal_n))
 if [ "$internal_n" -eq 0 ]; then
-  pass "内部名 / 本机工作区路径：全仓 0 处（company-workhub、oams-client-*、oams-live、oams-internal、/Volumes/*/aiworkspace）"
+  pass "内部名 / 本机工作区路径：全仓 0 处（company-workhub、workhub、oams-client-*、oams-live、oams-internal、/Volumes/*/aiworkspace）"
 else
   fail "内部名 / 本机工作区路径：全仓 $internal_n 处（必须 0；不排除任何目录）"
   printf '%s\n' "$internal_hits" | head -20 | sed 's/^/         /'
@@ -388,8 +391,9 @@ fi
 # 正向对照（每次改这一组都必须做，30 秒）：往任意被跟踪文件里塞一行 `company-workhub`
 # 再跑本脚本，这一组必须 FAIL、退出码 1；`git checkout -- <那个文件>` 还原后必须 PASS。
 # 不做对照的 0 是瞎的——2026-11-01 出过「脱敏规则把自检自己的正则改残，漏检口令却报 0/0」。
-# 2026-11-02 实测：塞进 tests/test_opensource_pw_audit.py → 本组 1 处、整体 exit=1；
-# 还原后 → 本组 0 处、整体 exit=0（当次库里另有别的命中，见报告）。
+# 2026-11-02 实测（收入 workhub 那次）：往 docs/design/tokens.json 末尾塞一行 `workhub`
+# → 本组 1 处、位置只打 docs/design/tokens.json:NN、整体 exit=1；git checkout 还原后 →
+# 本组 0 处、整体 exit=2（历史组 SKIP：本仓已剥离 docs/reports/，属既有口径）。
 
 # ---------------------------------------------------------------------------
 # 汇总里也别把「没有历史可查」写成「历史 0 处」——那是同一个假绿，只是换了个位置。
