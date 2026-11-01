@@ -42,6 +42,18 @@ HISTORY_PREFIX='docs/reports/'
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$ROOT" || { echo "进不去仓库根目录：$ROOT"; exit 2; }
 
+# 历史组从哪儿读：默认是仓内的 docs/reports/。发布时那个目录会被整体剥出公开仓，
+# 届时把它指到仓外的一份副本（OAMS_HISTORY_DIR=/path/to/reports）即可——
+# 三组口径、分组方式都不动，改的只是「从哪儿读」。路径不存在时照旧记未验。
+HISTORY_DIR="${OAMS_HISTORY_DIR:-$HISTORY_PREFIX}"
+HISTORY_LABEL="${HISTORY_DIR%/}/"
+HISTORY_IN_REPO=0
+[ "$HISTORY_DIR" = "$HISTORY_PREFIX" ] && HISTORY_IN_REPO=1
+case "$HISTORY_DIR" in
+  /*) HISTORY_ROOT="$HISTORY_DIR" ;;
+  *)  HISTORY_ROOT="$ROOT/${HISTORY_DIR%/}" ;;
+esac
+
 # ---- 本机私有规则（含真名，不进仓库）-------------------------------------
 LOCAL_RULES=""
 for candidate in "${OAMS_OPENSOURCE_RULES:-}" \
@@ -109,7 +121,15 @@ count_lines() { if [ -z "${1:-}" ]; then echo 0; else printf '%s\n' "$1" | wc -l
 # 历史组能不能查，取决于目录在不在。缺席时整份报告记「未验」（退出码 2），
 # 见 report_groups 的注释。
 history_present=0
-[ -d "$HISTORY_PREFIX" ] && history_present=1
+[ -d "$HISTORY_ROOT" ] && history_present=1
+
+# 仓外的历史目录不在 git 索引里，`git grep -- .` 扫不到它；单独扫一遍，
+# 输出格式与 git grep 一致（路径:行:内容），后面的分组与脱敏照用。
+history_grep() {
+  [ "$history_present" -eq 1 ] || return 0
+  [ "$HISTORY_IN_REPO" -eq 0 ] || return 0
+  grep -rInE -- "$1" "$HISTORY_ROOT" 2>/dev/null | sed '/^$/d'
+}
 
 # 把命中按「现行文件 / docs/reports/ 历史」分两组报数。
 # 用法：report_groups "口令/凭据" <<< "$hits"
@@ -119,10 +139,17 @@ history_present=0
 # 所以目录缺席时这一组记「未验」，并且绝不打 [PASS]：这个脚本最怕的就是把
 # 「没检查」显示成「检查通过」。
 report_groups() {
-  local label="$1" all cur his n_cur n_his
+  local label="$1" his_extra="${2:-}" all cur his n_cur n_his
   all=$(cat)
-  cur=$(printf '%s\n' "$all" | grep -v "^${HISTORY_PREFIX}" | sed '/^$/d')
-  his=$(printf '%s\n' "$all" | grep "^${HISTORY_PREFIX}" | sed '/^$/d')
+  if [ "$HISTORY_IN_REPO" -eq 1 ]; then
+    cur=$(printf '%s\n' "$all" | grep -v "^${HISTORY_PREFIX}" | sed '/^$/d')
+    his=$(printf '%s\n' "$all" | grep "^${HISTORY_PREFIX}" | sed '/^$/d')
+  else
+    # 仓外：历史从外部目录扫，但仓库里可能仍留着 docs/reports/ 这一批文件，
+    # 它们会被 git grep 扫到——那批发布时要剥掉，归历史，不算现行。
+    cur=$(printf '%s\n' "$all" | grep -v "^${HISTORY_PREFIX}" | sed '/^$/d')
+    his=$(printf '%s\n' "$his_extra" | sed '/^$/d')
+  fi
   n_cur=$(count_lines "$cur")
   n_his=$(count_lines "$his")
   cur_total=$((cur_total + n_cur))
@@ -139,25 +166,39 @@ report_groups() {
   fi
 
   if [ "$history_present" -eq 0 ]; then
-    info "${label}：本仓无 ${HISTORY_PREFIX} 历史组（已剥离，不判定）"
+    if [ "$HISTORY_IN_REPO" -eq 1 ]; then
+      info "${label}：本仓无 ${HISTORY_LABEL} 历史组（已剥离，不判定）"
+    else
+      info "${label}：历史目录 ${HISTORY_ROOT} 不存在（不判定）"
+    fi
   elif [ "$n_his" -eq 0 ]; then
-    pass "${label}：docs/reports/ 历史 0 处"
+    pass "${label}：${HISTORY_LABEL} 历史 0 处"
   else
-    fail "${label}：docs/reports/ 历史 $n_his 处（仓库重写后必须 0；原始工作区不要求）"
+    fail "${label}：${HISTORY_LABEL} 历史 $n_his 处（仓库重写后必须 0；原始工作区不要求）"
     printf '%s\n' "$his" | cut -d: -f1 | sort | uniq -c | sort -rn | head -8 |
       awk '{printf "         %3d 处  %s\n", $1, $2}'
   fi
 }
 
 printf '开源前自检：%s（HEAD %s）\n' "$ROOT" "$(git rev-parse --short HEAD 2>/dev/null || echo '-')"
-printf '口径：仓库重写后必须全部 0；原始工作区只要求「现行文件」组为 0（docs/reports/ 是历史记录，重写时脱敏）。\n'
+printf '口径：仓库重写后必须全部 0；原始工作区只要求「现行文件」组为 0（%s 是历史记录，重写时脱敏）。\n' "$HISTORY_LABEL"
+if [ "$HISTORY_IN_REPO" -eq 0 ]; then
+  printf '历史目录：%s（仓外）\n' "$HISTORY_ROOT"
+  if [ -d "$ROOT/$HISTORY_PREFIX" ]; then
+    printf '注意：仓内 %s 仍在，本次不计入现行组（历史按外部目录算）\n' "$HISTORY_PREFIX"
+  fi
+fi
 if [ -n "$LOCAL_RULES" ]; then
   printf '私有词表：%s（不进仓库）\n' "${LOCAL_RULES#"$ROOT"/}"
 else
   printf '私有词表：未提供 —— 第 5 项将 SKIP（设 OAMS_OPENSOURCE_RULES 或放 tmp/opensource-rules.txt）\n'
 fi
 if [ "$history_present" -eq 0 ]; then
-  skip "本仓无 ${HISTORY_PREFIX}（发布时已剥离）：历史组无法检查，记未验，不当通过"
+  if [ "$HISTORY_IN_REPO" -eq 1 ]; then
+    skip "本仓无 ${HISTORY_LABEL}（发布时已剥离）：历史组无法检查，记未验，不当通过"
+  else
+    skip "历史目录 ${HISTORY_ROOT} 不存在：历史组无法检查，记未验，不当通过"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -197,11 +238,13 @@ CRED_PATTERNS='postgresql://[^:/@[:space:]]+:[^@[:space:]]+@|(PASSWORD|password|
 cred_raw=$(git grep -nIoE "$CRED_PATTERNS" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | sed '/^$/d')
 # 命中值就地丢掉，只留「文件:行」——别把口令打到终端里。
 # `:pass@` 与脱敏规则里的占位口径一致（`user:pass@host/db` 是通用示例，不是口令）。
-cred_hits=$(printf '%s\n' "$cred_raw" |
+scrub_credentials() {
   perl -ne 'chomp; next if /(change[-_]?me|\*\*\*|(workhub|oams)_test_pw|<[^>]*>|\$\{[^}]*\}|example|xxx+|placeholder|:pw@|:pass@|=pw$)/i;
             my @p = split /:/; print "$p[0]:$p[1]\n" if @p >= 2;' |
-  sort -u | sed '/^$/d')
-report_groups "口令/凭据" <<< "$cred_hits"
+  sort -u | sed '/^$/d'
+}
+cred_hits=$(printf '%s\n' "$cred_raw" | scrub_credentials)
+report_groups "口令/凭据" "$(history_grep "$CRED_PATTERNS" | scrub_credentials)" <<< "$cred_hits"
 
 # ---------------------------------------------------------------------------
 section "4. 内网地址与真实主机（RFC1918 / .local）"
@@ -212,13 +255,16 @@ HOST_PATTERNS='192\.168\.[0-9]{1,3}\.[0-9]{1,3}|(^|[^0-9.])10\.[0-9]{1,3}\.[0-9]
 # 是在讲规则形状（跟上面 `192.168.x.x` 同一类），不是真主机。占位词只有 example- 这一族，
 # 真主机名（含本机账户名那种）照旧命中。
 # 注意按**命中片段**放过，不能整行放过——同一行里既有占位主机又有真主机时，整行放过会漏。
-host_hits=$(git grep -nIE "$HOST_PATTERNS" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | sed '/^$/d' \
-  | while IFS= read -r line; do
-      if printf '%s' "$line" | sed -E 's/example-(user|host|co)\.local//g' | grep -qE "$HOST_PATTERNS"; then
-        printf '%s\n' "$line"
-      fi
-    done)
-report_groups "内网地址/主机" <<< "$host_hits"
+scrub_hosts() {
+  while IFS= read -r line; do
+    if printf '%s' "$line" | sed -E 's/example-(user|host|co)\.local//g' | grep -qE "$HOST_PATTERNS"; then
+      printf '%s\n' "$line"
+    fi
+  done
+}
+host_raw=$(git grep -nIE "$HOST_PATTERNS" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | sed '/^$/d')
+host_hits=$(printf '%s\n' "$host_raw" | scrub_hosts)
+report_groups "内网地址/主机" "$(history_grep "$HOST_PATTERNS" | scrub_hosts)" <<< "$host_hits"
 # 本机端口只提示不拦：127.0.0.1:55433 / :55460 是本地开发端口，写进手册合理；
 # 真正的风险是跟它们一起出现的口令，那由第 3 项管。
 local_ports=$(git grep -nIE -- ':55460|:55433' -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | cut -d: -f1 | sort | uniq -c | sort -rn | head -5)
@@ -248,7 +294,7 @@ else
   fi
   # 5b：全仓跟踪文件，分两组
   name_hits=$(git grep -nIE "$names_pattern" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null | sed '/^$/d')
-  report_groups "客户名/真主机" <<< "$name_hits"
+  report_groups "客户名/真主机" "$(history_grep "$names_pattern")" <<< "$name_hits"
 fi
 
 # ---------------------------------------------------------------------------
@@ -300,9 +346,13 @@ done
 # ---------------------------------------------------------------------------
 # 汇总里也别把「没有历史可查」写成「历史 0 处」——那是同一个假绿，只是换了个位置。
 if [ "$history_present" -eq 1 ]; then
-  printf '\n分组合计：现行文件 %d 处（必须 0）· docs/reports/ 历史 %d 处（重写后必须 0）\n' "$cur_total" "$his_total"
+  printf '\n分组合计：现行文件 %d 处（必须 0）· %s 历史 %d 处（重写后必须 0）\n' "$cur_total" "$HISTORY_LABEL" "$his_total"
 else
-  printf '\n分组合计：现行文件 %d 处（必须 0）· docs/reports/ 历史未验（本仓已剥离该目录）\n' "$cur_total"
+  if [ "$HISTORY_IN_REPO" -eq 1 ]; then
+    printf '\n分组合计：现行文件 %d 处（必须 0）· %s 历史未验（本仓已剥离该目录）\n' "$cur_total" "$HISTORY_LABEL"
+  else
+    printf '\n分组合计：现行文件 %d 处（必须 0）· %s 历史未验（历史目录不存在）\n' "$cur_total" "$HISTORY_LABEL"
+  fi
 fi
 if [ "$fails" -gt 0 ]; then
   printf '结论：%d 项 FAIL（现行文件 %d 处；重写后历史也要归零）\n' "$fails" "$cur_total"
@@ -311,7 +361,12 @@ fi
 # SKIP 不能算通过：缺私有词表时第 5 项根本没跑，打「全部通过」等于假绿。
 # 用退出码 2 与「FAIL=1」区分：「未验」和「有泄漏」是两件事，别混。
 if [ "$skips" -gt 0 ]; then
-  printf '结论：未验 —— %d 项 SKIP（缺私有词表，或本仓已剥离 %s 使历史组无从检查）。这不是通过。\n' "$skips" "$HISTORY_PREFIX"
+  if [ "$HISTORY_IN_REPO" -eq 1 ]; then
+    skip_reason="缺私有词表，或本仓已剥离 ${HISTORY_PREFIX} 使历史组无从检查"
+  else
+    skip_reason="缺私有词表，或历史目录 ${HISTORY_ROOT} 不存在使历史组无从检查"
+  fi
+  printf '结论：未验 —— %d 项 SKIP（%s）。这不是通过。\n' "$skips" "$skip_reason"
   exit 2
 fi
 printf '结论：全部通过（可以进入开源发布流程）\n'
