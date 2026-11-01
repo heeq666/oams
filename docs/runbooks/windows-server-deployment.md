@@ -2,7 +2,7 @@
 
 Status: preparation only. The commands below have not been run on the server. The known host is available through the local SSH alias `win`; PostgreSQL 16 runs from `D:\pgdata` on port `5433`. Keep the OAMS database separate from every existing product database.
 
-> **命名与角色（2026-11-01）**：库名与 schema 都叫 `oams`（演示库与开发库已在真机上改名，数据一条没动）。双角色方案已于 2026-11-01 移除，现在是单角色。下面「Verified run」两节是 2026-10-09/10 的实测记录，角色一律按职能称呼（建表角色 / 运行时角色）；当时的旧名字只留在 `docs/reports/`，不回改历史。
+> **命名与角色（2026-11-01）**：库名与 schema 都叫 `oams`（演示库与开发库已在真机上改名，数据一条没动）。双角色方案已于 2026-11-01 移除，现在是单角色。下面「Verified run」两节是 2026-10-09/10 的实测记录，角色一律按职能称呼（建表角色 / 运行时角色）；当时的旧名字只留在 `docs/reports/`（2026-11-01 随目录拆分移进内部仓 `oams-internal`），不回改历史。
 
 ## Database and roles
 
