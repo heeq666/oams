@@ -1,6 +1,6 @@
 # 把私有仓变成开源仓（执行手册）
 
-照这份走，任何人不用问作者也能把 `/Volumes/工作/aiworkspace/company-workhub` 的历史洗干净、推成公开仓。
+照这份走，任何人不用问作者也能把 `/Volumes/工作/aiworkspace/oams` 的历史洗干净、推成公开仓。
 **这不是演练稿**：第 2 步会重写全部历史，第 5 步会换掉本地主仓，都是不可逆动作，按顺序做，别跳步。
 
 > 本手册的数字一律**当场取**（提交数还在涨）。文里出现的数值都标了取样时间，只作对照，别照抄。
@@ -34,7 +34,7 @@
 在**主仓根目录**执行，把输出原样贴进发布记录：
 
 ```sh
-export REPO="/Volumes/工作/aiworkspace/company-workhub"   # 主仓根目录；仓库目录名是磁盘上的真名字，别改
+export REPO="/Volumes/工作/aiworkspace/oams"   # 主仓根目录；本机已改名为 oams，按实际改
 cd "$REPO"
 git rev-parse HEAD                 # 冻结点的提交哈希
 git rev-list --all --count         # 全部分支的提交总数
@@ -83,7 +83,7 @@ bash scripts/opensource-rewrite.sh /tmp/oams-rewrite
 
 在**克隆**上分两阶段跑，主仓只读、一个字节不改：
 
-1. `--invert-paths` 从全部历史移出 **16 个路径**（默认；加 `--with-static-brand` 是 20 个）：
+1. `--invert-paths` 从全部历史移出 **15 个路径**（默认；加 `--with-static-brand` 是 19 个——多出的 4 条是两套历史 logo 路径，在脚本的条件块里）：
 
    - **品牌资产**：`assets/brand/`（43 个标识文件，含 1.35 MB `.ai` 源文件）、`logo-src/`（整目录，历史里 22 条路径）；
    - **带真实经营数据或品牌顶栏的截图**：`assets/screenshots/2026-10-26-tokens/`（5 张）、`docs/prototypes/glass-board.png`、`assets/review/2026-10-29-modules/` 下 3 张（`07-table.png`、`10-evidence_gallery.png`、`13-activity_feed.png`）；
@@ -279,10 +279,10 @@ git status --short                           # 应为空（.env / data / tmp / .
 
 ```sh
 cd "$(dirname "$REPO")"
-mv company-workhub company-workhub-old-20261101   # 目录名是磁盘上的真名字，按实际改
-git clone /tmp/oams-rewrite company-workhub
-cd company-workhub
-cp -R ../company-workhub-old-20261101/{.env,data,tmp} . 2>/dev/null   # 忽略项要手动带过来
+mv oams oams-old-20261101                     # 本机已改名为 oams，按实际改
+git clone /tmp/oams-rewrite oams
+cd oams
+cp -R ../oams-old-20261101/{.env,data,tmp} . 2>/dev/null             # 忽略项要手动带过来
 python3.11 -m venv .venv && .venv/bin/pip install -e .               # venv 必须重建
 ```
 
@@ -307,7 +307,7 @@ git rev-list --all --count      # 应与第 1 步基线相等
 3. **先私有，后公开。** 第 4 步推完保持 Private，等本地主仓换完、跑过一轮 `pytest`（期望 792 passed / 0 skipped 以上）再改公开。
 4. **永远不在主仓里跑重写脚本。** 护栏会拒绝，但别去试 `FORCE=1`。
 5. **私有词表不进库。** `tmp/opensource-rules.txt` 一旦被提交，前面的脱敏全白做。
-6. **旧历史只有一个副本。** bundle 没验证通过之前，不要删 `.git` 旧目录、也不要删 `company-workhub-old-*`。
+6. **旧历史只有一个副本。** bundle 没验证通过之前，不要删 `.git` 旧目录、也不要删 `oams-old-*`。
 7. **公开后不可回退。** 真要撤，只能把仓库删掉重建——那等于重来一遍第 2–5 步。
 
 ---
