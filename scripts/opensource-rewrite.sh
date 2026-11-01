@@ -233,15 +233,60 @@ TOOL3=':(exclude)scripts/opensource-mailmap.txt'
 hits() { git grep -l -I -E "$1" -- . "$TOOL" "$TOOL2" "$TOOL3" 2>/dev/null | wc -l | tr -d ' '; }
 hits_all() { git rev-list --all | while read -r c; do git grep -l -I -E "$1" "$c" -- . "$TOOL" "$TOOL2" "$TOOL3" 2>/dev/null; done | wc -l | tr -d ' '; }
 
-# 口令：连接串里凡是口令不是 change-me（或文档示例 pw / pass / workhub_test_pw）的都算残留
-# 占位符也要放过：文档里写成 `<口令>` / `PASSWORD` / 带省略号的一律不算残留，
-# 否则「描述形状的报告」会被自己的扫描器判成泄漏（本轮就踩过）。
-leak_pw=$(git grep -h -I -o -E 'postgresql://[a-z]+:[^@]+@' -- . "$TOOL" "$TOOL2" 2>/dev/null \
-  | grep -v -E ':(change-me|pw|pass|workhub_test_pw)@' \
-  | grep -v -E '(<|>|…|\.\.\.|PASSWORD|口令)' | wc -l | tr -d ' ')
-leak_env=$(git grep -h -I -o -E 'POSTGRES_PASSWORD=[^[:space:]\\]+' -- . "$TOOL" "$TOOL2" 2>/dev/null \
-  | grep -v -E '=(change-me|pw|workhub_test_pw)$' \
-  | grep -v -E '(<|>|…|PASSWORD|口令)' | wc -l | tr -d ' ')
+# 口令：按「值」判，不按整行判；真有残留就点名 file:line，没有就写 0 处。
+# 放过的形状是可枚举的（不猜）：
+#   ① 已知示例值 change-me / pw / pass / *_test_pw（夹具与文档示例的约定名，如 oams_test_pw）；
+#   ② 占位符：含 < > … ... ，写「口令」/PASSWORD/YOUR，或被引号包住；
+#   ③ 变量 $VAR / ${VAR}——值运行期才定，仓库里本来就不知道。
+# 踩过的坑（负责人 2026-11-01 指出）：env 那栏原来把整条 `POSTGRES_PASSWORD=xxx` 拿去
+# grep -v PASSWORD，于是恒为 0——「0 处」是瞎的。现在先把值抠出来再判。
+PW_EXAMPLE='^(change-me|pw|pass|.*_test_pw)$'
+_pw_allowed() {  # $1=口令值；是示例/占位/变量则返回 0
+  case "$1" in
+    ''|*'<'*|*'>'*|*'…'*|*'...'*|*'口令'*|*PASSWORD*|*YOUR*) return 0 ;;
+    '$'*|\"*|\'*) return 0 ;;
+  esac
+  printf '%s\n' "$1" | grep -q -E "$PW_EXAMPLE" && return 0
+  return 1
+}
+leak_pw_lines() {  # ${1:-leak} 只列真残留；allowed 只列被放行的（只为报数）
+  _want_leak=1; [ "${1:-leak}" = allowed ] && _want_leak=0
+  git grep -n -I -o -E 'postgresql://[a-z]+:[^@]+@' -- . "$TOOL" "$TOOL2" 2>/dev/null \
+    | while IFS= read -r hit; do
+        _loc=$(printf '%s\n' "$hit" | sed -E 's/^(.*):postgresql:[^ ]*$/\1/')
+        _val=$(printf '%s\n' "$hit" | sed -E 's/^.*postgresql:\/\/[a-z]+:([^@]*)@$/\1/')
+        if _pw_allowed "$_val"; then
+          [ "$_want_leak" = 0 ] && printf '%s  值=%s\n' "$_loc" "$_val"
+        else
+          [ "$_want_leak" = 1 ] && printf '%s  值=%s\n' "$_loc" "$_val"
+        fi
+      done
+}
+leak_env_lines() {
+  _want_leak=1; [ "${1:-leak}" = allowed ] && _want_leak=0
+  git grep -n -I -o -E 'POSTGRES_PASSWORD=[^[:space:]\\]+' -- . "$TOOL" "$TOOL2" 2>/dev/null \
+    | while IFS= read -r hit; do
+        _loc=$(printf '%s\n' "$hit" | sed -E 's/^(.*):POSTGRES_PASSWORD=.*$/\1/')
+        _val=$(printf '%s\n' "$hit" | sed -E 's/^.*POSTGRES_PASSWORD=//' \
+          | sed -E "s/^[\\\"'\`]+//" \
+          | sed -E 's/[^A-Za-z0-9_.$-].*$//')
+        if _pw_allowed "$_val"; then
+          [ "$_want_leak" = 0 ] && printf '%s  值=%s\n' "$_loc" "$_val"
+        else
+          [ "$_want_leak" = 1 ] && printf '%s  值=%s\n' "$_loc" "$_val"
+        fi
+      done
+}
+leak_pw_list=$(leak_pw_lines)
+leak_env_list=$(leak_env_lines)
+leak_pw=$(printf '%s' "$leak_pw_list" | grep -c .)
+leak_env=$(printf '%s' "$leak_env_list" | grep -c .)
+if [ "$leak_pw" -gt 0 ] || [ "$leak_env" -gt 0 ]; then
+  leak_detail=$(printf '%s\n%s\n' "$leak_pw_list" "$leak_env_list" | grep . | sed 's/^/          → /')
+else
+  leak_ok=$(( $(leak_pw_lines allowed | grep -c .) + $(leak_env_lines allowed | grep -c .) ))
+  leak_detail="          （0 处；另有 $leak_ok 处示例/占位已按白名单放行：*_test_pw、\$VAR、<占位>）"
+fi
 # 内网地址用严格四段判，避免把文档里描述形状的 `192.168.x.x` 也算成泄漏
 LAN='(192\.168|10|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}'
 # 真名那一栏要看有没有私有规则：没有就不扫（空正则会匹配一切），明说「未验」。
@@ -267,6 +312,7 @@ cat <<EOF
   HEAD 命中数（应为 0）
     真名/品牌/主机: $names_head （词表来自本机私有规则）
     未替换口令    : $leak_pw 处连接串 + $leak_env 处 POSTGRES_PASSWORD
+$leak_detail
     内网地址      : $(hits "$LAN") 个文件
     品牌目录      : $(git ls-files | grep -c -E '^(assets/brand|logo-src)/' || true) 个文件
 
