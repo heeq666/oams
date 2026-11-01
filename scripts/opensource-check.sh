@@ -344,6 +344,48 @@ for entry in '.local-backups/' '.venv/' 'tmp/' '.env'; do
 done
 
 # ---------------------------------------------------------------------------
+section "8. 内部名 / 内部痕迹（旧目录名、内部仓与容器名、本机工作区路径）"
+# 这一组以前**不存在**：旧版只扫「口令 / 内网主机 / 客户名」三类，内部名不在任何一类里。
+# 于是 `company-workhub`（改名前的仓库目录名）在公开仓 docs/runbooks/local-trial.md 里躺了
+# 一整天，七项全 PASS、一路报绿（2026-11-02 负责人盘点 /tmp/oams-pub-v21 时发现，位置
+# docs/runbooks/local-trial.md:26）。漏掉一整类问题比某个数没归零严重得多，所以这里补的是
+# 一类判据，不是把那个数字抹掉。
+#
+# 口径：内部名与本机绝对路径一样，不该出现在**任何**被跟踪的文件里。不按「发布清单」挑
+# 文件——发布清单会变，靠排除目录把红变绿，等于把证据藏起来（AGENTS.md「开源验收一律全仓
+# 0 命中，不排除任何目录」）。
+#
+# 只收「公开仓里出现就一定是错的」字面量，宁可少收，也不收会误伤的。**故意不收**的：
+#   oams-pg         README:19 与 scripts/start-local-trial.sh 给用户抄的示例容器名，是产品口径
+#   .local-backups/ .gitignore 与协作约定里的通用备份目录名，公开无害
+#   heeq666         作者公开的 GitHub 号，署名不算外泄（见文件头）
+#   workhub / wh-   `workhub` 是**兼容入口别名**（app/oams/cli.py:178），合法存在，扫它满屏误伤
+#   :55433/:55460   本机开发端口，第 4 项已经按「只提示不拦」处理
+# 还没收、但确实是旧内部名的（要不要一起收由负责人定，不擅自扩大）：
+#   workhub_migrator / workhub_runtime / workhub_test / workhub-mig-test —— 旧角色名与旧库名，
+#   集中在 db/deploy/*.sql、db/verify/*.sql（2026-11-02 首跑 26 处）；那是「废弃脚本里还留着
+#   旧名」，属于另一件事（改写，或随废弃脚本一起移出），不混进这一组。
+INTERNAL_PATTERN='company-workhub([^a-z0-9-]|$)|oams-client-[a-z0-9-]+|oams-live([^a-z0-9-]|$)|oams-internal([^a-z0-9-]|$)|/Volumes/[^/[:space:]]+/aiworkspace'
+# 只打「文件:行」，不打印命中值（跟第 3 项同样的理由：位置足够定位，不必把内部名再抄一遍）。
+internal_hits=$(git grep -nIE "$INTERNAL_PATTERN" -- . "${TOOL_EXCLUDES[@]}" 2>/dev/null |
+                cut -d: -f1,2 | sort -u | sed '/^$/d')
+internal_n=$(count_lines "$internal_hits")
+# 计入分组合计，免得末尾出现「1 项 FAIL（现行文件 0 处）」这种自相矛盾的汇总。
+cur_total=$((cur_total + internal_n))
+if [ "$internal_n" -eq 0 ]; then
+  pass "内部名 / 本机工作区路径：全仓 0 处（company-workhub、oams-client-*、oams-live、oams-internal、/Volumes/*/aiworkspace）"
+else
+  fail "内部名 / 本机工作区路径：全仓 $internal_n 处（必须 0；不排除任何目录）"
+  printf '%s\n' "$internal_hits" | head -20 | sed 's/^/         /'
+  [ "$internal_n" -gt 20 ] && info "…（共 $internal_n 处，只列前 20 个位置）"
+fi
+# 正向对照（每次改这一组都必须做，30 秒）：往任意被跟踪文件里塞一行 `company-workhub`
+# 再跑本脚本，这一组必须 FAIL、退出码 1；`git checkout -- <那个文件>` 还原后必须 PASS。
+# 不做对照的 0 是瞎的——2026-11-01 出过「脱敏规则把自检自己的正则改残，漏检口令却报 0/0」。
+# 2026-11-02 实测：塞进 tests/test_opensource_pw_audit.py → 本组 1 处、整体 exit=1；
+# 还原后 → 本组 0 处、整体 exit=0（当次库里另有别的命中，见报告）。
+
+# ---------------------------------------------------------------------------
 # 汇总里也别把「没有历史可查」写成「历史 0 处」——那是同一个假绿，只是换了个位置。
 if [ "$history_present" -eq 1 ]; then
   printf '\n分组合计：现行文件 %d 处（必须 0）· %s 历史 %d 处（重写后必须 0）\n' "$cur_total" "$HISTORY_LABEL" "$his_total"
