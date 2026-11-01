@@ -132,3 +132,21 @@ entry_mode='live'`），部门页三处改用它；`ROLLUP_PREDICATE` 一字不�
 说法对不上，调用方照着它写会写错。
 
 归到第一、四、五、六件那个窗口一起收（都动指标元数据面输出）。
+
+## 十二、重跑 `seed-live-interface.py` 会换掉 `interface_id`（2026-11-02 记）
+
+给三张中性页补 `label`/`unit` 时重跑了一次 `scripts/seed-live-interface.py`，脚本行为是
+「归档旧行、启用新行」，于是 `oams.interfaces` 里同一个 slug 多出一行、**`interface_id` 变了**：
+
+| slug | 旧（archived） | 新（active） |
+| --- | --- | --- |
+| `ops-weekly` | `87823f48…` | `910dacb5…` |
+| `fin-expense-ledger` | `8010b63d…` | `70f3b544…` |
+| `ga-parcel-lookup` | `29b9332a…` | `a5747d6b…` |
+
+后果有两个，都是真的：**页面 URL（含书签与已发出去的试用链接）失效**，**已提交的填报数据挂在旧行上、新页指标显示 0 / —**（`oams.interface_entries.interface_id` 是指向旧行的）。
+演示库已按 id 把 7 条填报挪到新行（`WHERE interface_id IN (…)`，带 `pg_advisory_xact_lock`），页面恢复 1 项 / ¥1,280.00 / 2 件。
+
+待决：这算产品行为还是缺陷——「同一页重发一版」到底该沿用 `interface_id`（版本号加一）还是换 id。
+换 id 的话，发链接的一方（我们）与收藏页面的一方（用户）都会被无声打断；沿用 id 的话，历史版本要另找键。
+在定下来之前，**别在共享库上重跑 seed 脚本**。
