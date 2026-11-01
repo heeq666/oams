@@ -75,16 +75,42 @@
 
 | 依赖点 | 现状 | 拆完会怎样 | 拆前改成 |
 |---|---|---|---|
-| `scripts/opensource-check.sh:40` `HISTORY_PREFIX='docs/reports/'`；`:112` `[ -d … ]`；`:121-146` `report_groups()`；`:160`、`:314` 那两句 SKIP/结论 | 历史组的三项（口令/内网/客户名）靠「目录在不在」分两组报数 | 主仓没有 `docs/reports/` 之后，**每次自检都走「本仓无…历史组（已剥离，不判定）」分支，历史指标彻底消失**，`exit` 恒为 2 | 要么保留一个只有 `README.md` 的空壳目录当锚点，要么把这套分组逻辑整体搬到内部仓的检查里，主仓只留「现行 0 处」 |
-| `scripts/opensource-rewrite.sh:159-164`（`PATHS+=("docs/reports")`）、`:139` 注释指向 `docs/reports/20261101-opensource-assets-audit.md` | 重写脚本假设 `docs/reports/` 在主仓里，靠 `--invert-paths` 剥 | 主仓已无该目录时，这条 invert 变成空操作（不报错，但**「删除 N 个路径」的数字会变**，手册里写的 16 条就废了） | 同步改 `docs/runbooks/opensource-publish.md:90` 的剥离清单与数字口径 |
+| `scripts/opensource-check.sh:40` `HISTORY_PREFIX='docs/reports/'`；`:48` `HISTORY_DIR="${OAMS_HISTORY_DIR:-$HISTORY_PREFIX}"`；`:112` `[ -d … ]`；`:121-146` `report_groups()`；`:160`、`:314` 那两句 SKIP/结论 | 历史组的三项（口令/内网/客户名）默认读仓内 `docs/reports/`；也能用 `OAMS_HISTORY_DIR` 指到仓外（`ecd667d` 已实现） | 主仓没有 `docs/reports/` 之后，历史组**记「未验」并 `exit=2`**（不是通过、也不是消失）：三项指标改从 `OAMS_HISTORY_DIR` 那一份读，拆完只是把「可选」变成「唯一来源」 | 发布/CI 的自检命令统一带 `OAMS_HISTORY_DIR=<内部仓的 docs/reports 副本>`；**不建空壳目录当锚点**（§6 已否） |
+| `scripts/opensource-rewrite.sh` 的 `PATHS+=(…)`（`:163`、`:178`、`:189` 三个块，其中 `:189` 是 `WITH_STATIC_BRAND=1` 才生效的 4 条 logo） | 共 **19 条前缀**；默认 `WITH_STATIC_BRAND=0` 时生效 **15 条**（不含那 4 条 logo）；当前树（272 个跟踪文件）命中 **57 个**（开 `--with-static-brand` 是 59 个） | 清单**仍然是 19 条**，不是「invert 变成空操作」——只是其中 `docs/reports` 那条在本仓**不再命中任何文件**；同样已 0 命中的还有 `assets/brand`、`logo-src`、`assets/review`、`integrations` 这 4 条（历史里仍靠它们洗）。脚本打印的「删除 N 个路径」只数前缀条数、不数命中文件，所以数字不变，变的是实际移出的文件数 | 同步改 `docs/runbooks/opensource-publish.md` 里那两个「16 条路径」→ **19 条**（默认模式生效 15 条），并把「移出多少个文件」写成当场取、别写死 |
 | `docs/runbooks/opensource-publish.md:63`、`:180` | 公开手册里指了具体报告 `20261101-opensource-rewrite-dryrun.md`、`20261101-rename-oams-cli.md:116` | 这两份报告随目录搬走，手册里变成**死链**（它们本身也在剥离清单里，所以只剩「内部仓里能不能找到」的问题） | 改成描述性说法（「装法见内部记录」），别写具体路径 |
 | `docs/reports/README.md` 写的是本仓 `AGENTS.md` 的约定（`P=docs/reports/…`） | 靠主仓 AGENTS 定义 | 主仓 AGENTS 已经把 `P=` 改成 `P=<内部记录路径>`，措辞对不上了 | 内部仓要自带自己的 `AGENTS.md` 与记录目录约定（上版清单 §2.6 已提） |
 | `AGENTS.md`、`README.md` | **当前 0 处** `docs/reports` 命中（已在本轮改掉） | 不断 | 不用改；但「长内容落盘→内部记录」这条在公开仓里没有落点，得在内部仓写清 |
 
+### 4.1 拆目录当天的验收口径（三句）
+
+```sh
+# ① 历史组只认外部来源：指向内部仓副本，三项指标照报；不指就记未验 + exit=2
+OAMS_HISTORY_DIR=<内部仓 docs/reports> bash scripts/opensource-check.sh   # 现行 0 处 / 历史三项各自报数 / 历史组不 SKIP
+bash scripts/opensource-check.sh                                          # 本仓无目录时：历史组「未验」，exit=2（不是通过）
+
+# ② 重写清单仍是 19 条；命中文件数只少了 docs/reports 那 43 个
+grep -c 'PATHS+=(' scripts/opensource-rewrite.sh                          # 3 个块
+python3 - <<'PY'                                                          # 输出 `19 59`：19 条前缀、59 个命中（含 4 条 logo）
+import re,subprocess
+src=open('scripts/opensource-rewrite.sh',encoding='utf-8').read()
+paths=[p for b in re.findall(r'PATHS\+=\s*\((.*?)\)',src,re.S) for p in re.findall(r'"([^"]+)"',b)]
+files=[f for f in subprocess.run(['git','ls-files'],capture_output=True,text=True).stdout.split('\n') if f]
+print(len(paths), sum(1 for f in files if any(f==p.rstrip('/') or f.startswith(p.rstrip('/')+'/') for p in paths)))
+PY
+# 59 是「把 4 条 logo 也算进去」的口径；默认不带 --with-static-brand 时那 2 个现存 logo 不移出，实际 57。
+# 顺手核 4 条今天已 0 命中的前缀（历史里仍靠它们洗）：
+for p in assets/brand logo-src assets/review integrations; do echo "$p $(git ls-files "$p" | wc -l)"; done   # 全 0
+
+# ③ 手册数字跟着改：默认 15 / 加参数 19（现在写的是 16 / 20，两处都是旧数）
+git grep -n '16 个路径\|16 条路径\|20 个' -- docs/runbooks/opensource-publish.md
+```
+
+口径三条：**「其中一条不再命中」不等于「整条规则废了」**；**「未验 + exit=2」不等于通过**；**移出的文件数当场取，别照抄 57/59**（含不带 `--with-static-brand` 的差别）。
+
 补两条容易忽略的：
 
 - `docs/reports/` 里报告之间**互相引用**（例如 `20261102-split-three-repos.md` 被本文引用）——搬进内部仓后自洽，不算断，但内部仓要保留完整目录，别只搬其中几份。
-- 自检的「客户名/真主机」那组跑的是私有词表（`OAMS_OPENSOURCE_RULES`），词表本来就不进库；搬走报告后这一组在公开仓等于**永久 SKIP**，别把 SKIP 读成通过（脚本已经用 `exit=2` 区分，见 `opensource-check.sh:311-316`）。
+- 自检的「客户名/真主机」那组跑的是私有词表（`OAMS_OPENSOURCE_RULES`），词表本来就不进库；报告目录搬走后，只要 `OAMS_HISTORY_DIR` 指向内部仓那份副本，这三项照报数；**不指就记「未验」并 `exit=2`**——不是通过、也不是「永久 SKIP」（`scripts/opensource-check.sh:48`、`:311-316`）。
 
 ## 5. 怎么复核这份清单
 
