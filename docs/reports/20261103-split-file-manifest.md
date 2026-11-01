@@ -101,7 +101,9 @@ PY
 # 顺手核 4 条今天已 0 命中的前缀（历史里仍靠它们洗）：
 for p in assets/brand logo-src assets/review integrations; do echo "$p $(git ls-files "$p" | wc -l)"; done   # 全 0
 
-# ③ 手册数字跟着改：默认 15 / 加参数 19（现在写的是 16 / 20，两处都是旧数）
+# ③ 手册两处分开处理（2026-11-01 负责人定）：
+#    :86「16 个路径（默认；加 --with-static-brand 是 20 个）」→ 15 / 19，这是现行口径；
+#    :330「16 条路径是 2026-11-02 才齐的」不改原文（记的是当时那次重写的事实），只在旁边加指针「（当时的数字；现行口径见 3.1）」
 git grep -n '16 个路径\|16 条路径\|20 个' -- docs/runbooks/opensource-publish.md
 ```
 
