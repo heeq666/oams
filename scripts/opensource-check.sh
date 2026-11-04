@@ -37,6 +37,11 @@ set -u
 
 # ---- 阈值 ----
 BIG_FILE_BYTES=204800   # 200KB
+# 超过阈值但已人工确认「就是该随源码发布的文件」，逐个列路径，不按目录放行。
+# 只写源码单文件：二进制、媒体、打包产物一律不许进这张表——它们要么别跟踪，要么真的移出仓库。
+# 现状：app/oams/web.py 是路由与页面渲染的主文件，2026-11-04 越过 200KB；
+# 它该拆，但「该拆」不是「不该发布」，所以这里确认发布，拆分另记技术债。
+BIG_FILE_OK="app/oams/web.py"
 HISTORY_PREFIX='docs/reports/'
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
@@ -213,6 +218,11 @@ while IFS= read -r -d '' f; do
   [ -f "$f" ] || continue
   size=$(wc -c <"$f" | tr -d ' ')
   if [ "$size" -gt "$BIG_FILE_BYTES" ]; then
+    case " $BIG_FILE_OK " in
+      *" $f "*)
+        info "$(printf '%6d KB' $((size / 1024)))  ${f}（已人工确认发布：源码单文件）"
+        continue ;;
+    esac
     big_count=$((big_count + 1))
     info "$(printf '%6d KB' $((size / 1024)))  $f"
   fi
