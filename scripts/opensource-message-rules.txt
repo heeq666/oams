@@ -1,0 +1,8 @@
+company-workhub==>company-os
+oams-internal==>oams-records
+oams-live==>oams-demo
+regex:/Volumes/[^/\s]+/aiworkspace==>~/work
+regex:192\.168\.\d+\.\d+==>198.51.100.10
+hunter2==>example-pw
+demo.local==>demo.example.test
+db01.corp.local==>db01.example.test

@@ -7,3 +7,9 @@ regex:192\.168\.\d+\.\d+==>198.51.100.10
 regex:10\.\d{1,3}\.\d{1,3}\.\d{1,3}==>198.51.100.11
 regex:172\.(1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3}==>198.51.100.12
 regex:postgresql://([A-Za-z0-9_.-]+):(?!\(|\[|['"]?<|['"]?\$|change-me|(?:pw|pass|oams_test_pw)\b)[^@\s]+@==>postgresql://\1:change-me@
+company-workhub==>company-os
+oams-internal==>oams-records
+oams-live==>oams-demo
+oams-client-nicebad==>oams-client-acme
+regex:/Volumes/[^/\s]+/aiworkspace/oams-internal==>~/work/oams-records
+regex:/Volumes/[^/\s]+/aiworkspace==>~/work

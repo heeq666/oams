@@ -133,6 +133,12 @@ count_lines() { if [ -z "${1:-}" ]; then echo 0; else printf '%s\n' "$1" | wc -l
 history_present=0
 [ -d "$HISTORY_ROOT" ] && history_present=1
 
+# 仓里还有 git 历史时，第 9 节能扫「保留下来的部分」，历史组不算无从检查。
+GIT_HISTORY=0
+if git rev-parse --verify -q HEAD >/dev/null 2>&1 && [ "$(git rev-list --all --count 2>/dev/null)" != "0" ]; then
+  GIT_HISTORY=1
+fi
+
 # 仓外的历史目录不在 git 索引里，`git grep -- .` 扫不到它；单独扫一遍，
 # 输出格式与 git grep 一致（路径:行:内容），后面的分组与脱敏照用。
 history_grep() {
@@ -203,7 +209,12 @@ if [ -n "$LOCAL_RULES" ]; then
 else
   printf '私有词表：未提供 —— 第 5 项将 SKIP（设 OAMS_OPENSOURCE_RULES 或放 tmp/opensource-rules.txt）\n'
 fi
-if [ "$history_present" -eq 0 ]; then
+if [ "$history_present" -eq 0 ] && [ "$GIT_HISTORY" -eq 1 ]; then
+  # 目录被剥离但仓库还有历史：第 9 节会扫「留下来的全部历史」，
+  # 这里不再是「无法检查」，只是「这批文件已经不在仓里，没有内容可查」。
+  info "${HISTORY_LABEL} 已剥离：该目录的历史不在仓内，改由第 9 节扫保留的历史"
+fi
+if [ "$history_present" -eq 0 ] && [ "$GIT_HISTORY" -eq 0 ]; then
   if [ "$HISTORY_IN_REPO" -eq 1 ]; then
     skip "本仓无 ${HISTORY_LABEL}（发布时已剥离）：历史组无法检查，记未验，不当通过"
   else
@@ -359,6 +370,63 @@ for entry in '.local-backups/' '.venv/' 'tmp/' '.env'; do
 done
 
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# git 历史（提交信息 + 每个提交的文件内容）单独扫一遍。
+# 为什么要这一段：docs/reports/ 剥离之后，历史组只剩「无目录可查」一条路，
+# 直接 SKIP 等于把「历史干净吗」跳过去；而 --replace-text 只改文件内容、
+# **不改提交信息**（2026-11-11 实测：文件全清，提交信息里仍有 5 处客户名、28 处旧目录名）。
+# 用 python 判而不是 grep：规则里有否定前瞻、占位值口径也比一行正则复杂得多。
+
+section "9. 全部历史（提交信息 + 各提交的文件内容）"
+if [ "$GIT_HISTORY" -eq 0 ]; then
+  skip "这个目录没有 git 历史（不是克隆或没有提交）：历史组无从检查"
+else
+  hist_report=$(NAMES_PATTERN="${names_pattern:-}" COMMITS="$(git rev-list --all --count)" \
+    git log -p --all 2>/dev/null | python3 -c '
+import os, re, sys
+placeholder = re.compile(r"(change[-_]?me|\*\*\*|(workhub|oams)_test_pw|<[^>]*>|\$\{[^}]*\}|example|xxx+|placeholder|^pw$|^pass$)", re.I)
+conn = re.compile(r"postgresql://([^:/@\s]+):([^@\s]+)@")
+assign = re.compile(r"(?i)\b([a-z_]*password|_pw[a-z_]*)\s*=\s*[^\s\"\x27`]+")
+key = re.compile(r"\bsk-[A-Za-z0-9_-]{16,}")
+ip = re.compile(r"\b(?:192\.168|10|172\.(?:1[6-9]|2[0-9]|3[01]))\.\d{1,3}\.\d{1,3}\b")
+local = re.compile(r"(?<!@)\b[A-Za-z0-9-]+\.local\b")
+internal = re.compile(r"\b(company-workhub|oams-internal|oams-client-[a-z0-9-]+|/Volumes/[^/\s]+/aiworkspace)\b")
+names = os.environ.get("NAMES_PATTERN") or ""
+names_re = re.compile(names) if names else None
+cat = {"口令/凭据": [], "内网地址/主机": [], "内部名/内部路径": [], "客户名/真主机": []}
+for n, line in enumerate(sys.stdin, 1):
+    for m in conn.finditer(line):
+        if not placeholder.search(m.group(2)):
+            cat["口令/凭据"].append(n)
+    for m in assign.finditer(line):
+        val = m.group(0).split("=", 1)[1].strip()
+        if len(val) >= 6 and not placeholder.search(val):
+            cat["口令/凭据"].append(n)
+    if key.search(line):
+        cat["口令/凭据"].append(n)
+    if ip.search(line) or local.search(line):
+        cat["内网地址/主机"].append(n)
+    if internal.search(line):
+        cat["内部名/内部路径"].append(n)
+    if names_re and names_re.search(line):
+        cat["客户名/真主机"].append(n)
+total = sum(len(v) for v in cat.values())
+print("TOTAL", total)
+for name, hits in cat.items():
+    print(name, len(hits), (str(hits[:6]).replace(" ", "") if hits else ""))
+')
+  hist_total=$(printf '%s\n' "$hist_report" | awk '/^TOTAL /{print $2}')
+  if [ "${hist_total:-0}" -eq 0 ]; then
+    pass "全部历史（$(git rev-list --all --count) 个提交）里没有口令、内网地址、内部路径、客户名"
+  else
+    fail "全部历史里有 ${hist_total} 行需要清掉（提交信息与文件内容都算）"
+    printf '%s\n' "$hist_report" | awk 'NR>1 && $2+0>0 {printf "         %s：%s 行（行号 %s）\n", $1, $2, $3}'
+  fi
+  if [ -z "$names_pattern" ]; then
+    info "没有私有词表：客户名/真主机这一组在历史里也没法判，只能算部分检查"
+  fi
+fi
+
 section "8. 内部名 / 内部痕迹（旧目录名、内部仓与容器名、本机工作区路径）"
 # 这一组以前**不存在**：旧版只扫「口令 / 内网主机 / 客户名」三类，内部名不在任何一类里。
 # 于是 `company-workhub`（改名前的仓库目录名）在公开仓 docs/runbooks/local-trial.md 里躺了

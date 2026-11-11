@@ -109,6 +109,32 @@ else
   echo "      或设 OAMS_OPENSOURCE_RULES。" >&2
 fi
 
+# 提交信息里的内部痕迹（目录名、容器名、内网地址）走单独一份规则表：
+# --replace-text 只改文件内容，**不改提交信息**，而历史里最脏的恰恰是提交信息——
+# 2026-11-11 实测：文件内容全清，`git log -p` 里仍有 5 处客户名、28 处旧目录名。
+MSG_RULES="$ROOT/scripts/opensource-message-rules.txt"
+MSG_RULES_ALL="$(mktemp -t oams-msg)"
+trap 'rm -f "$RULES_ALL" "$MSG_RULES_ALL"' EXIT
+[ -f "$MSG_RULES" ] && cat "$MSG_RULES" >"$MSG_RULES_ALL"
+# 客户名这类「不能写进公开仓」的词，从本机私有规则旁的私有信息表补进来
+# （tmp/opensource-message-rules.txt，已被 .gitignore 忽略）。
+for candidate in "${OAMS_OPENSOURCE_MESSAGE_RULES:-}" "$ROOT/tmp/opensource-message-rules.txt"; do
+  if [ -n "$candidate" ] && [ -f "$candidate" ]; then
+    if git check-ignore -q -- "$candidate" 2>/dev/null; then
+      printf '\n' >>"$MSG_RULES_ALL"; cat "$candidate" >>"$MSG_RULES_ALL"
+    else
+      echo "拒绝执行：提交信息私有规则 $candidate 没有被 git 忽略，可能被提交。" >&2
+      exit 2
+    fi
+    break
+  fi
+done
+# --replace-message 只认一个文件（传两个会被当成多余参数报错），所以这里拼成一份。
+if ! grep -q . "$MSG_RULES_ALL"; then
+  echo "提醒：没有提交信息规则（scripts/opensource-message-rules.txt 与私有那份都缺），" >&2
+  echo "      重写后提交信息里的旧目录名会原样留着。" >&2
+fi
+
 # 通用规则 + 私有规则拼成一份临时文件交给 filter-repo；临时文件放 /tmp，绝不落进仓库。
 RULES_ALL="$(mktemp -t oams-redact)"
 trap 'rm -f "$RULES_ALL"' EXIT
@@ -117,6 +143,12 @@ if [ -n "$LOCAL_RULES" ]; then
   printf '\n' >>"$RULES_ALL"
   cat "$LOCAL_RULES" >>"$RULES_ALL"
 fi
+
+# --replace-message 只认一个文件（传两个会被当成多余参数报错），所以这里拼成一份：
+# 文件内容的通用规则 + 提交信息专有规则。trap 在第一次 mktemp 之后已经设过，这里只补文件。
+MSG_ALL="$(mktemp -t oams-msg-all)"
+trap 'rm -f "$RULES_ALL" "$MSG_RULES_ALL" "$MSG_ALL"' EXIT
+cat "$RULES_ALL" "$MSG_RULES_ALL" >"$MSG_ALL"
 
 echo "源仓库 : $ROOT"
 echo "目标   : $TARGET_ABS"
@@ -223,7 +255,8 @@ echo "== 第一步：--invert-paths 删除 ${#PATHS[@]} 个路径"
 # 作者/提交人/tagger 三个字段，两者互不干扰；顺序上先内容后身份（参数顺序即语义）。
 echo "== 第二步：--replace-text 替换口令 / 内网地址 / 真名与真主机名（通用规则 + 本机私有规则）"
 echo "   --mailmap 把 5 个历史身份并线到 heeq666 <263741288+heeq666@users.noreply.github.com>"
-"$FILTER_REPO" --replace-text "$RULES_ALL" --mailmap "$MAILMAP" --prune-empty never --force >/dev/null
+"$FILTER_REPO" --replace-text "$RULES_ALL" --replace-message "$MSG_ALL" \
+  --mailmap "$MAILMAP" --prune-empty never --force >/dev/null
 
 git reflog expire --expire=now --all >/dev/null 2>&1 || true
 git gc --prune=now --quiet >/dev/null 2>&1 || true

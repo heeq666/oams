@@ -8,3 +8,5 @@ heeq666 <263741288+heeq666@users.noreply.github.com> <workhub-ui@local>
 heeq666 <263741288+heeq666@users.noreply.github.com> <workhub@local>
 heeq666 <263741288+heeq666@users.noreply.github.com> <lead@localhost>
 heeq666 <263741288+heeq666@users.noreply.github.com> <ui@oams.local>
+heeq666 <263741288+heeq666@users.noreply.github.com> <dev@local>
+heeq666 <263741288+heeq666@users.noreply.github.com> <dev@localhost>
