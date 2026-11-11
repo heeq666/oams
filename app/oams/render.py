@@ -506,7 +506,7 @@ def inline_widgets() -> bool:
 # --- widgets ----------------------------------------------------------------
 
 def _input_html(field: dict, value: Any, *, textarea: bool = False,
-                labelled: bool = True) -> Markup:
+                labelled: bool = True, row: int | None = None) -> Markup:
     """One escaped widget for one descriptor field, respecting the render mode."""
     state = _state()
     key = str(field.get("key") or "")
@@ -517,6 +517,13 @@ def _input_html(field: dict, value: Any, *, textarea: bool = False,
     occurrence = state.seen_fields.get(key, 0) + 1
     state.seen_fields[key] = occurrence
     fid = f"wh-f-{_text(key)}" if occurrence == 1 else f"wh-f-{_text(key)}-{occurrence}"
+    # 表格的每一行都可能是「要存的一条」（2026-11-11 起一次能交多条）：
+    # 第 N 行的控件名带 `@N`，服务端靠它把格子按行归组。没有行号时保持原名，
+    # 单条记录的老路径、非表格控件都不受影响。
+    form_name = f"{_text(key)}@{row}" if row is not None else _text(key)
+    # 行内控件给一个稳定的 id：`再加一行`复制出来的行按行号改 id，不靠出现序号猜。
+    if row is not None:
+        fid = f"wh-f-{_text(key)}-r{row}"
     raw = "" if value is None else str(value)
     # 表格单元格里列头已经是标签，再给每个格子挂一遍 label 就是三行表头；
     # 那时用 aria-label 保可读性，视觉上不重复。
@@ -541,7 +548,7 @@ def _input_html(field: dict, value: Any, *, textarea: bool = False,
     inert = ""
     if textarea:
         return Markup(f'<div class="wh-field">{label_html}'
-                      f'<textarea class="wh-input" id="{fid}" name="{_text(key)}" rows="2"{aria}{required}{inert}>'
+                      f'<textarea class="wh-input" id="{fid}" name="{form_name}" rows="2"{aria}{required}{inert}>'
                       f'{_text(raw)}</textarea></div>')
     widget = FIELD_TYPE_TO_INPUT.get(str(field.get("type") or "text"), "text")
     if widget == "select":
@@ -551,7 +558,7 @@ def _input_html(field: dict, value: Any, *, textarea: bool = False,
             selected = " selected" if str(option) == raw else ""
             inner.append(f'<option value="{_text(option)}"{selected}>{_text(option)}</option>')
         return Markup(f'<div class="wh-field">{label_html}'
-                      f'<select class="wh-input" id="{fid}" name="{_text(key)}"{aria}{required}{inert}>'
+                      f'<select class="wh-input" id="{fid}" name="{form_name}"{aria}{required}{inert}>'
                       f'{"".join(inner)}</select></div>')
     attrs = ""
     if widget == "number":
@@ -560,7 +567,7 @@ def _input_html(field: dict, value: Any, *, textarea: bool = False,
             attrs = ' min="0" max="100" step="any"'
     placeholder = _text(field.get("example") or "")
     return Markup(f'<div class="wh-field">{label_html}'
-                  f'<input class="wh-input" id="{fid}" name="{_text(key)}" type="{widget}"'
+                  f'<input class="wh-input" id="{fid}" name="{form_name}" type="{widget}"'
                   f'{attrs}{aria}{required}{inert} placeholder="{placeholder}" value="{_text(raw)}"></div>')
 
 
@@ -577,7 +584,7 @@ def input_for(source: Any, *, textarea: bool = False, labelled: bool = True) -> 
 
 
 def input_for_key(field_key: Any, *, textarea: bool = False, labelled: bool = True,
-                  prefill: bool = True) -> Markup:
+                  prefill: bool = True, row: int | None = None) -> Markup:
     """Widget addressed by the descriptor field key itself (table columns).
 
     `prefill=False` renders the widget empty even when the page has values. 表格
@@ -590,7 +597,7 @@ def input_for_key(field_key: Any, *, textarea: bool = False, labelled: bool = Tr
     if field is None:
         return Markup("")
     value = _value_for(field.get("key")) if prefill else None
-    return _input_html(field, value, textarea=textarea, labelled=labelled)
+    return _input_html(field, value, textarea=textarea, labelled=labelled, row=row)
 
 
 def static_for(source: Any) -> Markup:

@@ -634,7 +634,8 @@ def test_readonly_table_draws_one_record_not_rows_copies():
     node = {"type": "table", "params": {"columns": [{"key": "f_title", "label": "款号"}], "rows": 2},
             "source_fields": ["title"]}
     html = render_read_only(page(node), VALUES, {})
-    assert html.count("<tr>") == 2  # 一行表头 + 一行明细
+    # 数 "<tr" 而不是 "<tr>"：填表区的行带 data-row（2026-11-11 起一行一条记录）。
+    assert html.count("<tr") == 2  # 一行表头 + 一行明细
 
 
 def test_table_honours_a_flat_rows_count():
@@ -642,11 +643,11 @@ def test_table_honours_a_flat_rows_count():
     node = {"type": "table", "params": {"columns": [{"key": "f_title", "label": "款号"}]},
             "rows": 3, "source_fields": ["title"]}
     html = render_interface(page(node), VALUES, AGGREGATES)
-    assert html.count("<tr>") == 4  # 一行表头 + 三行明细
+    assert html.count("<tr") == 4  # 一行表头 + 三行明细
 
     # 声明过的上限在页面上也生效：写 9 不会画出 9 行（校验器此时已先报错）。
     clamped = dict(node, rows=9)
-    assert render_interface(page(clamped), VALUES, AGGREGATES).count("<tr>") == 6
+    assert render_interface(page(clamped), VALUES, AGGREGATES).count("<tr") == 6
 
 
 def test_readonly_evidence_says_so_when_nothing_is_pasted():
@@ -760,11 +761,24 @@ def test_tabs_render_one_panel_per_child():
     assert "<script" not in html          # no JavaScript for the tabs
 
 
+def test_table_rows_are_numbered_so_each_becomes_one_record():
+    """一页多条记录（2026-11-11）：每行的控件名带 @行号，服务端按行分开存。"""
+    html = render_interface(one("table"), VALUES, AGGREGATES)
+    assert 'name="f_title@0"' in html and 'name="f_title@1"' in html
+    assert html.count("data-row=") == 2
+
+
+def test_only_the_fill_view_offers_another_row():
+    # 「再加一行」是填表用的；只读的人点了也没地方存，不该看见。
+    assert "data-table-add" in render_interface(one("table"), VALUES, AGGREGATES)
+    assert "data-table-add" not in render_read_only(one("table"), VALUES, {})
+
+
 def test_table_declares_its_columns_as_headers():
     html = render_interface(one("table"), VALUES, AGGREGATES)
     assert "<th>款号</th>" in html
     assert "<th>状态</th>" in html
-    assert html.count("<tr>") == 1 + 2        # header row + two body rows
+    assert html.count("<tr") == 1 + 2        # header row + two body rows
 
 
 def test_spacer_and_divider_carry_no_readable_text():

@@ -176,6 +176,8 @@ ROLLUP_STATE_BADGES = {"counted": "human", "counted_unlinked": "vacant",
                        "rolled": "human", "unlinked": "vacant", "draft": "decision",
                        "retracted": ""}
 ENTRY_LINK_PURPOSE = "oams:entry-link:v1"
+# 撤回一条已存的记录：部门管理员才能做，动之前先记审计（谁、哪条、什么状态）。
+ENTRY_RETRACT_PURPOSE = "oams:entry-retract:v1"
 #: 一条记录上的动作（通过 / 驳回）用这张令牌：与「关联工作项」「填写」各一张，
 #: 一张令牌只能做它对应的那件事。
 ENTRY_ACTION_PURPOSE = "oams:entry-action:v1"
@@ -510,15 +512,46 @@ def _fill_values_from_form(fields, form) -> dict[str, Any]:
     return values
 
 
+def _entry_rows(form, field_keys):
+    """把提交上来的格子按行拆开：name 形如 `key@3` 的归到第 3 行。
+
+    表格的每一行现在各存一条记录（2026-11-11）。带行号的键按行归组，不带的
+    （老页面、非表格控件）归到 None 那一组，照旧只落一条。csrf 之类的键不是
+    格子，先丢掉——否则每个表单都会多出一行「只填了 csrf」的假记录。
+    """
+    rows: dict[int | None, dict[str, list[str]]] = {}
+    for key, value in form.multi_items():
+        base, at, index = key.rpartition("@")
+        name = base if (at and index.isdigit() and base) else key
+        if name not in field_keys:
+            continue
+        slot = int(index) if name is not key else None
+        rows.setdefault(slot, {}).setdefault(name, []).append(value)
+    return rows
+
+
+def _row_has_content(values) -> bool:
+    """这一行是不是一个字都没填（空行不存，也不报必填）。"""
+    return any(value.strip() for group in values.values() for value in group)
+
+
 def _read_entry_form(fields, status_map, form):
     """Turn posted keys into standard columns plus the department's own extras."""
+    values: dict[str, list[str]] = {}
+    for key, value in form.multi_items():
+        values.setdefault(key, []).append(value)
+    return _read_one_record(fields, status_map, values)
+
+
+def _read_one_record(fields, status_map, values):
+    """一行格子 → 标准列 + 部门自己的列；出错时第三项是给人看的一句话。"""
     standard = {}
     extra = {}
     for field in fields:
         key = field.get("key")
         if not key:
             continue
-        posted = [value.strip() for value in form.getlist(key)]
+        posted = [value.strip() for value in values.get(key, [])]
         raw = next((value for value in posted if value), "")
         map_to = field.get("map_to")
         # 一个填报页会给同一个字段渲染好几个控件（每块模块各一行）。空行视为
@@ -1409,6 +1442,10 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
             conn, principal["member_id"], "workforce.work_items", "manage")
         link_items, link_positions = _entry_link_targets(
             conn, org_unit_id, company_scope, can_manage_work_items)
+        # 撤回已存记录只有本部门管理员能点。这句必须在 with 里面算：连接一关，
+        # 上下文里的任何查询都会炸成 500。
+        can_retract = page["org_unit_id"] in security.administered_org_unit_ids(
+            conn, principal["member_id"])
         pages = _pages_for_reader(conn, principal, org_unit_id)
         found = _visible_departments(conn, principal["member_id"])
         counts = {row["org_unit_id"]: _pages_for_reader(conn, principal, row["org_unit_id"])
@@ -1472,6 +1509,10 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         "link_positions": link_positions,
         "link_purpose": ENTRY_LINK_PURPOSE,
         "link_csrf": _form_token(request, ENTRY_LINK_PURPOSE),
+        # 撤回已存的记录：只有本部门管理员能点（公司级管理员当然也算），
+        # 共享进来只读的人、普通填表人都看不到这颗按钮。
+        "can_retract": can_retract,
+        "retract_csrf": _form_token(request, ENTRY_RETRACT_PURPOSE),
         "action_csrf": _form_token(request, ENTRY_ACTION_PURPOSE),
         "work_item_csrf": _form_token(request, "oams:work-item-form:v1"),
         "can_manage_work_items": can_manage_work_items,
@@ -1510,25 +1551,36 @@ async def department_page_submit(request: Request, org_unit_id: UUID, interface_
         descriptor = page["descriptor"]
         fields = [f for f in descriptor.get("fields", []) if isinstance(f, dict) and f.get("key")]
         form = await request.form()
-        standard, extra, problem = _read_entry_form(fields, descriptor.get("status_map", {}), form)
-        if problem is not None:
-            return _workbench_page(request, principal, org_unit_id, interface_id, error=problem,
-                                   values=_fill_values_from_form(fields, form), status_code=400)
+        # 每一行各存一条：带行号的键按行分组，空行跳过（空行不报必填，也不落库）。
+        rows = _entry_rows(form, {f["key"] for f in fields})
+        solid = [(index, values) for index, values in rows.items() if _row_has_content(values)]
         mode = _entry_mode_for(page["status"])
-        columns = dict(standard)
-        columns["extra"] = Jsonb(extra)
-        columns["reported_by"] = principal["member_id"]
-        columns["entry_mode"] = mode
-        keys = ", ".join(columns)
-        placeholders = ", ".join(["%s"] * len(columns))
-        entry = conn.execute(
-            "INSERT INTO oams.interface_entries (interface_id, " + keys + ") VALUES (%s, " + placeholders + ")"
-            + " RETURNING entry_id, title, status, note, evidence, reported_at",
-            (interface_id, *columns.values())).fetchone()
-        api.audit(conn, principal["member_id"], "interface_entry.created", "interface_entry",
-                  entry["entry_id"],
-                  f"在部门页面填了一条「{entry['title']}」（{_entry_mode_label(mode)}）", entry)
-    return RedirectResponse(url=base + "?saved=1", status_code=303)
+        created = []
+        for index, values in solid:
+            standard, extra, problem = _read_one_record(
+                fields, descriptor.get("status_map", {}), values)
+            if problem is not None:
+                return _workbench_page(request, principal, org_unit_id, interface_id,
+                                       error=problem, status_code=400)
+            columns = dict(standard)
+            columns["extra"] = Jsonb(extra)
+            columns["reported_by"] = principal["member_id"]
+            columns["entry_mode"] = mode
+            keys = ", ".join(columns)
+            placeholders = ", ".join(["%s"] * len(columns))
+            created.append(conn.execute(
+                "INSERT INTO oams.interface_entries (interface_id, " + keys + ") VALUES (%s, " + placeholders + ")"
+                + " RETURNING entry_id, title, status, note, evidence, reported_at",
+                (interface_id, *columns.values())).fetchone())
+        if not created:
+            return _workbench_page(request, principal, org_unit_id, interface_id,
+                                   error="一格都没填：填一条再提交。", status_code=400)
+        for entry in created:
+            api.audit(conn, principal["member_id"], "interface_entry.created", "interface_entry",
+                      entry["entry_id"],
+                      f"在部门页面填了一条「{entry['title']}」（{_entry_mode_label(mode)}）", entry)
+    return RedirectResponse(url=base + ("?saved=%d" % len(created) if len(created) > 1 else "?saved=1"),
+                            status_code=303)
 
 
 @router.post("/departments/{org_unit_id}/{interface_id}/entries/{entry_id}/link")
@@ -1603,6 +1655,67 @@ def entry_link(request: Request, org_unit_id: UUID, interface_id: UUID, entry_id
     except ForeignKeyViolation:
         return RedirectResponse(url=base + "?error=work-item-invalid", status_code=303)
     return RedirectResponse(url=base + "?saved=linked", status_code=303)
+
+
+@router.post("/departments/{org_unit_id}/{interface_id}/entries/{entry_id}/retract")
+def entry_retract(request: Request, org_unit_id: UUID, interface_id: UUID, entry_id: UUID,
+                  csrf: str = Form(...), reason: str = Form("")):
+    """撤回一条已存的记录：不真删，标成「已撤回」并记一条审计。
+
+    为什么不是 DELETE：填过的数一旦真删，谁在什么时候把哪条抹掉就没人知道了，
+    而部门数字全靠这些记录算。撤回把它移出汇总（status_entry 不再是 active），
+    记录本身留在表里，审计里有一条「谁、哪条、原来什么状态、为什么」。
+    权限只给本部门管理员——普通填表人能加不能改别人的数。
+    """
+    try:
+        principal = _require(request, "workforce.reports", "read")
+        _require(request, "workforce.reports", "submit")
+    except _NotSignedIn:
+        return RedirectResponse(url="/login?next=/departments", status_code=302)
+    except _NotPermitted:
+        return _denied(request, "撤回记录需要 workforce.reports/read 与 submit 权限。")
+    api.require_app_scope(principal, "entries:write")
+    _check_form_token(request, csrf, ENTRY_RETRACT_PURPOSE)
+    base = f"/departments/{org_unit_id}/{interface_id}"
+    with connection() as conn:
+        unit = _resolve_department(conn, principal, org_unit_id)
+        if unit is None:
+            return _denied(request, "你不在这个部门的范围内。")
+        page = _page_version(conn, org_unit_id, interface_id)
+        if page is None:
+            return _denied(request, "这个页面不存在或不属于该部门。")
+        can_view, _can_fill = _page_access(conn, principal, page)
+        if not can_view:
+            return _denied(request, "你不在这个部门的范围内。")
+        # 管理员判定用的是「这个部门归不归你管」，不是「你能不能填这一页」：
+        # 共享进来能填的人也不该能撤回别人的记录。
+        if page["org_unit_id"] not in security.administered_org_unit_ids(conn, principal["member_id"]):
+            return _denied(request, "撤回记录要部门管理员来做。")
+        entry = conn.execute(
+            """SELECT e.entry_id, e.title, e.status_entry, e.reported_at
+               FROM oams.interface_entries e
+               WHERE e.entry_id = %s AND e.interface_id IN (
+                   SELECT v.interface_id FROM oams.interfaces v
+                    WHERE v.org_unit_id = %s AND v.slug = %s)""",
+            (entry_id, org_unit_id, page["slug"])).fetchone()
+        if entry is None:
+            return _denied(request, "找不到这条记录。")
+        if entry["status_entry"] != "active":
+            return RedirectResponse(url=base + "?saved=retracted", status_code=303)
+        conn.execute(
+            """UPDATE oams.interface_entries
+                  SET status_entry = 'retracted', retracted_by = %s, retracted_at = now()
+                WHERE entry_id = %s AND status_entry = 'active'""",
+            (principal["member_id"], entry_id))
+        api.audit(conn, principal["member_id"], "interface_entry.retracted",
+                  "interface_entry", entry_id,
+                  reason.strip() or f"撤回了「{entry['title']}」这条记录",
+                  # 审计里的 before/after：before 是撤回前、after 是撤回后，
+                  # 顺序别写反——事后查「这条原来什么状态」全靠它。
+                  {"status_entry": "retracted", "retracted_by": str(principal["member_id"]),
+                   "reason": reason.strip()},
+                  {"status_entry": "active"})
+    return RedirectResponse(url=base + "?saved=retracted", status_code=303)
 
 
 @router.post("/departments/{org_unit_id}/{interface_id}/entries/{entry_id}/transition")

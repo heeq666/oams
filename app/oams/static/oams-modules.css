@@ -1048,3 +1048,7 @@
 .wh-timeline-add summary::-webkit-details-marker { display: none; }
 .wh-timeline-add summary::marker { content: ''; }
 .wh-timeline-add[open] summary { margin-bottom: 8px; }
+
+/* 明细表一次交多条：「再加一行」按钮与那句说明（2026-11-11） */
+.wh-table-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 10px; }
+.wh-table-actions .wh-table-hint { margin: 0; }
