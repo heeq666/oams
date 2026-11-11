@@ -228,6 +228,7 @@ PATHS+=(
   "scripts/opensource-redact.txt"
   "scripts/opensource-rewrite.sh"
   "scripts/opensource-mailmap.txt"
+  "scripts/opensource-message-rules.txt"
 )
 
 # 顶栏与登录页那两张 logo：历史里有两段路径——改名（2246121）之前是
