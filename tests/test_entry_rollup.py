@@ -928,3 +928,44 @@ def test_page_entries_never_lists_the_same_entry_twice(republished_world):
 
     assert len(ids) == 2
     assert sorted(ids) == sorted([both["entries"]["old"], both["entries"]["new"]])
+
+# --- 汇总那几行给填表人看，不给开发者看（2026-11-11） ----------------------
+
+DESCRIPTOR_WITH_FIELDS = {
+    "fields": [
+        {"key": "stage", "label": "处理情况", "map_to": "status"},
+        {"key": "amount", "label": "金额"},
+    ],
+    "status_map": {"待办": "planned", "已完成": "done"},
+}
+
+
+def test_rollup_words_are_chinese_not_metric_jargon():
+    from oams.web import _readable_rollup
+
+    rollup = {"available": True, "metrics": [
+        {"metric_key": "dept.A.money", "label": "涉及金额", "agg": "sum",
+         "from_field": "amount", "formatted": "1,200", "entry_count": 2},
+        {"metric_key": "dept.A.open", "label": "未完成", "agg": "count",
+         "from_field": "stage", "where_status": "planned", "formatted": "3", "entry_count": 3},
+    ]}
+    metrics = _readable_rollup(rollup, DESCRIPTOR_WITH_FIELDS)["metrics"]
+    money, open_count = metrics
+    assert money["agg_label"] == "求和" and money["field_label"] == "金额"
+    assert open_count["agg_label"] == "计数" and open_count["field_label"] == "处理情况"
+    assert open_count["where_word"] == "待办"          # 用部门自己的词，不用 planned
+    for item in metrics:
+        assert item["agg_label"] not in ("count", "sum")
+        assert item["where_word"] not in ("planned", "done")
+
+
+def test_rollup_labels_fall_back_to_the_key_when_the_field_is_unknown():
+    from oams.web import _readable_rollup
+
+    rollup = {"available": True, "metrics": [
+        {"metric_key": "x", "label": "某数", "agg": "weird", "from_field": "mystery",
+         "where_status": "nowhere", "formatted": "0", "entry_count": 0}]}
+    metric = _readable_rollup(rollup, {"fields": [], "status_map": {}})["metrics"][0]
+    assert metric["agg_label"] == "weird"
+    assert metric["field_label"] == "mystery"
+    assert metric["where_word"] == "nowhere"

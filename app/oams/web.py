@@ -178,6 +178,33 @@ ROLLUP_STATE_BADGES = {"counted": "human", "counted_unlinked": "vacant",
 ENTRY_LINK_PURPOSE = "oams:entry-link:v1"
 # 撤回一条已存的记录：部门管理员才能做，动之前先记审计（谁、哪条、什么状态）。
 ENTRY_RETRACT_PURPOSE = "oams:entry-retract:v1"
+
+# 汇总那几行给填表人看，不是给开发者看：口径写「计数/求和」，字段写页面上的
+# 中文名，状态写本部门自己的词。英文键名（count / stage / planned）一律不出现在
+# 界面上（见 AGENTS.md「界面语言」）。
+AGG_WORDS = {"count": "计数", "count_distinct": "去重计数", "sum": "求和",
+             "avg": "平均", "max": "最大", "min": "最小"}
+
+
+def _readable_rollup(rollup, descriptor):
+    """把汇总里的机器口径换成中文，缺什么就退回原值，不猜。"""
+    if not isinstance(rollup, dict):
+        return rollup
+    labels = {str(f.get("key")): (f.get("label") or str(f.get("key")))
+              for f in descriptor.get("fields") or [] if isinstance(f, dict)}
+    words = {}
+    for department_word, standard in (descriptor.get("status_map") or {}).items():
+        words.setdefault(str(standard), str(department_word))
+    metrics = []
+    for metric in rollup.get("metrics") or []:
+        item = dict(metric)
+        item["agg_label"] = AGG_WORDS.get(str(metric.get("agg")), str(metric.get("agg") or ""))
+        field_key = metric.get("from_field")
+        item["field_label"] = labels.get(str(field_key), str(field_key or "")) if field_key else ""
+        status = metric.get("where_status")
+        item["where_word"] = words.get(str(status), str(status or "")) if status else ""
+        metrics.append(item)
+    return dict(rollup, metrics=metrics)
 #: 一条记录上的动作（通过 / 驳回）用这张令牌：与「关联工作项」「填写」各一张，
 #: 一张令牌只能做它对应的那件事。
 ENTRY_ACTION_PURPOSE = "oams:entry-action:v1"
@@ -1503,7 +1530,7 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         "status_labels": STATUS_LABELS,
         # Rollup: the department's own numbers, why they are what they are, and the
         # link form that moves an entry from "unlinked" into "rolled".
-        "rollup": rollup,
+        "rollup": _readable_rollup(rollup, descriptor),
         "rollup_counts": rollup.get("counts") or {},
         "link_items": link_items,
         "link_positions": link_positions,

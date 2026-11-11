@@ -518,6 +518,22 @@ def test_flow_strip_uses_the_declared_stage_labels():
     assert html.count('class="wh-stage"') == 2
 
 
+def test_flow_strip_still_draws_stages_when_only_labels_are_given():
+    node = {"type": "flow_strip", "params": {"labels": ["收件", "分派", "处理"], "metrics": []}}
+    html = render_interface(page(node), {}, AGGREGATES)
+    assert html.count('class="wh-stage"') == 3
+    for word in ("收件", "分派", "处理"):
+        assert word in html
+    assert html.count(">—<") == 3          # 没有指标就写「—」，不是空态
+    assert "还没有绑定流程指标" not in html
+
+
+def test_flow_strip_without_labels_or_metrics_says_so():
+    html = render_interface(page({"type": "flow_strip", "params": {}}), {}, AGGREGATES)
+    assert "还没有绑定流程指标" in html
+    assert 'class="wh-stage"' not in html
+
+
 def test_status_chart_splits_the_aggregate_by_status_word():
     html = render_interface(one("status_chart"), {}, AGGREGATES)
     for word in STATUS_MAP:
