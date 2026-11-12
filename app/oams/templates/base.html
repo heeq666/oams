@@ -500,7 +500,11 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                             border-radius: var(--r-control); font-size: 14px;
                             border-color: var(--line); box-sizing: border-box; }
   input:not([type="checkbox"]):not([type="radio"]), select { height: 30px; padding: 0 12px; }
-  textarea { min-height: 120px; padding: 12px 12px; line-height: 20px; }
+  /* 文本域只许往下拉：默认 resize: both，拖右下角会写 inline width，绕过 width:100%
+     把框横着拉出卡片（2026-11-12 老大踩到）。max-width 再兜一道：别的路径写死宽度
+     也不越界，拉高仍在正常流里，卡片会跟着长。 */
+  textarea { min-height: 120px; padding: 12px 12px; line-height: 20px;
+             resize: vertical; max-width: 100%; }
   /* 下拉框的收起态：系统箭头换成同一支 12px 的细线箭头（text/muted），给箭头留出
      34px 的右内边距，否则长选项会顶到箭头上。展开态由 wh-select.js 接管。 */
   select:not([multiple]) { appearance: none; -webkit-appearance: none; padding-right: 34px;
