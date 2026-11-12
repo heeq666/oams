@@ -1745,6 +1745,70 @@ def entry_retract(request: Request, org_unit_id: UUID, interface_id: UUID, entry
     return RedirectResponse(url=base + "?saved=retracted", status_code=303)
 
 
+class _EntryActionRefused(Exception):
+    """这个动作对这条记录做不了，消息就是给人看的那句话。"""
+
+
+def _apply_entry_action(conn, principal, page, entry, action: str, note: str) -> dict[str, Any]:
+    """把页面自己声明的动作落到一条记录上——网页那颗按钮和 `/v1` 那个出口共用这一份。
+
+    为什么抽出来：动作有哪些、哪几个对**这条记录现在的状态**成立、落成哪个标准态，
+    是 `descriptor.action_for / action_applies / action_target_status` 三条规则定的。
+    网页和 JSON 出口各写一遍，迟早会出现「按钮能点、接口说不行」或者更糟的反过来。
+    做完就地写审计，调用方只负责把结果包成自己的出口（跳转或 JSON）。
+    """
+    descriptor = page["descriptor"] or {}
+    declared = action_for(descriptor, action)
+    if declared is None:
+        raise _EntryActionRefused("这一页没有这个动作。")
+    word = _entry_status_word(descriptor, entry)
+    if not action_applies(declared, word):
+        # 请求里带的动作不算数：能不能做由这条记录现在是什么状态决定。
+        raise _EntryActionRefused("这条记录现在的状态不能点这个动作。")
+    target_word = str(declared.get("to") or "")
+    target_status = action_target_status(descriptor, declared)
+    if target_status is None:
+        raise _EntryActionRefused("这一页没有这个动作。")
+    reason = (note or "").strip()
+    if declared.get("note") and not reason:
+        raise _EntryActionRefused("驳回要写一句原因，看的人才知道该改什么。")
+    status_field = next(
+        (str(f.get("key")) for f in (descriptor.get("fields") or [])
+         if isinstance(f, dict) and f.get("map_to") == "status" and f.get("key")),
+        None)
+    # 「阻塞」这个状态在库里必须带一句原因（schema 的 check 约束就是这么写的），
+    # 而驳回的那句原因正好就是它——同一句话不让人在第二个框里再打一遍。
+    # 反过来，从阻塞移到别的状态时把旧原因清掉：留着会让人以为它还在被卡着。
+    blocked_reason = reason if target_status == "blocked" else None
+    clear_blocked = target_status != "blocked" and entry["status"] == "blocked"
+    if status_field:
+        conn.execute(
+            """UPDATE oams.interface_entries
+                  SET status = %s,
+                      extra = jsonb_set(COALESCE(extra, '{}'::jsonb),
+                                        %s::text[], to_jsonb(%s::text), true),
+                      blocked_reason = COALESCE(%s, CASE WHEN %s THEN NULL
+                                                         ELSE blocked_reason END)
+                WHERE entry_id = %s""",
+            (target_status, [status_field], target_word, blocked_reason, clear_blocked,
+             entry["entry_id"]))
+    else:
+        conn.execute(
+            """UPDATE oams.interface_entries
+                  SET status = %s,
+                      blocked_reason = COALESCE(%s, CASE WHEN %s THEN NULL
+                                                         ELSE blocked_reason END)
+                WHERE entry_id = %s""",
+            (target_status, blocked_reason, clear_blocked, entry["entry_id"]))
+    api.audit(conn, principal["member_id"], "interface_entry.transitioned", "interface_entry",
+              entry["entry_id"],
+              f"把「{entry['title']}」从「{word}」改成「{target_word}」"
+              + (f"｜{reason}" if reason else ""),
+              {"from": word, "to": target_word, "action": action})
+    return {"entry_id": str(entry["entry_id"]), "action": action, "from_word": word,
+            "to_word": target_word, "status": target_status, "note": reason or None}
+
+
 @router.post("/departments/{org_unit_id}/{interface_id}/entries/{entry_id}/transition")
 def entry_transition(request: Request, org_unit_id: UUID, interface_id: UUID, entry_id: UUID,
                      csrf: str = Form(...), action: str = Form(...), note: str = Form("")):
@@ -1794,53 +1858,11 @@ def entry_transition(request: Request, org_unit_id: UUID, interface_id: UUID, en
             (entry_id, org_unit_id, page["slug"])).fetchone()
         if entry is None:
             return _denied(request, "找不到这条记录。")
-        declared = action_for(descriptor, action)
-        if declared is None:
-            return RedirectResponse(url=base + "?error=" + urllib.parse.quote("这一页没有这个动作。"), status_code=303)
-        word = _entry_status_word(descriptor, entry)
-        if not action_applies(declared, word):
-            # 表单带回来的动作不算数：能不能点由这条记录现在是什么状态决定。
-            return RedirectResponse(url=base + "?error=" + urllib.parse.quote("这条记录现在的状态不能点这个动作。"), status_code=303)
-        target_word = str(declared.get("to") or "")
-        target_status = action_target_status(descriptor, declared)
-        if target_status is None:
-            return RedirectResponse(url=base + "?error=" + urllib.parse.quote("这一页没有这个动作。"), status_code=303)
-        reason = note.strip()
-        if declared.get("note") and not reason:
-            return RedirectResponse(url=base + "?error=" + urllib.parse.quote("驳回要写一句原因，看的人才知道该改什么。"), status_code=303)
-        status_field = next(
-            (str(f.get("key")) for f in (descriptor.get("fields") or [])
-             if isinstance(f, dict) and f.get("map_to") == "status" and f.get("key")),
-            None)
-        # 「阻塞」这个状态在库里必须带一句原因（schema 的 check 约束就是这么写的），
-        # 而驳回的那句原因正好就是它——同一句话不让人在第二个框里再打一遍。
-        # 反过来，从阻塞移到别的状态时把旧原因清掉：留着会让人以为它还在被卡着。
-        blocked_reason = reason if target_status == "blocked" else None
-        clear_blocked = target_status != "blocked" and entry["status"] == "blocked"
-        if status_field:
-            conn.execute(
-                """UPDATE oams.interface_entries
-                      SET status = %s,
-                          extra = jsonb_set(COALESCE(extra, '{}'::jsonb),
-                                            %s::text[], to_jsonb(%s::text), true),
-                          blocked_reason = COALESCE(%s, CASE WHEN %s THEN NULL
-                                                             ELSE blocked_reason END)
-                    WHERE entry_id = %s""",
-                (target_status, [status_field], target_word, blocked_reason, clear_blocked,
-                 entry_id))
-        else:
-            conn.execute(
-                """UPDATE oams.interface_entries
-                      SET status = %s,
-                          blocked_reason = COALESCE(%s, CASE WHEN %s THEN NULL
-                                                             ELSE blocked_reason END)
-                    WHERE entry_id = %s""",
-                (target_status, blocked_reason, clear_blocked, entry_id))
-        api.audit(conn, principal["member_id"], "interface_entry.transitioned", "interface_entry",
-                  entry_id,
-                  f"把「{entry['title']}」从「{word}」改成「{target_word}」"
-                  + (f"｜{reason}" if reason else ""),
-                  {"from": word, "to": target_word, "action": action})
+        try:
+            _apply_entry_action(conn, principal, page, entry, action, note)
+        except _EntryActionRefused as refused:
+            return RedirectResponse(url=base + "?error=" + urllib.parse.quote(str(refused)),
+                                    status_code=303)
     return RedirectResponse(url=base + "?saved=transitioned", status_code=303)
 
 
@@ -4367,7 +4389,13 @@ def _api_principal(request: Request) -> dict[str, Any]:
 
 
 class _JsonForm:
-    """把 JSON 对象当表单读：_read_entry_form 只要 getlist()。"""
+    """把 JSON 对象当表单读：`getlist()`、`multi_items()`、`__contains__`、`get()`。
+
+    `_read_entry_form` / `_entry_rows` 是照 Starlette 的 `FormData` 写的，表单那边
+    一个键可以有多个值（同一字段在几行、几块模块里各有一个控件）。JSON 这边也一样：
+    值给数组就摊成多条，给标量就一条。少实现一个 `multi_items()` 曾让
+    `POST /v1/interfaces/{id}/entries` 一调就 500——那时没有测试走过这条路。
+    """
 
     def __init__(self, data: dict[str, Any]):
         self._data = data
@@ -4379,6 +4407,24 @@ class _JsonForm:
         if isinstance(value, (list, tuple)):
             return [str(item) for item in value]
         return [str(value)]
+
+    def multi_items(self) -> list[tuple[str, str]]:
+        pairs: list[tuple[str, str]] = []
+        for key, value in self._data.items():
+            if isinstance(value, (list, tuple)):
+                pairs.extend((key, str(item)) for item in value)
+            else:
+                pairs.append((key, str(value)))
+        return pairs
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._data
+
+    def get(self, key: str, default: Any = None) -> Any:
+        value = self._data.get(key)
+        if isinstance(value, (list, tuple)):
+            return str(value[0]) if value else default
+        return default if value is None else str(value)
 
 
 def _json_error(detail: str, code: int = 422):
@@ -4918,6 +4964,10 @@ def api_list_entries(request: Request, interface_id: UUID, limit: int = 200):
         item["version_no"] = row["version_no"]
         item["reported_at"] = row["reported_at"].isoformat() if row["reported_at"] else None
         item["extra"] = row["extra"] or {}
+        # 这条记录现在能做哪几个动作：AI 读完就知道下一步能调什么，不必猜动作名。
+        # 与工作台同一个口径（`entry_actions` + `action_applies`），不另写一套。
+        item["actions"] = [action.get("key") for action in entry_actions(page["descriptor"] or {})
+                           if action_applies(action, item["status_word"])]
         entries.append(item)
     return {"interface_id": str(interface_id), "slug": page["slug"], "count": len(entries),
             "entries": entries}
@@ -4985,3 +5035,94 @@ async def api_create_entry(request: Request, interface_id: UUID):
         "status_entry": "active",
         "extra": extra,
     }, status_code=201)
+
+
+@router.get("/v1/pages")
+def api_department_interfaces(request: Request, org_code: str = ""):
+    """应用看一个部门里有哪些页面。
+
+    AI 不该从人嘴里抄 `interface_id`：它拿着一张票，票代表的那个人本来就看得见
+    自己部门的页面清单。这里给的就是那份清单（草稿也在内，并标出状态），
+    拿到 `interface_id` 之后再用 `/v1/interfaces/{id}` 读定义、读条目。
+
+    只给**部门范围内**的页：别人开给你的「参考页」不在这里，走 `/v1/me` 的
+    `reference_pages`——那批页只给定义，不给条目，混在一起会让人以为也能填。
+    """
+    principal = _api_principal(request)
+    with connection() as conn:
+        unit = conn.execute(
+            """SELECT org_unit_id, org_code, name FROM oams.org_units
+                WHERE upper(org_code) = upper(%s) AND status = 'active'""",
+            ((org_code or "").strip(),)).fetchone()
+        if unit is None:
+            return _json_error(f"没有这个部门：{org_code}——部门码从 /v1/me 的 "
+                               "writable_org_units 里取")
+        # 读页面清单与读条目同一条范围：`interfaces:draft`（要建页的人）或
+        # `entries:read:dept`（只看不建的人）。两个都没有就是没被允许读这一部门。
+        _require_any_app_scope(principal, "interfaces:draft", "entries:read:dept")
+        if _resolve_department(conn, principal, unit["org_unit_id"]) is None:
+            raise HTTPException(
+                status_code=403,
+                detail="你不在这个部门的范围内：要照别人开给你的参考页做，用 /v1/me 的 "
+                       "reference_pages")
+        rows = _department_pages(conn, unit["org_unit_id"])
+    pages = [{
+        "interface_id": str(row["interface_id"]),
+        "slug": row["slug"],
+        "name": row["name"],
+        "status": row["status"],
+        "version_no": row["version_no"],
+        "entry_count": row["entry_count"],
+        "url": f"/departments/{unit['org_unit_id']}/{row['interface_id']}",
+    } for row in rows]
+    return {"org_unit_code": unit["org_code"], "name": unit["name"],
+            "count": len(pages), "pages": pages}
+
+
+@router.post("/v1/interfaces/{interface_id}/entries/{entry_id}/actions")
+async def api_entry_action(request: Request, interface_id: UUID, entry_id: UUID):
+    """应用替人按一下记录上的动作（通过／驳回这一类，动作由页面自己声明）。
+
+    与网页那颗按钮走**同一个函数**（`_apply_entry_action`），所以判据、审计、
+    落成哪个标准态都一样：票能做的等于这个人能做的，不多一分。这张票要有
+    `entries:write`（和填报同一条范围）——按动作就是在改记录。
+    """
+    principal = _api_principal(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        return _json_error("请求体必须是 JSON", 400)
+    if not isinstance(payload, dict):
+        return _json_error("请求体必须是 JSON 对象")
+    action = str(payload.get("action") or "").strip()
+    note = str(payload.get("note") or "").strip()
+    if not action:
+        return _json_error("action 是必填的：这一页有哪些动作从 oams_page_definition 取")
+    with connection() as conn:
+        if not (has_permission(conn, principal["member_id"], "workforce.reports", "read")
+                and has_permission(conn, principal["member_id"], "workforce.reports", "submit")):
+            raise HTTPException(status_code=403, detail="改记录状态需要 workforce.reports 读写权限")
+        api.require_app_scope(principal, "entries:write")
+        page = _one_page(conn, interface_id)
+        if page["status"] == "archived":
+            return _json_error("这一版已归档，不能再改它的记录；先打开这个页面现在的版本", 409)
+        if not can_access_org_unit(conn, principal["member_id"], page["org_unit_id"]):
+            if not security.can_fill_interface(conn, principal["member_id"],
+                                              page["org_unit_id"], page["slug"]):
+                raise HTTPException(
+                    status_code=403,
+                    detail="这一页对你只读：你的部门能看，不能改它的记录")
+        entry = conn.execute(
+            """SELECT entry_id, title, status, extra, interface_id
+                 FROM oams.interface_entries
+                WHERE entry_id = %s AND interface_id = %s AND status_entry = 'active'""",
+            (entry_id, interface_id)).fetchone()
+        if entry is None:
+            return _json_error("这条记录不在这里：条目编号要来自这一版的条目清单", 404)
+        try:
+            outcome = _apply_entry_action(conn, principal, page, entry, action, note)
+        except _EntryActionRefused as refused:
+            return _json_error(str(refused), 409)
+    outcome.update({"interface_id": str(interface_id), "slug": page["slug"],
+                    "url": f"/departments/{page['org_unit_id']}/{interface_id}"})
+    return JSONResponse(outcome)

@@ -50,12 +50,14 @@ Content-Type: application/json
 
 | 想干什么 | 请求 |
 | --- | --- |
-| 读本部门条目 | `GET {base}/v1/interfaces/{interface_id}/entries` |
+| 看一个部门里有哪些页（拿 `interface_id`） | `GET {base}/v1/pages?org_code=GA` → 每页带 `interface_id`、`slug`、`name`、`status`、`version_no`、`entry_count`（草稿也在内；只列自己部门范围内的页） |
+| 读本部门条目 | `GET {base}/v1/interfaces/{interface_id}/entries` → 每条带 `entry_id`、`title`、`status_word`、`actions`（这条现在能做哪几个动作） |
 | 往页面里填报条目 | `POST {base}/v1/interfaces/{interface_id}/entries`，体是 `{"values": {字段: 值}}` |
 | 新建草稿页面 | `POST {base}/v1/interfaces`，体是 `{"slug": ..., "name": ..., "descriptor": {...}}` |
 | 把草稿送审 | `POST {base}/v1/interfaces/{interface_id}/submit`，不需要请求体（只有草稿能送） |
 | 回读一页现在什么状态 | `GET {base}/v1/interfaces/{interface_id}` → `status`、`review_stage`、`versions` |
 | 替人签一版页面 | `POST {base}/v1/interfaces/{interface_id}/review`，体是 `{"decision": "approve"\|"reject", "note": "..."}`（退回必须写 note） |
+| 按一下记录上的动作 | `POST {base}/v1/interfaces/{interface_id}/entries/{entry_id}/actions`，体是 `{"action": "动作名", "note": "..."}`（动作名从定义或那一条的 `actions` 里取；要求写原因的动作不写 `note` 会被 422 打回） |
 | 看我手上还有哪些事 | `GET {base}/v1/work-items?mine=true&open_only=true` → 每条带 `work_item_id`、`title`、`status` |
 | 替人报一条进展 | `POST {base}/v1/work-items/{work_item_id}/reports`，体是 `{"progress_value": 0-100, "note": "...", "evidence": "...必填"}` |
 | 回读这条进展记上没有 | `GET {base}/v1/work-items/{work_item_id}/reports` → 最新一条的 `submitted_via` 就是它被记成谁填的 |
@@ -79,7 +81,7 @@ Content-Type: application/json
 | 422 | 没有这个部门：NOPE | 部门代码写错了，要的是 `org_code`（如 `IT`）或 `org_unit_id` |
 | 403 | 你不在这个部门的范围内 | **这才是权限问题**：你这张票代表的人不在这个部门 → 请那个部门的人来点「允许」 |
 
-## 5. 有 MCP 就用这三个工具（省掉手写 HTTP）
+## 5. 有 MCP 就用这些工具（省掉手写 HTTP）
 
 OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据库**，只是替你带着票调上面那几个接口——票还是你手上那张。
 
@@ -94,10 +96,19 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 | `oams_check_descriptor` | 本地校验描述符，返回中文问题清单：哪一条、在哪个位置、怎么改 |
 | `oams_submit_page` | 建草稿并送审一步到位；只给 `interface_id` 就是给已有草稿补送审 |
 | `oams_page_definition` | 看某一页现在的定义（字段、模块、版式、指标）；别的部门开给你「可作参考」的页也能看 |
+| `oams_department_pages` | 看一个部门里有哪些页（草稿/待审核/已启用都在内），拿 `interface_id`——别等人从页面上抄编号给你 |
+| `oams_read_entries` | 读一页现在的条目：标题、状态、凭据，以及**每条现在能做哪几个动作** |
+| `oams_submit_entry` | 替这个人往一页里填一条记录；`values` 的键用这一页字段的 `key`，别自己造 |
+| `oams_record_action` | 按一下记录上的动作（如通过、驳回），只改这一条的状态 |
+| `oams_review_page` | 替人签一版页面：通过，或退回（必须写 `note` 说清改什么） |
 | `oams_my_work_items` | 看这张票代表的人手上还有哪些开着的工作项 |
 | `oams_submit_progress` | 替这个人报一条进展（只记进展，不改状态、不建事项） |
 
 顺序：`oams_departments` → 写 descriptor → `oams_check_descriptor` 到通过 → `oams_submit_page`。
+
+**替人干活的那一半，顺序不一样**：`oams_department_pages` 拿编号 →（要填就）`oams_read_entries` 先看现在有什么、别重复填 → `oams_submit_entry` 填 → `oams_read_entries` 回读确认 → 该动的用 `oams_record_action`。**回读到的才算数**：填完不读一遍，等于没确认。
+
+**签页是人的动作**：`oams_review_page` 要票里勾了「替你签页面审核」，而且这个人本来就够审核权——票签得不会比人多，勾了也越不过权限。
 
 **照着一页做自己部门一版**：`oams_departments` 会把别人开给你「可作参考」的页连编号一起列出来——不用问人要编号；`oams_page_definition` 拿那份定义 → 换掉部门码、岗位码、页面编号和指标名的部门前缀 → 走同一条 `oams_check_descriptor` → `oams_submit_page`。参考权只给定义，那条路上读条目一律 403；要是这不成立，说明站点把「参考」当成了「能看」。
 

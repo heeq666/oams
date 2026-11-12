@@ -335,3 +335,135 @@ def test_submit_page_builds_a_draft_and_reads_the_status_back(world, monkeypatch
     rows = [row for row in _audit_rows(world, interface_id)
             if row["event_type"] == "interface.review_requested"]
     assert rows, "工具送审也要在审计里留痕"
+
+
+# ---------------------------------------------------------------------------
+# ④ 让 AI 读得见、填得进、按得动：页面清单 / 条目 / 动作 / 签页
+# ---------------------------------------------------------------------------
+
+GA_ACTIONS = [
+    {"key": "collect", "label": "已取走", "from": ["待取"], "to": "已取"},
+    {"key": "return", "label": "退回", "from": ["待取"], "to": "退回", "note": True},
+]
+
+
+def _descriptor_with_actions() -> dict:
+    descriptor = json.loads(json.dumps(GA_DESCRIPTOR))
+    descriptor["actions"] = GA_ACTIONS
+    return descriptor
+
+
+def _ticket_tools(world, monkeypatch, tmp_path, scopes: list[str] | None = None) -> dict:
+    """一张能建页、能填、能读、能签的票，装到工具的环境里。"""
+    scopes = scopes or ["interfaces:draft", "entries:read:dept", "entries:write",
+                        "interfaces:review"]
+    ticket = _app_ticket(world, scopes)
+    _tool_client(world, monkeypatch, _write_token(tmp_path / "token.json", ticket["token"]))
+    return ticket
+
+
+def _a_page_via_tool(descriptor: dict | None = None) -> tuple[str, str]:
+    """用工具建一页并送审，回 (interface_id, slug)。"""
+    slug = "mcp-act-" + uuid.uuid4().hex[:6]
+    result = _call("oams_submit_page", {"slug": slug, "name": "有动作的页",
+                                        "descriptor": descriptor or _descriptor_with_actions()})
+    assert result.ok is True, result.payload
+    return result.payload["interface_id"], slug
+
+
+def test_the_ai_finds_the_pages_of_a_department_instead_of_asking_for_ids(world, monkeypatch,
+                                                                         tmp_path):
+    _ticket_tools(world, monkeypatch, tmp_path)
+    interface_id, slug = _a_page_via_tool()
+
+    result = _call("oams_department_pages", {"org_code": "GA"})
+    assert result.ok is True, result.payload
+    pages = result.payload["pages"]
+    mine = [page for page in pages if page["slug"] == slug]
+    assert mine and mine[0]["interface_id"] == interface_id
+    assert mine[0]["status"] == "pending", "送审后清单里该是待审核"
+    assert "待审核" in result.payload["summary"] and interface_id in result.payload["summary"]
+
+    missing = _call("oams_department_pages", {"org_code": "NOPE"})
+    assert missing.ok is False and missing.error_code == "LIVE_API_ERROR"
+    assert "没有这个部门" in missing.payload["message"]
+
+
+def test_the_ai_fills_a_record_and_reads_it_back(world, monkeypatch, tmp_path):
+    _ticket_tools(world, monkeypatch, tmp_path)
+    interface_id, _ = _a_page_via_tool()
+
+    written = _call("oams_submit_entry", {
+        "interface_id": interface_id,
+        "values": {"title": "打印机卡纸", "parcel_no": "OA-2026-88", "state_word": "待取"},
+    })
+    assert written.ok is True, written.payload
+    entry_id = written.payload["entry_id"]
+    assert written.payload["title"] == "打印机卡纸"
+
+    read = _call("oams_read_entries", {"interface_id": interface_id})
+    assert read.ok is True, read.payload
+    assert read.payload["count"] == 1
+    entry = read.payload["entries"][0]
+    assert entry["entry_id"] == entry_id
+    assert entry["status_word"] == "待取"
+    assert set(entry["actions"]) == {"collect", "return"}, entry["actions"]
+    assert "能做：" in read.payload["summary"]
+
+
+def test_the_ai_presses_an_action_and_the_record_moves(world, monkeypatch, tmp_path):
+    _ticket_tools(world, monkeypatch, tmp_path)
+    interface_id, _ = _a_page_via_tool()
+    written = _call("oams_submit_entry", {
+        "interface_id": interface_id,
+        "values": {"title": "退回的件", "parcel_no": "OA-2026-89", "state_word": "待取"},
+    })
+    entry_id = written.payload["entry_id"]
+
+    # 要写原因的动作，不写原因就不动它
+    refused = _call("oams_record_action", {"interface_id": interface_id, "entry_id": entry_id,
+                                           "action": "return"})
+    assert refused.ok is False and refused.error_code == "LIVE_API_ERROR"
+    assert "原因" in refused.payload["message"]
+
+    moved = _call("oams_record_action", {"interface_id": interface_id, "entry_id": entry_id,
+                                         "action": "collect"})
+    assert moved.ok is True, moved.payload
+    assert moved.payload["from_word"] == "待取" and moved.payload["to_word"] == "已取"
+
+    read = _call("oams_read_entries", {"interface_id": interface_id})
+    entry = read.payload["entries"][0]
+    assert entry["status_word"] == "已取"
+    assert entry["actions"] == [], "已经取走之后就不该再显示「已取走」"
+    audit = _sql(world["url"],
+                 """SELECT reason FROM oams.workforce_audit_events
+                     WHERE event_type = 'interface_entry.transitioned' AND subject_id = %s""",
+                 (entry_id,))
+    assert audit and "待取" in audit[0]["reason"] and "已取" in audit[0]["reason"]
+
+
+def test_the_ai_can_sign_the_page_it_sent_for_review(world, monkeypatch, tmp_path):
+    _ticket_tools(world, monkeypatch, tmp_path)
+    interface_id, _ = _a_page_via_tool()
+
+    bad = _call("oams_review_page", {"interface_id": interface_id, "decision": "reject"})
+    assert bad.ok is False and bad.error_code == "INVALID_ARGUMENTS"
+    assert "为什么" in bad.payload["message"] or "note" in bad.payload["message"]
+
+    signed = _call("oams_review_page", {"interface_id": interface_id, "decision": "approve"})
+    assert signed.ok is True, signed.payload
+    assert signed.payload["status"] == "active"
+    assert _status_of(world, interface_id) == "active"
+
+
+def test_the_new_tools_and_their_routes_are_declared(world):
+    """工具与白名单一起钉住：少一个，AI 就回到「只读定义」那一版。"""
+    from oams import api as api_module
+    from oams.mcp.live import LIVE_TOOLS_BY_NAME
+
+    for name in ("oams_department_pages", "oams_read_entries", "oams_submit_entry",
+                 "oams_record_action", "oams_review_page"):
+        assert name in LIVE_TOOLS_BY_NAME, name
+    assert api_module.app_route_allowed("GET", "/v1/pages")
+    assert api_module.app_route_allowed(
+        "POST", "/v1/interfaces/{interface_id}/entries/{entry_id}/actions")

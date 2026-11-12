@@ -1,9 +1,10 @@
-"""Three MCP tools that act on a running OAMS over HTTP.
+"""MCP tools that act on a running OAMS over HTTP: 建页、读页、填条目、按动作、签页。
 
 Why the live tools sit apart from `tools.py`: the tools over there are a contract
-sandbox (an in-memory store, no database). These three must do *real* work --
-create a page in a department and send it for review -- and they do it the same
-way an external AI would: with a ticket, over `/v1`.
+sandbox (an in-memory store, no database). These must do *real* work -- find a
+department's pages, create one and send it for review, read and write its records,
+press the page's own actions, sign a version -- and they do it the same way an
+external AI would: with a ticket, over `/v1`.
 
     MCP client  ->  these handlers  ->  HTTP (/v1, Authorization: Bearer <票>)  ->  OAMS
 
@@ -30,6 +31,7 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -218,6 +220,23 @@ class OamsLive:
         payload = self.request("GET", f"/v1/work-items/{work_item_id}/reports")
         items = payload.get("value")
         return items if isinstance(items, list) else []
+
+    def department_pages(self, org_code: str) -> dict[str, Any]:
+        return self.request("GET", f"/v1/pages?org_code={urllib.parse.quote(org_code, safe='')}")
+
+    def list_entries(self, interface_id: str, limit: int = 200) -> dict[str, Any]:
+        return self.request("GET", f"/v1/interfaces/{interface_id}/entries?limit={int(limit)}")
+
+    def create_entry(self, interface_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return self.request("POST", f"/v1/interfaces/{interface_id}/entries", body)
+
+    def entry_action(self, interface_id: str, entry_id: str,
+                     body: dict[str, Any]) -> dict[str, Any]:
+        return self.request(
+            "POST", f"/v1/interfaces/{interface_id}/entries/{entry_id}/actions", body)
+
+    def review_interface(self, interface_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        return self.request("POST", f"/v1/interfaces/{interface_id}/review", body)
 
 
 def _client() -> OamsLive:
@@ -619,7 +638,143 @@ def _page_definition(context: Any, arguments: dict[str, Any]) -> ToolResult:
                can_base=bool(page.get("can_base")))
 
 
-#: The three tools. `capability=""` is deliberate: these are guarded by the ticket
+#: 页面状态 -> 人话。工具里出现的状态一律用这个词，不要出现 draft/pending 这种库里的名字。
+PAGE_STATUS_WORDS = {"draft": "草稿", "pending": "待审核", "active": "已启用", "archived": "已归档"}
+
+
+@_guarded
+def _department_pages(context: Any, arguments: dict[str, Any]) -> ToolResult:
+    """List the pages of one department, drafts included, so the AI can find their ids."""
+
+    org_code = str(arguments.get("org_code") or "").strip()
+    if not org_code:
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "要告诉我哪个部门：org_code 必填（例如 GA），从 oams_departments 取。")
+    payload = _client().department_pages(org_code)
+    pages = payload.get("pages") or []
+    name = payload.get("name") or org_code
+    code = payload.get("org_unit_code") or org_code
+    if not pages:
+        return _ok(summary=f"{name}（{code}）里还没有页面：这个部门还没建过。",
+                   org_unit_code=code, pages=[])
+    lines = [f"{name}（{code}）里有 {len(pages)} 页："]
+    for page in pages:
+        status = PAGE_STATUS_WORDS.get(str(page.get("status") or ""), page.get("status") or "")
+        lines.append(f"- 「{page.get('name')}」{page.get('slug')}｜{status}｜"
+                     f"{page.get('entry_count')} 条｜interface_id {page.get('interface_id')}")
+    lines.append("读定义用 oams_page_definition，读条目用 oams_read_entries，"
+                 "填条目用 oams_submit_entry。")
+    return _ok(summary="\n".join(lines), org_unit_code=code, pages=pages)
+
+
+@_guarded
+def _read_entries(context: Any, arguments: dict[str, Any]) -> ToolResult:
+    """Read the live records of one page -- the same rows the workbench shows."""
+
+    interface_id = str(arguments.get("interface_id") or "").strip()
+    if not interface_id:
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "要告诉我哪一页：interface_id 必填，从 oams_department_pages 取。")
+    raw_limit = arguments.get("limit")
+    try:
+        limit = int(raw_limit) if raw_limit is not None else 200
+    except (TypeError, ValueError):
+        return _fail(ERR_INVALID_ARGUMENTS, "limit 要给一个数字（1-500）。")
+    payload = _client().list_entries(interface_id, max(1, min(limit, 500)))
+    entries = payload.get("entries") or []
+    slug = payload.get("slug") or ""
+    if not entries:
+        return _ok(summary=f"「{slug}」这一页现在没有条目。", entries=[], count=0, slug=slug)
+    lines = [f"「{slug}」现在有 {len(entries)} 条（新的在前）："]
+    for item in entries[:20]:
+        actions = "、".join(item.get("actions") or []) or "现在没有能做的动作"
+        lines.append(f"- {item.get('title')}｜{item.get('status_word')}｜"
+                     f"{item.get('reported_at') or '没写时间'}｜能做：{actions}｜"
+                     f"entry_id {item.get('entry_id')}")
+    if len(entries) > 20:
+        lines.append(f"……其余 {len(entries) - 20} 条在返回值的 entries 里。")
+    return _ok(summary="\n".join(lines), entries=entries, count=len(entries), slug=slug)
+
+
+@_guarded
+def _submit_entry(context: Any, arguments: dict[str, Any]) -> ToolResult:
+    """Write one record into a page, as the person the ticket stands for."""
+
+    interface_id = str(arguments.get("interface_id") or "").strip()
+    if not interface_id:
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "要告诉我往哪一页里填：interface_id 必填，从 oams_department_pages 取。")
+    values = arguments.get("values")
+    if not isinstance(values, dict) or not values:
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "values 要给一个对象：键是这一页字段的 key（从 oams_page_definition 取），"
+                     "值是要填的内容。例如 {\"item\": \"打印机卡纸\", \"amount\": 0}。")
+    entry = _client().create_entry(interface_id, {"values": values})
+    mode = "本页现行的条目" if entry.get("entry_mode") == "live" else "草稿版里的条目"
+    return _ok(summary=f"记下了一条「{entry.get('title')}」（{mode}）。"
+                       "要确认它真在页面上，用 oams_read_entries 回读一次。",
+               interface_id=str(entry.get("interface_id") or interface_id),
+               entry_id=str(entry.get("entry_id") or ""),
+               title=entry.get("title"), status=entry.get("status"),
+               entry_mode=entry.get("entry_mode"), extra=entry.get("extra") or {})
+
+
+@_guarded
+def _record_action(context: Any, arguments: dict[str, Any]) -> ToolResult:
+    """Press one of the page's own actions on one record (approve / reject / ...)."""
+
+    interface_id = str(arguments.get("interface_id") or "").strip()
+    entry_id = str(arguments.get("entry_id") or "").strip()
+    action = str(arguments.get("action") or "").strip()
+    note = str(arguments.get("note") or "").strip()
+    if not interface_id or not entry_id or not action:
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "这只要三个参数：interface_id、entry_id（都从 oams_read_entries 取）"
+                     "和 action（这一页声明的动作名，从 oams_page_definition 的 actions 取）。")
+    body: dict[str, Any] = {"action": action}
+    if note:
+        body["note"] = note
+    outcome = _client().entry_action(interface_id, entry_id, body)
+    return _ok(summary=f"这一条从「{outcome.get('from_word')}」改成了「{outcome.get('to_word')}」。"
+                       "要确认，用 oams_read_entries 回读一次。",
+               interface_id=str(outcome.get("interface_id") or interface_id),
+               entry_id=str(outcome.get("entry_id") or entry_id),
+               action=outcome.get("action"), from_word=outcome.get("from_word"),
+               to_word=outcome.get("to_word"), status=outcome.get("status"))
+
+
+@_guarded
+def _review_page(context: Any, arguments: dict[str, Any]) -> ToolResult:
+    """Sign one page version: approve it or send it back with a reason."""
+
+    interface_id = str(arguments.get("interface_id") or "").strip()
+    decision = str(arguments.get("decision") or "").strip().lower()
+    note = str(arguments.get("note") or "").strip()
+    reason_code = str(arguments.get("reason_code") or "").strip()
+    if not interface_id:
+        return _fail(ERR_INVALID_ARGUMENTS, "要告诉我签哪一页：interface_id 必填。")
+    if decision not in ("approve", "reject"):
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "decision 只能是 approve（通过）或 reject（退回）。")
+    if decision == "reject" and not note:
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "退回必须写为什么：note 里说清要改什么，写的人才知道下一步做什么。")
+    body: dict[str, Any] = {"decision": decision}
+    if note:
+        body["note"] = note
+    if reason_code:
+        body["reason_code"] = reason_code
+    payload = _client().review_interface(interface_id, body)
+    status = PAGE_STATUS_WORDS.get(str(payload.get("status") or ""), payload.get("status") or "")
+    done = "通过" if decision == "approve" else "退回"
+    return _ok(summary=f"签了「{done}」：这一页现在是「{status}」。",
+               interface_id=str(payload.get("interface_id") or interface_id),
+               decision=payload.get("decision"), status=payload.get("status"),
+               review_stage=payload.get("review_stage"),
+               version_no=payload.get("version_no"), acting=payload.get("acting"))
+
+
+#: The live tools. `capability=""` is deliberate: these are guarded by the ticket
 #: on the site, not by the sandbox capability tokens the other tools use.
 LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
@@ -678,6 +833,82 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
         capability="",
         handler=_page_definition,
         read_only=True,
+    ),
+    ToolSpec(
+        name="oams_department_pages",
+        description=(
+            "看一个部门里有哪些页面（草稿、待审核、已启用都在内），拿到 interface_id。"
+            "先调它，再去读定义或条目——别让人从页面上抄编号给你。"),
+        input_schema=_schema({
+            "org_code": {"type": "string",
+                         "description": "部门码，例如 GA；从 oams_departments 的部门清单里取"},
+        }, required=["org_code"]),
+        capability="",
+        handler=_department_pages,
+        read_only=True,
+    ),
+    ToolSpec(
+        name="oams_read_entries",
+        description=(
+            "读一页现在的条目：标题、状态、时间、凭据，以及**每条现在能做哪几个动作**。"
+            "填之前先读一遍，别重复填；改状态之前也用它的 entry_id 与 actions。"),
+        input_schema=_schema({
+            "interface_id": {"type": "string",
+                             "description": "哪一页，从 oams_department_pages 取"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 500,
+                      "description": "最多取多少条，默认 200（新的在前）"},
+        }, required=["interface_id"]),
+        capability="",
+        handler=_read_entries,
+        read_only=True,
+    ),
+    ToolSpec(
+        name="oams_submit_entry",
+        description=(
+            "替这个人往一页里填一条记录。values 的键用这一页字段的 key（oams_page_definition 里看），"
+            "别自己造字段。填完用 oams_read_entries 回读确认——工具说记下了不算证据。"),
+        input_schema=_schema({
+            "interface_id": {"type": "string", "description": "往哪一页里填"},
+            "values": {"type": "object",
+                       "description": "字段 key 到值的映射，例如 {\"item\": \"打印机卡纸\"}；"
+                                      "标准字段是 title / status / evidence，其余按页面声明的 key"},
+        }, required=["interface_id", "values"]),
+        capability="",
+        handler=_submit_entry,
+    ),
+    ToolSpec(
+        name="oams_record_action",
+        description=(
+            "按一下记录上的动作（例如通过、驳回）：动作名来自这一页的定义，"
+            "能做哪几个看 oams_read_entries 里这条的 actions。驳回要写 note。"
+            "它只改这一条记录的状态，不改页面、不改别人。"),
+        input_schema=_schema({
+            "interface_id": {"type": "string", "description": "这一条属于哪一页"},
+            "entry_id": {"type": "string", "description": "哪一条，从 oams_read_entries 取"},
+            "action": {"type": "string",
+                       "description": "动作名，从 oams_page_definition 的 actions 或 reads 里这条的 actions 取"},
+            "note": {"type": "string",
+                     "description": "一句话说明；页面要求写原因的动作（如驳回）必填"},
+        }, required=["interface_id", "entry_id", "action"]),
+        capability="",
+        handler=_record_action,
+    ),
+    ToolSpec(
+        name="oams_review_page",
+        description=(
+            "替你签一版页面：通过（approve）或退回（reject，必须写 note 说清改什么）。"
+            "审核是人的动作，这张票要在允许时勾了「替你签页面审核」，"
+            "而且这个人本来就够审核权——票签得不会比人多。"),
+        input_schema=_schema({
+            "interface_id": {"type": "string", "description": "签哪一页"},
+            "decision": {"type": "string", "enum": ["approve", "reject"],
+                         "description": "approve 通过 / reject 退回"},
+            "note": {"type": "string", "description": "退回时必填：要改什么"},
+            "reason_code": {"type": "string",
+                            "description": "可选：退回原因的类型，站点认的几种之一"},
+        }, required=["interface_id", "decision"]),
+        capability="",
+        handler=_review_page,
     ),
     ToolSpec(
         name="oams_my_work_items",
