@@ -517,7 +517,12 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                      border-radius: var(--r-small); color: var(--ink); font-size: 13px; line-height: 32px;
                      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
   .wh-list .wh-opt .tick { flex: 0 0 12px; width: 12px; color: var(--accent); font-size: 12px; }
-  .wh-list .wh-opt.is-active { background: var(--subtle); }
+  /* 当前行：键盘上下走到的行、鼠标停住的行，同一个 .is-active。鼠标也要亮，
+     不然「滑过去没反应、还得盲按回车」（2026-11-12 老大指出）。底色取 --hover
+     而不是 --subtle：面板本身是 92% 白的玻璃，叠在浅色页面上时 --subtle 差太浅，
+     看不出哪行是当前行。 */
+  .wh-list .wh-opt.is-active { background: var(--hover); }
+  .wh-list .wh-opt:hover:not([aria-disabled="true"]):not(.is-active) { background: var(--subtle); }
   .wh-list .wh-opt[aria-selected="true"] { font-weight: 500; }
   .wh-list .wh-opt[aria-disabled="true"] { color: var(--muted); cursor: default; }
   .wh-list .wh-group { padding: 8px 12px 4px; color: var(--muted); font-size: 11px; line-height: 14px; }

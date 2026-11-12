@@ -158,6 +158,31 @@ def test_the_select_delegates_to_the_carrier():
     )
 
 
+def test_the_select_panel_highlights_the_row_under_the_pointer():
+    """鼠标停在哪个选项上，哪个选项就得亮（2026-11-12 老大指出「下拉框选项没有随
+    鼠标滑动高亮」）。
+
+    展开层是我们自己画的 `.wh-list`，不是系统弹出层，所以系统那套悬停高亮根本不存在：
+    原先只有键盘上下箭头会挂 `.is-active`，鼠标滑过去一片死灰。做法是鼠标也走同一个
+    `highlight()`——两条路共用「当前行」，回车提交的才会是鼠标停的那一行。
+    """
+
+    script = (STATIC / "wh-select.js").read_text(encoding="utf-8")
+    assert re.search(r"document\.addEventListener\('mouseover'", script), (
+        "下拉框面板要监听鼠标滑过"
+    )
+    assert re.search(r"function highlight\(index\)", script), (
+        "鼠标与键盘必须共用同一个高亮函数，否则两条路的当前行会打架"
+    )
+    base = BASE.read_text(encoding="utf-8")
+    assert re.search(r"\.wh-list \.wh-opt\.is-active \{ background: var\(--hover\)", base), (
+        "当前行要被看见：叠在玻璃面板上时 --subtle 太浅，用 --hover"
+    )
+    assert re.search(r"\.wh-list \.wh-opt:hover[^{]*\{", base), (
+        "还得有一条纯 CSS 的悬停底色：脚本没跑到之前也得有反馈"
+    )
+
+
 def test_the_carrier_closes_without_a_scrim():
     """规范不落遮罩，所以关闭必须有脚本兜，四条路一条都不能少。"""
 
