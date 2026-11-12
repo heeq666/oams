@@ -1010,11 +1010,14 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 12px; /* 元素与元素：12 */
-  padding: 16px 0; /* 记录与记录：块 16 */
-  border-bottom: 1px solid var(--oams-line);
+  /* 记录与记录：只留 20 的空白，不画线（2026-11-12 老大指出卡片里的横线「很奇怪」）。
+     一条记录本来就是「标签 + 控件」两行一组的重复，靠空白分组比靠线更干净；
+     线还留在两条记录中间时，上一条的下沿与下一条的标签离得太近，线像悬在空里。 */
+  padding: 20px 0;
+  border-bottom: 0;
 }
 .wh-table-controls .wh-table tr:first-child { padding-top: 0; }
-.wh-table-controls .wh-table tr:last-child { border-bottom: 0; padding-bottom: 0; }
+.wh-table-controls .wh-table tr:last-child { padding-bottom: 0; }
 .wh-table-controls .wh-table td {
   padding: 0;
   border-bottom: 0;
