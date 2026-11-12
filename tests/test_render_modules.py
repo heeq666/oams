@@ -835,6 +835,23 @@ def test_spacer_and_divider_carry_no_readable_text():
     assert re.sub(r"<[^>]+>", "", divider).strip() == "渲染模块契约"
 
 
+def test_a_labelled_divider_is_a_heading_without_a_rule():
+    """有字的分隔件是分组标题，不画线（2026-11-12 定稿：标题挂条无主的线看着别扭）。"""
+    kids = [{"type": "divider", "params": {"label": "指标与进度"}},
+            {"type": "note_block", "params": {"text": "正文"}}]
+    html = render_interface(page({"type": "rows", "children": kids}), VALUES, AGGREGATES)
+    assert "wh-divider-label" in html
+    assert "指标与进度" in html
+    assert "wh-hr" not in html
+
+
+def test_a_bare_divider_still_draws_the_rule():
+    """没字的分隔件照旧画一条线：线只留给真正要断开的地方。"""
+    html = render_interface(page({"type": "divider", "params": {}}), VALUES, AGGREGATES)
+    assert "wh-hr" in html
+    assert "wh-divider-label" not in html
+
+
 def test_children_render_in_declared_order():
     tree = {"type": "rows", "children": [
         {"type": "note_block", "params": {"text": "第一"}},

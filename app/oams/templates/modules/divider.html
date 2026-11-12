@@ -1,7 +1,6 @@
-{#- Container: a horizontal rule with an optional label. -#}
+{#- Container: 有字就是分组标题（2026-11-12 起不画线），没字才是分隔线。 -#}
 {% set p = params_of(module) %}
 {% set label = p.get('label') %}
-<div class="wh-m wh-container wh-divider" data-type="divider">
-  {% if label %}<span class="wh-divider-label">{{ label }}</span>{% endif %}
-  <hr class="wh-hr">
+<div class="wh-m wh-container wh-divider{% if label %} wh-divider-titled{% endif %}" data-type="divider">
+  {% if label %}<span class="wh-divider-label">{{ label }}</span>{% else %}<hr class="wh-hr">{% endif %}
 </div>

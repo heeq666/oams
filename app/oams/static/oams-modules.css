@@ -290,12 +290,23 @@
   padding: 0;
 }
 
+/* 分组标题（2026-11-12 定稿）：有字的分隔件就是二级标题，不画线；分组靠留白，
+ * 左边一道 3px 竖条代替分割线（老大选的 C 版）。线只留给没字的分隔件。 */
+.wh-divider-titled {
+  margin-top: 28px;
+}
+
 .wh-divider-label {
-  display: block;
-  font-size: 12px;
-  color: var(--oams-muted);
+  display: inline-block;
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--oams-ink);
+  padding-left: 10px;
+  border-left: 3px solid var(--oams-ink);
   margin-bottom: 8px;
-  /* 标签超长按单行截断：它一换行就把那条线整体往下顶（B1） */
+  /* 标签超长按单行截断：它一换行就把下面的模块整体往下顶（B1） */
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
