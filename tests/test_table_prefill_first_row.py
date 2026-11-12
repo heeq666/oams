@@ -116,28 +116,49 @@ def _css() -> str:
     return _COMMENT.sub("", CSS.read_text(encoding="utf-8"))
 
 
-def test_control_table_wraps_by_its_own_width():
-    """一条记录是网格，每格下限由 `minmax()` 兜住——放不下就换行。
+def test_control_table_is_a_table_with_one_header():
+    """宽档：列名只写一遍（表头在），一条记录一行，格子上不再回显列名。
 
-    钉住的是**判据**：以前这里是 `@media (max-width: 1100px)`，按窗口宽判断。
-    同一个 1440 窗口，表格放进 `columns: 2` 的半宽卡片后每格只剩 110px，断点不
-    触发，字被裁成「附」「OA-2026」「https://par」。改成 `auto-fit` 之后没有媒体
-    查询可写错，也就不该有——所以下面第二条同时禁止它回到任何媒体查询里。
+    2026-11-12 老大看图指出：每行都把「事项 / 金额 / 日期 / 状态」重复一遍、
+    行间空得能再塞一行，这不像表格。所以宽档回到真表格：`thead` 是表头组，
+    `tr` 是表格行，`td::before` 不再吐列名（`content: none`）。
     """
 
     css = _css()
-    block = re.search(r"\.wh-table-controls \.wh-table tr \{([^}]*)\}", css)
-    assert block, "样式表里找不到 `.wh-table-controls .wh-table tr { … }`"
+    assert re.search(r"\.wh-table-controls \.wh-table thead \{\s*display:\s*table-header-group", css), \
+        "宽档的表头必须真的当表头画出来"
+    assert re.search(r"\.wh-table-controls \.wh-table tr \{\s*display:\s*table-row", css), \
+        "宽档的一条记录就是一行表格行"
+    assert re.search(r"\.wh-table-controls \.wh-table td::before \{\s*content:\s*none", css), \
+        "宽档不许在格子上重复列名（列名由表头给一份）"
+
+
+def test_control_table_falls_back_to_blocks_in_narrow_containers():
+    """窄档：退回「一格一块」，每格下限 180，列名靠 data-label 回显。
+
+    判据是**容器自己的宽度**（`@container`），不是窗口宽度：同一张表放进
+    `columns: 2` 的半宽卡片，窗口再宽也该按卡片排。还原的是 2026-11-10 那个
+    真问题：1440 的窗口 + 660 的卡片 + 6 列，按窗口判断永远不触发，字被截成
+    「附」「OA-2026」「https://par」。
+    """
+
+    css = _css()
+    # 断点要挂在容器上，容器得先声明自己是查询对象
+    assert re.search(r"\.wh-table-module \{\s*container-type:\s*inline-size", css), \
+        "`.wh-table-module` 必须声明 container-type，否则 @container 不生效"
+    block = re.search(r"@container[^{]*\{(.*?)\n\}", css, re.S)
+    assert block, "样式表里找不到 @container 窄档"
     body = block.group(1)
-    assert "display: grid" in body, body
+    assert ".wh-table-controls .wh-table thead { display: none; }" in body, body
     grid = re.search(r"grid-template-columns:\s*repeat\(auto-fit,\s*minmax\((\d+)px", body)
     assert grid, body
     # 132 是「一格放得下一句 8 个汉字」的下限，填报格里还有下拉箭头与日期控件
     assert int(grid.group(1)) >= 132
+    assert "content: attr(data-label)" in body, "窄档要靠 data-label 把列名带回格子上"
 
 
 def test_control_table_layout_is_not_keyed_on_viewport_width():
-    """带控件的表不许再出现在任何 `@media` 里——窗口宽不是表格宽。"""
+    """带控件的表不许出现在任何 `@media` 里——窗口宽不是表格宽。"""
 
     css = _css()
     for match in re.finditer(r"@media[^{]*\{(.*?)\n\}", css, re.S):

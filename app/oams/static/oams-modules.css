@@ -990,54 +990,90 @@
   .wh-tag { display: none; }
 }
 
-/* 带控件的明细表（edit / preview 两态）：一条记录的格子按「自己有多宽」换行，永远不裁字。
-   2026-11-10 改：以前这里是一条 @media (max-width: 1100px) 断点——按**窗口**宽度判断，
-   可这张表经常被放进半宽的卡片（`columns: 2`）：1440 的窗口、660 的卡片、6 列就是每格
-   110px，断点不触发，字被截成「附」「OA-2026」「https://par」。窗口宽不等于表格宽，
-   所以断点没有正确的取值——判据只能交给盒子自己：`auto-fit` + 每格至少 180px，
-   放不下就换行：660 宽里 6 个字段排 3 + 3，1100 宽里排 5 + 1，768 里排 3 + 3。
-   180 而不是 132：132 是「勉强放下一句话」的下限（见 §6.1），填报格子里还有下拉箭头、
-   日期选择，留到 180 才不局促。
-   为什么不是「让表格横滚」：这张表出现在填报表单里，一边横滚一边填会丢行。
-   只读表不套 .wh-table-controls（它靠 td 折行就够了）。 */
-.wh-table-controls .wh-table,
-.wh-table-controls .wh-table tbody { display: block; width: 100%; }
-/* 列名不再单独占一行：每个格子的 ::before 用 data-label 回显，信息没少；
-   多行表单（rows 2–5）里这一改反而更准——表头只有一行，填到第 4 行时
-   早就看不出在填哪一列了。 */
-.wh-table-controls .wh-table thead { display: none; }
-.wh-table-controls .wh-table tr {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px; /* 元素与元素：12 */
-  /* 记录与记录：只留 20 的空白，不画线（2026-11-12 老大指出卡片里的横线「很奇怪」）。
-     一条记录本来就是「标签 + 控件」两行一组的重复，靠空白分组比靠线更干净；
-     线还留在两条记录中间时，上一条的下沿与下一条的标签离得太近，线像悬在空里。 */
-  padding: 20px 0;
-  border-bottom: 0;
+/* 带控件的明细表（edit / preview 两态）：宽的地方就是一张表——列名只写一遍，
+   一条记录一行、行与行贴着排；窄的地方退回「一格一块」，列名跟着格子走。
+   2026-11-12 老大看图指出：每行都把列名重复一遍、行间空得能再塞一行，这不像表格。
+   所以反过来做：宽档给表头（一份），窄档才把列名挪到格子上。
+
+   判据是**容器自己的宽度**（container query），不是窗口宽度：同一张表放进
+   `columns: 2` 的半宽卡片，窗口再宽也该按卡片排。2026-11-10 踩过一次：
+   @media 判窗口，1440 的窗口 + 660 的卡片 + 6 列 = 每格 110px，断点不触发，
+   字被截成「附」「OA-2026」「https://par」。容器查询没有这个坑。
+
+   为什么窄档不是「让表格横滚」：这张表出现在填报表单里，一边横滚一边填会丢行；
+   横滚留给只读宽表。只读态（readonly）不套 .wh-table-controls，一个字都没改。 */
+.wh-table-module { container-type: inline-size; }
+
+/* 宽档：真表格。`table-layout: fixed` 让列宽等分，长内容撑不出卡片，
+   也不会把某一列压成一条缝（auto 布局会把「备注」那种长文本列吃光）。 */
+.wh-table-controls .wh-table {
+  display: table;
+  table-layout: fixed;
 }
-.wh-table-controls .wh-table tr:first-child { padding-top: 0; }
-.wh-table-controls .wh-table tr:last-child { padding-bottom: 0; }
+.wh-table-controls .wh-table thead { display: table-header-group; }
+.wh-table-controls .wh-table tbody { display: table-row-group; }
+.wh-table-controls .wh-table tr { display: table-row; }
+.wh-table-controls .wh-table th,
 .wh-table-controls .wh-table td {
-  padding: 0;
+  display: table-cell;
+  vertical-align: middle;
+  min-width: 0;
   border-bottom: 0;
-  min-width: 0; /* 允许比内容更窄，别撑破网格 */
-  display: flex;
-  flex-direction: column;
-  gap: 8px; /* 标签 <-> 控件：行内档 8 */
   /* 外壳表那条 `td { max-width: 320px; white-space: nowrap; overflow: hidden;
      text-overflow: ellipsis }`（base.html）在这里照样命中：320 是宽表每列的容差，
-     不是表单格子的宽度。不拿掉，值一长（备注、带前缀的凭证号）就又被 320 裁掉。 */
+     不是表单格子的宽度。不拿掉，值一长（备注、带前缀的凭证号）就被 320 裁掉。 */
   max-width: none;
   white-space: normal;
   overflow: visible;
   text-overflow: clip;
 }
-.wh-table-controls .wh-table td::before {
-  content: attr(data-label);
+/* 表头：12 号灰字 + 一条 1px 细线（只此一条）。这条线是「列名在上、记录在下」
+   唯一的分界，去掉就分不清哪行是名字哪行是内容；记录之间不再画线。 */
+.wh-table-controls .wh-table th {
+  padding: 0 6px 6px;
   font-size: 12px;
   line-height: 16px;
+  font-weight: 500;
   color: var(--oams-muted);
+  background: none;
+  border-bottom: 1px solid var(--oams-line);
+}
+/* 记录：一条一行，上下各 5（两条记录之间共 10 的空白）。
+   以前上下各 20，三条记录之间空出 40，看着像三张卡拼起来（2026-11-12 老大指出）。 */
+.wh-table-controls .wh-table td { padding: 5px 6px; }
+.wh-table-controls .wh-table tbody tr:first-child td { padding-top: 8; }
+.wh-table-controls .wh-table td::before { content: none; }
+/* 控件撑满格子：td 里就是控件本身，不再包一层标签。 */
+.wh-table-controls .wh-table td > .wh-input { width: 100%; }
+
+/* 窄档（容器 < 640）：一格一块。每格下限 180 是「放得下一句话 + 下拉箭头、日期控件」
+   的宽度（132 是勉强放下一句话的下限，见 §6.1），放不下就换行；列名靠 data-label
+   回显，信息不丢。 */
+@container (max-width: 639px) {
+  .wh-table-controls .wh-table,
+  .wh-table-controls .wh-table tbody { display: block; width: 100%; }
+  .wh-table-controls .wh-table thead { display: none; }
+  .wh-table-controls .wh-table tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 12px; /* 元素与元素：12 */
+    padding: 0 0 16px;
+    border-bottom: 0;
+  }
+  .wh-table-controls .wh-table tr:last-child { padding-bottom: 0; }
+  .wh-table-controls .wh-table td {
+    display: flex;
+    flex-direction: column;
+    gap: 8px; /* 标签 <-> 控件：行内档 8 */
+    padding: 0;
+    border-bottom: 0;
+  }
+  .wh-table-controls .wh-table td::before {
+    content: attr(data-label);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--oams-muted);
+  }
 }
 
 /* --- 模块层小动作：加一个节点（B4） --- */

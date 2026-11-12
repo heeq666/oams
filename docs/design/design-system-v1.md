@@ -259,19 +259,30 @@ GROUP · 浮层（在 B2）： Tooltip、 Menu（面板 200 宽、圆角 18 —�
 
 - **分隔件分两种用法，标题与线不混用**（2026-11-12 老大指出「标题底下一道线、线底下又是圆角卡片，看着别扭」，选 C 版）：`divider` 带 `label` 时它就是**二级标题**，**不画线**——13px / 600 / `--oams-ink`，行高 20，左边一道 3px 竖条（`border-left: 3px solid var(--oams-ink)` + `padding-left: 10px`）代替分割线，上间距 28、下间距 8；`divider` 不带 `label` 时才是**分隔线**，1px `--oams-line`，只在同一组里确有断开需求时用。理由：原来「小号灰字 + 横线」把两件事叠在一起，线下面紧接着圆角白卡，线成了无主装饰；分组本来就该靠字号、字重与留白拉开，线留给真正的断开。代码：`app/oams/templates/modules/divider.html`（有 `label` 出 `<span class="wh-divider-label">`，无 `label` 才出 `<hr class="wh-hr">`）、`oams-modules.css` 的 `.wh-divider-titled` / `.wh-divider-label`；用例 `test_a_labelled_divider_is_a_heading_without_a_rule`、`test_a_bare_divider_still_draws_the_rule`。标签仍单行截断（`overflow:hidden` + `text-overflow:ellipsis`），换行会把下面整组往下顶。
 
-### 6.1 带控件的表格：按「自己有多宽」换行，不按窗口宽（2026-11-01 定，2026-11-10 换判据）
+### 6.1 带控件的表格：宽的地方是表格，窄的地方才拆成一块块（按自己有多宽，不按窗口宽；2026-11-01 定，2026-11-10 换判据，2026-11-12 改判据）
 
-**先分三态，别一起改。** 拆块只挂在 `.wh-table-controls` 这一层，而它由 `modules/table.html` 的 `{% if inline_widgets() %}` 决定——`inline_widgets()` 判的是 `_state().mode in INLINE_MODES`，`INLINE_MODES = ("edit", "preview")`（`app/oams/render.py:52`）。所以：**`edit` 套、`preview` 也套、`readonly` 不套**。换句话说，「只读表不套」这句得说准：这里说的「只读表」是 **readonly 态**（`render_read_only()`，`render.py:987`）——它靠 `td` 折行本来就装得下（同一批 5 列数据实测行高 31→49、无截断），**readonly 一个字都没改**；而 **`preview` 态会套**（`render_preview()` 也走 `inline_widgets()`，审核侧的模块预览片同一条路），所以在 ≤1100 下审核预览片也是拆块排布——**那不是回归**，窄栏里拆块本来就比五列挤着好读。
+**先分三态，别一起改。** 这套表格样式只挂在 `.wh-table-controls` 这一层，而它由 `modules/table.html` 的 `{% if inline_widgets() %}` 决定——`inline_widgets()` 判的是 `_state().mode in INLINE_MODES`，`INLINE_MODES = ("edit", "preview")`（`app/oams/render.py:52`）。所以：**`edit` 套、`preview` 也套、`readonly` 不套**。换句话说，「只读表不套」这句得说准：这里说的「只读表」是 **readonly 态**（`render_read_only()`，`render.py:987`）——它靠 `td` 折行本来就装得下（同一批 5 列数据实测行高 31→49、无截断），**readonly 一个字都没改**；而 **`preview` 态会套**（`render_preview()` 也走 `inline_widgets()`，审核侧的模块预览片同一条路）。
 
-- **带控件的表（`edit` / `preview`）：格子按容器自己的宽度自动换行，永远不裁字。** 一行记录是一个网格：`tr { display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)) }`，`td` 加 `min-width:0`（允许比内容更窄，别撑破网格）；记录与记录之间只留 `20px` 空白、**不画线**（2026-11-12 老大指出卡片里的横线「很奇怪」：线挤在上一条的控件与下一条的标签之间，像悬在空里；记录本来就靠「标签 + 控件」重复成组，空白够了），字段与字段之间 `12px`，标签↔控件 `8px`；表头 `display:none`，列名用 `td::before { content: attr(data-label) }` 回显（12/16、`--oams-muted`）——**信息不丢**。不给记录加圆角：模块自身是 18 圆角 + 内距 16，里面再套一层会把角咬掉，也算不出令牌值。**为什么不是横滚**：坏的是填报表单，一边横滚一边填会丢行；横滚留给只读宽表。
+- **判据是容器自己的宽度，分两档（2026-11-12 起）**：`.wh-table-module` 声明 `container-type: inline-size`，`@container (max-width: 639px)` 才是拆块档。**≥640 一律按真表格排**：
 
-  **每格下限取 180，不是 132**：132 是「勉强放下一句 8 个汉字的值」的下限（见下条），而填报格里还有下拉箭头与日期选择器，180 才不局促。实测（2026-11-10，请假页两张 `columns: 2` 卡片，各 6 个字段）：1440 → 3 行 × 2 列、最窄 261px；768 → 3 行 × 2 列、最窄 249px；1024 → 卡片只剩约 390 宽，排成 1 列 6 行（最窄 327px）——三档都不裁字、页面不横滚，1024 只是变高。
-- **必须拿掉外壳那条 320。** `base.html` 给页面数据表写的 `white-space:nowrap + overflow:hidden + text-overflow:ellipsis + max-width:320px`（§7 第 6 条）在窄档照样命中，它按「宽表每列 320」的容差算，会把拆块后本该整宽的一格仍限成 320——值一长就又被裁掉，等于换个门槛重来。窄档里这一段显式写 `max-width:none; white-space:normal; overflow:visible; text-overflow:clip`。
-- **「一格至少多宽」的依据（仍然有效）**：一盏格要放下一句常见中文值至少 **132px**——8 个汉字 × 13px ≈ 104 + 左右内距 24 + 边框 2 = 130，取 132 留 2px 亚像素余量；本页最长值「差旅报销 2026-11-01」实测要 **181px**，五列合计 905。这三个数是「180 下限」与本条结论的依据，**不是断点**。
+  - 表头**只印一遍**：`thead` 照常显示（`display: table-header-group`），`th` 12/16、`--oams-muted`、不填底色，底下**一道 1px `--oams-line`**；行与行之间**不画线**；
+  - 记录**紧跟**：`tr` 是 `table-row`，`td` 上下内距各 5（第一行加上内距 8），**行间不留空白**；列宽按容器均分（`table-layout: fixed`），每格 `min-width: 0`；
+  - 控件占满格子：`td > .wh-input { width: 100% }`；
+  - **每行不再回显列名**：`td::before { content: none }`；`td` 上的 `data-label` 保留（窄档还要用）。
 
-- **为什么不再是「窗口 ≤1100px 就拆」（2026-11-01 取的值，2026-11-10 废）**：当时的结论是「1024 的容器只有 801，五列 905 会被裁，所以从 1100 起拆」。它漏了一件事——**把窗口宽当成了表格宽**：同一个 1440 窗口，表格完全可以放在半宽卡片（`columns: 2`）里，卡片 530–660，6 列每格只剩 110px，断点不触发，字被裁成「附」「OA-2026」「https://par」（2026-11-10 请假页实测）。窗口宽与表格宽没有固定关系，断点不存在「正确取值」——判据只能交给盒子自己：`auto-fit` + 每格下限，放不下就换行。
+  **为什么改（2026-11-12 老大原话：「这属于表格吧，不应该只新增选项，标题都一样的，，还有中间间隔那么大」）**：改前是「永远拆块」——3 行记录每行都重复印一遍「事项 / 金额 / 日期 / 状态」，行与行之间又空了 20px，看着像三个并排的小表单，不像一张表。
 
-- **表头在 `edit` / `preview` 里不再单独占一行**（2026-11-10 起，此前只在窄档隐藏）：多行表单（`rows` 2–5）里这本就更准——表头只有一行，翻到第 4 行时早看不出在填哪一列；单行表单则少了「表头 + 数据行」的门字形重复。`readonly` 态不套 `.wh-table-controls`，表头照旧；只读宽表也不受本条影响。
+- **窄档（容器 <640）才拆成一块块，永远不裁字**：`thead` 隐藏，列名用 `td::before { content: attr(data-label) }` 回显（12/16、`--oams-muted`）；一行记录是一个网格 `tr { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)) }`，`td` 加 `min-width: 0`（允许比内容更窄，别撑破网格）；字段与字段之间 `12px`，标签↔控件 `8px`；记录与记录之间留 `16px` 空白、**不画线**（2026-11-12 老大指出卡片里的横线「很奇怪」：线挤在上一条的控件与下一条的标签之间，像悬在空里）。不给记录加圆角：模块自身是 18 圆角 + 内距 16，里面再套一层会把角咬掉，也算不出令牌值。
+
+  **每格下限取 180，不是 132**：132 是「勉强放下一句 8 个汉字的值」的下限（见下条），而填报格里还有下拉箭头与日期选择器，180 才不局促。实测（2026-11-10，请假页两张 `columns: 2` 卡片，各 5 列与 4 列）：1440 → 卡片只剩 561 宽 → 窄档、3 行 × 2 列；768 → 528 → 窄档；1024 → 353 → 窄档、排成 1 列。三档都不裁字、页面不横滚，只是变高。
+
+- **容器查询是 2023 起各浏览器都支持的能力，别为了它退回 @media**：`container-type: inline-size` 只把这块盒子变成「按自己宽度判断」的容器，不影响布局；`@container` 则是唯一能对上「表格实际有多宽」的判据。**不要写成 @media**——@media 判的是窗口宽，与表格实际宽度没有固定关系（见下条），一写就回到旧坑里。
+- **必须拿掉外壳那条 320。** `base.html` 给页面数据表写的 `white-space:nowrap + overflow:hidden + text-overflow:ellipsis + max-width:320px`（§7 第 6 条）在窄档照样命中，它按「宽表每列 320」的容差算，会把拆块后本该整宽的一格仍限成 320——值一长就又被裁掉，等于换个门槛重来。窄档里这一段显式写 `max-width:none; white-space:normal; overflow:visible; text-overflow:clip`（宽档的 `th/td` 也统一写回去，免得残留裁切）。
+- **「一格至少多宽」的依据（仍然有效）**：一盏格要放下一句常见中文值至少 **132px**——8 个汉字 × 13px ≈ 104 + 左右内距 24 + 边框 2 = 130，取 132 留 2px 亚像素余量；本页最长值「差旅报销 2026-11-01」实测要 **181px**，五列合计 905。这三个数是「窄档 180 下限」与「640 才够放 4 列」的依据，**不是断点本身**。
+
+- **为什么不再是「窗口 ≤1100px 就拆」（2026-11-01 取的值，2026-11-10 废）**：当时的结论是「1024 的容器只有 801，五列 905 会被裁，所以从 1100 起拆」。它漏了一件事——**把窗口宽当成了表格宽**：同一个 1440 窗口，表格完全可以放在半宽卡片（`columns: 2`）里，卡片 530–660，6 列每格只剩 110px，断点不触发，字被裁成「附」「OA-2026」「https://par」（2026-11-10 请假页实测）。窗口宽与表格宽没有固定关系，断点不存在「正确取值」——判据只能交给盒子自己。
+
+- **宽档实测（2026-11-12，运维部模块预览页，4 列 × 3 行）**：1440 窗口、容器 2288 → 表格，行高 41/40/40、行间 0（即只有 td 自己的上下 5）、控件不裁字；1024 窗口、容器 786 → 仍是表格，每格 188；768 窗口、容器 562 → 落到窄档拆块（标签 + 控件，一屏两列）。三档页面 `scrollWidth === clientWidth`，0 溢出。
 
 - **多行表单只预填第 1 行**（2026-11-01 定，`171ced5`）：`table` 模块按 `rows` 连画多行「填新记录」空行，而这些行共用同一份 values——不区分的话每行都拿到上一条（真机实测 5 行同值，人以为已经存了 5 条，再点一次提交又多一条）。做法：`app/oams/render.py` 的 `input_for_key(..., prefill=False)` 只留 placeholder，`modules/table.html` 传 `prefill=(row == 0)`。行数上限 5、必填只卡主记录字段这两条不变；`edit` 与 `preview` 一致（预览片就是「这页长什么样」，5 行都塞样例反而让人以为这页预置了 5 条数据）。
 - **第 1 行只带「辨识信息」，日期与金额故意留空**（2026-11-01 负责人拍板，**是口径不是缺陷，别当 bug 报、别顺手补**）：`_interface_values()`（`app/oams/web.py:449`）只回填 `title / status / note / evidence / display_only` 这几类 `map_to`；`date`（`map_to completed_at`）与 `amount`（落 `extra`）不回填。理由不是漏了：**科目、凭证号、状态是「这条归到哪」的辨识信息，带过来省事；金额与日期是这一笔的实质内容**——带上一笔的值，人扫一眼就点提交，账上就多一笔错的。空着逼人填一次，成本低得多。**缺数据让人停一下，比错数据混过去好。**
@@ -286,9 +297,9 @@ GROUP · 浮层（在 B2）： Tooltip、 Menu（面板 200 宽、圆角 18 —�
 
 **什么时候允许横滚**：只有「只读宽表 + 按上表降列仍压不住」才滚，而且**只滚容器、不滚页面**（`overflow-x:auto` 落在模块内），滚动条必须可见——macOS 默认不滚不显示，得配可见滚动条或明确的滑动提示，否则等于把数据藏在屏幕外；页面 `scrollWidth === clientWidth` 必须成立。**录入态不许横滚。**
 
-**验收口径（改这类表照这六条量）**：① 三档 1440/1024/768 页面 `scrollWidth === clientWidth`；② 控件不裁字（`input` 判 `scrollWidth > clientWidth + 1`；`select` 按最长选项量字宽 + 左右内距 + 24 箭头区，与控件宽比）；③ 页面上不出现 `…` 或「请选…」当显示值；④ 1440 下带控件的表按自身宽度换行、控件不裁字（财务报销表条目数与列数不变）；**这条 2026-11-10 起不再要求「视觉与改前一致」**——表头改由每格标签承担、格子随容器宽度重排，是有意变化；⑤ 768 下真填一行真提交（303 + `?saved=1`、条目 +1，验完删掉新增条目）；⑥ 越界元素为 0（排除 `position:fixed` 与祖先是滚动容器的）。
+**验收口径（改这类表照这六条量）**：① 三档 1440/1024/768 页面 `scrollWidth === clientWidth`；② 控件不裁字（`input` 判 `scrollWidth > clientWidth + 1`；`select` 按最长选项量字宽 + 左右内距 + 24 箭头区，与控件宽比）；③ 页面上不出现 `…` 或「请选…」当显示值；④ 容器 ≥640 时带控件的表是**一张表**——表头只出现一次（`thead` 可见）、记录之间无空白（相邻行间隙 0）、控件不裁字（财务报销表条目数与列数不变）；容器 <640 时才拆成「标签 + 控件」，此时同样不许裁字；**这条 2026-11-10 起不再要求「视觉与改前一致」**——表头与排布是有意变化，2026-11-12 起宽档回到真表格；⑤ 768 下真填一行真提交（303 + `?saved=1`、条目 +1，验完删掉新增条目）；⑥ 越界元素为 0（排除 `position:fixed` 与祖先是滚动容器的）。
 
-**落地位置**：`app/oams/templates/modules/table.html`（`td` 加 `data-label`，`section` 在 `inline_widgets()` 为真时加 `wh-table-controls`）+ `app/oams/static/oams-modules.css` 末尾那组 `.wh-table-controls` 规则（2026-11-10 起不含任何媒体查询）。**`inline_widgets()` 覆盖的是 `INLINE_MODES = ("edit", "preview")` 两个模式**（`render.py:52`），不是只管填报表单页——所以改这一段 CSS 时，`edit`（填报页与工作台孪生页）和 `preview`（审核侧预览片、MCP 的 `preview_descriptor` → `mcp/tools.py:563`、`plugin_cli.py:137`）一起变，`readonly` 不动。排查与取舍过程见 `docs/reports/20261102-narrow-table-audit.md`（该报告不随公开源码发布）。
+**落地位置**：`app/oams/templates/modules/table.html`（`td` 加 `data-label`，`section` 在 `inline_widgets()` 为真时加 `wh-table-controls`）+ `app/oams/static/oams-modules.css` 末尾那组 `.wh-table-controls` 规则（2026-11-10 起不含任何媒体查询；2026-11-12 起判据是 `@container` 容器查询，不是 `@media`）。**`inline_widgets()` 覆盖的是 `INLINE_MODES = ("edit", "preview")` 两个模式**（`render.py:52`），不是只管填报表单页——所以改这一段 CSS 时，`edit`（填报页与工作台孪生页）和 `preview`（审核侧预览片、MCP 的 `preview_descriptor` → `mcp/tools.py:563`、`plugin_cli.py:137`）一起变，`readonly` 不动。排查与取舍过程见 `docs/reports/20261102-narrow-table-audit.md`（该报告不随公开源码发布）。
 
 > 分层判断：**骨架层** = 页面外壳（一页一套，全站复用）；**组件层** = 卡片 / 面板内部用的控件与数据件；**浮层** = 浮在整页之上的东西；**协作室** = 右下角圆按钮呼出的全局讨论层；**模块层** = 与 `MODULE_REGISTRY` 对齐、由容器 + 组件拼成的内容块。新组件先判断属于哪一层，再进对应分区。
 
