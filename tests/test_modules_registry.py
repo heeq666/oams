@@ -337,3 +337,20 @@ def test_param_problem_states_the_bound_it_broke():
     wrong_type = param_problem(spec, "rows", "3")
     assert wrong_type is not None and "要写整数" in wrong_type
     assert param_problem(spec, "columns", []) is None
+
+def test_blocks_without_a_name_accept_one_as_a_param():
+    """一屏摆着好几块积木时，每块得能给自己起名字（2026-11-12 老大点头）。"""
+    for key in ("progress_row", "timeline", "blocker_list", "metric_input",
+                "evidence_gallery", "status_chart", "rank_list", "activity_feed",
+                "flow_strip", "lookup_box"):
+        params = get_module(key).params
+        assert "title" in params, key
+        assert params["title"]["type"] == "str"
+        assert not params["title"]["required"], key   # 不写名字也能用
+
+
+def test_flow_strip_accepts_labels_without_metrics():
+    """阶段已经定了、数字还没接的页面也要能存下来：metrics 不再是必填。"""
+    params = get_module("flow_strip").params
+    assert not params["metrics"]["required"]
+    assert not params["labels"]["required"]

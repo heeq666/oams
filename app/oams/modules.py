@@ -242,6 +242,7 @@ _register(
     _spec(
         "progress_row", "进度行", "input",
         "一件事的推进：标题、状态、进度值、备注、依据。",
+        {"title": _param("str", default="")},
         consumes=("title", "status", "progress_value", "note", "evidence"),
         produces=("status", "progress_value", "note", "evidence"),
         aggregatable=True,
@@ -258,6 +259,7 @@ _register(
     _spec(
         "timeline", "里程碑", "input",
         "按到期时间排序的里程碑。",
+        {"title": _param("str", default="")},
         consumes=("title", "due_at", "status"),
         produces=("due_at", "status"),
         aggregatable=True,
@@ -265,6 +267,7 @@ _register(
     _spec(
         "blocker_list", "阻塞清单", "input",
         "阻塞项与需要决策的事项。",
+        {"title": _param("str", default="")},
         consumes=("title", "blocked_reason", "needs_decision", "status"),
         produces=("blocked_reason", "needs_decision"),
         aggregatable=True,
@@ -272,7 +275,7 @@ _register(
     _spec(
         "metric_input", "数值录入", "input",
         "一个带单位的数值，进入部门汇总。",
-        {"unit": _param("str", required=True)},
+        {"unit": _param("str", required=True), "title": _param("str", default="")},
         consumes=("title", "metric_value"),
         produces=("metric_value",),
         aggregatable=True,
@@ -280,6 +283,7 @@ _register(
     _spec(
         "evidence_gallery", "证据区", "input",
         "图片/附件证据，不进公司汇总。",
+        {"title": _param("str", default="")},
         consumes=("title", "evidence_url", "note"),
         produces=("evidence_url",),
         aggregatable=False,
@@ -300,23 +304,25 @@ _register(
     ),
     _spec(
         "flow_strip", "流程条", "display",
-        "流程各段的计数，标签由参数给出。",
-        {"metrics": _param("list[str]", required=True), "labels": _param("list[str]", required=True)},
+        "流程各段的计数；只写标签也能把阶段摆出来，数字留空写「—」。",
+        {"metrics": _param("list[str]", default=[]), "labels": _param("list[str]", default=[]),
+         "title": _param("str", default="")},
     ),
     _spec(
         "status_chart", "状态分布", "display",
         "按四态聚合的分布图。",
-        {"dimension": _param("str", default="status")},
+        {"dimension": _param("str", default="status"), "title": _param("str", default="")},
     ),
     _spec(
         "rank_list", "排行榜", "display",
         "按一个平台指标排序的 TOP N。",
-        {"metric_key": _param("str", required=True), "limit": _param("int", default=5)},
+        {"metric_key": _param("str", required=True), "limit": _param("int", default=5),
+         "title": _param("str", default="")},
     ),
     _spec(
         "activity_feed", "动态流", "display",
         "按上报时间倒序的活动记录。",
-        {"limit": _param("int", default=10)},
+        {"limit": _param("int", default=10), "title": _param("str", default="")},
     ),
     _spec(
         "note_block", "说明块", "display",
@@ -334,7 +340,8 @@ _register(
     _spec(
         "lookup_box", "查件框", "display",
         "输入单号，就地显示本页条目里的那一条。只查当前这一页，不跨页、不跨部门、不参与汇总。",
-        {"key_field": _param("str", default="order_no"), "label": _param("str", default="")},
+        {"key_field": _param("str", default="order_no"), "label": _param("str", default=""),
+         "title": _param("str", default="")},
         aggregatable=False,
     ),
 )

@@ -753,6 +753,15 @@
   margin: 0 0 8px;
 }
 
+/* 模块自己的名字：一屏摆着好几块积木时，没名字就分不清哪块是哪块。
+   作者在 params.title 里写一句，写不写都不影响控件与取值。 */
+.wh-module-title {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 8px;
+  color: var(--oams-ink);
+}
+
 .wh-rank-rows {
   list-style: none;
   margin: 0;

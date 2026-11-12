@@ -2,6 +2,7 @@
 {% set p = params_of(module) %}
 {% set unit = p.get('unit') or '' %}
 <section class="wh-m wh-input wh-metric-input" data-type="metric_input">
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
   {% if inline_widgets() %}
   {{ input_for('title') }}
   <div class="wh-inline">

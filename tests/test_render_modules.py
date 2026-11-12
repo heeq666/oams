@@ -534,6 +534,37 @@ def test_flow_strip_without_labels_or_metrics_says_so():
     assert 'class="wh-stage"' not in html
 
 
+TITLED_KEYS = ("progress_row", "timeline", "blocker_list", "metric_input",
+               "evidence_gallery", "status_chart", "activity_feed", "flow_strip", "lookup_box")
+
+
+def _titled(key, title="这一块叫什么"):
+    node = {k: v for k, v in MODULES[key].items()}
+    node["params"] = dict(node.get("params") or {}, title=title)
+    return node
+
+
+def test_blocks_that_have_no_name_of_their_own_can_be_given_one():
+    for key in TITLED_KEYS:
+        html = render_interface(page(_titled(key)), {}, AGGREGATES)
+        assert 'class="wh-module-title"' in html, key
+        assert "这一块叫什么" in html, key
+
+
+def test_a_block_without_a_title_draws_no_heading():
+    for key in TITLED_KEYS:
+        html = render_interface(page(MODULES[key]), {}, AGGREGATES)
+        assert "wh-module-title" not in html, key
+
+
+def test_rank_list_uses_its_own_title_instead_of_the_metric_name():
+    titled = render_interface(page(_titled("rank_list", "卖得最好的三款")), {}, AGGREGATES)
+    assert "卖得最好的三款" in titled
+    assert "排行" not in titled
+    plain = render_interface(page(MODULES["rank_list"]), {}, AGGREGATES)
+    assert "排行" in plain
+
+
 def test_status_chart_splits_the_aggregate_by_status_word():
     html = render_interface(one("status_chart"), {}, AGGREGATES)
     for word in STATUS_MAP:

@@ -13,6 +13,7 @@
     readonly 整块被 render.py 的 _hidden_in_readonly 剔除，模板里不用再判。 -#}
 {% set live = mode == 'edit' %}
 <section class="wh-m wh-display wh-lookup-box" data-type="lookup_box" data-key-field="{{ key_field }}">
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
   <div class="wh-lookup-form">
     <label class="wh-field-label" for="{{ uid }}-input">{{ label }}</label>
     <div class="wh-lookup-line">

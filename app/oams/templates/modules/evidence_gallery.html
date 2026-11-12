@@ -5,7 +5,9 @@
       preview   --同样的控件（能试填，不保存）；
       readonly  --只读展示：标题、链接、备注都是静态文字，一个控件都没有
                  （老大 2026-11-10 定：藏起来会让人以为这页没凭证）。 -#}
+{% set p = params_of(module) %}
 <section class="wh-m wh-input wh-evidence-gallery" data-type="evidence_gallery">
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
   {% if inline_widgets() %}
   {{ input_for('title') }}
   {{ input_for('evidence_url') }}
