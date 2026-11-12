@@ -265,7 +265,7 @@ GROUP · 浮层（在 B2）： Tooltip、 Menu（面板 200 宽、圆角 18 —�
 
 - **判据是容器自己的宽度，分两档（2026-11-12 起）**：`.wh-table-module` 声明 `container-type: inline-size`，`@container (max-width: 639px)` 才是拆块档。**≥640 一律按真表格排**：
 
-  - 表头**只印一遍**：`thead` 照常显示（`display: table-header-group`），`th` 12/16、`--oams-muted`、不填底色，底下**一道 1px `--oams-line`**；行与行之间**不画线**；
+  - 表头**只印一遍**：`thead` 照常显示（`display: table-header-group`），`th` 12/16、`--oams-muted`、不填底色、**表头底下也不画线**，与记录之间靠留白（`th` 下留 8）和字重分开；行与行之间同样不画线。**这条线 2026-11-12 加过一次又撤掉**——老大的话是「分割线不是这种时候用的」：设计规范里线只有两种用法（带 `label` 的 divider 当二级标题、不画线；裸 divider 当真正的断开），「表头 + 一道线」正是被禁掉的那种混用；
   - 记录**紧跟**：`tr` 是 `table-row`，`td` 上下内距各 5（第一行加上内距 8），**行间不留空白**；列宽按容器均分（`table-layout: fixed`），每格 `min-width: 0`；
   - 控件占满格子：`td > .wh-input { width: 100% }`；
   - **每行不再回显列名**：`td::before { content: none }`；`td` 上的 `data-label` 保留（窄档还要用）。

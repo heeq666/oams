@@ -131,6 +131,12 @@ def test_control_table_is_a_table_with_one_header():
         "宽档的一条记录就是一行表格行"
     assert re.search(r"\.wh-table-controls \.wh-table td::before \{\s*content:\s*none", css), \
         "宽档不许在格子上重复列名（列名由表头给一份）"
+    # 表头底下不画分割线：设计规范里线只用在「带 label 的 divider（当标题，也不画线）」
+    # 与「裸 divider（真正的断开）」两处，表头加一道线是混用——2026-11-12 老大指出。
+    header = re.search(r"\.wh-table-controls \.wh-table th \{([^}]*)\}", css)
+    assert header, "找不到宽档表头的样式块"
+    assert "border-bottom: 0" in header.group(1), header.group(1)
+    assert "1px" not in header.group(1), "表头底下不许再画分割线"
 
 
 def test_control_table_falls_back_to_blocks_in_narrow_containers():

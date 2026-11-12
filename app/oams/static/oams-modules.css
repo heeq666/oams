@@ -1027,16 +1027,18 @@
   overflow: visible;
   text-overflow: clip;
 }
-/* 表头：12 号灰字 + 一条 1px 细线（只此一条）。这条线是「列名在上、记录在下」
-   唯一的分界，去掉就分不清哪行是名字哪行是内容；记录之间不再画线。 */
+/* 表头：12 号灰字，不加分割线（2026-11-12 老大指出「分割线不是这种时候用的」）。
+   设计规范里线的用法只有两种：带 label 的 divider 当二级标题（不画线）、裸 divider
+   当真正的断开；「表头 + 一道线」正是被禁掉的混用。表头与记录靠字号/字重/留白分开：
+   表头 12 号灰字 + 下留 8，第一条记录的控件自己就是边界，不需要再画线。 */
 .wh-table-controls .wh-table th {
-  padding: 0 6px 6px;
+  padding: 0 6px 8px;
   font-size: 12px;
   line-height: 16px;
   font-weight: 500;
   color: var(--oams-muted);
   background: none;
-  border-bottom: 1px solid var(--oams-line);
+  border-bottom: 0;
 }
 /* 记录：一条一行，上下各 5（两条记录之间共 10 的空白）。
    以前上下各 20，三条记录之间空出 40，看着像三张卡拼起来（2026-11-12 老大指出）。 */
