@@ -266,14 +266,25 @@
   pointer-events: none;
 }
 
+/* 面板不自带面（2026-11-12 改）：标签块自己已经是块面，面板再描一圈就成「框里套框」，
+   而且是 9 的框里装 18 的件、圆角内外颠倒（同心公式 r = R − p 反着来）。面板只留
+   与芯片之间的 12，和 .wh-tabbar 的下边距同档。 */
 .wh-tabpanel {
   display: none;
   order: 2;
   flex: 1 0 100%;
-  border: 1px solid var(--oams-line);
-  border-radius: var(--oams-radius);
-  padding: 12px;
-  background: var(--oams-bg);
+  padding: 12px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+/* 面板里的模块同样不再带自己的面：容器是块面，里面只留内容（否则又是框套框）。 */
+.wh-tabpanel > .wh-m {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 0;
 }
 
 .wh-tab-radio:checked + .wh-tab + .wh-tabpanel {

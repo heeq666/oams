@@ -28,6 +28,13 @@ CSS_PATH = (
     / "static"
     / "oams-modules.css"
 )
+BASE_TEMPLATE = (
+    Path(__file__).resolve().parents[1]
+    / "app"
+    / "oams"
+    / "templates"
+    / "base.html"
+)
 
 _COMMENT = re.compile(r"/\*.*?\*/", re.S)
 
@@ -261,6 +268,41 @@ def test_tab_chip_is_30_high_with_12px_side_padding():
 def test_tabbar_gap_is_8():
     rule = only_rule(".wh-tabbar")
     assert px(rule, "gap") == 8
+
+
+def test_tab_panel_carries_no_face_of_its_own():
+    """面板不再自带面（2026-11-12）：标签块自己就是块面。
+
+    改之前面板是「1px 边 + 圆角 9 + 白底 + 内距 12」，装的内容又是 18 的块面，
+    一个标签页里三层框、圆角内外颠倒。现在面板只剩与芯片之间的 12。
+    """
+    rule = only_rule(".wh-tabpanel")
+    assert side_px(rule, "padding", "top") == 12
+    assert side_px(rule, "padding", "right") == 0
+    assert side_px(rule, "padding", "bottom") == 0
+    assert side_px(rule, "padding", "left") == 0
+    assert declaration(rule, "border") == "0"
+    assert px(rule, "border-radius") == 0
+    assert declaration(rule, "background") == "none"
+
+
+def test_modules_inside_a_tab_panel_lose_their_face():
+    """面板里的模块也不许再套一层框：容器是块面，里面只留内容。"""
+    rule = only_rule(".wh-tabpanel > .wh-m")
+    assert px(rule, "border-radius") == 0
+    assert declaration(rule, "background") == "none"
+    assert px(rule, "padding") == 0
+    assert declaration(rule, "border") == "0"
+
+
+def test_the_shell_does_not_round_the_tab_panel_again():
+    """外壳样式表后落、会盖掉模块层：这里要是还写 .wh-tabpanel 的圆角，面板就又活了。"""
+    shell = _blank_comments(
+        BASE_TEMPLATE.read_text(encoding="utf-8")
+    )
+    assert ".wh-tabpanel" not in shell, (
+        "外壳样式表里又出现了 .wh-tabpanel（外壳后落会盖掉模块层，面板会重新长出圆角）"
+    )
 
 
 def test_divider_label_bottom_margin_is_8():
