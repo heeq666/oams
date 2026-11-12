@@ -260,18 +260,11 @@ body { margin: 0; background: var(--bg); color: var(--ink);
      otherwise the rail reads as a second column of buttons. */
   .app-rail .rail-item:hover { color: var(--ink); }
   .app-rail .rail-item.on { background: transparent; color: var(--ink); }
-  /* 版心（2026-11-12 老大定）：这页是让人一条一条往下写，还是让人一眼扫全局，
-     决定正文该多宽——不是所有页面都该铺满。三档，页面自己在 <main> 上报一个
-     class：
-       page-fill    填单页，880（卡内 816，一行 60~70 字，眼睛不用横着跑）
-       page-detail  列表 / 详情，1240
-       page-board   看板，不给上限（宽屏该看到更多内容，不是更多留白）
-     没写 class 的页面保持原样，一页一页改，不搞大爆炸。 */
-  .app-frame > main { max-width: var(--measure, none); width: 100%; height: 100%; overflow-y: auto;
-                      margin: 0 auto; padding: 24px 32px 64px; min-width: 0; }
-  .app-frame > main.page-fill { --measure: 880px; }
-  .app-frame > main.page-detail { --measure: 1240px; }
-  .app-frame > main.page-board { --measure: none; }
+  /* 正文不许收窄居中（2026-11-12 老大否掉的做法：1728 的屏上 880 正文居中，
+     两边各空出 400 的白，屏幕上大半是空的）。宽屏该看到更多模块并排，那件事
+     交给模块拼贴（.wh-interface-body 的 12 列格子），不在这里改宽度。 */
+  .app-frame > main { width: 100%; height: 100%; overflow-y: auto;
+                      padding: 24px 32px 64px; min-width: 0; }
   .app-frame > main > h1, .app-frame > main > h2, .app-frame > main > .sub,
   .app-frame > main > p { max-width: 92ch; }
   .app-frame > main > .card, .app-frame > main > form > .card { max-width: none; }
@@ -948,7 +941,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     {% endfor %}
   </aside>
   {% endif %}
-  <main class="{% block main_class %}{% endblock %}">
+  <main>
   {# A one-pixel marker at the top of the content: it leaves the scrolling
      viewport at exactly 40px, which is the threshold the capsule waits for.
      Watching a marker beats listening to scroll -- no rAF loop, no jank, and a

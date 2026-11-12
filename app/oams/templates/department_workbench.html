@@ -1,7 +1,5 @@
 {% extends "base.html" %}
 {% block title %}{{ unit.name }} · OAMS{% endblock %}
-{# 部门工作台就是填单的地方：一条一条往下写，正文收在 880 的版心里。 #}
-{% block main_class %}page-fill{% endblock %}
 {% block content %}
 {% if pages %}
 {# The department's own pages, as tabs. The department list lives in the shell. #}
