@@ -534,7 +534,7 @@ def test_flow_strip_without_labels_or_metrics_says_so():
     assert 'class="wh-stage"' not in html
 
 
-TITLED_KEYS = ("progress_row", "timeline", "blocker_list", "metric_input",
+TITLED_KEYS = ("progress_row", "table", "timeline", "blocker_list", "metric_input",
                "evidence_gallery", "status_chart", "activity_feed", "flow_strip", "lookup_box")
 
 

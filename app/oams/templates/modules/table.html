@@ -6,6 +6,7 @@
 {% set drawn_rows = row_count if inline_widgets() else 1 %}
 {% if cols %}
 <section class="wh-m wh-input wh-table-module{% if inline_widgets() %} wh-table-controls{% endif %}" data-type="table">
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
   {% if inline_widgets() or table_has_values(module) %}
   <table class="wh-table">
     <thead>

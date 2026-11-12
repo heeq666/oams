@@ -642,7 +642,7 @@ def test_an_undeclared_node_key_is_refused_not_ignored():
     problems = validate_descriptor(table_descriptor(rowz=3))
     assert codes(problems) == ["DATA_RULE_VIOLATION"]
     assert "unknown key(s) ['rowz']" in problems[0]
-    assert "declared params ['columns', 'rows']" in problems[0]
+    assert "declared params ['columns', 'rows', 'title']" in problems[0]
 
 
 # --------------------------------------------------------------------------- #

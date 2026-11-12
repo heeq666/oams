@@ -340,7 +340,7 @@ def test_param_problem_states_the_bound_it_broke():
 
 def test_blocks_without_a_name_accept_one_as_a_param():
     """一屏摆着好几块积木时，每块得能给自己起名字（2026-11-12 老大点头）。"""
-    for key in ("progress_row", "timeline", "blocker_list", "metric_input",
+    for key in ("progress_row", "table", "timeline", "blocker_list", "metric_input",
                 "evidence_gallery", "status_chart", "rank_list", "activity_feed",
                 "flow_strip", "lookup_box"):
         params = get_module(key).params

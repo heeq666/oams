@@ -60,7 +60,7 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `divider` | container | `label: str = ""` | — | — | — |
 | `spacer` | container | `size: str = "md"` | — | — | — |
 | `progress_row` | input | `title: str = ""` | title, status, progress_value, note, evidence | status, progress_value, note, evidence | True |
-| `table` | input | `columns: list[{key,label}]`、`rows: int = 1`（1–5） | title, status, note | status, note | True |
+| `table` | input | `columns: list[{key,label}]`、`rows: int = 1`（1–5）、`title: str = ""` | title, status, note | status, note | True |
 | `timeline` | input | `title: str = ""` | title, due_at, status | due_at, status | True |
 | `blocker_list` | input | `title: str = ""` | title, blocked_reason, needs_decision, status | blocked_reason, needs_decision | True |
 | `metric_input` | input | `unit: str`、`title: str = ""` | title, metric_value | metric_value | True |
@@ -74,7 +74,7 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `note_block` | display | `text: str` | — | — | None |
 | `lookup_box` | display | `key_field: str = "order_no"`、`label: str = ""`、`title: str = ""` | — | — | False |
 
-> **每块积木可以给自己起名字（2026-11-12 加）**：`progress_row`、`timeline`、`blocker_list`、`metric_input`、`evidence_gallery`、`flow_strip`、`status_chart`、`rank_list`、`activity_feed`、`lookup_box` 都接受可选的 `title`，写了就画在块头（`.wh-module-title`），不写就与从前一样不画。名字是给读的人看的，不改变任何取值、不参与汇总。`rank_list` 写了 `title` 就不再拼「〈指标名〉排行」。同一个理由让 `flow_strip` 的 `metrics`、`labels` 都变成可选：阶段已经定了、数字还没接的页面也要能存下来（只写 `labels` 时值显示「—」）。
+> **每块积木可以给自己起名字（2026-11-12 加）**：`progress_row`、`table`、`timeline`、`blocker_list`、`metric_input`、`evidence_gallery`、`flow_strip`、`status_chart`、`rank_list`、`activity_feed`、`lookup_box` 都接受可选的 `title`，写了就画在块头（`.wh-module-title`），不写就与从前一样不画。名字是给读的人看的，不改变任何取值、不参与汇总。`rank_list` 写了 `title` 就不再拼「〈指标名〉排行」。同一个理由让 `flow_strip` 的 `metrics`、`labels` 都变成可选：阶段已经定了、数字还没接的页面也要能存下来（只写 `labels` 时值显示「—」）。
 
 > **`lookup_box` 是唯一一个 `aggregatable=False` 的 display 模块**（2026-11-01 加，注册表第 21 个键）：它按 `key_field` 查**这一页整页口径**的条目（与列表、数字、状态统计同一口径 `PAGE_ENTRY_SCOPE_SQL`：记在更早那一版的条目，仍然是这一页的条目），只看本页、不跨页跨部门、不参与公司汇总；命中落在更早版本上时，结果卡注明「这条记在更早的那一版上」。只读视角整块剔除它。形态与三态文案见 `docs/design/lookup-box.md`。
 
