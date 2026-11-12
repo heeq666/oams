@@ -77,11 +77,65 @@
   cursor: help;
 }
 
+/* 模块的宽窄由三件事一起定（2026-11-12 老大定）：模块里装了什么控件、模块自己
+   怎么排这些控件、这一页是干什么用的。所以宽度不写死：模块只说两件事——
+   --m-pref（最想占多宽）和 --m-min（最窄能缩到多少），实际宽度交给版心和这一排
+   剩下的地方算。flex-grow 是 0：宁可右边留着白，也不把内容摊开去填满。
+   表格、一排指标、流程条、带列的容器自带列数，它们必须独占一行（--m-pref 100%）。
+   规则是活的：换一种页面用途，改的是版心（.app-frame > main 的 --measure），
+   模块跟着收，不用改这一张表。 */
 .wh-interface-body {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: flex-start;
   gap: var(--oams-gap);
 }
+
+/* 排的时候按「最想占多宽」起算，这一排还有空就长到这个模块能宽到的上限（--m-max，
+   默认 100%：中号的模块独处时就把整行站住，右边不留一条锯齿）；再长就换行。
+   小东西（一个数、一个单号）封死上限，长不大——它们该跟同伴并排，不该被拉成一张
+   大卡。 */
+.wh-interface-body > .wh-m {
+  flex: 1 1 var(--m-pref, 100%);
+  min-width: var(--m-min, 0);
+  max-width: var(--m-max, 100%);
+}
+
+/* 一个数 / 一块数：够放下单位和一位小数就行。 */
+.wh-interface-body > .wh-m[data-type="metric_input"],
+.wh-interface-body > .wh-m[data-type="metric_card"] { --m-pref: 320px; --m-min: 240px; --m-max: 320px; }
+
+/* 一个单号 + 一行结果。 */
+.wh-interface-body > .wh-m[data-type="lookup_box"] { --m-pref: 480px; --m-min: 320px; --m-max: 480px; }
+
+/* 一句话 + 一个状态。 */
+.wh-interface-body > .wh-m[data-type="blocker_list"] { --m-pref: 640px; --m-min: 400px; }
+
+/* 标题 + 状态 + 进度 + 备注：四样东西一行读完。 */
+.wh-interface-body > .wh-m[data-type="progress_row"] { --m-pref: 720px; --m-min: 440px; }
+
+/* 一段话 / 几条记录：行太长眼睛要横着跑，720 是能一口气读完的宽度。 */
+.wh-interface-body > .wh-m[data-type="note_block"],
+.wh-interface-body > .wh-m[data-type="activity_feed"],
+.wh-interface-body > .wh-m[data-type="rank_list"],
+.wh-interface-body > .wh-m[data-type="timeline"],
+.wh-interface-body > .wh-m[data-type="status_chart"] { --m-pref: 720px; --m-min: 440px; }
+
+/* 一排缩略图：三张并排不挤。 */
+.wh-interface-body > .wh-m[data-type="evidence_gallery"] { --m-pref: 800px; --m-min: 480px; }
+
+/* 这些的宽度由内容自己撑开，不能收窄：明细表列多、容器自带列数、流程条是一排
+   阶段、分隔线要横着断开、留白是整行。 */
+.wh-interface-body > .wh-m[data-type="table"],
+.wh-interface-body > .wh-m[data-type="columns"],
+.wh-interface-body > .wh-m[data-type="rows"],
+.wh-interface-body > .wh-m[data-type="grid"],
+.wh-interface-body > .wh-m[data-type="card"],
+.wh-interface-body > .wh-m[data-type="tabs"],
+.wh-interface-body > .wh-m[data-type="metric_grid"],
+.wh-interface-body > .wh-m[data-type="flow_strip"],
+.wh-interface-body > .wh-m[data-type="divider"],
+.wh-interface-body > .wh-m[data-type="spacer"] { --m-pref: 100%; --m-min: 100%; }
 
 /* --- modules: one shared surface, then per-type refinements --- */
 
