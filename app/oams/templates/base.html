@@ -40,6 +40,24 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                   background: var(--card); color: var(--ink); width: min(880px, calc(100vw - 32px));
                   max-height: calc(100vh - 64px); overflow: auto; }
   .access-sheet::backdrop { background: rgba(0, 0, 0, 0.28); }
+  /* 凭证预览弹窗：点缩略图在页面上弹出来看，不把人带到别的标签页去。
+     宽度夹在视口里，图片/PDF 都按剩余高度收，看完关掉就回到原来那条记录上。 */
+  .wh-preview { border: 1px solid var(--line); border-radius: var(--r-card); padding: 12px;
+                background: var(--card); color: var(--ink);
+                width: min(1000px, calc(100vw - 48px)); max-height: calc(100vh - 48px); }
+  .wh-preview::backdrop { background: rgba(0, 0, 0, 0.32); }
+  .wh-preview .wh-preview-img { display: block; margin: 0 auto; max-width: 100%;
+                                max-height: calc(100vh - 168px); border-radius: var(--r-small); }
+  .wh-preview .wh-preview-frame { display: block; width: 100%; height: calc(100vh - 168px);
+                                  border: 0; border-radius: var(--r-small); background: var(--subtle); }
+  /* hidden 要压过上面那两条 display，否则没用的那个会跟着一起显示。 */
+  .wh-preview .wh-preview-img[hidden], .wh-preview .wh-preview-frame[hidden] { display: none; }
+  .wh-preview .wh-preview-foot { display: flex; align-items: center; gap: 12px; margin-top: 10px;
+                                 font-size: 13px; color: var(--muted); }
+  .wh-preview .wh-preview-name { flex: 1; min-width: 0; overflow: hidden;
+                                 text-overflow: ellipsis; white-space: nowrap; }
+  .wh-preview .wh-preview-open { color: var(--accent); text-decoration: none; }
+  .wh-preview .wh-preview-open:hover { text-decoration: underline; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
   .metric { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); padding: 12px; }
   .metric .n { font-size: 24px; font-weight: 600; }
@@ -1013,6 +1031,54 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   {% endif %}
 </div>
 {% endif %}
+{# 凭证预览：点缩略图在页面上弹出来看，不把人带走。图片直接铺满，PDF 用浏览器自带的
+   阅读器嵌进来；旁边留一条「在新标签页打开」，需要存下来或放大看的时候还有路。
+   没有脚本时那几条 href 照旧能开——弹窗是加的一层，不是唯一的路。 #}
+<dialog id="wh-file-preview" class="wh-preview" aria-label="看凭证">
+  <img class="wh-preview-img" alt="" hidden>
+  <iframe class="wh-preview-frame" title="凭证" hidden></iframe>
+  <div class="wh-preview-foot">
+    <span class="wh-preview-name"></span>
+    <a class="wh-preview-open" href="#" target="_blank" rel="noopener">在新标签页打开</a>
+    <button type="button" class="btn-ghost wh-preview-close">关闭</button>
+  </div>
+</dialog>
+<script>
+  // 凭证预览：一个 <dialog> 同时管图片和 PDF。点带 data-wh-preview 的链接就填进去弹出来；
+  // 按 Esc、点「关闭」、点遮罩都能收起来（Esc 是 <dialog> 自带的，不用自己写）。
+  (function () {
+    var dlg = document.getElementById("wh-file-preview");
+    if (!dlg) return;
+    var img = dlg.querySelector(".wh-preview-img");
+    var frame = dlg.querySelector(".wh-preview-frame");
+    var name = dlg.querySelector(".wh-preview-name");
+    var open = dlg.querySelector(".wh-preview-open");
+    document.addEventListener("click", function (event) {
+      var link = event.target.closest && event.target.closest("[data-wh-preview]");
+      if (!link) return;
+      event.preventDefault();
+      var href = link.getAttribute("href");
+      var isImage = link.getAttribute("data-kind") === "image";
+      name.textContent = link.getAttribute("data-name") || "";
+      open.setAttribute("href", href);
+      img.hidden = !isImage;
+      frame.hidden = isImage;
+      if (isImage) { frame.removeAttribute("src"); img.src = href; }
+      else { img.removeAttribute("src"); frame.src = href; }
+      dlg.showModal();
+    });
+    dlg.querySelector(".wh-preview-close").addEventListener("click", function () { dlg.close(); });
+    // 点遮罩关掉：事件冒泡到 dialog 上、target 还是它自己，就说明点的是外面那片。
+    dlg.addEventListener("click", function (event) {
+      if (event.target === dlg) dlg.close();
+    });
+    // 关掉就把地址清空，别让 PDF 在看不见的地方继续挂着。
+    dlg.addEventListener("close", function () {
+      img.removeAttribute("src");
+      frame.removeAttribute("src");
+    });
+  })();
+</script>
 {% block tail %}{% endblock %}
 <script>
   (function () {

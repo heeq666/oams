@@ -131,3 +131,29 @@ def test_the_type_is_judged_by_bytes_not_by_the_name(tmp_path, monkeypatch):
     with pytest.raises(oams.files.FileRefused):
         oams.files.check("这不是图片".encode())
     assert oams.files.check(TINY_PNG) == "image/png"
+
+
+#: 记录下面那张缩略图：属性里带不带弹窗标记，就看它。
+_THUMB = re.compile(r'<a class="file-thumb"[^>]*>')
+
+
+def test_the_file_opens_in_a_dialog_not_a_new_tab(room, monkeypatch, tmp_path):
+    """点缩略图要当场弹出来看，不能把人甩到新标签页去。
+
+    页面这边认两样东西：链接带 data-wh-preview（脚本靠它认得出该弹谁的），
+    基础模板里备着那个 <dialog>。少一样，点下去就退回成「新开一页」。
+    """
+    monkeypatch.setenv("OAMS_UPLOAD_DIR", str(tmp_path / "uploads"))
+    interface_id, entry_id = _a_record(room)
+    sent = _upload(room, interface_id, entry_id, filename="假条.png",
+                   data=TINY_PNG, content_type="image/png")
+    assert sent.status_code == 303, sent.text
+
+    html = _dept_html(room, interface_id)
+    thumb = _THUMB.search(html)
+    assert thumb, "记录下面没出现缩略图"
+    tag = thumb.group(0)
+    assert "data-wh-preview" in tag, "缩略图没挂弹窗标记：" + tag
+    assert 'data-kind="image"' in tag, tag
+    assert 'target="_blank"' not in tag, "点缩略图不该再开新标签页：" + tag
+    assert '<dialog id="wh-file-preview"' in html, "页面上没有预览弹窗"

@@ -117,15 +117,17 @@
           {% if e.files %}
           <div class="files">
             {% for f in e.files %}
+            {# 点缩略图在页面上弹出来看（图片、PDF 都是），不把人带走：看完关掉就回到这条记录上。
+               没有脚本时 href 还在，照旧能开——弹窗是加的那一层，不是唯一的路。 #}
             {% if f.content_type and f.content_type.startswith('image/') %}
-            <a class="file-thumb" href="{{ f.url }}" target="_blank" rel="noopener"
-               title="{{ f.filename }}"><img src="{{ f.url }}" alt="{{ f.filename }}"
-               loading="lazy" width="72" height="72"></a>
+            <a class="file-thumb" href="{{ f.url }}" data-wh-preview data-kind="image"
+               data-name="{{ f.filename }}" title="看大图：{{ f.filename }}"><img
+               src="{{ f.url }}" alt="{{ f.filename }}" loading="lazy" width="72" height="72"></a>
             {% else %}
-            <a class="file-chip" href="{{ f.url }}" target="_blank" rel="noopener"
-               title="{{ f.filename }}"><svg class="wh-icon" viewBox="0 0 24 24" fill="none"
-               stroke="currentColor" stroke-width="2" stroke-linecap="round"
-               stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg><span>{{ f.filename }}</span></a>
+            <a class="file-chip" href="{{ f.url }}" data-wh-preview data-kind="document"
+               data-name="{{ f.filename }}" title="打开：{{ f.filename }}"><svg class="wh-icon"
+               viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg><span>{{ f.filename }}</span></a>
             {% endif %}
             {% endfor %}
           </div>
