@@ -46,6 +46,9 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                 background: var(--card); color: var(--ink);
                 width: min(1000px, calc(100vw - 48px)); max-height: calc(100vh - 48px); }
   .wh-preview::backdrop { background: rgba(0, 0, 0, 0.32); }
+  /* 图片按自己的尺寸收：一张 520 宽的票不该被撑进 1000 宽的空盒子里。
+     PDF 反过来——iframe 没有尺寸，得给满宽，不然浏览器阅读器只剩一条缝。 */
+  .wh-preview[data-kind="image"] { width: fit-content; max-width: min(1000px, calc(100vw - 48px)); }
   .wh-preview .wh-preview-img { display: block; margin: 0 auto; max-width: 100%;
                                 max-height: calc(100vh - 168px); border-radius: var(--r-small); }
   .wh-preview .wh-preview-frame { display: block; width: 100%; height: calc(100vh - 168px);
@@ -1061,6 +1064,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       var isImage = link.getAttribute("data-kind") === "image";
       name.textContent = link.getAttribute("data-name") || "";
       open.setAttribute("href", href);
+      dlg.dataset.kind = isImage ? "image" : "document";
       img.hidden = !isImage;
       frame.hidden = isImage;
       if (isImage) { frame.removeAttribute("src"); img.src = href; }
