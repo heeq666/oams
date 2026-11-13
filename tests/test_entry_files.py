@@ -157,3 +157,7 @@ def test_the_file_opens_in_a_dialog_not_a_new_tab(room, monkeypatch, tmp_path):
     assert 'data-kind="image"' in tag, tag
     assert 'target="_blank"' not in tag, "点缩略图不该再开新标签页：" + tag
     assert '<dialog id="wh-file-preview"' in html, "页面上没有预览弹窗"
+    # 弹窗里得能放大：舞台 + 缩放按钮缺一个，看票据上的小字就没辙。
+    assert "wh-preview-stage" in html, "弹窗里没有放图的舞台"
+    assert "wh-zoom-in" in html and "wh-zoom-out" in html, "弹窗里没有缩放的加减"
+    assert "wh-zoom-fit" in html, "弹窗里没有「适应屏幕」"
