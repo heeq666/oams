@@ -51,9 +51,9 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .wh-preview[data-kind="image"] { width: fit-content; max-width: calc(100vw - 48px); }
   .wh-preview .wh-preview-name[hidden] { display: none; }
   /* 看凭证要能放大：舞台按倍数收放（长到贴住屏幕边才停），图在舞台里居中。
-     按住图就跟着手走，可以拖到框外面去，不靠滚动条、也没有到边就停的限制。
-     舞台自己定高定宽，图绝对定位铺在里面，所以拖出去不会被裁掉。 */
-  .wh-preview .wh-preview-stage { position: relative; overflow: visible;
+     按住图就跟着手走，走到哪儿都行；看不全的部分由舞台边裁住，图不会跑到弹窗外面去。
+     舞台自己定高定宽，图绝对定位铺在里面。 */
+  .wh-preview .wh-preview-stage { position: relative; overflow: hidden;
                                   border-radius: var(--r-small); touch-action: none; }
   .wh-preview .wh-preview-stage[hidden] { display: none; }
   .wh-preview .wh-preview-img { position: absolute; left: 50%; top: 50%;
@@ -64,7 +64,6 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .wh-preview .wh-preview-zoom { display: inline-flex; align-items: center; }
   .wh-preview .wh-preview-zoom[hidden] { display: none; }
   .wh-preview .wh-preview-pct { font-variant-numeric: tabular-nums; color: var(--muted); }
-  .wh-preview .wh-preview-hint { margin-left: 10px; color: var(--muted); font-size: 12px; }
   .wh-preview .wh-preview-foot { margin-top: 10px; }
   .wh-preview .wh-preview-frame { display: block; width: 100%; height: calc(100vh - 168px);
                                   border: 0; border-radius: var(--r-small); background: var(--subtle); }
@@ -1060,7 +1059,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   <iframe class="wh-preview-frame" title="凭证" hidden></iframe>
   <div class="wh-preview-foot">
     <span class="wh-preview-name"></span>
-    <span class="wh-preview-zoom" hidden><span class="wh-preview-pct">100%</span><span class="wh-preview-hint">按住图片可拖</span></span>
+    <span class="wh-preview-zoom" hidden><span class="wh-preview-pct">100%</span></span>
     <a class="wh-preview-open" href="#" target="_blank" rel="noopener">在新标签页打开</a>
     <button type="button" class="btn-ghost wh-preview-close">关闭</button>
   </div>
@@ -1177,29 +1176,29 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       zoomTo(state.zoom * Math.exp(-event.deltaY * 0.0012));
     }, { passive: false });
 
-    // 鼠标按下去就能拖：图跟着手走，走多远都行——挪出框外也照样看得见。
-    // 不看倍数、不看到没到边，所以任何大小下按下去都立刻有反应。
+    // 鼠标按下去就能拖：图跟着手走，走多远都行，手指甩到弹窗外也还跟得住。
+    // 用最老的 mouse 事件而不是 pointer：pointer 那套在被浏览器接管时（图片拖拽、
+    // 触控板手势）会半路没声，mouse 事件几十年都是这一手，最不会出岔子。
     var drag = null;
-    stage.addEventListener("pointerdown", function (event) {
+    stage.addEventListener("mousedown", function (event) {
+      if (event.button !== 0) return;
       drag = { x: event.clientX, y: event.clientY, tx: state.tx, ty: state.ty };
-      stage.setPointerCapture(event.pointerId);
       event.preventDefault();
     });
-    // 移动/松手都挂在 window 上：手一快甩到弹窗外、甚至窗口边上，也照样跟得住。
-    window.addEventListener("pointermove", function (event) {
+    document.addEventListener("mousemove", function (event) {
       if (!drag) return;
       state.tx = drag.tx + (event.clientX - drag.x);
       state.ty = drag.ty + (event.clientY - drag.y);
       placeImage();
     });
     // 浏览器默认会把图片当「可拖拽的东西」拽走（拖出一张半透明副本），
-    // 一拽走后面的指针事件就断了，看着就是「按下去没反应」。这里一律掐掉。
+    // 一拽走后面的动作就断了，看着就是「按下去没反应」。这里再掐一道。
     stage.addEventListener("dragstart", function (event) {
       event.preventDefault();
     });
     function endDrag() { drag = null; }
-    window.addEventListener("pointerup", endDrag);
-    window.addEventListener("pointercancel", endDrag);
+    document.addEventListener("mouseup", endDrag);
+    window.addEventListener("blur", endDrag);
 
     dlg.querySelector(".wh-preview-close").addEventListener("click", function () { dlg.close(); });
     // 点遮罩关掉：事件冒泡到 dialog 上、target 还是它自己，就说明点的是外面那片。
