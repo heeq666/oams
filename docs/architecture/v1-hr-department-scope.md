@@ -105,7 +105,7 @@
 
 ## 8. 前置阻塞（没做完不开 MCP 给员工用）
 
-- **行级范围过滤（做了一半，2026-11-09 按代码实际写实）**
+- **行级范围过滤（2026-11-13 已收口：工作项一族与管理面读权都按部门收敛）**
 
   以前这句写的是「未实现」，那是错的，也有害——它让下一个人以为整个都没动，于是既不补管理面、也没人发现工作项面已经能用。实际形状是**两块**：
 
@@ -115,9 +115,13 @@
     ① 函数体里出现 `has_company_scope` / `active_org_unit_ids` / `require_org_unit_access` / `granted_org_unit_ids` / `accessible_org_unit_ids` —— 命中 5 个；
     ② 函数体里调了 `writable_org_units`（`api.py:71`，内部自己调 `has_company_scope` 与 `accessible_org_unit_ids`）—— 多命中 `GET /v1/me` 一个。
     所以「6」这个数依赖②：**只数直接守卫是 5，加上间接的是 6**。别把 6 当成「6 处写了 SQL 过滤」。
-  - **管理面：没做，而且缺的不是过滤，是「范围」这个概念本身。** 其余 26 个端点无任何收敛，`require_permission`（`security.py:821`）内部调 `has_permission` 不传 `org_unit_id`，等于问「他有没有这个权」而不问「在哪儿」。所以当前真相是：**读权 = 全公司读权**。实测（2026-11-09，C经理，开发库）：只授某部门范围 `workforce.members/read` 的成员打 `GET /v1/members` → 200，读到 3 人，其中含另一个部门的成员；同一张票打 `/v1/grants`、`/v1/audit-events`、`/v1/org-units` 是 403（权限本身不够），所以「有读权就看全公司」这条在 `list_members`（`api.py:264`，连 `scope` 参数都没有）上是实锤。同类还有 `GET /v1/grants`（`api.py:358`，返回全公司授权行）、`GET /v1/audit-events`（`api.py:1012`，返回全公司审计）。
+  - **管理面：已做（2026-11-13 按代码实际改写；此前这里写的是「没做」）。** 判据只有一条，集中在 `readable_org_unit_ids`（`app/oams/security.py:626`）：坐在公司本级（`company_seat`）的读者返回 `None`（全公司），其余只返回本部门 ∪ 点名授权部门。按这条收敛的读端点：`GET /v1/org-units`（`api.py:157`）、`GET /v1/members`（`api.py:286`，收窄来自 `da80474`）、`GET /v1/positions`（`api.py:352`）、`GET /v1/assignments`（`api.py:383`）、`GET /v1/grants`（`api.py:412`，按授权行自身的 `scope_org_unit_id` 落在他范围内过滤）、`GET /v1/work-items`（`api.py:665`）。
 
-  **结论：仍然不能向普通成员发令牌**，但理由要换——不是「一条都没做」，而是「管理面把读权当成了全公司读权」。扩第二个部门前要补的是管理面的范围收敛，不是重做工作项那一半。
+    **审计单独一处判据**：`api.audit_scope_clause`（`app/oams/api.py:1197`），接口 `GET /v1/audit-events` 与页面 `/admin/audit`（`app/oams/web.py:4051`）共用，不各写一套 SQL。判据是「行为人**事件发生时**所在部门」——查任职时间窗，不看 `assignment.status`。
+
+    已知边界（照这段理解，别当成漏了）：系统事件、公司级行为人的事件只有公司级读者看得到；部门负责人看不到自己**到任之前**本部门的事件——这是「以事件发生时间为准」的必然结果。要看历史得另加一层部门历史视图，目前明确不做。
+
+  **结论：管理面读权已按部门收敛**，向普通成员发令牌的阻塞不再是这一条。要留意的只剩两点：上面那条审计边界，以及敏感字段脱敏与逐条审计（下面两条）。
 
 - ~~**票据范围不收窄**~~ ✅ **已修（2026-11-09，`b7961ad`）**。原状：`api.require_app_scope()` 在 `app/oams/web.py` 有 12 处调用、在 `app/oams/api.py` **0 处**，一张只申请 `entries:read:dept` 的票能 `POST /v1/org-units`、`POST /v1/members`、`POST /v1/grants`（最后一个一次发出公司级管理授权）。
 
