@@ -165,3 +165,7 @@ def test_the_file_opens_in_a_dialog_not_a_new_tab(room, monkeypatch, tmp_path):
     assert "wh-preview-pct" in html, "弹窗里没有倍数显示"
     # 鼠标按下去就是拖：拖动的入口不能挂在「已经放大」这个条件上，否则没放大时按下去没反应。
     assert 'img.classList.contains("zoomed")' not in html, "拖动还要求先放大，鼠标按下去不是马上能拖"
+    # 拖的是图自己的位移：拖多远都行、能拖到框外面，不能退回成「改舞台的滚动位置」——
+    # 那样又变成「图完整在框里时就拖不动」。
+    assert "translate(-50%, -50%) translate(" in html, "图没有跟着手走的位移"
+    assert "stage.scrollLeft" not in html, "拖动又挂在舞台的滚动位置上"

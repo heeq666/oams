@@ -43,22 +43,24 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   /* 凭证预览弹窗：点缩略图在页面上弹出来看，不把人带到别的标签页去。
      宽度夹在视口里，图片/PDF 都按剩余高度收，看完关掉就回到原来那条记录上。 */
   .wh-preview { border: 1px solid var(--line); border-radius: var(--r-card); padding: 12px;
-                background: var(--card); color: var(--ink);
+                background: var(--card); color: var(--ink); overflow: visible;
                 width: min(1000px, calc(100vw - 48px)); max-height: calc(100vh - 48px); }
   .wh-preview::backdrop { background: rgba(0, 0, 0, 0.32); }
   /* 图片按自己的尺寸收：一张 520 宽的票不该被撑进 1000 宽的空盒子里。
      PDF 反过来——iframe 没有尺寸，得给满宽，不然浏览器阅读器只剩一条缝。 */
   .wh-preview[data-kind="image"] { width: fit-content; max-width: calc(100vw - 48px); }
   .wh-preview .wh-preview-name[hidden] { display: none; }
-  /* 看凭证要能放大：图放进一个可滚动的舞台，按钮/滚轮/双击改倍数，放大后按住拖动看别处。
-     舞台自己收高度，放大到超出视口也不会把弹窗撑出屏幕。 */
-  .wh-preview .wh-preview-stage { overflow: auto; max-height: calc(100vh - 200px);
+  /* 看凭证要能放大：舞台按倍数收放（长到贴住屏幕边才停），图在舞台里居中。
+     按住图就跟着手走，可以拖到框外面去，不靠滚动条、也没有到边就停的限制。
+     舞台自己定高定宽，图绝对定位铺在里面，所以拖出去不会被裁掉。 */
+  .wh-preview .wh-preview-stage { position: relative; overflow: visible;
                                   border-radius: var(--r-small); }
   .wh-preview .wh-preview-stage[hidden] { display: none; }
-  .wh-preview .wh-preview-img { display: block; margin: 0 auto; border-radius: var(--r-small);
+  .wh-preview .wh-preview-img { position: absolute; left: 50%; top: 50%;
+                                transform: translate(-50%, -50%);
+                                border-radius: var(--r-small);
                                 cursor: grab; user-select: none; -webkit-user-drag: none; }
   .wh-preview .wh-preview-img:active { cursor: grabbing; }
-  .wh-preview .wh-preview-img.zoomed { margin: 0; }
   .wh-preview .wh-preview-zoom { display: inline-flex; align-items: center; }
   .wh-preview .wh-preview-zoom[hidden] { display: none; }
   .wh-preview .wh-preview-pct { font-variant-numeric: tabular-nums; color: var(--muted); }
@@ -67,7 +69,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                                   border: 0; border-radius: var(--r-small); background: var(--subtle); }
   /* hidden 要压过上面那两条 display，否则没用的那个会跟着一起显示。 */
   .wh-preview .wh-preview-img[hidden], .wh-preview .wh-preview-frame[hidden] { display: none; }
+  /* 图能拖出舞台，就会盖到这一条上；把它抬到最上面并垫上底色，「关闭」永远点得到。 */
   .wh-preview .wh-preview-foot { display: flex; align-items: center; gap: 12px; margin-top: 10px;
+                                 position: relative; z-index: 3; background: var(--card);
+                                 border-radius: var(--r-small);
                                  font-size: 13px; color: var(--muted); }
   .wh-preview .wh-preview-name { flex: 1; min-width: 0; overflow: hidden;
                                  text-overflow: ellipsis; white-space: nowrap; }
@@ -1073,11 +1078,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     var openLink = dlg.querySelector(".wh-preview-open");
     var zoomBox = dlg.querySelector(".wh-preview-zoom");
     var pct = dlg.querySelector(".wh-preview-pct");
-    var state = { natW: 0, natH: 0, fit: 1, zoom: 1 };
+    var state = { natW: 0, natH: 0, fit: 1, zoom: 1, tx: 0, ty: 0 };
 
-    // 放大的是整张票连同外面的框：框按倍数一起长，长到贴住屏幕边才停，
-    // 到顶以后才轮到「图比框大、按住拖动」。这样 100%→200% 这段看到的一直是
-    // 完整的票、只是更大，不会突然变成被裁掉半张。
+    // 框按倍数一起长，长到贴住屏幕边才停——放大时先看到整张票变大，不会突然裁掉半张。
+    // 到顶以后多出来的那部分不裁、也不给滚动条：图就悬在框上，按住能拖到框外面去。
     function paint() {
       if (!state.natW) return;
       var maxW = Math.max(240, window.innerWidth - 48 - 24);
@@ -1086,12 +1090,20 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       var h = state.natH * state.zoom;
       var showW = Math.min(w, maxW);
       var showH = Math.min(h, maxH);
-      dlg.style.width = Math.max(380, Math.round(showW + 24)) + "px";
-      stage.style.maxHeight = Math.round(showH) + "px";
+      // 边框 2 + 左右内距 24 都算进去：图正好放得下时才不会差那两个像素、一拖就卡住。
+      dlg.style.width = Math.max(380, Math.round(showW) + 24 + 2) + "px";
+      stage.style.width = Math.round(showW) + "px";
+      stage.style.height = Math.round(showH) + "px";
       img.style.width = Math.round(w) + "px";
       img.style.height = "auto";
-      img.classList.toggle("zoomed", w > showW + 4 || h > showH + 4);
+      placeImage();
       pct.textContent = Math.round(state.zoom * 100) + "%";
+    }
+
+    // 图始终以舞台中心为原点，再叠一个手拖出来的位移——位移不设边界，拖出框也照样画。
+    function placeImage() {
+      img.style.transform = "translate(-50%, -50%) translate(" +
+        Math.round(state.tx) + "px, " + Math.round(state.ty) + "px)";
     }
 
     function fitToScreen() {
@@ -1100,19 +1112,27 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       // 只缩不放：原图放得下就按原样显示，别为了填满拉虚。
       state.fit = Math.min(1, availW / state.natW, availH / state.natH);
       state.zoom = state.fit;
+      state.tx = 0;
+      state.ty = 0;
       paint();
     }
 
     // 缩放的下限就是「刚好放得下」：再往外滚也不会把图缩成一个小点儿，
-    // 想回到刚打开的样子，滚到底就是。
+    // 想回到刚打开的样子，滚到底就是（这时候顺手把手拖出来的位移也归零）。
     function zoomTo(next) {
       state.zoom = Math.min(4, Math.max(state.fit || 0.08, next));
+      if (state.zoom <= (state.fit || 0.08) + 0.001) {
+        state.tx = 0;
+        state.ty = 0;
+      }
       paint();
     }
 
     function showImage(href) {
       state.natW = 0;
       state.natH = 0;
+      state.tx = 0;
+      state.ty = 0;
       img.onload = function () {
         state.natW = img.naturalWidth;
         state.natH = img.naturalHeight;
@@ -1146,8 +1166,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       dlg.showModal();
     });
 
-    // 点图不再切换缩放——鼠标按下去就是拖：放大到超出舞台后按住能挪，没放大时拖不动，
-    // 这跟看图的常规操作一致。缩放只走滚轮。
+    // 缩放只走滚轮：点图不再切倍数，按下去就是拖。
 
     // 滚轮就是缩放——这是大家习惯的那一手，不用先按住哪个键。往上滚放大、往下滚缩回，
     // 缩到「刚好放得下」就停住。要看别处用拖动，不靠滚。
@@ -1157,18 +1176,19 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       zoomTo(state.zoom * Math.exp(-event.deltaY * 0.0012));
     }, { passive: false });
 
-    // 鼠标按下去就能拖：抓的是滚动位置，图本身不动。没放大到超出舞台时拖也纹丝不动，
-    // 因为根本无处可滚——不用另外判断倍数，也就不怕状态和 DOM 对不上。
+    // 鼠标按下去就能拖：图跟着手走，走多远都行——挪出框外也照样看得见。
+    // 不看倍数、不看到没到边，所以任何大小下按下去都立刻有反应。
     var drag = null;
     stage.addEventListener("pointerdown", function (event) {
-      drag = { x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
+      drag = { x: event.clientX, y: event.clientY, tx: state.tx, ty: state.ty };
       stage.setPointerCapture(event.pointerId);
       event.preventDefault();
     });
     stage.addEventListener("pointermove", function (event) {
       if (!drag) return;
-      stage.scrollLeft = drag.left - (event.clientX - drag.x);
-      stage.scrollTop = drag.top - (event.clientY - drag.y);
+      state.tx = drag.tx + (event.clientX - drag.x);
+      state.ty = drag.ty + (event.clientY - drag.y);
+      placeImage();
     });
     function endDrag() { drag = null; }
     stage.addEventListener("pointerup", endDrag);
@@ -1184,7 +1204,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       img.removeAttribute("src");
       frame.removeAttribute("src");
       dlg.style.width = "";
-      stage.style.maxHeight = "";
+      stage.style.width = "";
+      stage.style.height = "";
+      state.tx = 0;
+      state.ty = 0;
     });
   })();
 </script>
