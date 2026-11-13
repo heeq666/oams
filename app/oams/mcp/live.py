@@ -249,6 +249,31 @@ class OamsLive:
             "POST", f"/v1/interfaces/{interface_id}/entries/{entry_id}/files", body)
 
 
+    def collab_threads(self) -> list[dict[str, Any]]:
+        payload = self.request("GET", "/v1/collab/threads")
+        rooms = payload.get("threads")
+        return rooms if isinstance(rooms, list) else []
+
+    def collab_messages(self, thread_id: str, *, limit: int = 30,
+                        before_seq: int | None = None) -> dict[str, Any]:
+        query = f"?limit={int(limit)}"
+        if before_seq:
+            query += f"&before_seq={int(before_seq)}"
+        return self.request(
+            "GET", f"/v1/collab/threads/{urllib.parse.quote(thread_id, safe='')}/messages{query}")
+
+    def collab_post(self, thread_id: str, body: str, *, agent_model: str,
+                    mentions: list[str] | None = None,
+                    client_msg_id: str | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {"body": body, "agent_model": agent_model,
+                                   "mentions": list(mentions or [])}
+        if client_msg_id:
+            payload["client_msg_id"] = client_msg_id
+        return self.request(
+            "POST", f"/v1/collab/threads/{urllib.parse.quote(thread_id, safe='')}/messages",
+            payload)
+
+
 def _client() -> OamsLive:
     return OamsLive(load_config())
 
@@ -819,6 +844,129 @@ def _review_page(context: Any, arguments: dict[str, Any]) -> ToolResult:
                version_no=payload.get("version_no"), acting=payload.get("acting"))
 
 
+#: 协作室的两个范围 -> 中文名。与站点 `api.APP_SCOPE_LABELS` 同一套说法。
+COLLAB_SCOPE_LABELS = {"collab:read": "读协作室", "collab:post": "替你发言"}
+
+
+def _collab_scope_gap(client: OamsLive, scope: str) -> str | None:
+    """票里没有这个范围时，返回该怎么说（None = 不用提前拦）。
+
+    看的是票文件里记的范围（换票时写下的）；站点那边还会再判一次，两边不一致时
+    以站点的 403 为准——这里只是让人少走一趟、知道该去勾哪一项。
+    拿的是个人会话（票里没有范围记录）就直接放行：会话按这个人的岗位判权。
+    """
+    scopes = tuple(client.config.scopes or ())
+    if not scopes or scope in scopes:
+        return None
+    label = COLLAB_SCOPE_LABELS.get(scope, scope)
+    have = "、".join(COLLAB_SCOPE_LABELS.get(item, item) for item in scopes)
+    return (f"这张票没有「{label}」这个范围（它现在只有：{have}）。"
+            f"去 /connect 让本人重新允许一次、把「{label}」勾上再试；"
+            "勾不上就说明这个应用没申请它——那是应用那头要改的。")
+
+
+@_guarded
+def _collab_threads(context: Any, arguments: dict[str, Any]) -> ToolResult:
+    """列出这张票代表的人进得去的会话（管理群、汇报群、私聊）。"""
+
+    client = _client()
+    gap = _collab_scope_gap(client, "collab:read")
+    if gap:
+        return _fail(ERR_LIVE_CONFIG, gap)
+    threads = client.collab_threads()
+    if not threads:
+        return _ok(summary="你现在没有开着的会话。管理群要有部门、汇报群要有一页已启用的页面、"
+                           "私聊要有人先来找你说话——这几样都不是这个工具能替你建的。",
+                   threads=[])
+    lines = [f"你进得去 {len(threads)} 个会话，最近有人说话的排在前面："]
+    for thread in threads:
+        unread = int(thread.get("unread") or 0)
+        tail = f"，{unread} 条没读" if unread else "，都读过了"
+        last = " ".join(str(thread.get("last_message") or "").split())[:40]
+        line = (f"- [{thread.get('kind_label')}] {thread.get('title')}{tail}"
+                f"｜thread_id: {thread.get('thread_id')}")
+        if last:
+            line += f"｜最近一句：{last}"
+        lines.append(line)
+    lines.append("要读某个会话说 oams_collab_read，thread_id 照抄上面那一长串；"
+                 "要说话用 oams_collab_post。")
+    return _ok(summary="\n".join(lines), threads=threads)
+
+
+@_guarded
+def _collab_read(context: Any, arguments: dict[str, Any]) -> ToolResult:
+    """读一个会话最新的一批消息，按时间正序。"""
+
+    thread_id = str(arguments.get("thread_id") or "").strip()
+    if not thread_id:
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "要看哪个会话？thread_id 必填，从 oams_collab_threads 的清单里抄。")
+    try:
+        limit = int(arguments.get("limit") or 30)
+    except (TypeError, ValueError):
+        limit = 30
+    before_seq = arguments.get("before_seq")
+    try:
+        before = int(before_seq) if before_seq not in (None, "") else None
+    except (TypeError, ValueError):
+        return _fail(ERR_INVALID_ARGUMENTS, "before_seq 要给整数：从哪一条往前翻。")
+    client = _client()
+    gap = _collab_scope_gap(client, "collab:read")
+    if gap:
+        return _fail(ERR_LIVE_CONFIG, gap)
+    payload = client.collab_messages(thread_id, limit=limit, before_seq=before)
+    thread = payload.get("thread") or {}
+    messages = payload.get("messages") or []
+    head = f"「{thread.get('title')}」（{thread.get('kind_label')}）"
+    if not messages:
+        return _ok(summary=f"{head}里还没有消息。", thread=thread, messages=[])
+    lines = [f"{head}最近 {len(messages)} 条，按时间先后："]
+    for message in messages:
+        who = str(message.get("author_name") or "系统")
+        if message.get("author_kind") == "agent":
+            who += f" 的 AI（{message.get('agent_model')}）"
+        mentions = message.get("mentions") or []
+        at = f"（@了 {len(mentions)} 人）" if mentions else ""
+        body = " ".join(str(message.get("body") or "").split())
+        lines.append(f"#{message.get('seq')} {who}{at}：{body}")
+    lines.append("要接话就用 oams_collab_post，thread_id 仍是上面那一串。")
+    return _ok(summary="\n".join(lines), thread=thread, messages=messages)
+
+
+@_guarded
+def _collab_post(context: Any, arguments: dict[str, Any]) -> ToolResult:
+    """替这个人往会话里发一句，署名是哪个客户端。"""
+
+    thread_id = str(arguments.get("thread_id") or "").strip()
+    body = str(arguments.get("body") or "").strip()
+    if not thread_id:
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "要发到哪个会话？thread_id 必填，从 oams_collab_threads 的清单里抄。")
+    if not body:
+        return _fail(ERR_INVALID_ARGUMENTS, "要说什么？body 不能是空的。")
+    if len(body) > 4000:
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     f"太长了：一条最多 4000 字，现在 {len(body)} 字。拆成两条说。")
+    raw_mentions = arguments.get("mentions") or []
+    if isinstance(raw_mentions, str):
+        raw_mentions = [raw_mentions]
+    mentions = [str(item).strip() for item in raw_mentions if str(item).strip()]
+    # 没有自称就在群里说话的道理：票上没给标识时用客户端名兜底，站点仍会记下来。
+    agent_model = str(arguments.get("agent_model") or "").strip() or "opencode"
+    client_msg_id = str(arguments.get("client_msg_id") or "").strip() or None
+    client = _client()
+    gap = _collab_scope_gap(client, "collab:post")
+    if gap:
+        return _fail(ERR_LIVE_CONFIG, gap)
+    payload = client.collab_post(thread_id, body, agent_model=agent_model,
+                                 mentions=mentions, client_msg_id=client_msg_id)
+    message = payload.get("message") or {}
+    at = f"，@了 {len(message.get('mentions') or [])} 人" if message.get("mentions") else ""
+    return _ok(summary=f"发出去了（第 {message.get('seq')} 条{at}），署名是 {agent_model}。"
+                       "群里的人会看到这条是 AI 代发的，不是本人亲手写的。",
+               message=message)
+
+
 #: The live tools. `capability=""` is deliberate: these are guarded by the ticket
 #: on the site, not by the sandbox capability tokens the other tools use.
 LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
@@ -999,6 +1147,57 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
         }, required=["work_item_id", "evidence"]),
         capability="",
         handler=_submit_progress,
+    ),
+    ToolSpec(
+        name="oams_collab_threads",
+        description=(
+            "看你进得去哪些会话（管理群、汇报群、私聊），带 thread_id、标题和未读数。"
+            "进哪个群由这个人的岗位与页面审核权决定，票不会替他扩大；"
+            "要读或发言之前先调它拿 thread_id，别猜。"),
+        input_schema=_schema({}),
+        capability="",
+        handler=_collab_threads,
+        read_only=True,
+    ),
+    ToolSpec(
+        name="oams_collab_read",
+        description=(
+            "读一个会话最新的一批消息：作者名、是不是 AI 代发的、时间，按时间先后。"
+            "只读不标已读——看一眼不等于本人看过了，未读数留给本人点开时才清。"),
+        input_schema=_schema({
+            "thread_id": {"type": "string",
+                          "description": "哪个会话，从 oams_collab_threads 取"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100,
+                      "description": "最多取多少条，默认 30（最新的那一批）"},
+            "before_seq": {"type": "integer", "minimum": 1,
+                           "description": "可选：从哪一条之前往前翻，翻更早的消息时给"},
+        }, required=["thread_id"]),
+        capability="",
+        handler=_collab_read,
+        read_only=True,
+    ),
+    ToolSpec(
+        name="oams_collab_post",
+        description=(
+            "替这个人往会话里发一句（正文 1..4000 字）。发出去的行记成 AI 代发，"
+            "署名是 agent_model（默认 opencode）——群里的人看得出来这不是本人亲手写的。"
+            "要 @ 谁就把 member_id 或工号放进 mentions。非成员会被拒，票少了「替你发言」"
+            "这个范围也会被拒。"),
+        input_schema=_schema({
+            "thread_id": {"type": "string",
+                          "description": "发到哪个会话，从 oams_collab_threads 取"},
+            "body": {"type": "string", "minLength": 1, "maxLength": 4000,
+                     "description": "要说的话；一条最多 4000 字"},
+            "mentions": {"type": "array", "items": {"type": "string"},
+                         "description": "可选：要 @ 的人，给 member_id 或工号；"
+                                        "认不出的会报错，不会悄悄丢掉"},
+            "agent_model": {"type": "string",
+                            "description": "可选：喊话的客户端标识，默认 opencode"},
+            "client_msg_id": {"type": "string",
+                              "description": "可选：断网重发的幂等键，同一个 id 只落一条"},
+        }, required=["thread_id", "body"]),
+        capability="",
+        handler=_collab_post,
     ),
 )
 

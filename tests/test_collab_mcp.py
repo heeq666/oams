@@ -1,0 +1,339 @@
+"""协作室的 JSON 出口：AI 能在群里看见、说一句，但不多一分。
+
+协作室此前是个空壳（`oams.collab_messages` 0 行）：人能在这里说话，AI 进不来——
+`mcp/live.py` 里一个协作室工具都没有。这次补三个出口（会话清单 / 读消息 / 发一句），
+页面与工具共用 `collab.can_see` 那一处判据，票只回答「这个应用被允许读 / 发」，
+不扩大这个人能进的群。
+
+本文件钉四件事，每一件都能单独被改坏：
+1. **票的范围**：只有 `collab:read` 的票发不出去（403，文案带「替你发言」）；
+2. **群成员**：非成员读也读不到、发也发不进（403，文案是 can_see 那句）；
+3. **身份**：票发出去的行是 `author_kind='agent'` 且 `agent_model` 非空；人自己发的仍是
+   `human`——AI 代发不能装成本人。
+4. **@ 提及**：落进 `mentions`；认不出的点名报错，不静默丢掉。
+
+**读不收未读**是刻意的：AI 扫一眼不等于本人看过，未读数得留给本人点开时才清。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import psycopg
+import pytest
+from psycopg.rows import dict_row
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+
+import conftest as suite  # noqa: E402  pytest 会把 tests/ 放进 sys.path
+import test_connected_apps as edges  # noqa: E402  同一套建票流程，别再造一遍
+
+pytestmark = pytest.mark.db
+
+#: 票范围不给时的拒绝里必须出现的词（`APP_SCOPE_LABELS` 的中文名）。
+POST_SCOPE_REFUSAL = "替你发言"
+READ_SCOPE_REFUSAL = "读协作室"
+#: 非成员被拦时 can_see 的措辞（端点与页面共用一句）。
+NON_MEMBER_REFUSAL = "这个会话不开放给你"
+
+WORLD_SQL = """
+INSERT INTO oams.org_units (org_code, name, unit_type)
+VALUES ('GA', '行政部', 'department'), ('FIN', '财务部', 'department');
+
+INSERT INTO oams.positions (position_code, title, org_unit_id)
+SELECT 'GA_STAFF', '行政专员', org_unit_id FROM oams.org_units WHERE org_code = 'GA';
+INSERT INTO oams.positions (position_code, title, org_unit_id)
+SELECT 'FIN_STAFF', '财务专员', org_unit_id FROM oams.org_units WHERE org_code = 'FIN';
+
+INSERT INTO oams.workforce_members (employee_code, display_name, employment_status)
+VALUES ('GA001', '张行政', 'active'), ('FIN001', '李财务', 'active');
+
+INSERT INTO oams.position_assignments
+       (member_id, position_id, assignment_type, status, starts_at, reason, approved_at, approved_by)
+SELECT m.member_id, p.position_id, 'primary', 'active', now() - interval '1 day', '测试用', now(), m.member_id
+  FROM oams.workforce_members m, oams.positions p
+ WHERE m.employee_code = 'GA001' AND p.position_code = 'GA_STAFF';
+
+INSERT INTO oams.position_assignments
+       (member_id, position_id, assignment_type, status, starts_at, reason, approved_at, approved_by)
+SELECT m.member_id, p.position_id, 'primary', 'active', now() - interval '1 day', '测试用', now(), m.member_id
+  FROM oams.workforce_members m, oams.positions p
+ WHERE m.employee_code = 'FIN001' AND p.position_code = 'FIN_STAFF';
+
+-- 两个人分别是自己部门的负责人：管理群只有部门负责人进得去（collab.can_see 的口径，
+-- 别在测试里另造一个），顺带让「非成员」那条用例落在真正的跨部门上。
+INSERT INTO oams.permission_grants
+       (subject_type, member_id, resource, action, scope_type, scope_org_unit_id,
+        effect, valid_from, valid_until, reason, approved_by, approved_at)
+SELECT 'member', m.member_id, 'workforce.interfaces', 'manage', 'org_unit',
+       (SELECT org_unit_id FROM oams.org_units WHERE org_code = u.code),
+       'allow', now() - interval '1 day', now() + interval '30 days', '测试用', m.member_id, now()
+  FROM oams.workforce_members m
+  JOIN (VALUES ('GA001', 'GA'), ('FIN001', 'FIN')) AS u(employee_code, code)
+    ON u.employee_code = m.employee_code;
+"""
+
+
+@pytest.fixture(scope="module")
+def world(db_ready):
+    """一个自己的库：公司 + 行政部 / 财务部，两个部门各一人，再开两个群和一条私聊。"""
+
+    from oams import collab
+
+    name, url = suite._create_database(db_ready)
+    try:
+        suite._cli(["db", "init"], url)
+        suite._cli(
+            ["bootstrap-admin", "--name", "管理员", "--employee-code", "ADMIN001",
+             "--org-code", "COMPANY", "--org-name", "公司"],
+            url,
+        )
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute(WORLD_SQL)
+        with psycopg.connect(url, row_factory=dict_row, autocommit=True) as conn:
+            # 留着 UUID 本身：collab.can_see 拿它和表里的 uuid 直接比，转成 str 就永远不相等
+            ids = {row["employee_code"]: row["member_id"] for row in conn.execute(
+                "SELECT employee_code, member_id FROM oams.workforce_members")}
+            ga_unit = conn.execute(
+                "SELECT org_unit_id FROM oams.org_units WHERE org_code = 'GA'").fetchone()["org_unit_id"]
+            fin_unit = conn.execute(
+                "SELECT org_unit_id FROM oams.org_units WHERE org_code = 'FIN'").fetchone()["org_unit_id"]
+            ga_thread = collab.ensure_thread(conn, ids["GA001"], kind=collab.KIND_MANAGE,
+                                             org_unit_id=ga_unit)
+            fin_thread = collab.ensure_thread(conn, ids["FIN001"], kind=collab.KIND_MANAGE,
+                                              org_unit_id=fin_unit)
+            dm = collab.ensure_thread(conn, ids["GA001"], kind=collab.KIND_DM,
+                                      peer_id=ids["FIN001"])
+            # 群里先各有一句人说的话：读得到、也造得出未读
+            collab.post_message(conn, ga_thread, ids["GA001"], "行政部管理群第一条")
+            collab.post_message(conn, fin_thread, ids["FIN001"], "财务部管理群第一条")
+            collab.post_message(conn, dm, ids["FIN001"], "李财务：那份表我下午给你")
+        with suite.serve(url) as base:
+            yield {"url": url, "base": base, "ids": ids,
+                   "ga_thread": str(ga_thread["thread_id"]),
+                   "fin_thread": str(fin_thread["thread_id"]),
+                   "dm_thread": str(dm["thread_id"]),
+                   "admin_member_id": ids.get("ADMIN001")}
+    finally:
+        suite._drop_database(db_ready, name)
+
+
+# ---------------------------------------------------------------------------
+# 小工具：换票、发请求、直接读库
+# ---------------------------------------------------------------------------
+
+
+def _issue_ticket(world, scopes: list[str], as_employee: str = "GA001") -> str:
+    """给某个人换一张票：码由应用申请，由**这个人**点允许，然后换票。"""
+
+    member_id = world["ids"][as_employee]
+    code = edges._issue_code(world, scopes)
+    human = edges._signed_in_as(world, member_id)
+    status, html = human.get(f"/connect/{code['code']}")
+    assert status == 200, status
+    match = re.search(r'name="csrf" value="([^"]+)"', html)
+    assert match, "允许那一屏没有表单令牌"
+    assert human.post(f"/connect/{code['code']}",
+                      {"csrf": match.group(1), "scope": scopes, "days": "7"}) in (302, 303)
+    status, ticket = edges._exchange(world, code["code"])
+    assert status == 200, ticket
+    return ticket["token"]
+
+
+def _call(world, method: str, path: str, payload=None, token: str | None = None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    request = urllib.request.Request(world["base"] + path, data=data, method=method)
+    if data is not None:
+        request.add_header("Content-Type", "application/json")
+    if token:
+        request.add_header("Authorization", "Bearer " + token)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=20) as response:
+            return response.status, json.loads(response.read().decode())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read().decode())
+
+
+def _session_token(employee_code: str, world) -> str:
+    """这个人自己的浏览器会话（不是票）：判权走岗位，不看票上勾了什么。"""
+
+    from oams.security import issue_session
+
+    token, _ = issue_session(world["ids"][employee_code])
+    return token
+
+
+def _rows(url: str, sql: str, params=()) -> list[dict]:
+    with psycopg.connect(url, row_factory=dict_row) as conn:
+        return conn.execute(sql, params).fetchall()
+
+
+# ---------------------------------------------------------------------------
+# ① 会话清单：只列自己进得去的，未读按「别人说的」算
+# ---------------------------------------------------------------------------
+
+
+def test_the_thread_list_only_carries_the_groups_this_person_can_enter(world):
+    """GA001 的票看得到行政部管理群和那条私聊，看不到财务部管理群。"""
+
+    token = _issue_ticket(world, ["collab:read"])
+    status, body = _call(world, "GET", "/v1/collab/threads", token=token)
+    assert status == 200, body
+    listed = {thread["thread_id"]: thread for thread in body["threads"]}
+    assert world["ga_thread"] in listed, listed
+    assert world["dm_thread"] in listed, listed
+    assert world["fin_thread"] not in listed, listed
+    # 标题与类型都在，AI 不用再猜一遍
+    assert listed[world["ga_thread"]]["kind"] == "manage"
+    assert listed[world["ga_thread"]]["kind_label"] == "管理群"
+    assert "行政部" in listed[world["ga_thread"]]["title"], listed[world["ga_thread"]]
+    # 私聊里对方说了一句，本人还没点开：未读 1（自己说的不算）
+    assert listed[world["dm_thread"]]["unread"] == 1, listed[world["dm_thread"]]
+
+
+def test_reading_does_not_clear_the_unread_count(world):
+    """AI 扫一眼不等于本人看过：读完之后未读数原样不动。"""
+
+    token = _issue_ticket(world, ["collab:read"])
+    status, first = _call(world, "GET", "/v1/collab/threads", token=token)
+    assert status == 200, first
+    before = {thread["thread_id"]: thread["unread"] for thread in first["threads"]}
+    assert before[world["dm_thread"]] == 1, before
+    status, _ = _call(world, "GET", f"/v1/collab/threads/{world['dm_thread']}/messages",
+                      token=token)
+    assert status == 200
+    status, body = _call(world, "GET", "/v1/collab/threads", token=token)
+    assert status == 200, body
+    after = {thread["thread_id"]: thread["unread"] for thread in body["threads"]}
+    assert after == before, (before, after)
+
+
+# ---------------------------------------------------------------------------
+# ② 非成员：读也读不到、发也发不进（can_see 那一处判据在端点上也生效）
+# ---------------------------------------------------------------------------
+
+
+def test_a_non_member_neither_reads_nor_posts(world):
+    """FIN001 不在行政部管理群里：两个入口都拒，文案是 can_see 那一句。"""
+
+    token = _session_token("FIN001", world)
+    status, body = _call(world, "GET", f"/v1/collab/threads/{world['ga_thread']}/messages",
+                         token=token)
+    assert status == 403, (status, body)
+    assert NON_MEMBER_REFUSAL in body["detail"], body
+
+    status, body = _call(world, "POST", f"/v1/collab/threads/{world['ga_thread']}/messages",
+                         {"body": "我是别的部门的", "agent_model": "opencode"}, token=token)
+    assert status == 403, (status, body)
+    assert NON_MEMBER_REFUSAL in body["detail"], body
+    # 被拒的话一句都没落库
+    assert _rows(world["url"], "SELECT 1 FROM oams.collab_messages WHERE body = %s",
+                 ("我是别的部门的",)) == []
+
+
+# ---------------------------------------------------------------------------
+# ③ 身份：票发出去的记成 AI 代发，人自己发的记成人
+# ---------------------------------------------------------------------------
+
+
+def test_a_ticket_post_lands_as_an_agent_with_its_model(world):
+    token = _issue_ticket(world, ["collab:read", "collab:post"])
+    status, body = _call(world, "POST", f"/v1/collab/threads/{world['ga_thread']}/messages",
+                         {"body": "AI 替张行政说一句", "agent_model": "opencode"}, token=token)
+    assert status == 200, body
+    message_id = body["message"]["message_id"]
+    assert body["message"]["author_kind"] == "agent", body
+    row = _rows(world["url"],
+                "SELECT author_kind, agent_model, author_id, body, seq, mentions"
+                "  FROM oams.collab_messages WHERE message_id = %s", (message_id,))[0]
+    assert row["author_kind"] == "agent", row
+    assert row["agent_model"] == "opencode", row
+    assert row["author_id"] == world["ids"]["GA001"], row
+    assert row["body"] == "AI 替张行政说一句", row
+
+
+def test_a_human_session_post_is_still_recorded_as_human(world):
+    """同一个出口，人来发就记 human：票有票的身份，人有人的身份，别混。"""
+
+    token = _session_token("GA001", world)
+    status, body = _call(world, "POST", f"/v1/collab/threads/{world['ga_thread']}/messages",
+                         {"body": "张行政自己说一句"}, token=token)
+    assert status == 200, body
+    assert body["message"]["author_kind"] == "human", body
+    assert body["message"]["agent_model"] is None, body
+
+
+# ---------------------------------------------------------------------------
+# ④ 票的范围：没有 collab:post 就发不出去，没有 collab:read 就读不了
+# ---------------------------------------------------------------------------
+
+
+def test_a_ticket_without_the_post_scope_cannot_speak(world):
+    token = _issue_ticket(world, ["collab:read"])
+    status, body = _call(world, "POST", f"/v1/collab/threads/{world['ga_thread']}/messages",
+                         {"body": "这张票没被允许发言", "agent_model": "opencode"}, token=token)
+    assert status == 403, (status, body)
+    assert POST_SCOPE_REFUSAL in body["detail"], body
+    assert _rows(world["url"], "SELECT 1 FROM oams.collab_messages WHERE body = %s",
+                 ("这张票没被允许发言",)) == []
+
+
+def test_a_ticket_without_the_read_scope_cannot_list_or_read(world):
+    token = _issue_ticket(world, ["collab:post"])
+    status, body = _call(world, "GET", "/v1/collab/threads", token=token)
+    assert status == 403, (status, body)
+    assert READ_SCOPE_REFUSAL in body["detail"], body
+    status, body = _call(world, "GET", f"/v1/collab/threads/{world['ga_thread']}/messages",
+                         token=token)
+    assert status == 403, (status, body)
+    assert READ_SCOPE_REFUSAL in body["detail"], body
+
+
+def test_a_ticket_must_say_which_client_is_speaking(world):
+    """票代发却没给 agent_model：422，不许落一条没有署名的 AI 消息。"""
+
+    token = _issue_ticket(world, ["collab:read", "collab:post"])
+    status, body = _call(world, "POST", f"/v1/collab/threads/{world['ga_thread']}/messages",
+                         {"body": "没有署名的代发"}, token=token)
+    assert status == 422, (status, body)
+    assert "agent_model" in body["detail"], body
+    assert _rows(world["url"], "SELECT 1 FROM oams.collab_messages WHERE body = %s",
+                 ("没有署名的代发",)) == []
+
+
+# ---------------------------------------------------------------------------
+# ⑤ @ 提及：认成员编号也认工号，认不出的点名报错
+# ---------------------------------------------------------------------------
+
+
+def test_mentions_land_in_the_row_by_id_and_by_employee_code(world):
+    token = _issue_ticket(world, ["collab:read", "collab:post"])
+    fin_id = world["ids"]["FIN001"]
+    status, body = _call(world, "POST", f"/v1/collab/threads/{world['ga_thread']}/messages",
+                         {"body": "@李财务 帮我看一下", "agent_model": "opencode",
+                          "mentions": [str(fin_id), "FIN001"]}, token=token)
+    assert status == 200, body
+    # 两种写法指同一个人：只落一条，不重复
+    assert body["message"]["mentions"] == [str(fin_id)], body["message"]
+    row = _rows(world["url"], "SELECT mentions FROM oams.collab_messages WHERE message_id = %s",
+                (body["message"]["message_id"],))[0]
+    assert row["mentions"] == [fin_id], row  # 列本身是 uuid[]
+
+
+def test_an_unknown_mention_is_named_not_dropped(world):
+    """@ 了一个查不到的人：报错点名，而不是发出去却没人被叫到。"""
+
+    token = _issue_ticket(world, ["collab:read", "collab:post"])
+    status, body = _call(world, "POST", f"/v1/collab/threads/{world['ga_thread']}/messages",
+                         {"body": "@查无此人 在吗", "agent_model": "opencode",
+                          "mentions": ["NOBODY"]}, token=token)
+    assert status == 422, (status, body)
+    assert "NOBODY" in body["detail"], body
+    assert _rows(world["url"], "SELECT 1 FROM oams.collab_messages WHERE body = %s",
+                 ("@查无此人 在吗",)) == []

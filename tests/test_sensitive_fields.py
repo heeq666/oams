@@ -445,6 +445,7 @@ PERSONNEL_ACCESS_POINTS: dict[str, tuple[int, str]] = {
     "api.py::_page_activity": (1, "审计流联表取 display_name 当 actor"),
     "api.py::exchange_app_token": (1, "只取 display_name，回填「这张票代表谁」"),
     "api.py::revoke_authorization": (1, "只取 display_name 记审计"),
+    "api.py::_resolve_mentions": (2, "协作室 @ 提及：成员编号查一次、工号查一次，只取 member_id 落进 mentions"),
     # ---- CLI：命令行只在终端里出现，但同样只取要用的列 ----
     "cli.py::bootstrap_admin": (1, "INSERT RETURNING member_id"),
     "cli.py::_member_id_from_code": (1, "按员工编号取 id，只回 id"),

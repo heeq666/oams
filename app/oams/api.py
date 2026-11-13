@@ -16,7 +16,8 @@ from oams import admin_labels
 from oams.config import settings
 from oams.db import connection
 from oams.schemas import (APP_SCOPES, AppCodeCreate, AppRevokeRequest, AppTokenRequest,
-                             AssignmentCreate, GrantCreate, MemberCreate, MemberStatusUpdate, OrgUnitCreate,
+                             AssignmentCreate, CollabMessageIn, GrantCreate, MemberCreate,
+                             MemberStatusUpdate, OrgUnitCreate,
                              PositionConfigCreate, PositionCreate, ReportCreate, ReportRetract,
                              WorkItemCreate, WorkItemUpdate)
 from oams.security import (accessible_org_unit_ids, active_org_unit_ids,
@@ -2147,6 +2148,10 @@ APP_SCOPE_LABELS = {
     "interfaces:review": "替你签页面审核",
     "work_items:read:dept": "读本部门的工作项",
     "reports:submit": "替你申报进度",
+    # 协作室是「人跟 AI 一起说话」的地方：读会话与发言故意分成两个范围，因为
+    # 「看群」和「以我的名义说话」不应当一次勾选绑在一起。
+    "collab:read": "读协作室",
+    "collab:post": "替你发言",
 }
 
 
@@ -2231,6 +2236,12 @@ APP_ROUTE_WHITELIST: tuple[tuple[str, str], ...] = (
     ("GET", "/v1/work-items"),
     ("GET", "/v1/work-items/{work_item_id}/reports"),
     ("POST", "/v1/work-items/{work_item_id}/reports"),
+    # 协作室：AI 替人看群、发一句。读与发是两个范围（`collab:read` / `collab:post`），
+    # 各自在端点里 require_app_scope 再收一层。会话本身谁能看仍由 `collab.can_see`
+    # 判——票只决定「这个应用被允许做这两件事」，不扩大这个人能进的群。
+    ("GET", "/v1/collab/threads"),
+    ("GET", "/v1/collab/threads/{thread_id}/messages"),
+    ("POST", "/v1/collab/threads/{thread_id}/messages"),
     # 工作台表单那六个出口：历史上就是应用票能走的（也各自 require_app_scope）。
     # 票若被塞进 cookie 去开页面，能到的地方与这里一模一样，不多一分。
     ("POST", "/departments/{org_unit_id}/new"),
@@ -2524,6 +2535,154 @@ def revoke_app_authorization(authorization_id: UUID, payload: AppRevokeRequest |
                                             app_ticket=app_id_of(principal) is not None)
     return {"authorization_id": str(authorization_id), "revoked": True,
             "sessions_revoked": killed_count}
+
+
+# ---------------------------------------------------------------------------
+# 协作室的 JSON 出口：让 AI 也能在群里看见、说一句
+#
+# 「谁能进哪个会话」只有一处判据——`collab.can_see`（页面在用它，写消息前的检查在
+# 用它，这两个端点在用它）。这里**不重写**那条判断：票的范围只回答「这个应用被允许
+# 读 / 发这两件事」，能不能进某个群仍看这个人自己的岗位与页面审核权。
+#
+# 发出去的行以 agent 身份落库（`author_kind='agent'`，`agent_model` 写客户端标识，
+# 例如 opencode）：人在页面上看到的是「这条是 AI 代谁说的」，不是装成人说的话。
+# 门票没有 `collab:post` 就 403——「看群」和「以我的名义说话」是两件事，不能一次
+# 勾选绑在一起。
+# ---------------------------------------------------------------------------
+
+
+def _resolve_mentions(conn, values: Any) -> list[str]:
+    """把 @ 到的人换成 member_id：认成员编号，也认工号；认不出的点名报错。
+
+    不静默丢弃：@ 了谁却没落进 mentions，等于叫了人又假装没叫——人不会收到提醒，
+    发消息的 AI 还以为叫到了。
+    """
+    resolved: list[str] = []
+    unknown: list[str] = []
+    for raw in values or []:
+        text = str(raw).strip()
+        if not text:
+            continue
+        row = None
+        try:
+            candidate = UUID(text)
+        except ValueError:
+            candidate = None
+        if candidate is not None:
+            row = conn.execute(
+                "SELECT member_id FROM oams.workforce_members WHERE member_id = %s",
+                (candidate,)).fetchone()
+        if row is None:
+            row = conn.execute(
+                "SELECT member_id FROM oams.workforce_members WHERE employee_code = %s",
+                (text,)).fetchone()
+        if row is None:
+            unknown.append(text)
+        elif str(row["member_id"]) not in resolved:
+            resolved.append(str(row["member_id"]))
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail="这几个人没对上（成员编号或工号都查不到）：" + "、".join(unknown))
+    return resolved
+
+
+def _collab_message_row(message: dict[str, Any], thread_id: Any) -> dict[str, Any]:
+    """一条消息的对外形状。`post_message` 的幂等路径只回四个字段，所以一律 .get。"""
+    return {"message_id": str(message["message_id"]),
+            "thread_id": str(thread_id),
+            "seq": message["seq"],
+            "author_id": str(message["author_id"]) if message.get("author_id") else None,
+            "author_name": message.get("author_name"),
+            "author_kind": message.get("author_kind"),
+            "agent_model": message.get("agent_model"),
+            "body": message.get("body"),
+            "mentions": list(message.get("mentions") or []),
+            "created_at": message.get("created_at")}
+
+
+@app.get("/v1/collab/threads")
+def list_collab_threads(principal: dict = Depends(current_principal)):
+    """我进得去的会话：管理群、汇报群、私聊，最近有人说话的排在前面。
+
+    `unread` 只算「别人说的」——自己发的不算未读，与页面侧栏一致。
+    """
+    require_app_scope(principal, "collab:read")
+    with connection() as conn:
+        rows = list(collab.visible_objects(conn, principal["member_id"]))
+        rows += list(collab.visible_dms(conn, principal["member_id"]))
+    threads = [{"thread_id": str(row["thread_id"]),
+                "kind": row["kind"],
+                "kind_label": collab.KIND_LABELS.get(row["kind"], row["kind"]),
+                "title": row["title"],
+                "unread": int(row.get("unread") or 0),
+                "last_message": row.get("last_body"),
+                "last_at": row.get("last_at")}
+               for row in rows if row.get("thread_id") is not None]
+    threads.sort(key=lambda item: item["last_at"] or datetime.min.replace(tzinfo=timezone.utc),
+                 reverse=True)
+    return {"threads": threads}
+
+
+@app.get("/v1/collab/threads/{thread_id}/messages")
+def read_collab_messages(thread_id: UUID, before_seq: int | None = None, limit: int = 30,
+                         principal: dict = Depends(current_principal)):
+    """读一个会话最新的一批消息（`before_seq` 往回翻页），按时间正序返回。
+
+    只读不标已读：AI 扫一眼不等于这个人看过，未读数得留给本人点开时才清。
+    """
+    require_app_scope(principal, "collab:read")
+    limit = min(max(int(limit), 1), 100)
+    with connection() as conn:
+        thread = collab.get_thread(conn, thread_id)
+        if thread is None or thread["status"] != "active":
+            raise HTTPException(status_code=404, detail="没有这个会话")
+        if not collab.can_see(conn, principal["member_id"], thread):
+            raise HTTPException(status_code=403, detail="这个会话不开放给你")
+        header = collab.thread_header(conn, principal["member_id"], thread)
+        messages = collab.list_messages(conn, thread_id, before_seq=before_seq, limit=limit)
+    return {"thread": {"thread_id": str(thread_id), "kind": header["kind"],
+                       "kind_label": header["kind_label"], "title": header["title"],
+                       "subtitle": header.get("subtitle"),
+                       "member_count": header.get("member_count")},
+            "messages": [_collab_message_row(message, thread_id) for message in messages]}
+
+
+@app.post("/v1/collab/threads/{thread_id}/messages")
+def post_collab_message(thread_id: UUID, payload: CollabMessageIn,
+                        principal: dict = Depends(current_principal)):
+    """往会话里发一句。门票发的落 `author_kind='agent'`，`agent_model` 必填。
+
+    `client_msg_id` 重复提交不会变成两条：同一个人在同一会话里重发同一个 id，
+    拿回来的是原来那条（网络重试不该让群里出现两遍同样的话）。
+    """
+    require_app_scope(principal, "collab:post")
+    agent_model = (payload.agent_model or "").strip() or None
+    if app_id_of(principal) is not None and agent_model is None:
+        raise HTTPException(
+            status_code=422,
+            detail="AI 代发要写明是哪个客户端：agent_model 给一个标识，例如 opencode")
+    with connection() as conn:
+        thread = collab.get_thread(conn, thread_id)
+        if thread is None or thread["status"] != "active":
+            raise HTTPException(status_code=404, detail="没有这个会话")
+        if not collab.can_see(conn, principal["member_id"], thread):
+            raise HTTPException(status_code=403, detail="这个会话不开放给你")
+        mentions = _resolve_mentions(conn, payload.mentions)
+        try:
+            message = collab.post_message(
+                conn, thread, principal["member_id"], payload.body,
+                client_msg_id=payload.client_msg_id,
+                author_kind="agent" if agent_model else "human",
+                agent_model=agent_model, mentions=mentions)
+        except collab.CollabError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+    # 幂等命中时 post_message 只回四个字段：这一条本来就属于这个会话、这个人。
+    message = {"thread_id": thread["thread_id"], "author_id": principal["member_id"],
+               "author_name": principal["display_name"],
+               "author_kind": "agent" if agent_model else "human",
+               "agent_model": agent_model, "mentions": mentions, **message}
+    return {"message": _collab_message_row(message, thread["thread_id"])}
 
 
 
