@@ -157,7 +157,11 @@ def test_the_file_opens_in_a_dialog_not_a_new_tab(room, monkeypatch, tmp_path):
     assert 'data-kind="image"' in tag, tag
     assert 'target="_blank"' not in tag, "点缩略图不该再开新标签页：" + tag
     assert '<dialog id="wh-file-preview"' in html, "页面上没有预览弹窗"
-    # 弹窗里得能放大：舞台 + 缩放按钮缺一个，看票据上的小字就没辙。
+    # 弹窗里得能放大：舞台缺了，看票据上的小字就没辙。
     assert "wh-preview-stage" in html, "弹窗里没有放图的舞台"
-    assert "wh-zoom-in" in html and "wh-zoom-out" in html, "弹窗里没有缩放的加减"
-    assert "wh-zoom-fit" in html, "弹窗里没有「适应屏幕」"
+    # 缩放只留滚轮：加减按钮和「适应屏幕」都撤了，多一颗按钮就多一处要学。
+    assert "wh-zoom-in" not in html and "wh-zoom-out" not in html, "弹窗里还留着缩放的加减按钮"
+    assert "wh-zoom-fit" not in html, "弹窗里还留着「适应屏幕」按钮"
+    assert "wh-preview-pct" in html, "弹窗里没有倍数显示"
+    # 鼠标按下去就是拖：拖动的入口不能挂在「已经放大」这个条件上，否则没放大时按下去没反应。
+    assert 'img.classList.contains("zoomed")' not in html, "拖动还要求先放大，鼠标按下去不是马上能拖"

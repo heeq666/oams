@@ -56,14 +56,12 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                                   border-radius: var(--r-small); }
   .wh-preview .wh-preview-stage[hidden] { display: none; }
   .wh-preview .wh-preview-img { display: block; margin: 0 auto; border-radius: var(--r-small);
-                                cursor: zoom-in; user-select: none; -webkit-user-drag: none; }
-  .wh-preview .wh-preview-img.zoomed { cursor: grab; margin: 0; }
-  .wh-preview .wh-preview-img.zoomed:active { cursor: grabbing; }
-  .wh-preview .wh-preview-zoom { display: inline-flex; align-items: center; gap: 6px; }
+                                cursor: grab; user-select: none; -webkit-user-drag: none; }
+  .wh-preview .wh-preview-img:active { cursor: grabbing; }
+  .wh-preview .wh-preview-img.zoomed { margin: 0; }
+  .wh-preview .wh-preview-zoom { display: inline-flex; align-items: center; }
   .wh-preview .wh-preview-zoom[hidden] { display: none; }
-  .wh-preview .wh-preview-zoom button { height: 26px; min-width: 26px; padding: 0 8px;
-                                        font-size: 13px; line-height: 1; cursor: pointer; }
-  .wh-preview .wh-preview-pct { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
+  .wh-preview .wh-preview-pct { font-variant-numeric: tabular-nums; color: var(--muted); }
   .wh-preview .wh-preview-foot { margin-top: 10px; }
   .wh-preview .wh-preview-frame { display: block; width: 100%; height: calc(100vh - 168px);
                                   border: 0; border-radius: var(--r-small); background: var(--subtle); }
@@ -1056,20 +1054,15 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   <iframe class="wh-preview-frame" title="凭证" hidden></iframe>
   <div class="wh-preview-foot">
     <span class="wh-preview-name"></span>
-    <span class="wh-preview-zoom" hidden>
-      <button type="button" class="btn-ghost wh-zoom-out" aria-label="缩小">−</button>
-      <span class="wh-preview-pct">100%</span>
-      <button type="button" class="btn-ghost wh-zoom-in" aria-label="放大">＋</button>
-      <button type="button" class="btn-ghost wh-zoom-fit">适应屏幕</button>
-    </span>
+    <span class="wh-preview-zoom" hidden><span class="wh-preview-pct">100%</span></span>
     <a class="wh-preview-open" href="#" target="_blank" rel="noopener">在新标签页打开</a>
     <button type="button" class="btn-ghost wh-preview-close">关闭</button>
   </div>
 </dialog>
 <script>
   // 凭证预览：一个 <dialog> 同时管图片和 PDF。点带 data-wh-preview 的链接就填进去弹出来。
-  // 图片要能看清：默认缩到刚好放得下（不放大到虚），点图或按 +／− 改倍数、⌘/Ctrl+滚轮缩放、
-  // 放大后按住拖动看别处、「适应屏幕」一键回原样。按 Esc、点「关闭」、点遮罩都能收起来。
+  // 图片要能看清：默认缩到刚好放得下（不放大到虚），滚轮缩放、按住就拖，没有加减按钮。
+  // 按 Esc、点「关闭」、点遮罩都能收起来。
   (function () {
     var dlg = document.getElementById("wh-file-preview");
     if (!dlg) return;
@@ -1153,14 +1146,8 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       dlg.showModal();
     });
 
-    // 点图在「刚好放得下」与「原始大小」之间切；本来就没缩过的图，点一下放大到两倍。
-    img.addEventListener("click", function () {
-      if (!state.natW) return;
-      zoomTo(Math.abs(state.zoom - state.fit) < 0.001 ? (state.fit > 0.98 ? 2 : 1) : state.fit);
-    });
-    dlg.querySelector(".wh-zoom-in").addEventListener("click", function () { zoomTo(state.zoom * 1.25); });
-    dlg.querySelector(".wh-zoom-out").addEventListener("click", function () { zoomTo(state.zoom / 1.25); });
-    dlg.querySelector(".wh-zoom-fit").addEventListener("click", fitToScreen);
+    // 点图不再切换缩放——鼠标按下去就是拖：放大到超出舞台后按住能挪，没放大时拖不动，
+    // 这跟看图的常规操作一致。缩放只走滚轮。
 
     // 滚轮就是缩放——这是大家习惯的那一手，不用先按住哪个键。往上滚放大、往下滚缩回，
     // 缩到「刚好放得下」就停住。要看别处用拖动，不靠滚。
@@ -1170,10 +1157,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       zoomTo(state.zoom * Math.exp(-event.deltaY * 0.0012));
     }, { passive: false });
 
-    // 放大到超出舞台后按住拖动：抓的是滚动位置，图本身不动。
+    // 鼠标按下去就能拖：抓的是滚动位置，图本身不动。没放大到超出舞台时拖也纹丝不动，
+    // 因为根本无处可滚——不用另外判断倍数，也就不怕状态和 DOM 对不上。
     var drag = null;
     stage.addEventListener("pointerdown", function (event) {
-      if (!img.classList.contains("zoomed")) return;
       drag = { x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
       stage.setPointerCapture(event.pointerId);
       event.preventDefault();
