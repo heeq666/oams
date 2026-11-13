@@ -15,6 +15,9 @@
       </svg>
     </button>
   </div>
+  {# 打到 @ 时冒出来的候选人。内容由下面的脚本填，这里只留壳。 #}
+  <div class="collab-mention-pop" id="collab-mention-pop" role="listbox"
+       aria-label="选择要提醒的人" hidden></div>
   <p class="collab-composer-hint">以「{{ member.display_name }}」的身份发言</p>
 </form>
 {# 发送失败的气泡：脚本克隆它、填上正文，挂在消息区末尾。 #}
@@ -152,5 +155,210 @@
       input.value = "";
     }
   });
+})();
+</script>
+<script>
+/* @ 人 + @ 高亮。
+   1) 在输入框里打到「@」，把这个会话里说得上话的人列在输入框上沿，选中插「@姓名」；
+   2) 消息里被 @ 到的名字加粗高亮，被点到的是自己时整条左侧加一条竖线。
+
+   候选人从已经渲染出来的消息里取（说过话的人），私聊再补上对方；后端目前不往
+   模板里传成员名单，等它传了把这一个函数换掉就行。
+   插进去的只有「@姓名」这几个字——@ 到谁是后端按名字认。 */
+(function () {
+  if (window.__whCollabMentionHook) return;   // 换会话会重跑这段脚本，钩子只挂一次
+  window.__whCollabMentionHook = true;
+
+  var triggerStart = -1;
+  var chosen = 0;
+
+  function pop() { return document.getElementById("collab-mention-pop"); }
+  function box() { return document.querySelector("#collab-main .collab-composer textarea[name='body']"); }
+  function threadEl() { return document.querySelector(".collab-thread"); }
+  function meName() { var t = threadEl(); return (t && t.getAttribute("data-me")) || ""; }
+
+  function candidates(includeMe) {
+    var seen = {}, out = [];
+    function add(name) {
+      name = (name || "").replace(/\s+/g, " ").trim();
+      if (!name || seen[name]) return;
+      if (!includeMe && name === meName()) return;
+      seen[name] = 1;
+      out.push(name);
+    }
+    var host = document.getElementById("collab-msgs");
+    if (host) {
+      var names = host.querySelectorAll(".collab-msg-name");
+      for (var i = 0; i < names.length; i += 1) add(names[i].textContent);
+    }
+    var t = threadEl();
+    if (t && t.getAttribute("data-kind") === "dm") {
+      var title = document.querySelector(".collab-thread-name > span");
+      if (title) add(title.textContent);
+    }
+    return out;
+  }
+
+  /* 「@」出现在行首或空白之后才算触发；邮箱里的 @ 不算，已经带空白的算打完。 */
+  function trigger(el) {
+    var caret = el.selectionStart;
+    if (caret === null || caret === undefined) return null;
+    var before = el.value.slice(0, caret);
+    var at = before.lastIndexOf("@");
+    if (at < 0) return null;
+    if (at > 0 && !/\s/.test(before.charAt(at - 1))) return null;
+    var query = before.slice(at + 1);
+    if (/[\s@]/.test(query) || query.length > 20) return null;
+    return { start: at, query: query };
+  }
+
+  function hide() {
+    var host = pop();
+    if (host) { host.hidden = true; host.innerHTML = ""; }
+    triggerStart = -1;
+    chosen = 0;
+  }
+
+  function show(trig) {
+    var host = pop();
+    if (!host) return;
+    var all = candidates(false);
+    var q = trig.query.toLowerCase();
+    var rows = [];
+    for (var i = 0; i < all.length; i += 1) {
+      if (!q || all[i].toLowerCase().indexOf(q) >= 0) rows.push(all[i]);
+    }
+    if (!rows.length) { hide(); return; }
+    if (chosen >= rows.length) chosen = 0;
+    host.innerHTML = "";
+    for (var j = 0; j < rows.length; j += 1) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "collab-mention-item" + (j === chosen ? " on" : "");
+      b.setAttribute("role", "option");
+      b.setAttribute("aria-selected", j === chosen ? "true" : "false");
+      b.setAttribute("data-name", rows[j]);
+      b.textContent = "@" + rows[j];
+      host.appendChild(b);
+    }
+    host.hidden = false;
+    triggerStart = trig.start;
+  }
+
+  function pick(name) {
+    var el = box();
+    if (!el || triggerStart < 0) return;
+    var caret = el.selectionStart;
+    var text = el.value;
+    el.value = text.slice(0, triggerStart) + "@" + name + " " + text.slice(caret);
+    var pos = triggerStart + name.length + 2;
+    el.setSelectionRange(pos, pos);
+    hide();
+    el.focus();
+    // 走一遍 input，让 autosize 和 client_msg_id 的钩子都看见这次变化。
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+
+  function paintNode(root, re) {
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    var nodes = [], node;
+    while ((node = walker.nextNode())) nodes.push(node);
+    for (var i = 0; i < nodes.length; i += 1) {
+      var text = nodes[i].nodeValue, match, last = 0, frag = null;
+      re.lastIndex = 0;
+      while ((match = re.exec(text))) {
+        frag = frag || document.createDocumentFragment();
+        if (match.index > last) {
+          frag.appendChild(document.createTextNode(text.slice(last, match.index)));
+        }
+        var span = document.createElement("span");
+        span.className = "collab-mention";
+        span.textContent = match[0];
+        frag.appendChild(span);
+        last = match.index + match[0].length;
+      }
+      if (frag) {
+        if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+        nodes[i].parentNode.replaceChild(frag, nodes[i]);
+      }
+    }
+  }
+
+  /* 消息里的「@姓名」按名字认：名字来自这一段会话的参与者，长的先匹配，
+     免得「王运」把「王运维」抢走。认出来之后再看这句有没有点到我。 */
+  function paint() {
+    var host = document.getElementById("collab-msgs");
+    if (!host) return;
+    var names = candidates(true).sort(function (a, b) { return b.length - a.length; });
+    var re = names.length
+      ? new RegExp("@(" + names.map(escapeRe).join("|") + ")", "g")
+      : null;
+    var mine = meName() ? "@" + meName() : "";
+    var texts = host.querySelectorAll(".collab-msg-text");
+    for (var i = 0; i < texts.length; i += 1) {
+      var el = texts[i];
+      if (el.getAttribute("data-painted")) continue;
+      el.setAttribute("data-painted", "1");
+      if (re) paintNode(el, re);
+      if (mine && el.textContent.indexOf(mine) >= 0) {
+        var art = el.closest(".collab-msg");
+        if (art) art.classList.add("pinged");
+      }
+    }
+  }
+
+  document.addEventListener("input", function (evt) {
+    var el = evt.target;
+    if (!el || !el.matches || !el.matches("#collab-main .collab-composer textarea[name='body']")) return;
+    var trig = trigger(el);
+    if (trig) { show(trig); } else { hide(); }
+  });
+
+  document.addEventListener("keydown", function (evt) {
+    var host = pop();
+    if (!host || host.hidden) return;
+    var el = evt.target;
+    if (!el || !el.matches || !el.matches("#collab-main .collab-composer textarea[name='body']")) return;
+    var items = host.querySelectorAll(".collab-mention-item");
+    if (!items.length) return;
+    if (evt.key === "ArrowDown" || evt.key === "ArrowUp") {
+      chosen = (chosen + (evt.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      for (var i = 0; i < items.length; i += 1) {
+        var on = i === chosen;
+        items[i].classList.toggle("on", on);
+        items[i].setAttribute("aria-selected", on ? "true" : "false");
+      }
+      evt.preventDefault();
+      return;
+    }
+    if (evt.key === "Enter" || evt.key === "Tab") {
+      evt.preventDefault();
+      pick(items[chosen].getAttribute("data-name"));
+      return;
+    }
+    if (evt.key === "Escape") { evt.preventDefault(); hide(); }
+  });
+
+  // 用 mousedown 而不是 click：click 之前输入框会先 blur，触发框一关就点空了。
+  document.addEventListener("mousedown", function (evt) {
+    var item = evt.target.closest && evt.target.closest(".collab-mention-item");
+    if (!item) return;
+    evt.preventDefault();
+    pick(item.getAttribute("data-name"));
+  });
+
+  document.addEventListener("mousedown", function (evt) {
+    var host = pop();
+    if (!host || host.hidden) return;
+    if (evt.target.closest && (evt.target.closest("#collab-mention-pop") ||
+        evt.target.closest("#collab-main .collab-composer"))) return;
+    hide();
+  });
+
+  // 换会话（整屏换）、加载更早（往顶上加一批）之后都要重画一遍。
+  document.body.addEventListener("htmx:afterSwap", function () { paint(); });
+  paint();
 })();
 </script>
