@@ -35,7 +35,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Form, HTTPException, Query, Request
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse,
                                RedirectResponse)
 from fastapi.templating import Jinja2Templates
@@ -209,6 +209,8 @@ def _readable_rollup(rollup, descriptor):
 #: 一条记录上的动作（通过 / 驳回）用这张令牌：与「关联工作项」「填写」各一张，
 #: 一张令牌只能做它对应的那件事。
 ENTRY_ACTION_PURPOSE = "oams:entry-action:v1"
+#: 人自己往一条记录上挂凭证（照片/PDF）用这张令牌：与「动作」「填写」「关联」各一张。
+ENTRY_FILE_PURPOSE = "oams:entry-file:v1"
 
 
 def _with_rollup_labels(rows, descriptor=None):
@@ -1547,6 +1549,8 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         "can_retract": can_retract,
         "retract_csrf": _form_token(request, ENTRY_RETRACT_PURPOSE),
         "action_csrf": _form_token(request, ENTRY_ACTION_PURPOSE),
+        # 人自己传凭证的那张表单也带令牌：挂上去的东西是病假条、发票，不能让人代传别人页面上的。
+        "file_csrf": _form_token(request, ENTRY_FILE_PURPOSE),
         "work_item_csrf": _form_token(request, "oams:work-item-form:v1"),
         "can_manage_work_items": can_manage_work_items,
         # The page holds two different forms (fill it in, submit it for review),
@@ -1870,6 +1874,68 @@ def entry_transition(request: Request, org_unit_id: UUID, interface_id: UUID, en
             return RedirectResponse(url=base + "?error=" + urllib.parse.quote(str(refused)),
                                     status_code=303)
     return RedirectResponse(url=base + "?saved=transitioned", status_code=303)
+
+
+@router.post("/departments/{org_unit_id}/{interface_id}/entries/{entry_id}/files")
+async def entry_attach_file(request: Request, org_unit_id: UUID, interface_id: UUID,
+                            entry_id: UUID, csrf: str = Form(...),
+                            file: UploadFile = File(...)):
+    """人自己把照片/PDF 传上去：请假条、发票、单据。
+
+    和 AI 走 /v1 的那道门落在同一处（同一张表、同一套大小与类型判定），区别只在
+    `uploaded_via` 记成 human、身份是浏览器会话而不是连接器的票——所以「谁传的」在审计里
+    分得清，不用靠猜。人贴链接那条老路照旧能用：链接是「去哪儿看」，文件是「原件在这」。
+    """
+    try:
+        principal = _require(request, "workforce.reports", "read")
+        _require(request, "workforce.reports", "submit")
+    except _NotSignedIn:
+        return RedirectResponse(url="/login?next=/departments", status_code=302)
+    except _NotPermitted:
+        return _denied(request, "挂凭证需要 workforce.reports/read 与 submit 权限。")
+    api.require_app_scope(principal, "entries:write")
+    _check_form_token(request, csrf, ENTRY_FILE_PURPOSE)
+    base = f"/departments/{org_unit_id}/{interface_id}"
+    try:
+        data = await file.read()
+    except Exception:  # noqa: BLE001 - 读上传流出错只可能来自客户端断线
+        return RedirectResponse(url=base + "?error=" + urllib.parse.quote(
+            "这份文件没读上来，再传一次。"), status_code=303)
+    with connection() as conn:
+        unit = _resolve_department(conn, principal, org_unit_id)
+        if unit is None:
+            return _denied(request, "你不在这个部门的范围内。")
+        page = _page_version(conn, org_unit_id, interface_id)
+        if page is None:
+            return _denied(request, "这个页面不存在或不属于该部门。")
+        can_view, can_fill = _page_access(conn, principal, page)
+        if not can_view:
+            return _denied(request, "你不在这个部门的范围内。")
+        if not can_fill:
+            return _denied(request, "这一页你只能查看，不能往里挂凭证：这一页归所属部门管。")
+        if page["status"] == "archived":
+            return _archived_writer_response(org_unit_id, page, conn)
+        entry = conn.execute(
+            """SELECT e.entry_id, e.title FROM oams.interface_entries e
+                WHERE e.entry_id = %s AND e.interface_id IN (
+                    SELECT v.interface_id FROM oams.interfaces v
+                     WHERE v.org_unit_id = %s AND v.slug = %s)""",
+            (entry_id, org_unit_id, page["slug"])).fetchone()
+        if entry is None:
+            return _denied(request, "找不到这条记录。")
+        try:
+            stored = evidence_files.save(
+                conn, entry_id=entry_id, interface_id=interface_id,
+                org_unit_id=page["org_unit_id"], member_id=principal["member_id"],
+                filename=file.filename or "", data=data, uploaded_via="human")
+        except evidence_files.FileRefused as refused:
+            return RedirectResponse(url=base + "?error=" + urllib.parse.quote(str(refused)),
+                                    status_code=303)
+        api.audit(conn, principal["member_id"], "interface_entry.file_attached", "interface_entry",
+                  entry_id,
+                  f"给「{entry['title']}」挂了一份凭证「{stored['filename']}」",
+                  dict(stored, via="human"))
+    return RedirectResponse(url=base + "?saved=evidence", status_code=303)
 
 
 @router.get("/departments/{org_unit_id}/{interface_id}/entries.json")
