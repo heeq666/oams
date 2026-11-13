@@ -467,7 +467,8 @@ PERSONNEL_ACCESS_POINTS: dict[str, tuple[int, str]] = {
     "web.py::_active_employee_codes": (1, "只取在职员工编号"),
     "web.py::_review_view": (2, "审核页联表取 reviewer 姓名"),
     "web.py::interface_board": (1, "看板联表取最近进展的填报人姓名"),
-    "web.py::<module>": (1, "授权清单页的大 SQL，联表取 display_name"),
+    "web.py::<module>": (2, "授权清单页的大 SQL，联表取 display_name；"
+                            "花名册的大 SQL，只取姓名/工号/部门/岗位/在职状态"),
     "web.py::admin_grants": (1, "授权页候选人下拉，只选公开列"),
     "web.py::admin_create_grant": (1, "建授权前取 member_id / display_name / employment_status"),
     "web.py::admin_audit": (1, "审计页联表取 actor_name"),

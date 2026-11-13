@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}花名册 · OAMS{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('oams-roster.css') }}">{% endblock %}
+{% block content %}
+{# 花名册：这公司里有谁。一张表、按部门分组——找人的时候先想的是「哪个部的」，
+   从部门往下看比从一长串姓名里扫要快。部门只做分组行，不另起一张表：五张表就是
+   五遍表头，吵，而且列宽各自为政。 #}
+<h1>花名册</h1>
+<p class="sub">全公司在册 {{ total }} 人，按部门排。要找人先看部门，再顺着名字往下看。</p>
+
+<div class="roster-search">
+  <input type="search" id="roster-q" class="roster-q" autocomplete="off"
+         placeholder="搜姓名、工号、部门、岗位" aria-label="在花名册里搜">
+</div>
+
+<table class="roster-table">
+  <colgroup>
+    <col class="roster-col-name"><col class="roster-col-code">
+    <col class="roster-col-title"><col class="roster-col-state">
+  </colgroup>
+  <thead>
+    <tr><th>姓名</th><th>工号</th><th>岗位</th><th>状态</th></tr>
+  </thead>
+  {% for group in groups %}
+  <tbody data-roster-group>
+    <tr class="roster-dept">
+      <th colspan="4">{{ group.org_name }}<span class="roster-count">{{ group.people | length }}</span></th>
+    </tr>
+    {% for person in group.people %}
+    <tr data-roster-row data-search="{{ person.display_name }} {{ person.employee_code }} {{ group.org_name }} {{ person.position_title }}">
+      <td>{{ person.display_name }}</td>
+      <td class="mono">{{ person.employee_code or '—' }}</td>
+      <td>{{ person.position_title }}</td>
+      <td>{% if person.active %}<span class="roster-on">{{ person.status }}</span>{% else %}<span class="roster-off">{{ person.status }}</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+  {% endfor %}
+</table>
+
+<p class="roster-empty" id="roster-empty" hidden>花名册里没有对上这个名字的人。</p>
+{% endblock %}
+
+{% block tail %}
+<script>
+  // 就地过滤：名单是全公司这一屏已经发下来的东西，搜一个词没必要再问一次服务器。
+  // 整组一起显隐——部门标题下面剩半张空表比没有更难看。
+  (function () {
+    var q = document.getElementById("roster-q");
+    var groups = Array.prototype.slice.call(document.querySelectorAll("[data-roster-group]"));
+    var empty = document.getElementById("roster-empty");
+    if (!q || !groups.length) return;
+    function apply() {
+      var word = q.value.trim().toLowerCase();
+      var shown = 0;
+      groups.forEach(function (group) {
+        var hit = 0;
+        Array.prototype.forEach.call(group.querySelectorAll("[data-roster-row]"), function (row) {
+          var match = !word || (row.getAttribute("data-search") || "").toLowerCase().indexOf(word) >= 0;
+          row.hidden = !match;
+          if (match) hit += 1;
+        });
+        group.hidden = hit === 0;
+        shown += hit;
+      });
+      if (empty) empty.hidden = shown > 0;
+    }
+    q.addEventListener("input", apply);
+  })();
+</script>
+{% endblock %}

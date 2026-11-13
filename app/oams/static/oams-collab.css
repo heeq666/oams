@@ -77,6 +77,8 @@
   transition: background .12s ease, opacity .12s ease;
 }
 .roster-entry:hover { background: var(--subtle); }
+.roster-entry { text-decoration: none; }
+.roster-entry[aria-current="page"] { border-color: var(--ink); }
 .roster-entry:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .roster-entry svg { width: 20px; height: 20px; display: block; }
 /* 面板升起时一起藏：它在左下角，面板整宽时正好被压在下面。 */

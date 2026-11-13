@@ -4245,6 +4245,70 @@ def _collab_error(request: Request, member: dict[str, Any], message: str,
                                       {"member": member, "message": message, **data},
                                       status_code=status_code)
 
+# 在职状态的说法：库里四个值（pending/active/suspended/departed），页面上要说人话。
+EMPLOYMENT_LABELS = {"pending": "待入职", "active": "在职",
+                     "suspended": "停职", "departed": "已离职"}
+
+# 花名册＝**全公司在册的人**，按部门排。跟通讯录（collab.directory）不是同一件事：
+# 通讯录给的是「找人说话」，只列在职的别人、按能不能管人分成两段；花名册给的是
+# 「这公司里有谁」，含自己在内、含待入职与已离职，按部门分。
+# 两者都只露出组织架构上本来就挂着的东西（姓名、工号、部门、岗位、在职状态），
+# 不碰联系方式、证件、薪资——所以都不按 workforce.members:read 卡。
+_ROSTER_SQL = """SELECT m.member_id, m.employee_code, m.display_name, m.employment_status,
+          pa.title AS position_title, pa.org_name, pa.org_code
+     FROM oams.workforce_members m
+     LEFT JOIN LATERAL (
+       SELECT p.title, o.name AS org_name, o.org_code
+         FROM oams.position_assignments a
+         JOIN oams.positions p USING (position_id)
+         JOIN oams.org_units o USING (org_unit_id)
+        WHERE a.member_id = m.member_id
+          AND a.status IN ('active', 'scheduled')
+          AND a.starts_at <= now()
+          AND (a.ends_at IS NULL OR now() < a.ends_at)
+        ORDER BY a.starts_at DESC LIMIT 1) pa ON true
+    ORDER BY (m.employment_status <> 'active'), pa.org_code NULLS LAST, m.display_name"""
+
+
+def _roster_groups(conn) -> list[dict[str, Any]]:
+    """按部门分好组的人；组跟着公司架构走，没归部门的人落在最后一组。"""
+    groups: list[dict[str, Any]] = []
+    by_org: dict[str, dict[str, Any]] = {}
+    for row in conn.execute(_ROSTER_SQL).fetchall():
+        org = row["org_name"] or "还没归到部门"
+        group = by_org.get(org)
+        if group is None:
+            group = {"org_name": org, "people": []}
+            by_org[org] = group
+            groups.append(group)
+        group["people"].append({
+            "member_id": row["member_id"],
+            "employee_code": row["employee_code"],
+            "display_name": row["display_name"],
+            "position_title": row["position_title"] or "还没分配岗位",
+            "status": EMPLOYMENT_LABELS.get(row["employment_status"], row["employment_status"]),
+            "active": row["employment_status"] == "active",
+        })
+    return groups
+
+
+@router.get("/roster", response_class=HTMLResponse)
+def roster(request: Request):
+    """花名册：全公司在册的人，按部门排。登录就能看，不要授权。
+
+    认人不是一种权限——新来的人靠它知道谁是谁，这件事跟能不能改人、能不能审页
+    没有关系。所以这里只挡未登录，不挡权限。
+    """
+    member = _member(request)
+    if member is None:
+        return RedirectResponse(url="/login?next=/roster", status_code=302)
+    with connection() as conn:
+        groups = _roster_groups(conn)
+    return TEMPLATES.TemplateResponse(request, "roster.html",
+                                      {"member": member, "groups": groups,
+                                       "total": sum(len(g["people"]) for g in groups)})
+
+
 @router.get("/collab", response_class=HTMLResponse)
 def collab_panel(request: Request):
     """打开协作室。不标已读——面板只是打开，还没点进任何会话。"""

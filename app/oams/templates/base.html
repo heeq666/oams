@@ -13,6 +13,8 @@
    放在内联 <style> 之前：同一个元素上两边都有声明时，以外壳的为准。 #}
 <link rel="stylesheet" href="{{ static_url('oams-modules.css') }}">
 <link rel="stylesheet" href="{{ static_url('oams-collab.css') }}">
+{# 只在某一页用得上的样式，由那一页自己挂：外壳不替它背。 #}
+{% block head %}{% endblock %}
 <style>
   * { box-sizing: border-box; }
   /* The shell owns the viewport: the top bar and the rail never move, and only the
@@ -935,18 +937,18 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   <span class="collab-entry-count" id="collab-entry-count" aria-label="{% if request.state.collab_unread %}未读 {{ request.state.collab_unread }} 条{% endif %}">{{ request.state.collab_unread | badge }}</span>
 </button>
 <div class="collab-host" id="collab-host" aria-live="polite"></div>
-{# 花名册入口：左下角，跟右下角的协作室左右对称。点开还是同一份通讯录——
-   认人这一件事只有一份数据，不另立一张名单。 #}
-<button type="button" class="roster-entry" id="roster-entry" aria-haspopup="dialog"
-        aria-expanded="false" aria-controls="collab-host" title="花名册" aria-label="花名册"
-        data-roster-entry>
+{# 花名册入口：左下角，跟右下角的协作室左右对称。它是**另一个地方**，不是聊天里的
+   一栏——所以这里给的是链接，点一下换页，跟打开协作室是两件事。 #}
+<a class="roster-entry" id="roster-entry" href="/roster" title="花名册" aria-label="花名册"
+   {% if request.url.path.startswith("/roster") %}aria-current="page"{% endif %}>
+  {# 图标一律 Lucide（ISC）。入口 = book-user。 #}
   {# 图标一律 Lucide（ISC）。入口 = book-user。 #}
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M15 13a3 3 0 1 0-6 0"></path>
     <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"></path>
   </svg>
-</button>
+</a>
 {% endif %}
 
 {# The shell is one block so a page without navigation (login) can replace it
@@ -1256,7 +1258,6 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   (function () {
     var host = document.getElementById("collab-host");
     var entry = document.getElementById("collab-entry");
-    var roster = document.getElementById("roster-entry");
     if (!host || !entry) return;
     function panel() { return host.querySelector(".collab-panel"); }
     // 左栏装两种内容：会话 / 通讯录，两份都随面板一起发下来。视图记在 data-collab-view
@@ -1338,27 +1339,16 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     // 面板是异步取回来的，取回来时人可能已经按了 Esc —— 那一下延迟的 reveal
     // 会把刚关上的面板又推上来，接着点按钮就变成「关一个已经关了的」。
     var wantOpen = false;
-    // 打开时想先看见哪一栏：右下角按钮要会话，左下角花名册要通讯录。
-    // 面板还没取回来时它只是一句话，取回来再兑现，人不会先看见会话再被翻过去。
-    var pendingView = null;
-    function applyPending() {
-      var p = panel();
-      if (!p || !pendingView) return;
-      setView(p, pendingView);
-      pendingView = null;
-    }
     function reveal() { if (wantOpen) document.body.classList.add("collab-open"); }
-    function open(view) {
+    function open() {
       wantOpen = true;
       markOpen(true);
-      if (view) pendingView = view;
       if (!host.dataset.loaded) {
         // htmx 负责取回面板；取回来那一刻加 collab-open，滑上来才有动画起点。
         host.dataset.loaded = "1";
         if (window.htmx) {
           window.htmx.ajax("GET", "/collab", { target: host, swap: "innerHTML" }).then(function () {
             wireMore();
-            applyPending();
             requestAnimationFrame(reveal);
             // 后台标签页浏览器不排帧，rAF 会一直不触发 —— 那时候面板就永远停在
             // 屏幕外。补一个定时器兜底，动画少一帧也比点了没反应强。
@@ -1366,7 +1356,6 @@ body { margin: 0; background: var(--bg); color: var(--ink);
           });
         }
       } else {
-        applyPending();
         reveal();
       }
     }
@@ -1374,10 +1363,6 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       entry.setAttribute("aria-expanded", openState ? "true" : "false");
       // 面板升起时按钮会被面板压住，藏起来免得它穿过面板露一角。
       entry.classList.toggle("is-hidden", openState);
-      if (roster) {
-        roster.setAttribute("aria-expanded", openState ? "true" : "false");
-        roster.classList.toggle("is-hidden", openState);
-      }
     }
     // refocus：只有键盘或面板头的 ⌄ 关掉时把焦点还给入口按钮。点面板外面关的时候
     // 不能抢焦点——人刚点的是底下那半页里的东西（输入框、链接），焦点被拽回按钮
@@ -1389,20 +1374,8 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       if (refocus) { entry.focus(); }
     }
     entry.addEventListener("click", function () {
-      if (wantOpen) { close(true); } else { open("threads"); }
+      if (wantOpen) { close(true); } else { open(); }
     });
-    // 花名册：点它要的是人，不是会话。面板本来就开着就直接翻到通讯录，
-    // 没开就先打开、取回面板那一刻再翻——两个入口一个面板，不另起一屏。
-    if (roster) {
-      roster.addEventListener("click", function () {
-        if (wantOpen) {
-          var open_ = panel();
-          if (open_) setView(open_, "directory");
-          return;
-        }
-        open("directory");
-      });
-    }
     // 关闭、返回列表、到顶：三个动作都从面板内部冒泡上来，用委托就够。
     host.addEventListener("click", function (event) {
       var p = panel();
