@@ -54,7 +54,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
      按住图就跟着手走，可以拖到框外面去，不靠滚动条、也没有到边就停的限制。
      舞台自己定高定宽，图绝对定位铺在里面，所以拖出去不会被裁掉。 */
   .wh-preview .wh-preview-stage { position: relative; overflow: visible;
-                                  border-radius: var(--r-small); }
+                                  border-radius: var(--r-small); touch-action: none; }
   .wh-preview .wh-preview-stage[hidden] { display: none; }
   .wh-preview .wh-preview-img { position: absolute; left: 50%; top: 50%;
                                 transform: translate(-50%, -50%);
@@ -1055,7 +1055,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
    阅读器嵌进来；旁边留一条「在新标签页打开」，需要存下来或放大看的时候还有路。
    没有脚本时那几条 href 照旧能开——弹窗是加的一层，不是唯一的路。 #}
 <dialog id="wh-file-preview" class="wh-preview" aria-label="看凭证">
-  <div class="wh-preview-stage" hidden><img class="wh-preview-img" alt=""></div>
+  <div class="wh-preview-stage" hidden><img class="wh-preview-img" alt="" draggable="false"></div>
   <iframe class="wh-preview-frame" title="凭证" hidden></iframe>
   <div class="wh-preview-foot">
     <span class="wh-preview-name"></span>
@@ -1184,15 +1184,21 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       stage.setPointerCapture(event.pointerId);
       event.preventDefault();
     });
-    stage.addEventListener("pointermove", function (event) {
+    // 移动/松手都挂在 window 上：手一快甩到弹窗外、甚至窗口边上，也照样跟得住。
+    window.addEventListener("pointermove", function (event) {
       if (!drag) return;
       state.tx = drag.tx + (event.clientX - drag.x);
       state.ty = drag.ty + (event.clientY - drag.y);
       placeImage();
     });
+    // 浏览器默认会把图片当「可拖拽的东西」拽走（拖出一张半透明副本），
+    // 一拽走后面的指针事件就断了，看着就是「按下去没反应」。这里一律掐掉。
+    stage.addEventListener("dragstart", function (event) {
+      event.preventDefault();
+    });
     function endDrag() { drag = null; }
-    stage.addEventListener("pointerup", endDrag);
-    stage.addEventListener("pointercancel", endDrag);
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
 
     dlg.querySelector(".wh-preview-close").addEventListener("click", function () { dlg.close(); });
     // 点遮罩关掉：事件冒泡到 dialog 上、target 还是它自己，就说明点的是外面那片。
