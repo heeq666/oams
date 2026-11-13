@@ -4041,18 +4041,21 @@ async def admin_revoke_grant(request: Request, grant_id: UUID):
 @router.get("/admin/audit", response_class=HTMLResponse)
 def admin_audit(request: Request, limit: int = Query(default=100, ge=1, le=500)):
     try:
-        _require(request, "workforce.audit", "read")
+        principal = _require(request, "workforce.audit", "read")
     except _NotSignedIn:
         return RedirectResponse(url="/login?next=/admin/audit", status_code=302)
     except _NotPermitted:
         return _denied(request, "查看审计需要 workforce.audit/read 权限。")
     with connection() as conn:
+        # 与 /v1/audit-events 同一处判据（api.audit_scope_clause），页面不另写一套过滤。
+        where, params = api.audit_scope_clause(conn, principal["member_id"])
         events = conn.execute(
-            """SELECT e.event_id, e.actor_member_id, m.display_name AS actor_name, e.event_type,
-                      e.subject_type, e.subject_id, e.reason, e.occurred_at
+            f"""SELECT e.event_id, e.actor_member_id, m.display_name AS actor_name, e.event_type,
+                       e.subject_type, e.subject_id, e.reason, e.occurred_at
                FROM oams.workforce_audit_events e
                LEFT JOIN oams.workforce_members m ON m.member_id = e.actor_member_id
-               ORDER BY e.occurred_at DESC LIMIT %s""", (limit,)).fetchall()
+               {where}
+               ORDER BY e.occurred_at DESC LIMIT %s""", [*params, limit]).fetchall()
     return TEMPLATES.TemplateResponse(request, "admin_audit.html",
                                       {"events": events, "limit": limit, "member": _member(request)})
 

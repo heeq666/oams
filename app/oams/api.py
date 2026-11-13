@@ -640,14 +640,16 @@ def revoke_grant(grant_id: UUID, reason: str,
 # longer true for work items, and acting on it today would mislead you into
 # rebuilding what already works.
 #
-# What IS still missing is a different problem, and it is about *people*, not app
-# tickets: require_permission (security.py:821) calls has_permission without
-# org_unit_id, so for a member holding a department-scoped grant the management
-# endpoints -- /v1/members, /v1/grants, /v1/audit-events -- return company-wide
-# data. Holding the read action there still means read-the-whole-company.
+# The management reads are narrowed by one judgement, and it lives in one place:
+# require_permission still answers only "does this member hold the action", not
+# "over which departments" — so every read endpoint asks readable_org_unit_ids()
+# for its own range. /v1/members and /v1/grants have been narrowed that way since
+# 2026-11-09 (da80474); /v1/audit-events and the /admin/audit page share
+# audit_event_scope() below, because an audit row belongs to a department through
+# its *actor*, not through a column of its own.
 # (App tickets are a separate axis: they are narrowed by APP_ROUTE_WHITELIST
 # below, which keeps them off the admin surface entirely. Do not conflate the two
-# when fixing either.) See docs/architecture/v1-hr-department-scope.md §8.
+# when fixing either.)
 #
 # One deliberate omission: submitting a report does not change the work item's
 # status. The two are kept separate so that appending progress cannot be used to
@@ -1138,15 +1140,79 @@ def insert_position(conn, payload: PositionCreate, actor_member_id: Any) -> dict
     return position
 
 
+# ---------------------------------------------------------------------------
+# The audit trail's department boundary
+#
+# `/v1/audit-events` and `/admin/audit` both come through here: a company-level
+# reader (readable_org_unit_ids -> None) sees everything; anyone else sees only
+# the events whose *actor* was seated in one of their departments at the moment
+# the event happened.
+#
+# Why the actor and not the subject: an audit row is evidence of "who did what",
+# and "who" is the part that cannot be re-pointed. Filtering by subject_type
+# would need one join arm per subject kind (member / position / interface /
+# work_item / interface_entry / app_authorization / session ...), so every new
+# kind of subject is a new way to leak; and subject filtering still would not
+# cover company admins acting *on* a department (the row's subject sits in the
+# department, the actor does not), which is exactly the case a department reader
+# has to be told about — that would force the company rows back in and the
+# narrowing would mean nothing.
+#
+# Three corners, spelled out so the next reader does not have to guess:
+#   - actor_member_id IS NULL (system events: startup, migration, seeds): no
+#     department owns them, so only company-level readers see them.
+#   - the actor held no department at that time (company-level seat, or no seat
+#     yet): same as above — nobody in a department did it.
+#   - an actor who held two seats: one row is enough to make the event visible,
+#     so a department reader may see that person's cross-department action. That
+#     is the record as it stands, not an expansion of their rights.
+#
+# "At that time" is the position_assignments time window, deliberately ignoring
+# assignment.status: a finished assignment is marked 'ended', so filtering on
+# status would drop exactly the events of people who have since left — the ones
+# a department most wants to keep.
+# ---------------------------------------------------------------------------
+
+AUDIT_SCOPE_SQL = """EXISTS (SELECT 1 FROM oams.position_assignments asg
+                               JOIN oams.positions pos USING (position_id)
+                              WHERE asg.member_id = e.actor_member_id
+                                AND asg.starts_at <= e.occurred_at
+                                AND (asg.ends_at IS NULL OR e.occurred_at < asg.ends_at)
+                                AND pos.org_unit_id = ANY(%s))"""
+
+
+def audit_event_scope(conn, member_id: Any) -> tuple[str, list[Any]] | None:
+    """Who may read which audit rows: `None` for a company-level reader, else (sql, params).
+
+    The SQL fragment refers to the audit table by the alias `e`; the caller appends
+    it after `WHERE`. The interface and the page each select their own columns, but
+    this predicate has exactly one copy — a second one would be a second way in.
+    """
+    units = readable_org_unit_ids(conn, member_id, "workforce.audit", "read")
+    if units is None:
+        return None
+    return AUDIT_SCOPE_SQL, [list(units)]
+
+
+def audit_scope_clause(conn, member_id: Any) -> tuple[str, list[Any]]:
+    """`WHERE` 片段 + 参数，给两个入口拼进各自的 SQL（公司级读者拿到空串）。"""
+    scope = audit_event_scope(conn, member_id)
+    if scope is None:
+        return "", []
+    return "WHERE " + scope[0], list(scope[1])
+
+
 @app.get("/v1/audit-events")
-def list_audit_events(limit: int = 100, _actor: dict = Depends(require_permission("workforce.audit", "read"))):
+def list_audit_events(limit: int = 100, actor: dict = Depends(require_permission("workforce.audit", "read"))):
     limit = min(max(limit, 1), 500)
     with connection() as conn:
+        where, params = audit_scope_clause(conn, actor["member_id"])
         return conn.execute(
-            """SELECT event_id, actor_member_id, event_type, subject_type, subject_id, occurred_at, reason,
-                      before_state, after_state, metadata
-               FROM oams.workforce_audit_events ORDER BY occurred_at DESC LIMIT %s""",
-            (limit,),
+            f"""SELECT e.event_id, e.actor_member_id, e.event_type, e.subject_type, e.subject_id,
+                       e.occurred_at, e.reason, e.before_state, e.after_state, e.metadata
+                  FROM oams.workforce_audit_events e {where}
+                 ORDER BY e.occurred_at DESC LIMIT %s""",
+            [*params, limit],
         ).fetchall()
 
 
