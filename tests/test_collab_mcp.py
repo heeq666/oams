@@ -22,6 +22,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import psycopg
@@ -337,3 +338,95 @@ def test_an_unknown_mention_is_named_not_dropped(world):
     assert "NOBODY" in body["detail"], body
     assert _rows(world["url"], "SELECT 1 FROM oams.collab_messages WHERE body = %s",
                  ("@查无此人 在吗",)) == []
+
+
+# ---------------------------------------------------------------------------
+# ⑥ 三个 MCP 工具本身：连真入口、走真票，别只测端点
+#
+# 端点绿不代表 AI 那头能用：工具要自己把 thread_id、署名、@ 说的话翻译对，
+# 票上缺范围时还要在本地先说清「去 /connect 勾哪一项」，而不是发出去等 403。
+# ---------------------------------------------------------------------------
+
+
+def _tool_client(world, monkeypatch, token_file: Path) -> None:
+    """把工具指到这个站点与这张票文件上。"""
+
+    monkeypatch.setenv("OAMS_BASE_URL", world["base"])
+    monkeypatch.setenv("OAMS_TOKEN_FILE", str(token_file))
+
+
+def _write_token(path: Path, token: str, scopes: list[str] | None = None) -> Path:
+    payload = {"token": token, "expires_at": (datetime.now(timezone.utc)
+                                              + timedelta(days=1)).isoformat()}
+    if scopes is not None:
+        payload["scopes"] = scopes
+    path.write_text(json.dumps(payload))
+    return path
+
+
+def _tool(name: str, arguments: dict | None = None):
+    from oams.mcp.live import build_live_registry
+
+    return build_live_registry().call(name, arguments or {})
+
+
+def test_the_thread_tool_lists_what_the_person_can_enter(world, monkeypatch, tmp_path):
+    _tool_client(world, monkeypatch, tmp_path / "token.json")
+    _write_token(tmp_path / "token.json", _session_token("GA001", world))
+    result = _tool("oams_collab_threads")
+    assert result.ok is True, result.payload
+    listed = {thread["thread_id"] for thread in result.payload["threads"]}
+    assert world["ga_thread"] in listed and world["fin_thread"] not in listed, listed
+    assert "行政部" in result.payload["summary"], result.payload["summary"]
+    # 要把 thread_id 递给下一个工具，摘要里得能抄到
+    assert world["ga_thread"] in result.payload["summary"], result.payload["summary"]
+
+
+def test_the_read_tool_shows_who_said_it_and_flags(world, monkeypatch, tmp_path):
+    _tool_client(world, monkeypatch, tmp_path / "token.json")
+    _write_token(tmp_path / "token.json", _session_token("GA001", world))
+    result = _tool("oams_collab_read", {"thread_id": world["ga_thread"]})
+    assert result.ok is True, result.payload
+    bodies = [message["body"] for message in result.payload["messages"]]
+    assert "行政部管理群第一条" in bodies, bodies
+    assert "张行政" in result.payload["summary"], result.payload["summary"]
+
+
+def test_the_post_tool_signs_the_message_as_an_agent(world, monkeypatch, tmp_path):
+    _tool_client(world, monkeypatch, tmp_path / "token.json")
+    _write_token(tmp_path / "token.json", _issue_ticket(world, ["collab:read", "collab:post"]))
+    result = _tool("oams_collab_post",
+                   {"thread_id": world["ga_thread"], "body": "工具代发一句",
+                    "mentions": ["FIN001"]})
+    assert result.ok is True, result.payload
+    row = _rows(world["url"],
+                "SELECT author_kind, agent_model, mentions FROM oams.collab_messages"
+                " WHERE body = %s", ("工具代发一句",))[0]
+    assert row["author_kind"] == "agent", row
+    assert row["agent_model"] == "opencode", row
+    assert row["mentions"] == [world["ids"]["FIN001"]], row
+    assert "AI 代发" in result.payload["summary"], result.payload["summary"]
+
+
+def test_the_post_tool_says_which_scope_to_tick_instead_of_sending(world, monkeypatch, tmp_path):
+    """票上只勾了「读协作室」：本地就说清去勾哪一项，一句话都不发出去。"""
+
+    _tool_client(world, monkeypatch, tmp_path / "token.json")
+    _write_token(tmp_path / "token.json", _session_token("GA001", world), ["collab:read"])
+    result = _tool("oams_collab_post",
+                   {"thread_id": world["ga_thread"], "body": "这张票不够范围"})
+    assert result.ok is False, result.payload
+    assert result.error_code == "LIVE_CONFIG_ERROR", result.payload
+    assert POST_SCOPE_REFUSAL in result.payload["message"], result.payload["message"]
+    assert "/connect" in result.payload["message"], result.payload["message"]
+    assert _rows(world["url"], "SELECT 1 FROM oams.collab_messages WHERE body = %s",
+                 ("这张票不够范围",)) == []
+
+
+def test_the_read_tool_asks_for_a_thread_instead_of_guessing(world, monkeypatch, tmp_path):
+    _tool_client(world, monkeypatch, tmp_path / "token.json")
+    _write_token(tmp_path / "token.json", _session_token("GA001", world))
+    result = _tool("oams_collab_read", {})
+    assert result.ok is False, result.payload
+    assert result.error_code == "INVALID_ARGUMENTS", result.payload
+    assert "thread_id" in result.payload["message"], result.payload["message"]
