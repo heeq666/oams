@@ -227,6 +227,37 @@ CREATE TABLE IF NOT EXISTS oams.interface_entries (
 );
 
 --
+-- Name: entry_files; Type: TABLE; Schema: oams; Owner: -
+--
+-- 凭证文件（2026-11-13）：一条记录可以挂几张图片或 PDF。文件本体落在
+-- OAMS_UPLOAD_DIR 里、名字是 file_id，这里只记元数据——原名、类型、字节数、
+-- 摘要、谁传的。下载一律走 /files/{id}，那道门按「能不能读这一页的条目」判，
+-- 所以库里存的不是可以直接贴出去的外链。
+--
+
+CREATE TABLE IF NOT EXISTS oams.entry_files (
+    file_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    entry_id uuid NOT NULL,
+    interface_id uuid NOT NULL,
+    org_unit_id uuid NOT NULL,
+    filename text DEFAULT '凭证'::text NOT NULL,
+    content_type text NOT NULL,
+    byte_size integer NOT NULL,
+    sha256 text NOT NULL,
+    uploaded_by uuid NOT NULL,
+    uploaded_via text DEFAULT 'human'::text NOT NULL,
+    status_entry text DEFAULT 'active'::text NOT NULL,
+    uploaded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT entry_files_byte_size_check CHECK (((byte_size > 0) AND (byte_size <= 8388608))),
+    CONSTRAINT entry_files_content_type_check CHECK ((content_type = ANY (ARRAY['image/png'::text, 'image/jpeg'::text, 'image/webp'::text, 'application/pdf'::text]))),
+    CONSTRAINT entry_files_filename_check CHECK ((btrim(filename) <> ''::text)),
+    CONSTRAINT entry_files_pkey PRIMARY KEY (file_id),
+    CONSTRAINT entry_files_sha256_check CHECK ((length(sha256) = 64)),
+    CONSTRAINT entry_files_status_entry_check CHECK ((status_entry = ANY (ARRAY['active'::text, 'removed'::text]))),
+    CONSTRAINT entry_files_uploaded_via_check CHECK ((uploaded_via = ANY (ARRAY['human'::text, 'agent'::text])))
+);
+
+--
 -- Name: interfaces; Type: TABLE; Schema: oams; Owner: -
 --
 
@@ -1070,6 +1101,12 @@ CREATE INDEX IF NOT EXISTS interface_entries_mode_idx ON oams.interface_entries 
 --
 
 CREATE INDEX IF NOT EXISTS interface_entries_reporter_idx ON oams.interface_entries USING btree (reported_by);
+
+--
+-- Name: entry_files_entry_idx; Type: INDEX; Schema: oams; Owner: -
+--
+
+CREATE INDEX IF NOT EXISTS entry_files_entry_idx ON oams.entry_files USING btree (entry_id);
 
 --
 -- Name: interface_entries_work_item_idx; Type: INDEX; Schema: oams; Owner: -

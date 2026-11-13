@@ -36,13 +36,14 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse,
+                               RedirectResponse)
 from fastapi.templating import Jinja2Templates
 from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from oams import admin_labels, api, collab, metrics, review as review_rules, security
+from oams import admin_labels, api, collab, files as evidence_files, metrics, review as review_rules, security
 from oams.config import settings
 from oams.db import connection
 from oams.descriptor import (action_applies, action_for, action_target_status,
@@ -1459,6 +1460,11 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         for item in recent:
             item["actions"] = [action for action in entry_actions(descriptor)
                                if action_applies(action, item.get("status_word") or "")]
+        # 每条记录挂着的凭证（图片/PDF）：一次查完，模板在「依据」下面画成一排小签。
+        files_by_entry = evidence_files.for_entries(
+            conn, [item.get("entry_id") for item in recent])
+        for item in recent:
+            item["files"] = files_by_entry.get(str(item.get("entry_id")), [])
         rollup = api.build_department_aggregates(conn, org_unit_id, descriptor=descriptor,
                                                 interface_id=interface_id)
         # The link form: the work items an entry may be attached to, and the
@@ -4949,6 +4955,8 @@ def api_list_entries(request: Request, interface_id: UUID, limit: int = 200):
                 WHERE v.org_unit_id = %s AND v.slug = %s AND e.status_entry = 'active'
                 ORDER BY e.reported_at DESC LIMIT %s""",
             (page["org_unit_id"], page["slug"], limit)).fetchall()
+        # 每条记录挂着的凭证：一次查完，别一条一条问——清单一动就是上百条。
+        files_by_entry = evidence_files.for_entries(conn, [row["entry_id"] for row in rows])
     status_map = (page["descriptor"] or {}).get("status_map", {})
     status_field = next((f.get("key") for f in (page["descriptor"] or {}).get("fields", [])
                          if isinstance(f, dict) and f.get("map_to") == "status"), None)
@@ -4964,6 +4972,9 @@ def api_list_entries(request: Request, interface_id: UUID, limit: int = 200):
         item["version_no"] = row["version_no"]
         item["reported_at"] = row["reported_at"].isoformat() if row["reported_at"] else None
         item["extra"] = row["extra"] or {}
+        # 凭证文件（2026-11-13）：AI 挂上去的图片/PDF。`url` 是站内地址，
+        # 打开时还要过头一道「你能不能读这一页」的检查，不是外链。
+        item["files"] = files_by_entry.get(item["entry_id"], [])
         # 这条记录现在能做哪几个动作：AI 读完就知道下一步能调什么，不必猜动作名。
         # 与工作台同一个口径（`entry_actions` + `action_applies`），不另写一套。
         item["actions"] = [action.get("key") for action in entry_actions(page["descriptor"] or {})
@@ -5126,3 +5137,133 @@ async def api_entry_action(request: Request, interface_id: UUID, entry_id: UUID)
     outcome.update({"interface_id": str(interface_id), "slug": page["slug"],
                     "url": f"/departments/{page['org_unit_id']}/{interface_id}"})
     return JSONResponse(outcome)
+
+
+# ---------------------------------------------------------------------------
+# 凭证文件（2026-11-13）：一条记录挂几张图片或 PDF，只有读得到这条记录的人能打开
+# ---------------------------------------------------------------------------
+
+
+async def _uploaded_bytes(request: Request) -> tuple[str, bytes]:
+    """收一份上传，回 (原始文件名, 字节)；两种夹子都认。
+
+    表单上传（`multipart/form-data`）与 JSON（`{"filename": ..., "content_base64": ...}`）
+    给同一件事开了两扇门：网页与 curl 用前者，MCP 工具用后者。判类型不看这里的
+    `content_type`，一律交给 `evidence_files.check()` 看头几个字节。
+    """
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or isinstance(upload, str):
+            raise evidence_files.FileRefused("没有收到文件：表单里的字段名要叫 file。")
+        return str(getattr(upload, "filename", "") or ""), await upload.read()
+    if "application/json" in content_type:
+        try:
+            payload = await request.json()
+        except Exception:
+            raise evidence_files.FileRefused("请求体不是合法 JSON。")
+        if not isinstance(payload, dict):
+            raise evidence_files.FileRefused("请求体必须是 JSON 对象。")
+        raw = payload.get("content_base64")
+        if not isinstance(raw, str) or not raw.strip():
+            raise evidence_files.FileRefused(
+                "JSON 上传要给 content_base64（文件内容的 base64），文件名给 filename。")
+        import base64
+        try:
+            return str(payload.get("filename") or ""), base64.b64decode(raw, validate=True)
+        except Exception:
+            raise evidence_files.FileRefused("content_base64 解不开：要标准 base64。")
+    raise evidence_files.FileRefused(
+        "上传要用 multipart/form-data（字段 file）或 application/json（content_base64）。")
+
+
+@router.post("/v1/interfaces/{interface_id}/entries/{entry_id}/files", status_code=201)
+async def api_attach_file(request: Request, interface_id: UUID, entry_id: UUID):
+    """给一条记录挂一份凭证：图片（PNG/JPG/WebP）或 PDF，单份不超过 8 MB。
+
+    票要有 `entries:write`（和填报同一条范围）——挂凭证就是在往这条记录里补东西。
+    文件落在站点本机目录，库里只记一行；下载地址 `/files/{id}` 按「能不能读这一页
+    的条目」判，所以**不要**把这个地址当外链贴出去：它对着人给，人登录了才打得开。
+    """
+    principal = _api_principal(request)
+    try:
+        filename, data = await _uploaded_bytes(request)
+    except evidence_files.FileRefused as refused:
+        return _json_error(str(refused))
+    with connection() as conn:
+        if not (has_permission(conn, principal["member_id"], "workforce.reports", "read")
+                and has_permission(conn, principal["member_id"], "workforce.reports", "submit")):
+            raise HTTPException(status_code=403, detail="挂凭证需要 workforce.reports 读写权限")
+        api.require_app_scope(principal, "entries:write")
+        page = _page_for_app(conn, principal, interface_id)
+        if page["status"] == "archived":
+            return _json_error("这一版已归档，不能再往里挂凭证；先打开这个页面现在的版本", 409)
+        if not can_access_org_unit(conn, principal["member_id"], page["org_unit_id"]):
+            if not security.can_fill_interface(conn, principal["member_id"],
+                                              page["org_unit_id"], page["slug"]):
+                raise HTTPException(
+                    status_code=403,
+                    detail="这一页对你只读：你的部门能看，不能往里挂凭证")
+        entry = conn.execute(
+            """SELECT entry_id, title FROM oams.interface_entries
+                WHERE entry_id = %s AND interface_id = %s AND status_entry = 'active'""",
+            (entry_id, interface_id)).fetchone()
+        if entry is None:
+            return _json_error("这条记录不在这里：条目编号要来自这一版的条目清单", 404)
+        try:
+            stored = evidence_files.save(
+                conn, entry_id=entry_id, interface_id=interface_id,
+                org_unit_id=page["org_unit_id"], member_id=principal["member_id"],
+                filename=filename, data=data,
+                uploaded_via="agent" if api.app_id_of(principal) else "human")
+        except evidence_files.FileRefused as refused:
+            return _json_error(str(refused))
+        app_name = _app_name_for(conn, principal) or "接入方"
+        api.audit(conn, principal["member_id"], "interface_entry.file_attached", "interface_entry",
+                  entry_id,
+                  f"通过 {app_name} 给「{entry['title']}」挂了一份凭证「{stored['filename']}」",
+                  dict(stored), metadata={"app_id": api.app_id_of(principal)})
+    return JSONResponse({
+        "file_id": str(stored["file_id"]),
+        "entry_id": str(entry_id),
+        "interface_id": str(interface_id),
+        "filename": stored["filename"],
+        "content_type": stored["content_type"],
+        "byte_size": stored["byte_size"],
+        "sha256": stored["sha256"],
+        "url": f"/files/{stored['file_id']}",
+    }, status_code=201)
+
+
+@router.get("/files/{file_id}")
+def file_download(request: Request, file_id: UUID):
+    """打开一份凭证：先认你是谁，再问你能不能读这一页的条目。
+
+    **这道门就是隐私边界**：凭证是病假条、发票、合同照片，地址不能像图床那样
+    谁拿到谁能开。能打开它的人，和能在条目清单里看见这条记录的人，是同一批。
+    """
+
+    principal = _api_principal(request)
+    # 票要有读条目或填条目其中之一：只被允许建页的票，不该借此看见别人部门的凭证。
+    _require_any_app_scope(principal, "entries:read:dept", "entries:write")
+    with connection() as conn:
+        stored = evidence_files.one(conn, file_id)
+        if stored is None:
+            raise HTTPException(status_code=404, detail="没有这份凭证，或者它已经被撤下了")
+        _page_for_app(conn, principal, stored["interface_id"])
+        page = _one_page(conn, stored["interface_id"])
+        target = evidence_files.path_for(file_id)
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="这份凭证的记录还在，文件却不在盘上——"
+                                                    "请站点维护的人看一眼备份")
+    return FileResponse(
+        target, media_type=stored["content_type"], filename=stored["filename"],
+        headers={
+            # 文件名里有中文，走 RFC 5987；不给浏览器猜类型的机会，也不让它缓存到别人那。
+            "Content-Disposition": "inline; filename*=UTF-8''"
+                                   + urllib.parse.quote(stored["filename"]),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        })

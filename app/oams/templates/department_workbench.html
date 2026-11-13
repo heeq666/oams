@@ -111,6 +111,24 @@
           </div>
           {% if e.note %}<p class="note">{{ e.note }}</p>{% endif %}
           {% if e.evidence %}<p class="evidence">依据：{{ e.evidence }}</p>{% endif %}
+          {# 凭证附件：AI（或人）挂在这条记录上的图片/PDF。图片给小缩略图，PDF 给
+             一张带文件名的小签；点开走 /files/{id}，那道门还要求登录 + 读得到这一页。 #}
+          {% if e.files %}
+          <div class="files">
+            {% for f in e.files %}
+            {% if f.content_type and f.content_type.startswith('image/') %}
+            <a class="file-thumb" href="{{ f.url }}" target="_blank" rel="noopener"
+               title="{{ f.filename }}"><img src="{{ f.url }}" alt="{{ f.filename }}"
+               loading="lazy" width="72" height="72"></a>
+            {% else %}
+            <a class="file-chip" href="{{ f.url }}" target="_blank" rel="noopener"
+               title="{{ f.filename }}"><svg class="wh-icon" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" stroke-width="2" stroke-linecap="round"
+               stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg><span>{{ f.filename }}</span></a>
+            {% endif %}
+            {% endfor %}
+          </div>
+          {% endif %}
           {% if e.rollup_blocker %}<p class="meta">{{ e.rollup_blocker }}</p>{% endif %}
           {% if e.rollup_state == 'counted_unlinked' and can_fill %}
           {# The link form: the only thing that moves an entry into the company number.

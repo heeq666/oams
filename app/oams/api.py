@@ -2155,6 +2155,10 @@ APP_ROUTE_WHITELIST: tuple[tuple[str, str], ...] = (
     # 后者和网页那颗「通过／驳回」共用 `_apply_entry_action`，票的面子就是人的面子。
     ("GET", "/v1/pages"),
     ("POST", "/v1/interfaces/{interface_id}/entries/{entry_id}/actions"),
+    # 凭证文件：挂一份、再打开一份。上传与下载都按「能不能读这一页的条目」判，
+    # 所以票能开的等于这个人能开的；地址本身不是通行证。
+    ("POST", "/v1/interfaces/{interface_id}/entries/{entry_id}/files"),
+    ("GET", "/files/{file_id}"),
     # 工作项与进展：让 AI 能替人报进度。**只读工作项、只写进展**——
     # `POST /v1/work-items`（建工作项）故意留在外面：工作项是组织对「该做什么」的
     # 判断，放进票里，看板就会长出一个 AI 自己想象出来的任务清单。

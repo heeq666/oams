@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import urllib.error
@@ -467,3 +468,152 @@ def test_the_new_tools_and_their_routes_are_declared(world):
     assert api_module.app_route_allowed("GET", "/v1/pages")
     assert api_module.app_route_allowed(
         "POST", "/v1/interfaces/{interface_id}/entries/{entry_id}/actions")
+    for name in ("oams_attach_evidence",):
+        assert name in LIVE_TOOLS_BY_NAME, name
+    assert api_module.app_route_allowed(
+        "POST", "/v1/interfaces/{interface_id}/entries/{entry_id}/files")
+    assert api_module.app_route_allowed("GET", "/files/{file_id}")
+
+
+# ---------------------------------------------------------------------------
+# ④ 凭证文件：AI 挂一张真图片，人点得开
+# ---------------------------------------------------------------------------
+
+#: 1×1 的 PNG，真字节（头八个字节就是类型判据）。
+TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+def _ga_org_unit_id(world) -> str:
+    rows = _sql(world["url"], "SELECT org_unit_id FROM oams.org_units WHERE org_code = 'GA'")
+    return str(rows[0]["org_unit_id"])
+
+
+def _get_bytes(url: str, token: str | None = None,
+               cookie: str | None = None) -> tuple[int, bytes, dict]:
+    request = urllib.request.Request(url)
+    if token:
+        request.add_header("Authorization", "Bearer " + token)
+    if cookie:
+        request.add_header("Cookie", cookie)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=20) as response:
+            return response.status, response.read(), dict(response.headers)
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), dict(error.headers)
+
+
+def test_the_ai_attaches_a_real_picture_and_a_person_can_open_it(world, monkeypatch, tmp_path):
+    from oams.config import settings
+
+    ticket = _ticket_tools(world, monkeypatch, tmp_path)
+    monkeypatch.setenv("OAMS_UPLOAD_DIR", str(tmp_path / "uploads"))
+    interface_id, _ = _a_page_via_tool()
+    written = _call("oams_submit_entry", {
+        "interface_id": interface_id,
+        "values": {"title": "快递已代收", "parcel_no": "OA-2026-90", "state_word": "待取"},
+    })
+    entry_id = written.payload["entry_id"]
+
+    photo = tmp_path / "快递单.png"
+    photo.write_bytes(TINY_PNG)
+    attached = _call("oams_attach_evidence", {"interface_id": interface_id,
+                                              "entry_id": entry_id, "path": str(photo)})
+    assert attached.ok is True, attached.payload
+    assert attached.payload["content_type"] == "image/png"
+    assert attached.payload["byte_size"] == len(TINY_PNG)
+    assert attached.payload["filename"] == "快递单.png", attached.payload["filename"]
+
+    # 回读：这条记录挂着它，说得出文件名和字节数
+    read = _call("oams_read_entries", {"interface_id": interface_id})
+    entry = read.payload["entries"][0]
+    assert [f["filename"] for f in entry["files"]] == ["快递单.png"], entry["files"]
+    assert "凭证 1 份" in read.payload["summary"]
+
+    # 打开：拿这张票，字节一个不差，类型是图片
+    file_url = world["base"] + entry["files"][0]["url"]
+    status, body, headers = _get_bytes(file_url, token=ticket["token"])
+    assert status == 200, body[:200]
+    assert body == TINY_PNG
+    assert headers.get("content-type", "").startswith("image/png")
+
+    # 页面上看得见：缩略图 + 文件名（人打开工作台就挂在这条记录下面）
+    session = _session_token(world["admin_member_id"])
+    page_url = (world["base"] + f"/departments/{_ga_org_unit_id(world)}/{interface_id}")
+    status, page_html, _ = _get_bytes(
+        page_url, cookie=f"{settings.web_session_cookie}={session}")
+    assert status == 200, page_html[:300]
+    text = page_html.decode("utf-8", errors="replace")
+    assert "file-thumb" in text and "快递单.png" in text, "页面上没有那张凭证"
+
+    # 致敬审计：谁在什么时候挂的
+    audit = _sql(world["url"],
+                 """SELECT reason FROM oams.workforce_audit_events
+                     WHERE event_type = 'interface_entry.file_attached' AND subject_id = %s""",
+                 (entry_id,))
+    assert audit and "快递单.png" in audit[0]["reason"]
+    assert _sql(world["url"],
+                "SELECT uploaded_via FROM oams.entry_files WHERE entry_id = %s",
+                (entry_id,))[0]["uploaded_via"] == "agent"
+
+
+def test_something_that_is_neither_picture_nor_pdf_is_refused(world, monkeypatch, tmp_path):
+    _ticket_tools(world, monkeypatch, tmp_path)
+    monkeypatch.setenv("OAMS_UPLOAD_DIR", str(tmp_path / "uploads"))
+    interface_id, _ = _a_page_via_tool()
+    written = _call("oams_submit_entry", {"interface_id": interface_id,
+                                          "values": {"title": "一句话", "state_word": "待取"}})
+    entry_id = written.payload["entry_id"]
+
+    note = tmp_path / "note.txt"
+    note.write_text("这就是一段文字，不是凭证。", encoding="utf-8")
+    refused = _call("oams_attach_evidence", {"interface_id": interface_id,
+                                             "entry_id": entry_id, "path": str(note)})
+    assert refused.ok is False and refused.error_code == "LIVE_API_ERROR"
+    assert "认不出来" in refused.payload["message"]
+    assert _sql(world["url"], "SELECT file_id FROM oams.entry_files WHERE entry_id = %s",
+                (entry_id,)) == [], "被拒的文件不许留下记录"
+
+    missing = _call("oams_attach_evidence", {"interface_id": interface_id,
+                                             "entry_id": entry_id,
+                                             "path": str(tmp_path / "没有这份.png")})
+    assert missing.ok is False and missing.error_code == "INVALID_ARGUMENTS"
+    assert "找不到这个文件" in missing.payload["message"]
+
+
+def test_eight_megabytes_is_the_ceiling():
+    """上限写在一处（`oams/files.py`），别让每个入口自己记一遍数字。"""
+
+    from oams import files as evidence_files
+
+    assert evidence_files.check(TINY_PNG) == "image/png"
+    with pytest.raises(evidence_files.FileRefused) as refused:
+        evidence_files.check(b"\x89PNG\r\n\x1a\n" + b"0" * (8 * 1024 * 1024 + 1))
+    assert "8 MB" in str(refused.value)
+
+
+def test_a_ticket_allowed_only_to_build_pages_cannot_open_evidence(world, monkeypatch, tmp_path):
+    _ticket_tools(world, monkeypatch, tmp_path)
+    monkeypatch.setenv("OAMS_UPLOAD_DIR", str(tmp_path / "uploads"))
+    interface_id, _ = _a_page_via_tool()
+    written = _call("oams_submit_entry", {"interface_id": interface_id,
+                                          "values": {"title": "有凭证的一条", "state_word": "待取"}})
+    photo = tmp_path / "x.png"
+    photo.write_bytes(TINY_PNG)
+    attached = _call("oams_attach_evidence", {"interface_id": interface_id,
+                                              "entry_id": written.payload["entry_id"],
+                                              "path": str(photo)})
+    assert attached.ok is True, attached.payload
+    url = world["base"] + attached.payload["url"]
+
+    # 只被允许建页的票：进不去这道门
+    narrow = _app_ticket(world, ["interfaces:draft"])
+    status, body, _ = _get_bytes(url, token=narrow["token"])
+    assert status == 403, body[:300]
+    assert "没有被允许" in body.decode("utf-8", errors="replace")
+
+    # 没有任何身份：连门都没有
+    status, _, _ = _get_bytes(url)
+    assert status in (401, 403), status

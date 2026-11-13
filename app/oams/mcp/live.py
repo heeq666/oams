@@ -27,6 +27,7 @@ memory dict is worse than one that got an error.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -237,6 +238,15 @@ class OamsLive:
 
     def review_interface(self, interface_id: str, body: dict[str, Any]) -> dict[str, Any]:
         return self.request("POST", f"/v1/interfaces/{interface_id}/review", body)
+
+    def attach_file(self, interface_id: str, entry_id: str, filename: str,
+                    data: bytes) -> dict[str, Any]:
+        """挂一份凭证。走 JSON + base64：urlopen 拼 multipart 容易写错，站点两扇门都认。"""
+
+        body = {"filename": filename,
+                "content_base64": base64.b64encode(data).decode("ascii")}
+        return self.request(
+            "POST", f"/v1/interfaces/{interface_id}/entries/{entry_id}/files", body)
 
 
 def _client() -> OamsLive:
@@ -688,9 +698,12 @@ def _read_entries(context: Any, arguments: dict[str, Any]) -> ToolResult:
     lines = [f"「{slug}」现在有 {len(entries)} 条（新的在前）："]
     for item in entries[:20]:
         actions = "、".join(item.get("actions") or []) or "现在没有能做的动作"
+        attached = item.get("files") or []
+        # 有凭证就在这一行说出来：AI 回读时能看见「这条已经挂过图了」，别重挂。
+        tail = f"｜凭证 {len(attached)} 份" if attached else ""
         lines.append(f"- {item.get('title')}｜{item.get('status_word')}｜"
                      f"{item.get('reported_at') or '没写时间'}｜能做：{actions}｜"
-                     f"entry_id {item.get('entry_id')}")
+                     f"entry_id {item.get('entry_id')}{tail}")
     if len(entries) > 20:
         lines.append(f"……其余 {len(entries) - 20} 条在返回值的 entries 里。")
     return _ok(summary="\n".join(lines), entries=entries, count=len(entries), slug=slug)
@@ -741,6 +754,38 @@ def _record_action(context: Any, arguments: dict[str, Any]) -> ToolResult:
                entry_id=str(outcome.get("entry_id") or entry_id),
                action=outcome.get("action"), from_word=outcome.get("from_word"),
                to_word=outcome.get("to_word"), status=outcome.get("status"))
+
+
+@_guarded
+def _attach_evidence(context: Any, arguments: dict[str, Any]) -> ToolResult:
+    """Attach one local image or PDF to a record as its evidence."""
+
+    interface_id = str(arguments.get("interface_id") or "").strip()
+    entry_id = str(arguments.get("entry_id") or "").strip()
+    raw_path = str(arguments.get("path") or "").strip()
+    if not interface_id or not entry_id:
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "这只要三个参数：interface_id、entry_id（都从 oams_read_entries 取）"
+                     "和 path（这台机器上那份图片或 PDF 的路径）。")
+    if not raw_path:
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "要告诉我文件在哪：path 给这份图片或 PDF 在这台机器上的完整路径。")
+    source = Path(raw_path).expanduser()
+    if not source.is_file():
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     f"找不到这个文件：{source}。要给它在这台机器上的真实路径。")
+    data = source.read_bytes()
+    stored = _client().attach_file(str(interface_id), str(entry_id),
+                                   str(arguments.get("filename") or source.name), data)
+    size = int(stored.get("byte_size") or 0)
+    return _ok(summary=f"挂上了「{stored.get('filename')}」（{size / 1024:.0f} KB），"
+                       "它现在跟在这条记录后面，点得开。要确认就用 oams_read_entries "
+                       "回读，看这条的 files 里有没有它。",
+               interface_id=str(stored.get("interface_id") or interface_id),
+               entry_id=str(stored.get("entry_id") or entry_id),
+               file_id=str(stored.get("file_id") or ""),
+               filename=stored.get("filename"), content_type=stored.get("content_type"),
+               byte_size=size, url=stored.get("url"))
 
 
 @_guarded
@@ -850,8 +895,9 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="oams_read_entries",
         description=(
-            "读一页现在的条目：标题、状态、时间、凭据，以及**每条现在能做哪几个动作**。"
-            "填之前先读一遍，别重复填；改状态之前也用它的 entry_id 与 actions。"),
+            "读一页现在的条目：标题、状态、时间、凭据、挂着的凭证文件（files），"
+            "以及**每条现在能做哪几个动作**。填之前先读一遍，别重复填；改状态之前也用它的"
+            " entry_id 与 actions；挂凭证之前先看这条有没有挂过。"),
         input_schema=_schema({
             "interface_id": {"type": "string",
                              "description": "哪一页，从 oams_department_pages 取"},
@@ -892,6 +938,23 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
         }, required=["interface_id", "entry_id", "action"]),
         capability="",
         handler=_record_action,
+    ),
+    ToolSpec(
+        name="oams_attach_evidence",
+        description=(
+            "给一条记录挂一份真凭证：本机的图片（PNG/JPG/WebP）或 PDF，单份不超过 8 MB。"
+            "人在页面上看得到缩略图或文件名，点开就是原文件。挂完用 oams_read_entries "
+            "回读这条的 files 确认。不要拿它传别的东西：它不是网盘。"),
+        input_schema=_schema({
+            "interface_id": {"type": "string", "description": "这条记录属于哪一页"},
+            "entry_id": {"type": "string", "description": "哪一条，从 oams_read_entries 取"},
+            "path": {"type": "string",
+                     "description": "这份图片/PDF 在这台机器上的完整路径，例如 /tmp/invoice.jpg"},
+            "filename": {"type": "string",
+                         "description": "可选：显示用的文件名；不给就用磁盘上的名字"},
+        }, required=["interface_id", "entry_id", "path"]),
+        capability="",
+        handler=_attach_evidence,
     ),
     ToolSpec(
         name="oams_review_page",

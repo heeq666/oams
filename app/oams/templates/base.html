@@ -69,6 +69,18 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .meta { color: var(--muted); font-size: 13px; margin-top: 8px; }
   .note { margin-top: 8px; font-size: 14px; }
   .evidence { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  /* 凭证附件（2026-11-13）：一条记录挂着的图片/PDF，排成一行小签。
+     图片给缩略图（点开原图），PDF 给一张带纸张图标的签；都不铺满整行。 */
+  .files { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
+  .files a.file-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 260px;
+                       padding: 4px 10px; font-size: 13px; color: var(--ink-2); text-decoration: none;
+                       background: var(--subtle); border-radius: var(--r-pill); }
+  .files a.file-chip:hover { color: var(--accent); }
+  .files a.file-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .files a.file-thumb { display: inline-block; line-height: 0; border-radius: var(--r-micro);
+                        overflow: hidden; border: 1px solid var(--line); background: var(--card); }
+  .files a.file-thumb img { display: block; width: 72px; height: 72px; object-fit: cover; }
+  .files .wh-icon { width: 14px; height: 14px; flex: none; }
   .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
   /* Keyboard users get to see where they are; WCAG 2.4.7. */
   a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-micro); }

@@ -58,6 +58,8 @@ Content-Type: application/json
 | 回读一页现在什么状态 | `GET {base}/v1/interfaces/{interface_id}` → `status`、`review_stage`、`versions` |
 | 替人签一版页面 | `POST {base}/v1/interfaces/{interface_id}/review`，体是 `{"decision": "approve"\|"reject", "note": "..."}`（退回必须写 note） |
 | 按一下记录上的动作 | `POST {base}/v1/interfaces/{interface_id}/entries/{entry_id}/actions`，体是 `{"action": "动作名", "note": "..."}`（动作名从定义或那一条的 `actions` 里取；要求写原因的动作不写 `note` 会被 422 打回） |
+| 给一条记录挂凭证 | `POST {base}/v1/interfaces/{interface_id}/entries/{entry_id}/files`，体是 `{"filename": "发票.jpg", "content_base64": "<文件内容的 base64>"}` 或 `multipart/form-data` 的 `file` 字段 → 回 `file_id` 与 `url`（只收图片 PNG/JPG/WebP 与 PDF，单份 ≤ 8 MB） |
+| 读一条记录挂着的凭证 | `GET {base}/v1/interfaces/{interface_id}/entries` 里每条带 `files`（`filename`、`content_type`、`byte_size`、`url`）；`url` 要带票才打得开，**不是可以贴出去的外链** |
 | 看我手上还有哪些事 | `GET {base}/v1/work-items?mine=true&open_only=true` → 每条带 `work_item_id`、`title`、`status` |
 | 替人报一条进展 | `POST {base}/v1/work-items/{work_item_id}/reports`，体是 `{"progress_value": 0-100, "note": "...", "evidence": "...必填"}` |
 | 回读这条进展记上没有 | `GET {base}/v1/work-items/{work_item_id}/reports` → 最新一条的 `submitted_via` 就是它被记成谁填的 |
@@ -100,6 +102,7 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 | `oams_read_entries` | 读一页现在的条目：标题、状态、凭据，以及**每条现在能做哪几个动作** |
 | `oams_submit_entry` | 替这个人往一页里填一条记录；`values` 的键用这一页字段的 `key`，别自己造 |
 | `oams_record_action` | 按一下记录上的动作（如通过、驳回），只改这一条的状态 |
+| `oams_attach_evidence` | 给一条记录挂一份真凭证：本机的图片或 PDF（跑 MCP 的那台机器上的路径，单份 ≤ 8 MB） |
 | `oams_review_page` | 替人签一版页面：通过，或退回（必须写 `note` 说清改什么） |
 | `oams_my_work_items` | 看这张票代表的人手上还有哪些开着的工作项 |
 | `oams_submit_progress` | 替这个人报一条进展（只记进展，不改状态、不建事项） |
@@ -107,6 +110,8 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 顺序：`oams_departments` → 写 descriptor → `oams_check_descriptor` 到通过 → `oams_submit_page`。
 
 **替人干活的那一半，顺序不一样**：`oams_department_pages` 拿编号 →（要填就）`oams_read_entries` 先看现在有什么、别重复填 → `oams_submit_entry` 填 → `oams_read_entries` 回读确认 → 该动的用 `oams_record_action`。**回读到的才算数**：填完不读一遍，等于没确认。
+
+**凭证要真文件，不要链接**：理由写在纸上的事，用 `oams_attach_evidence` 把那张照片或 PDF 挂上去（`interface_id` + `entry_id` + 本机路径）——人在页面上看到缩略图，点开就是原文件。挂完 `oams_read_entries` 回读这条的 `files` 确认。只收图片和 PDF：不要把聊天记录、压缩包、可执行文件当证据传。
 
 **签页是人的动作**：`oams_review_page` 要票里勾了「替你签页面审核」，而且这个人本来就够审核权——票签得不会比人多，勾了也越不过权限。
 
