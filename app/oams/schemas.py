@@ -159,6 +159,21 @@ class CollabMessageIn(BaseModel):
     client_msg_id: str | None = Field(default=None, max_length=80)
 
 
+class CollabTarget(BaseModel):
+    """还没建会话时「怎么进这个群」：抄清单里那一项，别自己拼。"""
+
+    kind: Literal["manage", "fill", "dm"]
+    org_unit_id: str | None = None
+    interface_id: str | None = None
+    peer_member_id: str | None = None
+
+
+class CollabSendIn(CollabMessageIn):
+    """按 target 发一句：会话在发第一条时建出来（读清单不会建）。"""
+
+    target: CollabTarget
+
+
 class AppCodeCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     scopes: list[str] = Field(default_factory=list)

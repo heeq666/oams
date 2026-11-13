@@ -44,15 +44,21 @@ NON_MEMBER_REFUSAL = "这个会话不开放给你"
 
 WORLD_SQL = """
 INSERT INTO oams.org_units (org_code, name, unit_type)
-VALUES ('GA', '行政部', 'department'), ('FIN', '财务部', 'department');
+VALUES ('GA', '行政部', 'department'), ('FIN', '财务部', 'department'),
+       ('OPS', '运维部', 'department'), ('QA', '质量部', 'department');
 
 INSERT INTO oams.positions (position_code, title, org_unit_id)
 SELECT 'GA_STAFF', '行政专员', org_unit_id FROM oams.org_units WHERE org_code = 'GA';
 INSERT INTO oams.positions (position_code, title, org_unit_id)
 SELECT 'FIN_STAFF', '财务专员', org_unit_id FROM oams.org_units WHERE org_code = 'FIN';
+INSERT INTO oams.positions (position_code, title, org_unit_id)
+SELECT 'OPS_STAFF', '运维专员', org_unit_id FROM oams.org_units WHERE org_code = 'OPS';
+INSERT INTO oams.positions (position_code, title, org_unit_id)
+SELECT 'QA_STAFF', '质量专员', org_unit_id FROM oams.org_units WHERE org_code = 'QA';
 
 INSERT INTO oams.workforce_members (employee_code, display_name, employment_status)
-VALUES ('GA001', '张行政', 'active'), ('FIN001', '李财务', 'active');
+VALUES ('GA001', '张行政', 'active'), ('FIN001', '李财务', 'active'),
+       ('OPS001', '王运维', 'active'), ('QA001', '赵质量', 'active');
 
 INSERT INTO oams.position_assignments
        (member_id, position_id, assignment_type, status, starts_at, reason, approved_at, approved_by)
@@ -66,6 +72,18 @@ SELECT m.member_id, p.position_id, 'primary', 'active', now() - interval '1 day'
   FROM oams.workforce_members m, oams.positions p
  WHERE m.employee_code = 'FIN001' AND p.position_code = 'FIN_STAFF';
 
+INSERT INTO oams.position_assignments
+       (member_id, position_id, assignment_type, status, starts_at, reason, approved_at, approved_by)
+SELECT m.member_id, p.position_id, 'primary', 'active', now() - interval '1 day', '测试用', now(), m.member_id
+  FROM oams.workforce_members m, oams.positions p
+ WHERE m.employee_code = 'OPS001' AND p.position_code = 'OPS_STAFF';
+
+INSERT INTO oams.position_assignments
+       (member_id, position_id, assignment_type, status, starts_at, reason, approved_at, approved_by)
+SELECT m.member_id, p.position_id, 'primary', 'active', now() - interval '1 day', '测试用', now(), m.member_id
+  FROM oams.workforce_members m, oams.positions p
+ WHERE m.employee_code = 'QA001' AND p.position_code = 'QA_STAFF';
+
 -- 两个人分别是自己部门的负责人：管理群只有部门负责人进得去（collab.can_see 的口径，
 -- 别在测试里另造一个），顺带让「非成员」那条用例落在真正的跨部门上。
 INSERT INTO oams.permission_grants
@@ -75,7 +93,8 @@ SELECT 'member', m.member_id, 'workforce.interfaces', 'manage', 'org_unit',
        (SELECT org_unit_id FROM oams.org_units WHERE org_code = u.code),
        'allow', now() - interval '1 day', now() + interval '30 days', '测试用', m.member_id, now()
   FROM oams.workforce_members m
-  JOIN (VALUES ('GA001', 'GA'), ('FIN001', 'FIN')) AS u(employee_code, code)
+  JOIN (VALUES ('GA001', 'GA'), ('FIN001', 'FIN'),
+               ('OPS001', 'OPS'), ('QA001', 'QA')) AS u(employee_code, code)
     ON u.employee_code = m.employee_code;
 """
 
@@ -104,6 +123,8 @@ def world(db_ready):
                 "SELECT org_unit_id FROM oams.org_units WHERE org_code = 'GA'").fetchone()["org_unit_id"]
             fin_unit = conn.execute(
                 "SELECT org_unit_id FROM oams.org_units WHERE org_code = 'FIN'").fetchone()["org_unit_id"]
+            units = {row["org_code"]: row["org_unit_id"] for row in conn.execute(
+                "SELECT org_code, org_unit_id FROM oams.org_units")}
             ga_thread = collab.ensure_thread(conn, ids["GA001"], kind=collab.KIND_MANAGE,
                                              org_unit_id=ga_unit)
             fin_thread = collab.ensure_thread(conn, ids["FIN001"], kind=collab.KIND_MANAGE,
@@ -119,6 +140,7 @@ def world(db_ready):
                    "ga_thread": str(ga_thread["thread_id"]),
                    "fin_thread": str(fin_thread["thread_id"]),
                    "dm_thread": str(dm["thread_id"]),
+                   "units": units,
                    "admin_member_id": ids.get("ADMIN001")}
     finally:
         suite._drop_database(db_ready, name)
@@ -194,6 +216,9 @@ def test_the_thread_list_only_carries_the_groups_this_person_can_enter(world):
     assert listed[world["ga_thread"]]["kind"] == "manage"
     assert listed[world["ga_thread"]]["kind_label"] == "管理群"
     assert "行政部" in listed[world["ga_thread"]]["title"], listed[world["ga_thread"]]
+    # 私聊的 target 是「对方」，不是本人
+    assert listed[world["dm_thread"]]["target"] == {
+        "kind": "dm", "peer_member_id": str(world["ids"]["FIN001"])}, listed[world["dm_thread"]]
     # 私聊里对方说了一句，本人还没点开：未读 1（自己说的不算）
     assert listed[world["dm_thread"]]["unread"] == 1, listed[world["dm_thread"]]
 
@@ -430,3 +455,119 @@ def test_the_read_tool_asks_for_a_thread_instead_of_guessing(world, monkeypatch,
     assert result.ok is False, result.payload
     assert result.error_code == "INVALID_ARGUMENTS", result.payload
     assert "thread_id" in result.payload["message"], result.payload["message"]
+
+
+# ---------------------------------------------------------------------------
+# ⑦ 还没人说过话的群：读得到、但读不建；发第一条时才建
+#
+# 「读请求写库」在多副本、缓存、失败重试下都是后患，所以列表只把「怎么进去」
+# （target）告诉调用方，会话留给第一条消息去建。QA 那个部门专门用来看、不用来发
+# ——它一旦被谁建了会话，下面「读不写库」那两条就验不出东西了。
+# ---------------------------------------------------------------------------
+
+
+def _thread_count(world) -> int:
+    return _rows(world["url"], "SELECT count(*) AS n FROM oams.collab_threads")[0]["n"]
+
+
+def test_a_group_nobody_has_spoken_in_still_shows_up_with_a_target(world):
+    """空队列也是队列：管理群还没人说话时，清单里要有它，并说清怎么进去。"""
+
+    token = _issue_ticket(world, ["collab:read"], as_employee="QA001")
+    status, body = _call(world, "GET", "/v1/collab/threads", token=token)
+    assert status == 200, body
+    groups = [thread for thread in body["threads"] if thread["kind"] == "manage"]
+    assert len(groups) == 1, groups
+    entry = groups[0]
+    assert entry["thread_id"] is None, entry
+    assert entry["target"] == {"kind": "manage",
+                               "org_unit_id": str(world["units"]["QA"])}, entry
+    assert entry["unread"] == 0 and entry["last_message"] is None, entry
+
+
+def test_reading_the_list_never_creates_a_thread(world):
+    """读一次清单，库里一行都不许多——会话要留给第一条消息去建。"""
+
+    before = _thread_count(world)
+    for employee_code in ("QA001", "GA001"):
+        token = _issue_ticket(world, ["collab:read"], as_employee=employee_code)
+        status, _ = _call(world, "GET", "/v1/collab/threads", token=token)
+        assert status == 200
+    assert _thread_count(world) == before
+    assert _rows(world["url"],
+                 "SELECT 1 FROM oams.collab_threads WHERE kind = 'manage' AND org_unit_id = %s",
+                 (world["units"]["QA"],)) == []
+
+
+def test_sending_by_target_creates_the_thread_and_signs_as_agent(world):
+    """按 target 发第一条：会话建出来，行记成 AI 代发，清单里这一项也就有 thread_id 了。"""
+
+    token = _issue_ticket(world, ["collab:read", "collab:post"], as_employee="OPS001")
+    target = {"kind": "manage", "org_unit_id": str(world["units"]["OPS"])}
+    status, body = _call(world, "POST", "/v1/collab/messages",
+                         {"target": target, "body": "运维部第一句是 AI 说的",
+                          "agent_model": "opencode"}, token=token)
+    assert status == 200, body
+    message = body["message"]
+    assert message["author_kind"] == "agent", message
+    rows = _rows(world["url"],
+                 "SELECT t.kind, t.org_unit_id, m.author_kind, m.agent_model, m.seq"
+                 "  FROM oams.collab_messages m JOIN oams.collab_threads t USING (thread_id)"
+                 " WHERE m.body = %s", ("运维部第一句是 AI 说的",))
+    assert len(rows) == 1, rows
+    assert rows[0]["kind"] == "manage" and rows[0]["org_unit_id"] == world["units"]["OPS"], rows
+    assert rows[0]["author_kind"] == "agent" and rows[0]["agent_model"] == "opencode", rows
+    assert rows[0]["seq"] == 1, rows
+
+    status, listing = _call(world, "GET", "/v1/collab/threads", token=token)
+    assert status == 200, listing
+    entry = [thread for thread in listing["threads"] if thread["kind"] == "manage"][0]
+    assert entry["thread_id"] == message["thread_id"], entry
+    assert entry["target"] == target, entry
+
+
+def test_a_read_only_ticket_cannot_start_a_thread_by_target(world):
+    """新入口也认票：「按 target 发」要的是 collab:post，跟已有会话那条一个范围。"""
+
+    token = _issue_ticket(world, ["collab:read"], as_employee="OPS001")
+    status, body = _call(world, "POST", "/v1/collab/messages",
+                         {"target": {"kind": "manage", "org_unit_id": str(world["units"]["OPS"])},
+                          "body": "只有读权限也想说话", "agent_model": "opencode"}, token=token)
+    assert status == 403, (status, body)
+    assert POST_SCOPE_REFUSAL in body["detail"], body
+    assert _rows(world["url"], "SELECT 1 FROM oams.collab_messages WHERE body = %s",
+                 ("只有读权限也想说话",)) == []
+
+
+def test_sending_into_someone_elses_target_is_refused_by_the_same_judgement(world):
+    """建会话的判权仍在 collab 里：GA 的负责人按 OPS 的 target 发，被同一句话拦下。"""
+
+    token = _issue_ticket(world, ["collab:read", "collab:post"], as_employee="GA001")
+    status, body = _call(world, "POST", "/v1/collab/messages",
+                         {"target": {"kind": "manage", "org_unit_id": str(world["units"]["OPS"])},
+                          "body": "我不是运维部的人", "agent_model": "opencode"}, token=token)
+    assert status == 403, (status, body)
+    assert "部门的管理员" in body["detail"], body
+    assert _rows(world["url"], "SELECT 1 FROM oams.collab_messages WHERE body = %s",
+                 ("我不是运维部的人",)) == []
+
+
+def test_the_post_tool_takes_a_target_instead_of_a_thread(world, monkeypatch, tmp_path):
+    _tool_client(world, monkeypatch, tmp_path / "token.json")
+    _write_token(tmp_path / "token.json", _issue_ticket(
+        world, ["collab:read", "collab:post"], as_employee="OPS001"))
+    result = _tool("oams_collab_post",
+                   {"target": {"kind": "manage", "org_unit_id": str(world["units"]["OPS"])},
+                    "body": "工具按 target 发的"})
+    assert result.ok is True, result.payload
+    assert result.payload["message"]["author_kind"] == "agent", result.payload["message"]
+    assert "AI 代发" in result.payload["summary"], result.payload["summary"]
+
+
+def test_the_post_tool_asks_where_to_send_instead_of_guessing(world, monkeypatch, tmp_path):
+    _tool_client(world, monkeypatch, tmp_path / "token.json")
+    _write_token(tmp_path / "token.json", _issue_ticket(world, ["collab:read", "collab:post"]))
+    result = _tool("oams_collab_post", {"body": "没说要发到哪"})
+    assert result.ok is False, result.payload
+    assert result.error_code == "INVALID_ARGUMENTS", result.payload
+    assert "target" in result.payload["message"], result.payload["message"]

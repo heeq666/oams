@@ -273,6 +273,18 @@ class OamsLive:
             "POST", f"/v1/collab/threads/{urllib.parse.quote(thread_id, safe='')}/messages",
             payload)
 
+    def collab_send(self, target: dict[str, Any], body: str, *, agent_model: str,
+                    mentions: list[str] | None = None,
+                    client_msg_id: str | None = None) -> dict[str, Any]:
+        """按 target 发：会话还没建过时，服务端在发这一条时建出来。"""
+
+        payload: dict[str, Any] = {"target": target, "body": body,
+                                   "agent_model": agent_model,
+                                   "mentions": list(mentions or [])}
+        if client_msg_id:
+            payload["client_msg_id"] = client_msg_id
+        return self.request("POST", "/v1/collab/messages", payload)
+
 
 def _client() -> OamsLive:
     return OamsLive(load_config())
@@ -881,15 +893,21 @@ def _collab_threads(context: Any, arguments: dict[str, Any]) -> ToolResult:
     lines = [f"你进得去 {len(threads)} 个会话，最近有人说话的排在前面："]
     for thread in threads:
         unread = int(thread.get("unread") or 0)
-        tail = f"，{unread} 条没读" if unread else "，都读过了"
         last = " ".join(str(thread.get("last_message") or "").split())[:40]
-        line = (f"- [{thread.get('kind_label')}] {thread.get('title')}{tail}"
-                f"｜thread_id: {thread.get('thread_id')}")
+        head = f"- [{thread.get('kind_label')}] {thread.get('title')}"
+        if thread.get("thread_id"):
+            tail = f"，{unread} 条没读" if unread else "，都读过了"
+            line = f"{head}{tail}｜thread_id: {thread.get('thread_id')}"
+        else:
+            # 会话是发第一条时建的：这里只给出「怎么进去」，别让人以为群不存在
+            line = (f"{head}｜还没人说过话，thread_id 为空；"
+                    f"发的时候把 target 原样交回：{json.dumps(thread.get('target'), ensure_ascii=False)}")
         if last:
             line += f"｜最近一句：{last}"
         lines.append(line)
     lines.append("要读某个会话说 oams_collab_read，thread_id 照抄上面那一长串；"
-                 "要说话用 oams_collab_post。")
+                 "要说话用 oams_collab_post（有 thread_id 就给 thread_id，"
+                 "还没建会话就把 target 原样交回）。")
     return _ok(summary="\n".join(lines), threads=threads)
 
 
@@ -938,10 +956,12 @@ def _collab_post(context: Any, arguments: dict[str, Any]) -> ToolResult:
     """替这个人往会话里发一句，署名是哪个客户端。"""
 
     thread_id = str(arguments.get("thread_id") or "").strip()
+    target = arguments.get("target")
     body = str(arguments.get("body") or "").strip()
-    if not thread_id:
+    if not thread_id and not isinstance(target, dict):
         return _fail(ERR_INVALID_ARGUMENTS,
-                     "要发到哪个会话？thread_id 必填，从 oams_collab_threads 的清单里抄。")
+                     "要发到哪个会话？从 oams_collab_threads 的清单里抄一个："
+                     "已经有 thread_id 就给它，还没建会话（thread_id 为空）就把那一项的 target 原样交回。")
     if not body:
         return _fail(ERR_INVALID_ARGUMENTS, "要说什么？body 不能是空的。")
     if len(body) > 4000:
@@ -958,8 +978,15 @@ def _collab_post(context: Any, arguments: dict[str, Any]) -> ToolResult:
     gap = _collab_scope_gap(client, "collab:post")
     if gap:
         return _fail(ERR_LIVE_CONFIG, gap)
-    payload = client.collab_post(thread_id, body, agent_model=agent_model,
-                                 mentions=mentions, client_msg_id=client_msg_id)
+    if thread_id and isinstance(target, dict):
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "thread_id 和 target 只给一个：有会话给 thread_id，还没建会话才给 target。")
+    if thread_id:
+        payload = client.collab_post(thread_id, body, agent_model=agent_model,
+                                     mentions=mentions, client_msg_id=client_msg_id)
+    else:
+        payload = client.collab_send(target, body, agent_model=agent_model,
+                                     mentions=mentions, client_msg_id=client_msg_id)
     message = payload.get("message") or {}
     at = f"，@了 {len(message.get('mentions') or [])} 人" if message.get("mentions") else ""
     return _ok(summary=f"发出去了（第 {message.get('seq')} 条{at}），署名是 {agent_model}。"
@@ -1185,7 +1212,11 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
             "这个范围也会被拒。"),
         input_schema=_schema({
             "thread_id": {"type": "string",
-                          "description": "发到哪个会话，从 oams_collab_threads 取"},
+                          "description": "发到哪个会话，从 oams_collab_threads 取；"
+                                         "清单里 thread_id 为空时改给 target"},
+            "target": {"type": "object",
+                       "description": "可选：清单里那一项的 target 原样交回，"
+                                      "服务端按它把会话建出来再发（与 thread_id 二选一）"},
             "body": {"type": "string", "minLength": 1, "maxLength": 4000,
                      "description": "要说的话；一条最多 4000 字"},
             "mentions": {"type": "array", "items": {"type": "string"},
@@ -1195,7 +1226,7 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
                             "description": "可选：喊话的客户端标识，默认 opencode"},
             "client_msg_id": {"type": "string",
                               "description": "可选：断网重发的幂等键，同一个 id 只落一条"},
-        }, required=["thread_id", "body"]),
+        }, required=["body"]),
         capability="",
         handler=_collab_post,
     ),

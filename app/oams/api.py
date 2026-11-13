@@ -16,8 +16,8 @@ from oams import admin_labels
 from oams.config import settings
 from oams.db import connection
 from oams.schemas import (APP_SCOPES, AppCodeCreate, AppRevokeRequest, AppTokenRequest,
-                             AssignmentCreate, CollabMessageIn, GrantCreate, MemberCreate,
-                             MemberStatusUpdate, OrgUnitCreate,
+                             AssignmentCreate, CollabMessageIn, CollabSendIn, GrantCreate,
+                             MemberCreate, MemberStatusUpdate, OrgUnitCreate,
                              PositionConfigCreate, PositionCreate, ReportCreate, ReportRetract,
                              WorkItemCreate, WorkItemUpdate)
 from oams.security import (accessible_org_unit_ids, active_org_unit_ids,
@@ -2242,6 +2242,7 @@ APP_ROUTE_WHITELIST: tuple[tuple[str, str], ...] = (
     ("GET", "/v1/collab/threads"),
     ("GET", "/v1/collab/threads/{thread_id}/messages"),
     ("POST", "/v1/collab/threads/{thread_id}/messages"),
+    ("POST", "/v1/collab/messages"),
     # 工作台表单那六个出口：历史上就是应用票能走的（也各自 require_app_scope）。
     # 票若被塞进 cookie 去开页面，能到的地方与这里一模一样，不多一分。
     ("POST", "/departments/{org_unit_id}/new"),
@@ -2605,23 +2606,43 @@ def _collab_message_row(message: dict[str, Any], thread_id: Any) -> dict[str, An
 def list_collab_threads(principal: dict = Depends(current_principal)):
     """我进得去的会话：管理群、汇报群、私聊，最近有人说话的排在前面。
 
+    **还没人说过话的群也列出来**，但 `thread_id` 是 null——会话是在第一次发消息时
+    才建的（`collab.visible_objects` 的 docstring 写着这个约定：点进去才会建）。
+    读一次不该在库里留下行，所以这里只把「怎么进去」告诉调用方：看 `target`，
+    发的时候把整个 `target` 交给 `POST /v1/collab/messages`。
+
     `unread` 只算「别人说的」——自己发的不算未读，与页面侧栏一致。
     """
     require_app_scope(principal, "collab:read")
     with connection() as conn:
         rows = list(collab.visible_objects(conn, principal["member_id"]))
         rows += list(collab.visible_dms(conn, principal["member_id"]))
-    threads = [{"thread_id": str(row["thread_id"]),
+    threads = [{"thread_id": str(row["thread_id"]) if row.get("thread_id") else None,
                 "kind": row["kind"],
                 "kind_label": collab.KIND_LABELS.get(row["kind"], row["kind"]),
                 "title": row["title"],
+                "target": _collab_target_of(row, principal["member_id"]),
                 "unread": int(row.get("unread") or 0),
                 "last_message": row.get("last_body"),
                 "last_at": row.get("last_at")}
-               for row in rows if row.get("thread_id") is not None]
+               for row in rows]
     threads.sort(key=lambda item: item["last_at"] or datetime.min.replace(tzinfo=timezone.utc),
                  reverse=True)
     return {"threads": threads}
+
+
+def _collab_target_of(row: dict, member_id: Any) -> dict:
+    """从侧栏那一行取出「怎么进这个会话」：会话存在时用 thread_id，不存在时用这个。"""
+
+    if row["kind"] == collab.KIND_MANAGE:
+        return {"kind": "manage", "org_unit_id": str(row["org_unit_id"])}
+    if row["kind"] == collab.KIND_FILL:
+        return {"kind": "fill", "interface_id": str(row["interface_id"])}
+    # 私聊的 target 永远是「对方」：两端存的是 member_a / member_b，别把本人当成对方
+    peer = row.get("peer_id")
+    if peer is None:
+        peer = (row["member_b"] if str(row["member_a"]) == str(member_id) else row["member_a"])
+    return {"kind": "dm", "peer_member_id": str(peer)}
 
 
 @app.get("/v1/collab/threads/{thread_id}/messages")
@@ -2648,41 +2669,78 @@ def read_collab_messages(thread_id: UUID, before_seq: int | None = None, limit: 
             "messages": [_collab_message_row(message, thread_id) for message in messages]}
 
 
-@app.post("/v1/collab/threads/{thread_id}/messages")
-def post_collab_message(thread_id: UUID, payload: CollabMessageIn,
-                        principal: dict = Depends(current_principal)):
-    """往会话里发一句。门票发的落 `author_kind='agent'`，`agent_model` 必填。
+def _send_into_thread(conn, thread: dict, principal: dict, payload: CollabMessageIn) -> dict:
+    """把一句发进这个会话；两个 POST 入口共用这一条路径，判据不写两遍。"""
 
-    `client_msg_id` 重复提交不会变成两条：同一个人在同一会话里重发同一个 id，
-    拿回来的是原来那条（网络重试不该让群里出现两遍同样的话）。
-    """
-    require_app_scope(principal, "collab:post")
     agent_model = (payload.agent_model or "").strip() or None
     if app_id_of(principal) is not None and agent_model is None:
         raise HTTPException(
             status_code=422,
             detail="AI 代发要写明是哪个客户端：agent_model 给一个标识，例如 opencode")
-    with connection() as conn:
-        thread = collab.get_thread(conn, thread_id)
-        if thread is None or thread["status"] != "active":
-            raise HTTPException(status_code=404, detail="没有这个会话")
-        if not collab.can_see(conn, principal["member_id"], thread):
-            raise HTTPException(status_code=403, detail="这个会话不开放给你")
-        mentions = _resolve_mentions(conn, payload.mentions)
-        try:
-            message = collab.post_message(
-                conn, thread, principal["member_id"], payload.body,
-                client_msg_id=payload.client_msg_id,
-                author_kind="agent" if agent_model else "human",
-                agent_model=agent_model, mentions=mentions)
-        except collab.CollabError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
+    if not collab.can_see(conn, principal["member_id"], thread):
+        raise HTTPException(status_code=403, detail="这个会话不开放给你")
+    mentions = _resolve_mentions(conn, payload.mentions)
+    try:
+        message = collab.post_message(
+            conn, thread, principal["member_id"], payload.body,
+            client_msg_id=payload.client_msg_id,
+            author_kind="agent" if agent_model else "human",
+            agent_model=agent_model, mentions=mentions)
+    except collab.CollabError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     # 幂等命中时 post_message 只回四个字段：这一条本来就属于这个会话、这个人。
     message = {"thread_id": thread["thread_id"], "author_id": principal["member_id"],
                "author_name": principal["display_name"],
                "author_kind": "agent" if agent_model else "human",
                "agent_model": agent_model, "mentions": mentions, **message}
-    return {"message": _collab_message_row(message, thread["thread_id"])}
+    return _collab_message_row(message, thread["thread_id"])
 
 
+@app.post("/v1/collab/threads/{thread_id}/messages")
+def post_collab_message(thread_id: UUID, payload: CollabMessageIn,
+                        principal: dict = Depends(current_principal)):
+    """往已有的会话里发一句。门票发的落 `author_kind='agent'`，`agent_model` 必填。
 
+    `client_msg_id` 重复提交不会变成两条：同一个人在同一会话里重发同一个 id，
+    拿回来的是原来那条（网络重试不该让群里出现两遍同样的话）。
+    """
+    require_app_scope(principal, "collab:post")
+    with connection() as conn:
+        thread = collab.get_thread(conn, thread_id)
+        if thread is None or thread["status"] != "active":
+            raise HTTPException(status_code=404, detail="没有这个会话")
+        message = _send_into_thread(conn, thread, principal, payload)
+    return {"message": message}
+
+
+@app.post("/v1/collab/messages")
+def post_collab_message_by_target(payload: CollabSendIn,
+                                  principal: dict = Depends(current_principal)):
+    """还没建会话的群也能说话：按 `target` 建好会话再发（建会话的判权在 collab 里）。
+
+    `target` 抄 `GET /v1/collab/threads` 里那一项，别自己拼。管理群要部门管理员、
+    汇报群要能填这一页、私聊不能跟自己聊——这几条 `collab.ensure_thread` 原本就在判，
+    这里不重写。
+    """
+    require_app_scope(principal, "collab:post")
+    target = payload.target
+    fields: dict = {}
+    for name, key in (("org_unit_id", "org_unit_id"), ("interface_id", "interface_id"),
+                      ("peer_member_id", "peer_id")):
+        raw = getattr(target, name)
+        if raw is None:
+            continue
+        try:
+            fields[key] = UUID(str(raw))
+        except ValueError as error:
+            raise HTTPException(
+                status_code=422,
+                detail=f"target 里的 {name} 不是有效编号：{raw}") from error
+    with connection() as conn:
+        try:
+            thread = collab.ensure_thread(conn, principal["member_id"],
+                                          kind=target.kind, **fields)
+        except collab.CollabError as error:
+            raise HTTPException(status_code=403, detail=str(error)) from error
+        message = _send_into_thread(conn, thread, principal, payload)
+    return {"message": message}
