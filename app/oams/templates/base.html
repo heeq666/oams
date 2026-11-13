@@ -64,6 +64,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .wh-preview .wh-preview-zoom { display: inline-flex; align-items: center; }
   .wh-preview .wh-preview-zoom[hidden] { display: none; }
   .wh-preview .wh-preview-pct { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .wh-preview .wh-preview-hint { margin-left: 10px; color: var(--muted); font-size: 12px; }
   .wh-preview .wh-preview-foot { margin-top: 10px; }
   .wh-preview .wh-preview-frame { display: block; width: 100%; height: calc(100vh - 168px);
                                   border: 0; border-radius: var(--r-small); background: var(--subtle); }
@@ -1059,7 +1060,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   <iframe class="wh-preview-frame" title="凭证" hidden></iframe>
   <div class="wh-preview-foot">
     <span class="wh-preview-name"></span>
-    <span class="wh-preview-zoom" hidden><span class="wh-preview-pct">100%</span></span>
+    <span class="wh-preview-zoom" hidden><span class="wh-preview-pct">100%</span><span class="wh-preview-hint">按住图片可拖</span></span>
     <a class="wh-preview-open" href="#" target="_blank" rel="noopener">在新标签页打开</a>
     <button type="button" class="btn-ghost wh-preview-close">关闭</button>
   </div>
