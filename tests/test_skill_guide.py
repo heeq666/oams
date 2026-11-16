@@ -85,8 +85,14 @@ def test_the_guide_only_names_modules_that_exist() -> None:
 
 
 def test_the_guide_names_every_capability_it_is_allowed_to_use() -> None:
-    """六条能用的能力都要交代清楚；词表外的一个都不许提。"""
-    mentioned = set(re.findall(r"((?:entries|aggregate):[a-z:_]+)", _text()))
+    """能用的能力都要交代清楚；词表外的一个都不许提。
+
+    正则收 `export` 前缀：`export:dept` 曾经因为「冻进词表但没实现」不许写，那时的
+    抓法只需要认 entries / aggregate 两个前缀；它做出来之后，指南里那句「别写」该改成
+    能写，而这条闸门要能把指南里出现的 `export:dept` 算进「提到过」——否则指南写了
+    也不会被要求写对。
+    """
+    mentioned = set(re.findall(r"((?:entries|aggregate|export):[a-z:_]+)", _text()))
     unknown = mentioned - set(CAPABILITIES)
     assert unknown == set(), "指南提了词表外的能力：%s" % sorted(unknown)
     usable = set(CAPABILITIES) - set(UNIMPLEMENTED_CAPABILITIES)

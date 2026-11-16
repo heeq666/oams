@@ -89,19 +89,20 @@ REVIEWED_CAPABILITIES: tuple[str, ...] = ("aggregate:read:company",)
 
 #: Capabilities that are in the frozen set but have no implementation yet.
 #:
-#: `export:dept` was frozen into the vocabulary early (contract §4) and then
-#: never built: no exporter, no endpoint, no scope.  Leaving it merely
-#: *declarable* was worse than leaving it out -- a page could tell a department
-#: head "you may export this department's rows" while nothing anywhere could do
-#: it, and the failure only showed up when a human clicked the thing.
+#: Empty since `export:dept` was built (2026-11-16, `/departments/{org}/pages/{slug}/export`):
+#: the last frozen-but-unbuilt capability is now real, so nothing is refused for being
+#: declared and unimplemented.  The tuple stays -- and stays checked -- because the
+#: vocabulary is frozen and the *next* capability that gets frozen before it is built
+#: belongs here, rejected at validation time with `CAPABILITY_NOT_IMPLEMENTED` instead of
+#: being silently accepted (a page telling a department head "you may export" while
+#: nothing can do it is worse than saying no).
 #:
-#: So they stay in `CAPABILITIES` (the set is frozen, and the freeze is what
-#: tells a third-party AI what the vocabulary is) but are rejected at validation
-#: time with `CAPABILITY_NOT_IMPLEMENTED`.  When one of them is built for real,
-#: delete it from this tuple in the same change that ships the implementation.
-#: `tests/test_descriptor_v02.py` pins the invariant that this stays a subset of
-#: `CAPABILITIES`, so removing it from the vocabulary cannot silently orphan it.
-UNIMPLEMENTED_CAPABILITIES: tuple[str, ...] = ("export:dept",)
+#: They stay in `CAPABILITIES` (the freeze is what tells a third-party AI what the
+#: vocabulary is).  When one of them is built for real, delete it from this tuple in the
+#: same change that ships the implementation.  `tests/test_descriptor_v02.py` pins the
+#: invariant that this stays a subset of `CAPABILITIES`, so removing it from the
+#: vocabulary cannot silently orphan it.
+UNIMPLEMENTED_CAPABILITIES: tuple[str, ...] = ()
 
 #: 一页最多声明几条「记录上的动作」。
 #:

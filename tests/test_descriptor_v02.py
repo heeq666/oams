@@ -118,7 +118,11 @@ def test_constants_are_frozen():
     # otherwise the mark points at nothing, and a later removal from the frozen
     # set would silently leave the rejection testing an empty string.
     assert set(UNIMPLEMENTED_CAPABILITIES) <= set(CAPABILITIES)
-    assert UNIMPLEMENTED_CAPABILITIES, "the mark exists for a reason; an empty tuple means dead code"
+    # 空是**现在的实情**，不是这条闸门失效了：最后一个冻进词表却没实现的
+    # `export:dept` 已经做出来（导出入口见 tests/test_export_dept.py），标记表因此
+    # 清空。以后再有「先冻词表、后实现」的能力，它该回到这个元组里、由校验拒掉——
+    # 下面 `test_every_unimplemented_capability_names_a_real_capability` 盯的正是
+    # 那时最容易出的错（标记写了个不存在的能力，等于什么都没拒）。
 
 
 def test_reference_fixture_is_valid():
@@ -257,24 +261,22 @@ def test_unknown_capability_is_escalation():
     assert "entries:delete:any" in problems[0]
 
 
-def test_export_capability_is_refused_because_nothing_implements_it():
-    """`export:dept` is in the frozen vocabulary and has no code behind it.
+def test_export_capability_validates_clean_now_that_it_is_built():
+    """`export:dept` used to be refused: frozen into the vocabulary, nothing behind it.
 
-    Declaring it used to validate clean, which is the worst of both worlds: the
-    page told a department head they may export the department's rows, and the
-    promise was discovered to be empty only when a human clicked it.  The frozen
-    set stays as it is (it is what a third-party AI reads the vocabulary from);
-    the declaration itself is refused, by name and with its own code.
+    That was the worst of both worlds -- the page told a department head they may
+    export the department's rows, and the promise turned out to be empty only when
+    a human clicked it.  The exporter now exists (`/departments/{org}/pages/{slug}/
+    export`, see `tests/test_export_dept.py`), so declaring the capability has to
+    validate clean and the name must be gone from the not-implemented marker.
     """
-    broken = base(capabilities=["entries:write", "export:dept"])
-    problems = validate_descriptor(broken)
-    assert codes(problems) == ["CAPABILITY_NOT_IMPLEMENTED"]
-    assert "export:dept" in problems[0]
-    assert "no implementation" in problems[0]
+    assert "export:dept" not in UNIMPLEMENTED_CAPABILITIES
+    problems = validate_descriptor(base(capabilities=["entries:write", "export:dept"]))
+    assert problems == []
 
 
-def test_the_other_six_capabilities_still_validate():
-    """The refusal must not become a blanket one: six of the seven are real."""
+def test_every_capability_in_the_frozen_set_validates_clean():
+    """The refusal must not become a blanket one: the whole vocabulary is real today."""
     for capability in CAPABILITIES:
         if capability in UNIMPLEMENTED_CAPABILITIES:
             continue

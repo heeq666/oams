@@ -22,9 +22,11 @@ version exists to test whether an AI can make reporting cheap; a convenient web
 form would make people type it by hand and the measurement would be worthless.
 Progress arrives through MCP.
 """
+import csv
 import hashlib
 import hmac
 import html as html_text
+import io
 import json
 import logging
 import urllib.parse
@@ -43,7 +45,8 @@ from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from oams import admin_labels, api, collab, files as evidence_files, metrics, review as review_rules, security
+from oams import (admin_labels, api, collab, files as evidence_files, metrics, review as review_rules,
+                  security, sensitive_fields)
 from oams.config import settings
 from oams.db import connection
 from oams.descriptor import (action_applies, action_for, action_target_status,
@@ -1965,6 +1968,199 @@ def entry_trace(request: Request, org_unit_id: UUID, interface_id: UUID,
         # 的「0 条」并存，读的人只会判断查询坏了。
         data = api.rollup_entries(conn, interface_id, metric_key, company=False)
     return JSONResponse(content=_jsonable(data))
+
+
+# ---------------------------------------------------------------------------
+# 导出：部门把自己那一页的条目导成 CSV（descriptor capability `export:dept`）
+# ---------------------------------------------------------------------------
+
+#: 导出表尾那几列。它们不是 descriptor 的字段，但离开它们这份表就核对不上：
+#: 谁在什么时候报的、是人填的还是 AI 代笔、点回系统时是哪一条。
+_EXPORT_TAIL_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("reported_at", "上报时间"),
+    ("submitted_via", "填报方式"),
+    ("entry_id", "记录编号"),
+)
+
+
+def _department_by_ref(conn, org: str):
+    """按 org_code 或 org_unit_id 认一个部门——导出地址里两种写法都收。
+
+    页面的稳定地址用 `org_code`（`/pages/{org_code}/{slug}`），工作台用 uuid；导出
+    是从页面那一屏点下来的，所以两个都得认，免得同一个动作在两种地址下只有一个能跑。
+    """
+    ref = (org or "").strip()
+    if not ref:
+        return None
+    try:
+        wanted = UUID(ref)
+    except ValueError:
+        wanted = None
+    if wanted is not None:
+        return conn.execute(
+            """SELECT org_unit_id, org_code, name FROM oams.org_units
+                WHERE org_unit_id = %s AND status = 'active'""", (wanted,)).fetchone()
+    return conn.execute(
+        """SELECT org_unit_id, org_code, name FROM oams.org_units
+            WHERE org_code = %s AND status = 'active'""", (ref,)).fetchone()
+
+
+def _page_for_export(conn, org_unit_id, slug):
+    """导出读哪一版：在用的那一版优先，没有就取最新的一版；归档版不导。
+
+    与 `/pages/{org_code}/{slug}` 同一个挑法（那一屏是入口，这里是对应的文件），
+    两处各写一套的话，同一个链接点「打开」与点「导出」会拿到不同的版本。
+    """
+    return conn.execute(
+        """SELECT interface_id, org_unit_id, slug, name, status, version_no, descriptor
+             FROM oams.interfaces
+            WHERE org_unit_id = %s AND slug = %s AND status <> 'archived'
+            ORDER BY (status = 'active') DESC, version_no DESC
+            LIMIT 1""", (org_unit_id, slug)).fetchone()
+
+
+def _sensitive_export_fields(conn, columns) -> list[str]:
+    """这一页导出的列里有没有登记表上的敏感字段；有就点名，整张表拒掉。
+
+    判据读 `oams.sensitive_field_registry`，不读 `SENSITIVE_FIELDS` 那份常量：管理员
+    能改 label，也能把某一条的 `requires_explicit_grant` 置 false（这家公司不把绩效
+    当敏感）。拿常量判，改过库的公司在导出这一步还会被拦，而拦的理由是出厂的设置。
+    """
+    registry = sensitive_fields.registry_rows(conn)
+    guarded = [(key, str(meta.get("label") or "")) for key, meta in registry.items()
+               if meta.get("requires_explicit_grant")]
+    hits: list[str] = []
+    for key, label in columns:
+        probe = {str(key).lower(), label}
+        for name, sensitive_label in guarded:
+            if probe & {name, sensitive_label} or str(key).lower().startswith(name + "_"):
+                if label not in hits:
+                    hits.append(label)
+                break
+    return hits
+
+
+def _export_cell(value) -> str:
+    """一格的值写成文本：时间按本地时区，空就是空（不写「None」）。"""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if hasattr(value, "strftime"):
+        try:
+            return value.astimezone(DISPLAY_TZ).strftime("%Y-%m-%d %H:%M")
+        except (ValueError, OSError):
+            return value.strftime("%Y-%m-%d %H:%M")
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return str(value)
+
+
+def _export_line(fields, entry) -> list[str]:
+    """一条记录变成一行：列的顺序就是页面上填的顺序，状态用这一页自己的词。"""
+    line: list[str] = []
+    for field in fields:
+        if field.get("map_to") == "status":
+            line.append(_entry_status_word({"fields": fields}, entry))
+        else:
+            line.append(_export_cell(_entry_field_value(entry, field)))
+    line.append(_export_cell(entry.get("reported_at")))
+    line.append(CHANNEL_LABELS.get(entry.get("submitted_via"),
+                                   entry.get("submitted_via") or ""))
+    line.append(str(entry.get("entry_id")))
+    return line
+
+
+def _csv_download(filename: str, lines: list[list[str]]) -> PlainTextResponse:
+    """一份带附件头的 CSV：UTF-8 BOM（Excel 双击才不乱码）+ 实名与 ASCII 名各一份。"""
+    buffer = io.StringIO()
+    csv.writer(buffer, lineterminator="\r\n").writerows(lines)
+    body = "\ufeff" + buffer.getvalue()
+    ascii_name = "oams-export.csv"
+    return PlainTextResponse(
+        body, media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition":
+                 f'attachment; filename="{ascii_name}"; '
+                 f"filename*=UTF-8''{urllib.parse.quote(filename)}"})
+
+
+def _export_refusal(message: str, status_code: int = 403) -> PlainTextResponse:
+    """导出的拒绝一律回 403/404 文本，不跳落地页。
+
+    页面那一套 `_denied` 对 GET 是 303 带走：读的人被领去一个能看的地方，比停在
+    403 强。导出不是一屏，是一次**下载**——点了导出被悄悄领走，看起来像文件下载完
+    了却找不到，比一句「为什么不能导」更糟。
+    """
+    return PlainTextResponse("导出被拒：" + message + "\n", status_code=status_code)
+
+
+@router.get("/departments/{org}/pages/{slug}/export")
+def department_export(request: Request, org: str, slug: str):
+    """把本部门一页的条目导成 CSV（capability `export:dept`）。
+
+    三道门，次序就是下面三句：
+
+    1. **读得着填报条目**（`workforce.reports/read`）——与页面本身同一道门；
+    2. **范围**：`readable_org_unit_ids`，与 `/v1/members`、`/v1/audit-events` 是同一个
+       判据：公司级读者返回 `None`（不收窄），部门读者只有自己那几个部门。越权一律
+       403，**不静默少给行**——静默少给，读的人会拿一份缺行的表当全量，错的是判断；
+    3. **授权**：部门管理员（自己部门）或公司级。看得见一页不等于能把整页带走：部门
+       里谁都能读自己部门的条目，能一次性导出的是主管。
+
+    敏感字段：登记表上有就不导，**不脱敏成 `***`**。导出的表会离开系统，一列 `***`
+    还留着「这里本来有值」的位置，读的人分不清是没填还是被藏了；真要这些数的场景
+    （薪资核算）走人事自己的授权，不该从部门页面借道。
+
+    只导在册条目（`status_entry = 'active'`）：撤回的那几条在页面上是灰的，导出去会
+    变成一份谁也核对不上的台账。写库只有一条审计（`interface.entries_exported`），
+    读这件事不标已读、也不动别的表。
+    """
+    try:
+        principal = _require(request, "workforce.reports", "read")
+    except _NotSignedIn:
+        return RedirectResponse(
+            url="/login?next=/departments/" + urllib.parse.quote(org) + "/pages/"
+                + urllib.parse.quote(slug) + "/export", status_code=302)
+    except _NotPermitted:
+        return _export_refusal("导出要 workforce.reports/read 权限。")
+    api.require_app_scope(principal, "entries:read:dept")
+    with connection() as conn:
+        unit = _department_by_ref(conn, org)
+        if unit is None:
+            return _export_refusal("没有这个部门，或者它已经停用了。", status_code=404)
+        org_unit_id = unit["org_unit_id"]
+        units = readable_org_unit_ids(conn, principal["member_id"], "workforce.reports", "read")
+        if units is not None and org_unit_id not in units:
+            return _export_refusal("这个部门不在你的范围内：部门数据只能导自己部门那几页。")
+        powers = _review_powers(conn, principal)
+        if not (powers["system_admin"] or powers["company"]
+                or (powers["department"] and org_unit_id in powers["units"])):
+            return _export_refusal("导出要部门管理员或公司级权限：能看见一页，不等于能把整页带走。")
+        page = _page_for_export(conn, org_unit_id, slug)
+        if page is None:
+            return _export_refusal("这个页面不存在，或者还没有可导出的版本。", status_code=404)
+        descriptor = page["descriptor"] or {}
+        fields = [field for field in descriptor.get("fields") or []
+                  if isinstance(field, dict) and field.get("key")]
+        columns = [(str(field["key"]), str(field.get("label") or field["key"]))
+                   for field in fields]
+        refuse = _sensitive_export_fields(conn, columns)
+        if refuse:
+            return _export_refusal(
+                "这一页有敏感字段（" + "、".join(refuse) + "），不能导出。"
+                "这些数据要出去，走人事自己的授权，别从部门页面借道。")
+        entries = [row for row in api.page_entries(conn, page["interface_id"])
+                   if row.get("status_entry") == "active"]
+        header = [label for _key, label in columns] + [label for _key, label in
+                                                       _EXPORT_TAIL_COLUMNS]
+        lines = [header] + [_export_line(fields, entry) for entry in entries]
+        api.audit(conn, principal["member_id"], "interface.entries_exported", "interface",
+                  page["interface_id"],
+                  f"导出「{page['name']}」的条目 {len(entries)} 行",
+                  {"page": page["name"], "slug": slug, "org_code": unit["org_code"],
+                   "rows": len(entries), "columns": header})
+    filename = f"{page['name']}-{datetime.now(DISPLAY_TZ):%Y%m%d}.csv"
+    return _csv_download(filename, lines)
 
 
 @router.post("/departments/{org_unit_id}/{interface_id}/submit-review")
