@@ -42,6 +42,8 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                   background: var(--card); color: var(--ink); width: min(880px, calc(100vw - 32px));
                   max-height: calc(100vh - 64px); overflow: auto; }
   .access-sheet::backdrop { background: rgba(0, 0, 0, 0.28); }
+  /* 改应用状态只收一句理由，宽度收在 460；边、圆角、遮罩与权限弹窗同一套，不另造一种面板。 */
+  .access-sheet.narrow { width: min(460px, calc(100vw - 32px)); }
   /* 凭证预览弹窗：点缩略图在页面上弹出来看，不把人带到别的标签页去。
      宽度夹在视口里，图片/PDF 都按剩余高度收，看完关掉就回到原来那条记录上。 */
   .wh-preview { border: 1px solid var(--line); border-radius: var(--r-card); padding: 12px;

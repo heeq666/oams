@@ -52,8 +52,9 @@ from oams.db import connection
 from oams.descriptor import (action_applies, action_for, action_target_status,
                              entry_actions, recorded_approval_gaps, validate_descriptor)
 from oams.render import RenderError, render_interface, render_preview, render_read_only
-from oams.schemas import (AssignmentCreate, GrantCreate, MemberCreate, OrgUnitCreate, PositionCreate,
-                             ReportCreate, WorkItemCreate)
+from oams.schemas import (AppStatusUpdate, AssignmentCreate, GrantCreate, MemberCreate,
+                            OrgUnitCreate, PositionCreate,
+                            ReportCreate, WorkItemCreate)
 from oams.security import (DEV_WORKER_COOKIE, ROLE_DEPARTMENT, ROLE_STAFF, ROLE_SYSTEM,
                               accessible_org_unit_ids, active_org_unit_ids, admin_level,
                               administered_org_unit_ids,
@@ -4946,6 +4947,91 @@ def my_app_authorization_revoke(request: Request, authorization_id: UUID, csrf: 
         killed = api.revoke_authorization(conn, member["member_id"], authorization_id,
                                           "在「我的授权」里断开")
     return RedirectResponse(url=f"/apps?disconnected={killed}", status_code=303)
+
+
+# ---------------------------------------------------------------------------
+# 已连接应用（管理员）：公司里连了哪些 AI、各自连着几个人、要不要停
+#
+# 「我的授权」只回答「我允许过谁」，管理员问的是另一组问题，所以是另一张表。
+# 能给谁看：与 api.require_company_app_admin 同一条判据（workforce.grants/manage
+# 且坐公司本级）——部门管理员管的是自己部门的人与权，管不到全公司的接入方名单。
+# 判据在页面这边是「说一句」，不是 403 白墙：他打开这一屏，得知道为什么看不见。
+# 改状态不在这里自己写 SQL：停用要同时吊销票并写审计，那套只在 api 那一处，
+# 页面转发过去，两边不会走岔。
+# ---------------------------------------------------------------------------
+
+CONNECTED_APPS_PURPOSE = "oams:connected-apps:v1"
+
+
+def _is_company_app_admin(conn, member: dict[str, Any]) -> bool:
+    return (has_company_scope(conn, member["member_id"])
+            and has_permission(conn, member["member_id"], "workforce.grants", "manage"))
+
+
+@router.get("/settings/apps", response_class=HTMLResponse)
+def connected_apps_page(request: Request, changed: str | None = None,
+                        revoked: str | None = None, name: str | None = None,
+                        error: str | None = None):
+    """公司里连了哪些应用；公司级管理员才能看，其余人看到一句为什么。"""
+
+    member = _member(request)
+    if member is None:
+        return RedirectResponse(url="/login?next=/settings/apps", status_code=302)
+    with connection() as conn:
+        allowed = _is_company_app_admin(conn, member)
+        apps = []
+        if allowed:
+            apps = conn.execute(
+                """SELECT p.app_id, p.name, p.status, p.created_at,
+                          (SELECT count(*) FROM oams.app_authorizations a
+                            WHERE a.app_id = p.app_id AND a.revoked_at IS NULL
+                              AND a.valid_until > now()) AS authorized_members,
+                          (SELECT max(a.last_token_issued_at) FROM oams.app_authorizations a
+                            WHERE a.app_id = p.app_id) AS last_token_issued_at,
+                          m.display_name AS owner_name
+                     FROM oams.connected_apps p
+                     LEFT JOIN oams.workforce_members m ON m.member_id = p.owner_member_id
+                    ORDER BY last_token_issued_at DESC NULLS LAST, p.created_at DESC"""
+            ).fetchall()
+    return TEMPLATES.TemplateResponse(request, "connected_apps.html", {
+        "member": member,
+        "apps": apps,
+        "can_manage": allowed,
+        "csrf": _form_token(request, CONNECTED_APPS_PURPOSE),
+        "changed": changed,
+        "revoked": revoked,
+        "changed_name": name,
+        "error": error,
+    })
+
+
+@router.post("/settings/apps/{app_id}/status")
+def connected_app_status(request: Request, app_id: UUID, csrf: str = Form(...),
+                         status: str = Form(...), reason: str = Form("")):
+    """停用 / 启用一个应用：转发给 api 那一处，理由必填、停用当场吊销票。"""
+
+    member = _member(request)
+    if member is None:
+        return RedirectResponse(url="/login?next=/settings/apps", status_code=302)
+    _check_form_token(request, csrf, CONNECTED_APPS_PURPOSE)
+    with connection() as conn:
+        if not _is_company_app_admin(conn, member):
+            return RedirectResponse(
+                url="/settings/apps?error=" + urllib.parse.quote("只有公司级管理员能改应用状态。"),
+                status_code=303)
+    try:
+        result = api.set_connected_app_status(
+            app_id, AppStatusUpdate(status=status, reason=reason), member)
+    except HTTPException as exc:
+        return RedirectResponse(
+            url="/settings/apps?error=" + urllib.parse.quote(str(exc.detail)), status_code=303)
+    except (ValidationError, ValueError):
+        return RedirectResponse(
+            url="/settings/apps?error=" + urllib.parse.quote("状态只能是启用或停用。"),
+            status_code=303)
+    query = f"changed={result['status']}&revoked={result['sessions_revoked']}&name=" + \
+            urllib.parse.quote(result["name"])
+    return RedirectResponse(url=f"/settings/apps?{query}", status_code=303)
 
 
 @router.post("/v1/interfaces", status_code=201)

@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}已连接应用 · OAMS{% endblock %}
+{% block content %}
+<div class="pagehead">
+  <div>
+    <h1>已连接应用</h1>
+  </div>
+</div>
+
+{% if error %}<div class="flash error" role="alert">{{ error }}</div>{% endif %}
+{% if changed %}
+<div class="flash" role="status">
+  {% if changed == 'disabled' %}已停用「{{ changed_name }}」。它手里的票已作废{% if revoked and revoked != '0' %}（吊销 {{ revoked }} 张）{% endif %}。
+  {% else %}已启用「{{ changed_name }}」。它可以重新取码、重新换票。{% endif %}
+</div>
+{% endif %}
+
+{% if not can_manage %}
+<section class="card">
+  <p class="empty">只有公司级管理员能看。</p>
+</section>
+{% elif not apps %}
+<section class="card">
+  <p class="empty">还没有应用连进来。外部 AI 先在自己那边发起连接、拿到一个码，你把码打开点「允许」之后，它才会出现在这里。</p>
+</section>
+{% else %}
+<table>
+  <thead>
+    <tr><th>应用</th><th>状态</th><th>连着几个人</th>
+        <th class="col-phone">最近一次换票</th><th class="col-phone">谁建的</th><th></th></tr>
+  </thead>
+  <tbody>
+  {% for a in apps %}
+    <tr>
+      <td><b>{{ a.name }}</b></td>
+      <td>
+        {% if a.status == 'active' %}<span class="pill success">在用</span>
+        {% else %}<span class="pill neutral">已停用</span>{% endif %}
+      </td>
+      <td>{{ a.authorized_members }} 人</td>
+      <td class="col-phone">
+        {% if a.last_token_issued_at %}{{ a.last_token_issued_at | dt }}{% else %}—{% endif %}
+      </td>
+      <td class="col-phone">{{ a.owner_name or '—' }}</td>
+      <td>
+        {% if a.status == 'active' %}
+        <button type="button" class="ghost" data-app-id="{{ a.app_id }}" data-app-name="{{ a.name }}"
+                data-app-status="{{ a.status }}">停用</button>
+        {% else %}
+        <button type="button" class="ghost" data-app-id="{{ a.app_id }}" data-app-name="{{ a.name }}"
+                data-app-status="{{ a.status }}">启用</button>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<dialog id="app-status-sheet" class="access-sheet narrow" aria-label="改应用状态">
+  <form method="post" id="app-status-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="status" id="app-status-value" value="disabled">
+    <div class="card-head">
+      <h3 style="margin:0" id="app-status-title">停用应用</h3>
+      <span class="spacer"></span>
+      <button type="button" class="ghost"
+              onclick="document.getElementById('app-status-sheet').close()">取消</button>
+    </div>
+    <div class="field" style="margin-top:12px">
+      <label for="app-status-reason">理由</label>
+      <input id="app-status-reason" name="reason" required maxlength="500" placeholder="为什么现在改它的状态">
+    </div>
+    <div style="margin-top:16px">
+      <button type="submit" id="app-status-submit">停用</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+  // 停用与启用共用一个弹窗：点的是哪一行，就把那一条应用接进表单再弹出来。
+  (function () {
+    var sheet = document.getElementById("app-status-sheet");
+    var form = document.getElementById("app-status-form");
+    var title = document.getElementById("app-status-title");
+    var value = document.getElementById("app-status-value");
+    var submit = document.getElementById("app-status-submit");
+    var reason = document.getElementById("app-status-reason");
+    document.querySelectorAll("[data-app-status]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var next = btn.getAttribute("data-app-status") === "active" ? "disabled" : "active";
+        var verb = next === "disabled" ? "停用" : "启用";
+        form.setAttribute("action", "/settings/apps/" + btn.getAttribute("data-app-id") + "/status");
+        value.value = next;
+        title.textContent = verb + "「" + btn.getAttribute("data-app-name") + "」";
+        submit.textContent = verb;
+        reason.value = "";
+        sheet.showModal();
+        reason.focus();
+      });
+    });
+  })();
+</script>
+{% endif %}
+{% endblock %}
