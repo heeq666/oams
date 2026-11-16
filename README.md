@@ -50,6 +50,17 @@ oams issue-token --employee-code ADMIN001   # 打印能点开的登录地址（�
 
 命令是 `oams`。完整步骤与常见报错见[在你电脑上跑起来（本地试用）](docs/runbooks/local-trial.md)。
 
+### 已经在用的怎么升级
+
+按下面顺序做，别跳步：
+
+1. 拉代码：`git pull`
+2. 装依赖：`.venv/bin/pip install -e .`
+3. **必须**跑建表补丁：`.venv/bin/oams db init`（幂等，补上新列和新约束；库地址从 `OAMS_DATABASE_URL` 或 `.env` 读）
+4. 重启服务
+
+第 3 步不能省：不跑的话，库里还是旧约束，代码按新字段写就会在页面上直接报 500（演示库刚踩过：`connected_apps` 少了 `disabled` 状态约束，点“停用应用”就 500）。
+
 ### 想跑测试
 
 跑测试要另装一份**开发依赖**（`pytest`、`httpx`），它们不在运行依赖里：
