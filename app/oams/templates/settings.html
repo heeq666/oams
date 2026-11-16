@@ -64,14 +64,14 @@
   </div>
   {% if recent %}
   <table style="margin-top:12px">
-    <thead><tr><th>时间</th><th>谁</th><th>做了什么</th><th>说明</th></tr></thead>
+    <thead><tr><th>时间</th><th>谁</th><th>做了什么</th><th class="col-phone">说明</th></tr></thead>
     <tbody>
     {% for e in recent %}
       <tr>
         <td class="mono">{{ e.occurred_at | dt }}</td>
         <td>{{ e.actor_name or '系统' }}</td>
         <td>{{ e.action }}</td>
-        <td>{{ e.reason or '—' }}</td>
+        <td class="col-phone">{{ e.reason or '—' }}</td>
       </tr>
     {% endfor %}
     </tbody>

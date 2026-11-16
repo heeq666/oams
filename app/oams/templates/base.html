@@ -845,6 +845,12 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     /* keep-all：中文不再一字一行（「常/规」「项/目」），只在标点或空格处断。 */
     table td { white-space: normal; word-break: keep-all; }
   }
+  /* 窄档减列（2026-11-16 拍板）：模块表有「≤1100 每条拆一块」，外壳自己的
+     列表表没有，只能按列分级——宁可在窄屏少显示几列，也不能把「调整权限」
+     这类唯一能点的按钮推到屏幕外。桌面档（1024 起）一列都不少。
+     .col-narrow ≤900（768 这档）隐藏；.col-phone ≤560（手机）隐藏。 */
+  @media (max-width: 900px) { .col-narrow { display: none; } }
+  @media (max-width: 560px) { .col-phone { display: none; } }
   @media (max-width: 760px) {
     .app-frame { height: auto; }
     /* 窄屏这条侧栏变成横条、排在正文之上，但它自己的上沿是 0；顶栏是浮在外面的

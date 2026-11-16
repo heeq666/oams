@@ -184,7 +184,7 @@
   {% if catalog %}
   <table style="margin-top:12px">
     <thead>
-      <tr><th>部门</th><th>页面</th><th>状态</th><th>谁能查看</th><th>谁能编辑</th><th>谁能参考</th><th>条目</th><th>权限</th></tr>
+      <tr><th>部门</th><th>页面</th><th>状态</th><th class="col-phone">谁能查看</th><th class="col-phone">谁能编辑</th><th class="col-narrow">谁能参考</th><th class="col-narrow">条目</th><th>权限</th></tr>
     </thead>
     <tbody>
     {% for c in catalog %}
@@ -196,10 +196,10 @@
           {% elif c.status == 'pending' %}<span class="pill warning">待审</span>
           {% else %}<span class="pill neutral">草稿</span>{% endif %}
         </td>
-        <td>{{ c.audience_text }}</td>
-        <td>{{ c.fill_text }}</td>
-        <td>{{ c.base_text }}</td>
-        <td class="mono">{{ c.entry_count }}</td>
+        <td class="col-phone">{{ c.audience_text }}</td>
+        <td class="col-phone">{{ c.fill_text }}</td>
+        <td class="col-narrow">{{ c.base_text }}</td>
+        <td class="col-narrow mono">{{ c.entry_count }}</td>
         <td>
           {% if c.can_edit_access %}
           <button type="button" class="ghost"
@@ -230,11 +230,11 @@
   <div class="card-head"><h2 style="margin:0">最近决定</h2></div>
   {% if decided %}
   <table style="margin-top:12px">
-    <thead><tr><th>时间</th><th>页面</th><th>决定</th><th>原因类型</th><th>审核人</th></tr></thead>
+    <thead><tr><th class="col-phone">时间</th><th>页面</th><th>决定</th><th class="col-phone">原因类型</th><th class="col-phone">审核人</th></tr></thead>
     <tbody>
     {% for d in decided %}
       <tr>
-        <td class="mono">{{ d.reviewed_at | dt }}</td>
+        <td class="col-phone mono">{{ d.reviewed_at | dt }}</td>
         <td>{{ d.org_name }} · {{ d.name }}{% if d.version_no %} v{{ d.version_no }}{% endif %}
           {% if d.review_note %}<div class="crumb-meta">{{ d.review_note }}</div>{% endif %}</td>
         <td>
@@ -242,8 +242,8 @@
           {% elif d.status == 'draft' %}<span class="pill danger">退回</span>
           {% else %}<span class="pill neutral">{{ d.status }}</span>{% endif %}
         </td>
-        <td>{{ d.code_label if d.review_code else '—' }}</td>
-        <td>{{ d.reviewer or '—' }}</td>
+        <td class="col-phone">{{ d.code_label if d.review_code else '—' }}</td>
+        <td class="col-phone">{{ d.reviewer or '—' }}</td>
       </tr>
     {% endfor %}
     </tbody>
