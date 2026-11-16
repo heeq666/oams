@@ -8,7 +8,8 @@
    那一行塞不下任何徽章，塞了就把页签挤成两排。 #}
 {% macro page_visibility() -%}
   {%- if page -%}
-  <span class="pill {% if page.visibility == 'public' %}success{% else %}neutral{% endif %} page-visibility">{{ '全公司公共模板' if page.visibility == 'public' else '仅本部门' }}</span>
+  <span class="pill {% if page.visibility == 'public' %}success{% else %}neutral{% endif %} page-visibility"
+        title="别的部门可以拿这一页当底子另建一版；谁能看这页由「页面设置」里的授权决定">{{ '全公司公共模板' if page.visibility == 'public' else '仅本部门' }}</span>
   {%- endif -%}
 {%- endmacro %}
 {% if pages %}
@@ -58,7 +59,7 @@
         <div class="row1">
           <strong>{{ page.name }}</strong>
           <span class="badge {% if page.status == 'pending' %}decision{% else %}vacant{% endif %}">{{ page_status_label }}</span>
-          <span class="pos">本部门可见 · 试填不进汇总</span>
+          <span class="pos">试填不进汇总</span>
         </div>
         {% if live_version %}
           {# The company still sees the old version: say so, or a department will

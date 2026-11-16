@@ -56,6 +56,11 @@ def workbench(seeded_database, monkeypatch):
                                          "display_name": ADMIN,
                                          "employment_status": "active"})
 
+    def make_draft():
+        """退回待提交：那一屏的标题卡只说「试填不进汇总」，可见范围交给徽章。"""
+        conn.execute("UPDATE oams.interfaces SET status = 'pending' WHERE interface_id = %s",
+                     (page["interface_id"],))
+
     def make_public():
         """把它提升成公开——同一件事库里由审核落库，这里直接写行。"""
         conn.execute(
@@ -72,7 +77,8 @@ def workbench(seeded_database, monkeypatch):
             follow_redirects=False)
 
     try:
-        yield {"conn": conn, "detail": detail, "page": page, "make_public": make_public}
+        yield {"conn": conn, "detail": detail, "page": page, "make_public": make_public,
+               "make_draft": make_draft}
     finally:
         conn.rollback()
         conn.close()
@@ -97,3 +103,13 @@ def test_badge_labels_the_page_once_not_every_tab(workbench):
     """只在当前这一页标一次：别的页签上不跟着挂可见范围。"""
     response = workbench["detail"]()
     assert response.text.count(f'>{DEPT_WORD}<') == 1
+
+
+def test_draft_title_card_does_not_repeat_the_audience(workbench):
+    """待提交页的标题卡只说「试填不进汇总」：可见范围由徽章说，两句并排是噪音。"""
+    workbench["make_draft"]()
+    response = workbench["detail"]()
+    assert response.status_code == 200, response.status_code
+    assert "试填不进汇总" in response.text
+    assert "本部门可见" not in response.text
+    assert DEPT_WORD in response.text
