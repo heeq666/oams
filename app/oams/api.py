@@ -1,4 +1,5 @@
 from collections import Counter
+from contextlib import asynccontextmanager
 from urllib.parse import parse_qs
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -29,8 +30,22 @@ from oams.security import (APP_PROVIDER_PREFIX, accessible_org_unit_ids, active_
                               require_org_unit_access,
                               require_permission, revoke_session)
 from oams.sensitive_fields import MEMBER_READ_FIELDS, project_member_row
+from oams.schema_check import report_schema_drift
 
-app = FastAPI(title="Company OAMS API", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """启动时对一眼库结构：落后就喊一句，不拦启动（连不上库也照常起）。
+
+    老库不会自己跟着 `schema.sql` 变，「代码认的值库里不认」最后表现为一次运行时
+    报错；启动时先说清楚，省掉下一次从报错倒查代码。判据在 `schema_check.py`。
+    """
+
+    report_schema_drift()
+    yield
+
+
+app = FastAPI(title="Company OAMS API", version="0.1.0", lifespan=lifespan)
 
 
 def audit(conn, actor_id: UUID, event_type: str, subject_type: str, subject_id: UUID, reason: str,
