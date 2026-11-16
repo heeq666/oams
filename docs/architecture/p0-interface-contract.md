@@ -243,9 +243,7 @@ aggregate:read:dept      aggregate:read:company  entries:link:work_item
 export:dept
 ```
 
-**`export:dept` 在本集合里，但 v1 没有实现，声明即拒。** 集合是冻结的（第三方 AI 照着它认识词汇），实现状态是另一件事：没有导出接口、没有对应范围、没有任何一行代码读它。留成「可声明、不可用」比不留更糟——页面会告诉部门负责人「可以导出本部门明细」，而这个承诺要等人真去点才发现是空的。
-
-`app/oams/descriptor.py:104` 的 `UNIMPLEMENTED_CAPABILITIES` 记着这份名单，校验时命中即报 `CAPABILITY_NOT_IMPLEMENTED`（`_check_capabilities`）。**将来谁真做出导出，就在同一笔里把它从 `UNIMPLEMENTED_CAPABILITIES` 删掉**——用例 `tests/test_descriptor_v02.py` 会盯着「名单里写的东西必须真在冻结集合里」，删反了会红。
+**`export:dept` 已实现**（`GET /departments/{org}/pages/{slug}/export`，59a6965），声明了才开放导出入口。仅部门管理员或公司级可导，按 `readable_org_unit_ids` 收范围、只导在册条目；页面声明了敏感字段则整页拒绝导出（不脱敏）。每次导出写一条 `interface.entries_exported` 审计记录。该能力已从 `app/oams/descriptor.py` 的 `UNIMPLEMENTED_CAPABILITIES` 移除（当前为空），不再以 `CAPABILITY_NOT_IMPLEMENTED` 拒绝。
 
 公司终审只看**三条判据**（`app/oams/review.py:207` `needs_company_review()`），满足任一条就不能由部门自己签完：
 
