@@ -610,6 +610,11 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .pill.danger  { background: var(--danger-soft);  color: var(--blocked); }
   .pill.info    { background: var(--info-soft); color: var(--info); }
   .pill.agent   { background: var(--agent-soft); color: var(--agent); }
+  /* 页面详情那一屏的可见范围：跟在页面标题（渲染内容里的 h2）同一行的右端。
+     用浮动而不是 flex 包裹，是因为整块渲染内容都在同一个 div 里，包起来会把表单
+     也摆成一行；浮动只让标题那一段文字给徽章让位，下面的表单不受影响。
+     左边留 12：标题是长句时会在这里折行，不贴着徽章的脸。 */
+  .page-visibility { float: right; margin: 0 0 8px 12px; }
   /* 表格里的胶囊按「字」对齐，不按「底」对齐：胶囊自带左右内距 8，直接放进单元格
      会让「已启用」比表头「状态」右移 8px，一眼看着这一列没对齐（2026-11-04 用户指出
      「状态和已启用的字没对齐」）。把胶囊整体左挪它自己的内距，胶囊里的字就落回表头

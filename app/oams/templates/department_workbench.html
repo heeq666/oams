@@ -1,6 +1,16 @@
 {% extends "base.html" %}
 {% block title %}{{ unit.name }} · OAMS{% endblock %}
 {% block content %}
+{# 这一页谁能看：一枚小徽章跟在页面标题后面，浮在标题行右端。
+   用页面列表、填写页上已有的说法（公开 = 全公司公共模板），不另造词；只在当前这一页标一次。
+   只显示——改的地方在「页面设置」，权限判据不往模板里复制一份。
+   为什么不放在页签那一行：768 档三个页签加「＋ 新页面」「导出」已经占满（实测 583 / 可用 590），
+   那一行塞不下任何徽章，塞了就把页签挤成两排。 #}
+{% macro page_visibility() -%}
+  {%- if page -%}
+  <span class="pill {% if page.visibility == 'public' %}success{% else %}neutral{% endif %} page-visibility">{{ '全公司公共模板' if page.visibility == 'public' else '仅本部门' }}</span>
+  {%- endif -%}
+{%- endmacro %}
 {% if pages %}
 {# The department's own pages, as tabs. The department list lives in the shell. #}
 <nav class="page-tabs" aria-label="部门内页面">
@@ -84,14 +94,14 @@
       {% if can_fill %}
       <form method="post" action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <div class="card">{{ rendered | safe }}</div>
+        <div class="card">{{ page_visibility() }}{{ rendered | safe }}</div>
         <p class="sub">提交后由填写的岗位负责；AI 帮你整理的文字请先核对事实。</p>
         <button type="submit">{{ '保存试填' if page.status != 'active' else '提交汇报' }}</button>
       </form>
       {% else %}
       {# 别的部门共享过来的人：看得到这一页，但不能往里填。别把表单画出来再拒一次，
          直接说清「你只能查看、找谁要编辑」——按钮点下去才被拒是更差的做法。 #}
-      <div class="card">{{ rendered | safe }}</div>
+      <div class="card">{{ page_visibility() }}{{ rendered | safe }}</div>
       {# 页头已经有「这是谁的页面、开给谁查看」那条时，这里不再叠第二条：两句说的是同一件事，
          叠起来只是噪音。只有在拿不到那条说明（例如代管进来）时才用下面这句兜底。 #}
       {% if not access_note %}
