@@ -106,10 +106,16 @@ def test_badge_labels_the_page_once_not_every_tab(workbench):
 
 
 def test_draft_title_card_does_not_repeat_the_audience(workbench):
-    """待提交页的标题卡只说「试填不进汇总」：可见范围由徽章说，两句并排是噪音。"""
+    """待提交页的标题卡只说「试填不进汇总」：可见范围由徽章说，两句并排是噪音。
+
+    只验标题卡那一段，不搜全页：不进公司汇总的模块本身会渲染「本部门可见，不参与
+    公司汇总」（`app/oams/render.py:848`），那是模块级说明，与这句重复无关。全页断言
+    会因为它红，红得没有意义。
+    """
     workbench["make_draft"]()
     response = workbench["detail"]()
     assert response.status_code == 200, response.status_code
-    assert "试填不进汇总" in response.text
-    assert "本部门可见" not in response.text
+    head = response.text.split('class="row1"', 1)[1].split("</div>", 1)[0]
+    assert "试填不进汇总" in head
+    assert "本部门可见" not in head
     assert DEPT_WORD in response.text
