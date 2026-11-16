@@ -37,7 +37,7 @@
         {% if a.status == 'active' %}<span class="pill success">在用</span>
         {% else %}<span class="pill neutral">已停用</span>{% endif %}
       </td>
-      <td>{{ a.authorized_members }} 人</td>
+      <td>{% if a.status == 'active' %}{{ a.authorized_members }} 人{% else %}—{% endif %}</td>
       <td class="col-phone">
         {% if a.last_token_issued_at %}{{ a.last_token_issued_at | dt }}{% else %}—{% endif %}
       </td>
