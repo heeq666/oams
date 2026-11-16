@@ -874,6 +874,23 @@ EXCEPTION
 END $$;
 
 --
+-- Name: position_assignments position_assignments_single_primary_per_member; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+-- 一个成员同时只能有一条在用的主岗（2026-11-16）。上面那条说的是「一个岗位同时只能
+-- 坐一个人」，这条说的是「一个人同时只能占一个主岗」——两件事。换岗的常规做法是先把
+-- 旧的那条结束（status='ended' / ends_at 落在过去），再开新的；两条重叠着开，库里
+-- 就出现「一个人挂两个主岗」，谁都说不清他到底归哪个部门。
+-- 时段按半开区间 [starts_at, ends_at) 比重叠，与上面两条排他约束同一口径。
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.position_assignments
+        ADD CONSTRAINT position_assignments_single_primary_per_member EXCLUDE USING gist (member_id WITH =, tstzrange(starts_at, ends_at, '[)'::text) WITH &&) WHERE (((assignment_type = 'primary'::text) AND (status = ANY (ARRAY['scheduled'::text, 'active'::text]))));
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
 -- Name: position_config_versions position_config_versions_no_overlap; Type: CONSTRAINT; Schema: oams; Owner: -
 --
 
@@ -1004,6 +1021,36 @@ BEGIN
 EXCEPTION
         WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
 END $$;
+
+--
+-- Name: interface_promotion_signatures; Type: TABLE; Schema: oams; Owner: -
+--
+
+-- 升公司级的双签（2026-11-16）：一页要变成公司级（visibility='public'），得有两个
+-- 不同的人各签一次。这张表只记「谁在什么时候为哪一页签了字、写了什么理由」，不记
+-- 「够不够两个人」——那是判据，会随规则变，判在一处：
+-- `oams.security.record_promotion_signature`。签字是对「这一页」签的，不绑版本行
+-- （版本每发布一次就换一行，绑上去等于改个标题签字就清零）。
+--
+-- 为什么这张表建在这个位置（表定义区已经结束、后面全是 ALTER 加约束）：它内联
+-- 引用了 interfaces 与 workforce_members 的主键，而这份文件是 pg_dump 的顺序——
+-- 主键在文件靠后的 ALTER 里才加。放在前面建表，全新空库会在建表这一步报
+-- 「there is no unique constraint matching given keys for referenced table」，
+-- 整批 db 用例一起 error。建在两条主键之后，全新库与老库走的是同一条路。
+CREATE TABLE IF NOT EXISTS oams.interface_promotion_signatures (
+    signature_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    interface_id uuid NOT NULL REFERENCES oams.interfaces(interface_id) ON DELETE CASCADE,
+    signer_member_id uuid NOT NULL REFERENCES oams.workforce_members(member_id) ON DELETE RESTRICT,
+    signed_at timestamp with time zone DEFAULT now() NOT NULL,
+    note text NOT NULL,
+    CONSTRAINT interface_promotion_signatures_note_check CHECK ((btrim(note) <> ''::text)),
+    -- 同一个人对同一页想签两次：第二次是改主意，不是第二票。让库把它挡在唯一约束上，
+    -- 写入路径据此给一句人话，而不是悄悄加一票凑够两个人。
+    CONSTRAINT interface_promotion_signatures_one_per_person UNIQUE (interface_id, signer_member_id),
+    CONSTRAINT interface_promotion_signatures_pkey PRIMARY KEY (signature_id)
+);
+
+COMMENT ON TABLE oams.interface_promotion_signatures IS '页面升公司级的双签：一页两个不同的人各签一次才够';
 
 --
 -- Name: workforce_sessions workforce_sessions_pkey; Type: CONSTRAINT; Schema: oams; Owner: -

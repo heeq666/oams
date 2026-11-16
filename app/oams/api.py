@@ -194,16 +194,18 @@ def insert_org_unit(conn, payload: OrgUnitCreate, actor_member_id: Any) -> dict[
         raise HTTPException(status_code=422, detail="parent org unit does not exist")
 
 
-# 409 的两种真相各有自己的机器可读标记（放在响应头里，不进 detail）。
+# 409 的几种真相各有自己的机器可读标记（放在响应头里，不进 detail）。
 #
-# 为什么需要它：两个冲突都走 409，但说的是两件完全不同的事——「这个员工编号已经
-# 有人用了」和「这个岗位已经坐着别人了」。调用方（/setup 建成员那张表单）如果把
-# 两者都翻成前者，第二次把人往同一岗位放的人会被一句假话堵住，回头去改一个根本
-# 没错的编号。detail 是给人看的英文句子，随时可以改措辞，不能当判据；psycopg 抛
-# 出来的约束名在 api 这一层已经变成了 HTTPException，所以在这里把它转成一个稳定
-# 的标记，调用方按标记分，不按字符串分。
+# 为什么需要它：这些冲突都走 409，但说的是几件完全不同的事——「这个员工编号已经
+# 有人用了」「这个岗位已经坐着别人了」「这个人已经有在用主岗了」「这个人这一岗这段
+# 时间已经有安排了」。调用方（/setup 建成员那张表单）如果把几个都翻成同一句，第二次
+# 把人往同一岗位放的人会被一句假话堵住，回头去改一个根本没错的编号。detail 是给人看
+# 的句子，随时可以改措辞，不能当判据；psycopg 抛出来的约束名在 api 这一层已经变成了
+# HTTPException，所以在这里把它转成一个稳定的标记，调用方按标记分，不按字符串分。
 CONFLICT_EMPLOYEE_CODE = "employee_code_taken"
 CONFLICT_POSITION_OCCUPIED = "position_occupied"
+CONFLICT_MEMBER_PRIMARY_TAKEN = "member_primary_taken"
+CONFLICT_ASSIGNMENT_OVERLAP = "assignment_overlap"
 CONFLICT_HEADER = "X-OAMS-Conflict"
 
 
@@ -243,13 +245,35 @@ def insert_assignment(conn, payload: AssignmentCreate, actor_member_id: Any) -> 
         return row
     except UniqueViolation:
         raise _conflict(CONFLICT_EMPLOYEE_CODE, "assignment conflicts with existing data")
-    except ExclusionViolation:
-        # 走到这里几乎总是 schema.sql:753 的
-        # position_assignments_single_primary_per_position（一个岗位同时只能坐一个人）；
-        # 同一个人在同一岗位的两段重叠由 :729 的 position_assignments_no_overlap 挡，
-        # 两条约束说的都是「这段安排和已有安排撞了」，而 /setup 这张表单只会遇到前者
-        # ——它每次都新造成员，成员不可能已在这个岗位上。
+    except ExclusionViolation as exc:
+        # 三种排他约束说的不是一件事，别让它们共用一句话：
+        #   * single_primary_per_position —— 这个岗位同时坐着别人；
+        #   * single_primary_per_member   —— 这个人已经有在用主岗（换岗要先把旧的结束）；
+        #   * no_overlap                  —— 同一个人同一个岗位的两段时间摞在一起。
+        # 判据是约束名（库给的稳定标识），不是异常文本。
+        name = (exc.diag.constraint_name or "") if exc.diag is not None else ""
+        if name == "position_assignments_single_primary_per_member":
+            raise _conflict(CONFLICT_MEMBER_PRIMARY_TAKEN,
+                            "这个人已经有一条在用的主岗：换岗要先把旧的那条结束"
+                            "（填结束时间，或把它改成已结束），再开新的。")
+        if name == "position_assignments_no_overlap":
+            raise _conflict(CONFLICT_ASSIGNMENT_OVERLAP,
+                            "同一段时间里这个人已经在这个岗位上了：两段任职不能叠在一起，"
+                            "要接续请从上一段的结束时间之后开始。")
+        # 走到这里几乎总是 schema.sql 的 position_assignments_single_primary_per_position
+        # （一个岗位同时只能坐一个人）。两条约束说的都是「这段安排和已有安排撞了」，
+        # 而 /setup 这张表单只会遇到这条——它每次都新造成员。
         raise _conflict(CONFLICT_POSITION_OCCUPIED, "overlapping assignment for this member and position")
+    except CheckViolation as exc:
+        name = (exc.diag.constraint_name or "") if exc.diag is not None else ""
+        if name == "position_assignments_acting_max_90_days":
+            raise HTTPException(
+                status_code=422,
+                detail="代理岗位一次最多 90 天：把结束时间放在开始时间之后 90 天以内，"
+                       "到期还要继续代理就再开一条新的。")
+        if name == "position_assignments_check1":
+            raise HTTPException(status_code=422, detail="代理岗位必须写结束时间：代理是临时的，不能没有到期日。")
+        raise
     except ForeignKeyViolation:
         raise HTTPException(status_code=422, detail="member or position does not exist")
 

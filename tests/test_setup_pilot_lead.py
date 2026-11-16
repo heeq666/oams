@@ -243,9 +243,14 @@ def test_a_taken_position_carries_the_marker_that_says_so(pilot_room):
 
     position = _new_position(pilot_room, "PILOTMARK")
     _create_pilot(pilot_room, position, employee_code="PILOT601")
+    # 这里要演的是「另一个人被往同一个岗位放」——那才是 /setup 上会发生的撞车
+    # （它每次都新造一个人）。用同一个人再放一次撞到的是「你已经有主岗」那条，
+    # 报出来的码是 member_primary_taken，不是这条用例要钉的 position_occupied。
+    elsewhere = _new_position(pilot_room, "PILOTMARK2")
+    _create_pilot(pilot_room, elsewhere, employee_code="PILOT602")
     member_id = pilot_room["conn"].execute(
         "SELECT member_id FROM oams.workforce_members WHERE employee_code = %s",
-        ("PILOT601",)).fetchone()["member_id"]
+        ("PILOT602",)).fetchone()["member_id"]
 
     with _pytest.raises(oams_api.HTTPException) as caught:
         oams_api.insert_assignment(pilot_room["conn"], AssignmentCreate(

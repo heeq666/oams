@@ -1484,6 +1484,14 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         # 上下文里的任何查询都会炸成 500。
         can_retract = page["org_unit_id"] in security.administered_org_unit_ids(
             conn, principal["member_id"])
+        # 导出的那颗按钮画不画，判据与导出路由的第 3 道门同一条（能看见一页 ≠ 能把
+        # 整页带走）：部门管理员管自己那几个部门，公司级管全部。放在 with 里面算，
+        # 连接一关就查不了了；也别在模板里另算一遍，两处各算迟早两种答案。
+        export_powers = _review_powers(conn, principal)
+        can_export = bool(
+            export_powers["system_admin"]
+            or export_powers["company"]
+            or (export_powers["department"] and page["org_unit_id"] in export_powers["units"]))
         pages = _pages_for_reader(conn, principal, org_unit_id)
         found = _visible_departments(conn, principal["member_id"])
         counts = {row["org_unit_id"]: _pages_for_reader(conn, principal, row["org_unit_id"])
@@ -1550,6 +1558,9 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         # 撤回已存的记录：只有本部门管理员能点（公司级管理员当然也算），
         # 共享进来只读的人、普通填表人都看不到这颗按钮。
         "can_retract": can_retract,
+        # 这一页能不能导成 CSV：部门管理员（自己部门）或公司级为真。按钮由模板画，
+        # 这里只给判据的结果——两处各算一遍会给出两种答案。
+        "can_export": can_export,
         "retract_csrf": _form_token(request, ENTRY_RETRACT_PURPOSE),
         "action_csrf": _form_token(request, ENTRY_ACTION_PURPOSE),
         # 人自己传凭证的那张表单也带令牌：挂上去的东西是病假条、发票，不能让人代传别人页面上的。
@@ -3792,6 +3803,11 @@ def setup_pilot_member(request: Request, csrf: str = Form(...), display_name: st
             conflict = (exc.headers or {}).get(api.CONFLICT_HEADER)
             if conflict == api.CONFLICT_POSITION_OCCUPIED:
                 return RedirectResponse(url="/setup?error=pilot-position-taken", status_code=303)
+            if conflict == api.CONFLICT_MEMBER_PRIMARY_TAKEN:
+                # 这张表单每次新造一个人，新人不可能已经有在用主岗——所以这条分支
+                # 正常走不到，留着是为了标记对齐：api 侧多加一种真相时，这里不许
+                # 悄悄折回「编号重复」（那会让人去改一个没错的编号）。
+                return RedirectResponse(url="/setup?error=pilot-primary-taken", status_code=303)
             return RedirectResponse(url="/setup?error=pilot-duplicate", status_code=303)
         raise
     return RedirectResponse(url="/setup?saved=pilot&member_id=" + str(member_id)
