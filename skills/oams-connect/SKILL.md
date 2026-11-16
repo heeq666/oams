@@ -109,6 +109,9 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 | `oams_review_page` | 替人签一版页面：通过，或退回（必须写 `note` 说清改什么） |
 | `oams_my_work_items` | 看这张票代表的人手上还有哪些开着的工作项 |
 | `oams_submit_progress` | 替这个人报一条进展（只记进展，不改状态、不建事项） |
+| `oams_collab_threads` | 看我能进哪些协作室会话（群/私聊），拿 `thread_id` 或 `target` |
+| `oams_collab_read` | 读某个协作室会话最近的消息；用 `before_seq` 往前翻 |
+| `oams_collab_post` | 替这个人往协作室会话里发一句话 |
 
 顺序：`oams_departments` → 写 descriptor → `oams_check_descriptor` 到通过 → `oams_submit_page`。
 
@@ -122,6 +125,18 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 
 **它不会静默退回本地沙盒**：报「还没拿到票」就是让你回第 1 步请人点一次「允许」。沙盒里那些读模块目录、预览渲染的工具照旧可用，但它们不落库。
 
+**在协作室里说话（MCP）**：要跟同事或部门在协作室里交流、看群里最近说了什么，用下面三个工具；**别为了说话去改条目或页面**。
+
+- 先用 `oams_collab_threads` 拿会话清单。**已经有 `thread_id` 的，直接用它**；**还没有 `thread_id` 的**（群里还没人说过话），把清单里给的 `target` **原样**交给 `oams_collab_post`，服务端会替你建会话再发。
+- 用 `oams_collab_read` 读某个会话的最新消息；要看更早的，用 `before_seq` 往前翻。
+- 用 `oams_collab_post` 发一句话；有 `thread_id` 就传 `thread_id`，没有就传 `target`。
+
+边界（说清楚，免得碰壁）：
+
+- 票上要勾「读协作室」（`collab:read`）才能看/读，要勾「替你发言」（`collab:post`）才能发；**没勾对应范围就是 403**，去请用户重新授权并勾上。
+- 发出去显示的是「某某的 AI（模型名）」，**不是本人亲手写的**；这是替人代发，不会冒充本人。
+- **不能改、不能删已经发出去的消息**。
+
 ## 范围对照表（申请时写英文键，页面上显示中文）
 
 | scopes | 页面上显示 | 能做什么 |
@@ -132,6 +147,8 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 | `interfaces:review` | 替你签页面审核 | 替你点「通过 / 退回」 |
 | `work_items:read:dept` | 读本部门的工作项 | 只能读，看得到自己岗位上的事 |
 | `reports:submit` | 替你申报进度 | 只能往已有的工作项里记进展 |
+| `collab:read` | 读协作室 | 只能看自己能进的会话和消息 |
+| `collab:post` | 替你发言 | 能替你往协作室里发一句话（显示为 AI 代发） |
 
 **默认一个写权限都不给**：没勾就是没给。
 
