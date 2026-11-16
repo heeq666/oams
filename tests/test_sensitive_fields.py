@@ -476,6 +476,7 @@ PERSONNEL_ACCESS_POINTS: dict[str, tuple[int, str]] = {
     "web.py::admin_create_grant": (1, "建授权前取 member_id / display_name / employment_status"),
     "web.py::admin_audit": (1, "审计页联表取 actor_name"),
     "web.py::settings_home": (1, "设置页最近动态，联表取 actor_name"),
+    "web.py::connected_apps_page": (1, "已连接应用列表联表取 owner 的 display_name（「谁建的」一列），不取任何内部字段"),
 }
 
 
