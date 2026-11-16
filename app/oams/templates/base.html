@@ -847,7 +847,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   }
   @media (max-width: 760px) {
     .app-frame { height: auto; }
-    .app-rail { padding-top: 0; }
+    /* 窄屏这条侧栏变成横条、排在正文之上，但它自己的上沿是 0；顶栏是浮在外面的
+       （fixed，20–60），不给它让位就会被顶栏压住第一行（实测 700/420 都是）。
+       64 = 顶栏底边 60 + 4，与正文那条 padding-top 同档。 */
+    .app-rail { padding-top: 64px; }
     /* The marker must stay rendered: a display:none element never intersects, so
        the capsule would think the page had already scrolled on first paint. */
     .bar-sentinel { height: 1px; }
