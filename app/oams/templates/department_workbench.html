@@ -17,6 +17,10 @@
   {% endfor %}
   {# 只在这是自己的部门时给建页入口：被共享进来的人能看到页，但在这里建不了页。 #}
   {% if can_build %}<a class="page-tab add" href="/departments/{{ unit.org_unit_id }}/new">＋ 新页面</a>{% endif %}
+  {# 导出是「这一页」的动作，跟建页入口排在同一行末尾，不另起一块。
+     能不能导由后端判（部门管理员或公司级）后放进 can_export：没这个变量时
+     Jinja 当假，这行就不出现，也不报错——权限判据只在后端一处。 #}
+  {% if can_export and page %}<a class="page-tab add" href="/departments/{{ unit.org_code }}/pages/{{ page.slug }}/export">导出</a>{% endif %}
 </nav>
 {% endif %}
 
