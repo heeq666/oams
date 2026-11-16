@@ -151,9 +151,9 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 
 ## 第七步：能力与指标
 
-`capabilities` 没声明就没有权限。能写的只有六条：`entries:write`（填数据）、`entries:read:dept`（看本部门条目）、`entries:read:self`（只看自己填的）、`aggregate:read:dept`（本部门汇总）、`aggregate:read:company`（进公司汇总）、`entries:link:work_item`（挂到工作项）。常见组合就是示例里那三条。
+`capabilities` 没声明就没有权限。能写的只有七条：`entries:write`（填数据）、`entries:read:dept`（看本部门条目）、`entries:read:self`（只看自己填的）、`aggregate:read:dept`（本部门汇总）、`aggregate:read:company`（进公司汇总）、`entries:link:work_item`（挂到工作项）、`export:dept`（导出本部门条目）。常见组合是前三条；要导出入口就额外声明 `export:dept`。
 
-**`export:dept` 别写**：词表里有这个名字，但 v1 没有实现，写了直接被拒（`CAPABILITY_NOT_IMPLEMENTED`）。
+**`export:dept` 可以声明**，声明了才有导出入口。边界：只能导自己部门、只导在册条目；页面含敏感字段会整页拒绝导出；每次导出会留审计。
 
 要指标就自己 emit，命名必须是 `dept.<本部门CODE>.<名字>`：
 
@@ -175,8 +175,8 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 | `FIELD_UNMAPPED` | 字段没定去处 | 给 `map_to`；对不上标准名就用 `display_only` + `aggregatable:false` |
 | `STATUS_UNMAPPED` | 有状态词没映射 | 补进 `status_map`，或从 `options` 里删掉这个词 |
 | `METRIC_UNDEFINED` | 引了不存在的指标 | 本页 emit 一个 `dept.<CODE>.<名>`，或改成引用目录里有的平台指标 |
-| `CAPABILITY_ESCALATION` | 声明了词表外的能力 | 只用那六条 |
-| `CAPABILITY_NOT_IMPLEMENTED` | 写了 v1 没实现的能力 | 删掉 `export:dept` |
+| `CAPABILITY_ESCALATION` | 声明了词表外的能力 | 只用那七条 |
+| `CAPABILITY_NOT_IMPLEMENTED` | 写了当前版本还没实现的能力 | 删掉那个没实现的能力 |
 | `MODULE_NOT_WHITELISTED` | 模块名不在白名单 | 只用那 21 个（7 容器 / 6 录入 / 8 展示） |
 | `LAYOUT_TOO_DEEP` | 容器套太深 | 最多两层：容器里放容器，叶子在第二层 |
 | `DATA_RULE_VIOLATION` | 数据对不上 | 看它写的路径：部门码/岗位码不存在、字段重复、`display_only` 却 `aggregatable:true` |
