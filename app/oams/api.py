@@ -15,12 +15,12 @@ import json
 from oams import admin_labels
 from oams.config import settings
 from oams.db import connection
-from oams.schemas import (APP_SCOPES, AppCodeCreate, AppRevokeRequest, AppTokenRequest,
+from oams.schemas import (APP_SCOPES, AppCodeCreate, AppRevokeRequest, AppStatusUpdate, AppTokenRequest,
                              AssignmentCreate, CollabMessageIn, CollabSendIn, GrantCreate,
                              MemberCreate, MemberStatusUpdate, OrgUnitCreate,
                              PositionConfigCreate, PositionCreate, ReportCreate, ReportRetract,
                              WorkItemCreate, WorkItemUpdate)
-from oams.security import (accessible_org_unit_ids, active_org_unit_ids,
+from oams.security import (APP_PROVIDER_PREFIX, accessible_org_unit_ids, active_org_unit_ids,
                               shared_org_unit_ids,
                               has_all_scope_grant, current_principal,
                               has_company_scope, has_permission, issue_session, principal_for_token,
@@ -2156,7 +2156,8 @@ async def attach_browser_principal(request, call_next):
 # 所以不存在「这个应用能看全公司」这种范围。
 # ---------------------------------------------------------------------------
 
-APP_PROVIDER_PREFIX = "connected-app:"
+#: 接入方票的 `auth_provider` 前缀在 `security.APP_PROVIDER_PREFIX`——`principal_for_token`
+#: 按它认应用状态，两处必须是同一个值，所以这里只引用、不再定义一份。
 #: 码本身的寿命：拿码的人要在 10 分钟内打开它。
 APP_CODE_TTL_SECONDS = 600
 #: 人点过允许之后，应用有 10 分钟把票换走（码仍然是原来那个码）。
@@ -2464,6 +2465,103 @@ def exchange_app_token(payload: AppTokenRequest):
         "scope_labels": {scope: APP_SCOPE_LABELS.get(scope, scope) for scope in (authorization["scopes"] or [])},
         "authorization_id": str(authorization["authorization_id"]),
     }
+
+
+# ---------------------------------------------------------------------------
+# 已连接应用总览（2026-11-16）
+#
+# 「我的授权」那页只回答「我允许过谁」；管理员要的是另一张表：公司里连了哪些应用、
+# 各自连着几个还在用的人、最近一次换票是什么时候、要不要停。停用不是删授权：
+# 授权留着，票当场作废，启用之后那个人还能接着用原来那一票——所以改的是
+# `connected_apps.status`，不是 `app_authorizations`。
+# ---------------------------------------------------------------------------
+
+
+def require_company_app_admin(
+        actor: dict = Depends(require_permission("workforce.grants", "manage"))) -> dict:
+    """总览与停用只给公司级管理员。
+
+    部门级 `workforce.grants/manage` 管的是「自己部门里的人与权」，管不到全公司的
+    接入方名单；所以这里比 `require_permission` 再多问一句 `has_company_scope`。
+    """
+
+    with connection() as conn:
+        if not has_company_scope(conn, actor["member_id"]):
+            raise HTTPException(status_code=403, detail="只有公司级管理员能查看和停用已连接应用")
+    return actor
+
+
+@app.get("/v1/apps")
+def list_connected_apps(actor: dict = Depends(require_company_app_admin)):
+    """公司里连了哪些应用：几个人在连、最近一次换票、谁建的、什么时候建的。
+
+    `authorized_members` 数的是「未撤销且未过期」的授权（还在用的人）；
+    `last_token_issued_at` 取这个应用所有授权里的最大值——那是「最近被用过」，
+    撤销过授权不代表它没被用过，所以这一列不看 `revoked_at`。
+    """
+
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT p.app_id, p.name, p.status, p.created_at,
+                      (SELECT count(*) FROM oams.app_authorizations a
+                        WHERE a.app_id = p.app_id AND a.revoked_at IS NULL
+                          AND a.valid_until > now()) AS authorized_members,
+                      (SELECT max(a.last_token_issued_at) FROM oams.app_authorizations a
+                        WHERE a.app_id = p.app_id) AS last_token_issued_at,
+                      m.display_name AS owner_name
+                 FROM oams.connected_apps p
+                 LEFT JOIN oams.workforce_members m ON m.member_id = p.owner_member_id
+                ORDER BY last_token_issued_at DESC NULLS LAST, p.created_at DESC"""
+        ).fetchall()
+    apps = [dict(row) for row in rows]
+    return {"apps": apps, "total": len(apps)}
+
+
+@app.post("/v1/apps/{app_id}/status")
+def set_connected_app_status(app_id: UUID, payload: AppStatusUpdate,
+                             actor: dict = Depends(require_company_app_admin)):
+    """停用 / 启用一个应用：理由必填，停用当场吊销它手里所有票，并留一条审计。
+
+    两道一起做，缺一都是洞：先把 `workforce_sessions` 里这个应用的票全部吊销，
+    再靠 `security.principal_for_token` 认应用状态——有人漏吊销一张、或者以后
+    别处又签发了一张，票也进不来。`connected_apps.revoked_at` 这一列不动：
+    「停用」是可逆开关，那一列留给永久撤下。
+    """
+
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=422,
+                            detail="停用或启用都要写一句理由：为什么现在改这个应用的状态。")
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT app_id, name, status FROM oams.connected_apps WHERE app_id = %s FOR UPDATE",
+            (app_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="没有这个应用：确认一下地址里的编号。")
+        previous = row["status"]
+        changed = previous != payload.status
+        sessions_revoked = 0
+        if changed:
+            if payload.status == "disabled":
+                killed = conn.execute(
+                    """UPDATE oams.workforce_sessions SET revoked_at = now()
+                        WHERE auth_provider = %s || %s::text AND revoked_at IS NULL
+                        RETURNING session_id""",
+                    (APP_PROVIDER_PREFIX, str(app_id))).fetchall()
+                sessions_revoked = len(killed)
+            conn.execute("UPDATE oams.connected_apps SET status = %s WHERE app_id = %s",
+                         (payload.status, app_id))
+            verb = "停用" if payload.status == "disabled" else "启用"
+            event = "app.status.disabled" if payload.status == "disabled" else "app.status.enabled"
+            audit(conn, actor["member_id"], event, "connected_app", app_id,
+                  f"{verb}应用「{row['name']}」。理由：{reason}",
+                  {"status": payload.status, "previous_status": previous,
+                   "sessions_revoked": sessions_revoked},
+                  before={"status": previous},
+                  metadata={"app_id": str(app_id), "app_name": row["name"]})
+    return {"app_id": str(app_id), "name": row["name"], "status": payload.status,
+            "previous_status": previous, "sessions_revoked": sessions_revoked,
+            "changed": changed, "reason": reason}
 
 
 def _api_or_browser_principal(request: Request) -> dict[str, Any]:

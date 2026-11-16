@@ -443,6 +443,7 @@ PERSONNEL_ACCESS_POINTS: dict[str, tuple[int, str]] = {
     "api.py::list_assignments": (1, "联表取 display_name 做展示"),
     "api.py::list_work_item_reports": (1, "联表取 display_name AS reported_by"),
     "api.py::_page_activity": (1, "审计流联表取 display_name 当 actor"),
+    "api.py::list_connected_apps": (1, "联表只为显示「谁建的」：只取 owner 的 display_name，不返回任何内部字段"),
     "api.py::exchange_app_token": (1, "只取 display_name，回填「这张票代表谁」"),
     "api.py::revoke_authorization": (1, "只取 display_name 记审计"),
     "api.py::_resolve_mentions": (2, "协作室 @ 提及：成员编号查一次、工号查一次，只取 member_id 落进 mentions"),

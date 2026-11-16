@@ -589,8 +589,22 @@ CREATE TABLE IF NOT EXISTS oams.connected_apps (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     revoked_at timestamp with time zone,
     CONSTRAINT connected_apps_name_key UNIQUE (name),
-    CONSTRAINT connected_apps_status_check CHECK ((status = ANY (ARRAY['active'::text, 'revoked'::text])))
+    CONSTRAINT connected_apps_status_check CHECK ((status = ANY (ARRAY['active'::text, 'disabled'::text, 'revoked'::text])))
 );
+
+-- 2026-11-16：状态多了 `disabled`（停用，之后还能再启用）。新库在 CREATE 里就是三项，
+-- 这一段只放宽老库上的 CHECK，条件不满足就跳过，重复跑安全。
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'oams.connected_apps'::regclass
+                  AND conname = 'connected_apps_status_check'
+                  AND pg_get_constraintdef(oid) NOT LIKE '%disabled%') THEN
+        ALTER TABLE oams.connected_apps DROP CONSTRAINT connected_apps_status_check;
+        ALTER TABLE oams.connected_apps ADD CONSTRAINT connected_apps_status_check
+            CHECK (status = ANY (ARRAY['active'::text, 'disabled'::text, 'revoked'::text]));
+    END IF;
+END $$;
 
 --
 -- Name: app_codes; Type: TABLE; Schema: oams; Owner: -

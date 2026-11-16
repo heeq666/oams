@@ -186,3 +186,10 @@ class AppTokenRequest(BaseModel):
 
 class AppRevokeRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
+
+
+class AppStatusUpdate(BaseModel):
+    """停用 / 启用一个已连接应用：只认这两个状态，理由必填（在出口里判空）。"""
+
+    status: Literal["active", "disabled"]
+    reason: str = Field(default="", max_length=500)
