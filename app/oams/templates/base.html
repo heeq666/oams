@@ -357,7 +357,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     --r-xl: var(--r-card);
     /* 左栏是图标栏：44 的方块加左右各 12 内距 = 68。 */
     --ring: #a1a1a1;
-    /* 左栏图标的气泡是全站唯一的深色胶囊（--tip-bg / --tip-ink），浅底上只有它深。
+    /* 面板图标的气泡是全站唯一的深色胶囊（--tip-bg / --tip-ink），浅底上只有它深。
        动效：胶囊窗口走 .43 秒 expo.out，文字轨道反向走同样时长，所以字不动、窗口动。 */
     --tip-bg: #1e1e23; --tip-ink: #f2f2f3;
     --tip-shadow: 0 6px 22px rgba(27, 32, 58, .07);
@@ -925,42 +925,34 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .statusbar-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
                     gap: 8px; overflow-x: auto; scrollbar-width: none; }
   .statusbar-tabs::-webkit-scrollbar { display: none; }
-  .statusbar-tab { flex: none; display: inline-flex; align-items: center; gap: 8px;
-                   max-width: 220px; height: 30px; padding: 0 12px;
+  .statusbar-tab, .statusbar-roster { flex: none; display: inline-flex; align-items: center;
+                   gap: 8px; max-width: 220px; height: 30px; padding: 0 12px;
                    border-radius: var(--r-small); color: var(--muted);
                    text-decoration: none; font-size: 13px; }
-  .statusbar-tab:hover { background: var(--line-soft); color: var(--ink); }
-  .statusbar-tab.on { color: var(--ink); }
+  .statusbar-tab:hover, .statusbar-roster:hover { background: var(--line-soft); color: var(--ink); }
+  .statusbar-tab.on, .statusbar-roster.on { color: var(--ink); }
   .statusbar-tab .label { position: relative; display: block; overflow: hidden;
                           text-overflow: ellipsis; white-space: nowrap; }
   .statusbar-tab.on .label::after { content: ""; position: absolute; left: 0; right: 0;
                                     bottom: -3px; height: 2px; border-radius: 1px;
                                     background: var(--ink-2); }
-  /* 右侧一组：待办链接与花名册，靠右，各占一个 30 高的项，间距 8。 */
+  /* 右侧只有花名册：固定入口，不占「打开过的页面」那一列。 */
   .statusbar-right { flex: none; margin-left: auto; display: flex; align-items: center; gap: 8px; }
-  .statusbar-tab .roster-ico { width: 16px; height: 16px; display: block; }
-  .statusbar-todo { flex: none; display: inline-flex; align-items: center;
-                    gap: 8px; height: 30px; padding: 0 12px; border-radius: var(--r-pill);
-                    color: var(--ink); text-decoration: none; font-size: 13px; }
-  .statusbar-todo:hover { background: var(--line-soft); }
-  .statusbar-todo .n { box-sizing: border-box; min-width: 20px; height: 20px; padding: 0 6px;
-                       border-radius: var(--r-pill); background: var(--accent);
-                       color: var(--on-accent); font-size: 12px; line-height: 20px;
-                       text-align: center; }
+  .statusbar-roster .roster-ico { width: 16px; height: 16px; display: block; }
 
   /* 开始面板：就是原来那条左栏图标列，只是不再占内容区的位置，改成浮在内容之上
      的一层（2026-11-17）。宽 68 = 内距 12 + 图标 44 + 12；名字不在画面上，走下面
      那颗共享胶囊。左栏原来的占位还给正文。 */
+  /* 容器本身透明：浮在内容上的只有那几颗圆底按钮，不是一张白卡。 */
   .start-panel { position: fixed; top: 60px; left: 0; bottom: calc(var(--statusbar-h) + 8px);
                  z-index: var(--z-popover); box-sizing: border-box; width: 68px;
                  max-height: calc(100vh - 60px - var(--statusbar-h) - 8px); overflow-y: auto;
                  padding: 16px 12px; display: flex; flex-direction: column;
                  align-items: center; justify-content: center; gap: 8px;
-                 background: var(--bg); border-radius: 0 var(--r-card) var(--r-card) 0;
-                 box-shadow: var(--tip-shadow); }
+                 background: none; border: 0; box-shadow: none; }
   .start-panel[hidden] { display: none; }
   .start-item { position: relative; flex: none; width: 44px; height: 44px; display: grid;
-                place-items: center; padding: 0; border-radius: var(--r-control);
+                place-items: center; padding: 0; border-radius: var(--r-pill);
                 color: var(--ink-2); text-decoration: none; }
   .start-item:hover { background: var(--line-soft); color: var(--ink); }
   .start-item.on { background: var(--hover); color: var(--ink); }
@@ -968,7 +960,6 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   /* 名字仍然在链接里（读屏照读、悬停胶囊也读它），只是不上画面。 */
   .start-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
                  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-  .start-sep { flex: none; width: 44px; height: 1px; margin: 4px 0; background: var(--line); }
 
   /* 共享胶囊：整条栏只有这一个节点，跟着指针/焦点竖向滑动（原左栏那颗，照抄）。 */
   .rail-tip { position: fixed; top: 0; left: 0; z-index: var(--z-popover);
@@ -992,13 +983,13 @@ body { margin: 0; background: var(--bg); color: var(--ink);
              overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
   /* 贴底的浮层给底栏让位：错误提示、开发角标都往上挪一个栏高，
-     否则它们会压在底栏上，把开始按钮和待办盖掉。 */
+     否则它们会压在底栏上，把开始按钮和标签盖掉。 */
   .flash.error { bottom: calc(var(--statusbar-h) + 20px); }
   .dev-switch { bottom: calc(var(--statusbar-h) + 16px); }
   body.has-collab .dev-switch { bottom: calc(var(--statusbar-h) + 34px); }
 
   @media (max-width: 760px) {
-    /* 窄屏只留三样：开始、当前页、待办。 */
+    /* 窄屏只留两样：开始与当前页（花名册仍在右侧）。 */
     .statusbar-tab:not(.on) { display: none; }
   }
 </style>
@@ -1087,7 +1078,9 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 {% set rails = request.state.rail or [] %}
 {% from "_rail_icons.html" import rail_icon %}
 <div class="app-frame no-rail">
-  <main>
+  {# 底栏标签用这一屏自己的名字（纯导航口吻）：各页在 main_attrs 里给它；
+     取不到时脚本退回页面里的 h1，再取不到才用页面标题。 #}
+  <main{% block main_attrs %}{% endblock %}>
   {# A one-pixel marker at the top of the content: it leaves the scrolling
      viewport at exactly 40px, which is the threshold the capsule waits for.
      Watching a marker beats listening to scroll -- no rAF loop, no jank, and a
@@ -1097,12 +1090,9 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   </main>
 </div>
 {# 开始面板与底部状态栏（2026-11-17）。左栏不再占内容区一列：入口都收在底栏最左边
-   的开始按钮里，面板本身还是原来那条图标列（浮在内容之上，名字走悬停胶囊）。上面
-   一节是本页所在的那一组（与 rail 同源，停在哪项上就加亮哪项），下面是全站入口。
-   底栏中间那四个标签是固定入口，顺序同顶栏，不记最近打开、不关。 #}
-{% set review_pending = request.state.review_pending or 0 %}
-{# 面板里的地址只出现一次、只带一个名字：先按 href 把本节去重，再让全站六处
-   避开本节已经有的地址——同一屏从两个名字点进去，人会以为它们是两个地方。 #}
+   的开始按钮里，面板本身还是原来那条图标列（浮在内容之上，名字走悬停胶囊）。
+   面板里只画当前的二级导航——也就是这一屏所属一级下面那几项，服务端给什么画什么；
+   一级导航在顶栏，这里一个都不放。同一地址只出现一次。 #}
 {% set rail_seen = [] %}
 {% set rail_items = [] %}
 {% for item in rails %}
@@ -1111,42 +1101,16 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     {% set _ = rail_items.append(item) %}
   {% endif %}
 {% endfor %}
-{% set global_all = [
-  ('公司总览', '/progress', 'gauge', caps.progress),
-  ('各部门', '/departments', 'building-2', caps.departments),
-  ('汇报中心', '/interfaces/board', 'clipboard-list', caps.progress),
-  ('部门页面', '/interfaces', 'files', caps.departments),
-  ('审核', '/reviews', 'clipboard-check', caps.review),
-  ('设置', '/settings', 'settings', caps.admin),
-] %}
-{% set global_items = [] %}
-{% for label, href, key, allowed in global_all %}
-  {% if allowed and href not in rail_seen %}{% set _ = global_items.append((label, href, key)) %}{% endif %}
-{% endfor %}
 <nav class="start-panel" id="start-panel" aria-label="开始" hidden>
-  <div class="start-sect" data-sect="rail">
   {% for item in rail_items %}
   <a class="start-item{% if item.on %} on{% endif %}" href="{{ item.href }}"{% if item.on %} aria-current="page"{% endif %}>{{ rail_icon(item.label, item.code or '', item.icon_key or '') }}<span class="start-label">{% if item.href == '/interfaces/board' %}汇报中心{% else %}{{ item.label }}{% endif %}</span></a>
   {% endfor %}
-  </div>
-  {% if rail_items and global_items %}<div class="start-sep" aria-hidden="true"></div>{% endif %}
-  <div class="start-sect" data-sect="global">
-  {% for label, href, key in global_items %}
-  {% set on = (path == href)
-     or (href == '/interfaces' and path.startswith('/setup/interfaces'))
-     or (href == '/reviews' and path.startswith('/reviews'))
-     or (href == '/settings' and (path.startswith('/admin') or path.startswith('/setup')))
-     or (href == '/progress' and path.startswith('/progress'))
-     or (href == '/departments' and path.startswith('/departments')) %}
-  <a class="start-item{% if on %} on{% endif %}" href="{{ href }}"{% if on %} aria-current="page"{% endif %}>{{ rail_icon(label, '', key) }}<span class="start-label">{{ label }}</span></a>
-  {% endfor %}
-  </div>
 </nav>
 <div class="statusbar" id="statusbar">
   {# 面板里一件东西都没有的页面（例如没有导航的独立房间页）不给空的开始按钮：
      点开一个空盒子比没有按钮更让人困惑。 #}
   <button type="button" class="start-btn" id="start-btn" aria-controls="start-panel"
-          aria-expanded="false" aria-haspopup="true" aria-label="开始" title="开始"{% if not (rail_items or global_items) %} hidden{% endif %}>
+          aria-expanded="false" aria-haspopup="true" aria-label="开始" title="开始"{% if not rail_items %} hidden{% endif %}>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
       <rect x="4" y="4" width="7" height="7" rx="1.6"></rect>
@@ -1157,14 +1121,12 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   </button>
   <div class="statusbar-tabs" id="statusbar-tabs" aria-label="已打开的页面"></div>
   <div class="statusbar-right">
-    {% if caps.review and not path.startswith('/reviews') %}
-    {# 审核页自己头上就有待审数，底栏在这一页不重复。 #}
-    <a class="statusbar-todo" href="/reviews">待本人审核{% if review_pending %}<span class="n">{{ review_pending }}</span>{% endif %}</a>
-    {% endif %}
     {% if member %}
     {# 花名册：认人不是一种权限，登录就看得见。它是另一个地方，不是聊天里的一栏。 #}
-    <a class="statusbar-tab roster-entry{% if path.startswith('/roster') %} on{% endif %}" id="roster-entry"
-       href="/roster" title="花名册" aria-label="花名册"{% if path.startswith('/roster') %} aria-current="page"{% endif %}>
+    {# 花名册是固定入口，不是「我打开过的页面」：类名单独一个，脚本按 data-tab-skip 跳过它。 #}
+    <a class="statusbar-roster{% if path.startswith('/roster') %} on{% endif %}" id="roster-entry"
+       href="/roster" title="花名册" aria-label="花名册" data-tab-skip
+       {%- if path.startswith('/roster') %} aria-current="page"{% endif %}>
       {# 图标一律 Lucide（ISC）。入口 = book-user。 #}
       <svg class="roster-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1675,7 +1637,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   // 标签只记「最近打开过的页面」：标题与地址存 localStorage，刷新后还在；
   // 点一下就是整页跳转，不做单页应用那套状态保留。
   (function () {
-    var TABS_KEY = 'oams.tabs.v1', SEEN_KEY = 'oams.start.seen', MAX = 8;
+    var TABS_KEY = 'oams.tabs.v1', OPEN_KEY = 'oams.start.open', MAX = 8;
     var bar = document.getElementById('statusbar');
     var tabs = document.getElementById('statusbar-tabs');
     var panel = document.getElementById('start-panel');
@@ -1691,10 +1653,21 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     function write(key, value) {
       try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
     }
+    // 标签写「这一屏自己的名字」：优先页面根上的 data-tab-label，
+    // 没有就退回页面里的 h1，最后才用 <title>（几个屏共用同一个 title）。
     function pageTitle() {
-      var parts = (document.title || '').split(' · ');
-      if (parts.length > 1 && parts[parts.length - 1] === 'OAMS') parts.pop();
-      return (parts.join(' · ') || location.pathname).trim();
+      var host = document.querySelector('[data-tab-label]');
+      var label = host ? (host.getAttribute('data-tab-label') || '').trim() : '';
+      if (!label) {
+        var h1 = document.querySelector('.app-frame > main h1');
+        if (h1) label = (h1.textContent || '').replace(/\s+/g, ' ').trim();
+      }
+      if (!label) {
+        var parts = (document.title || '').split(' · ');
+        if (parts.length > 1 && parts[parts.length - 1] === 'OAMS') parts.pop();
+        label = parts.join(' · ');
+      }
+      return (label || location.pathname).trim();
     }
 
     var here = location.pathname + location.search;
@@ -1702,8 +1675,19 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     if (!Array.isArray(pages)) pages = [];
     pages = pages.filter(function (page) { return page && typeof page.href === 'string'; });
     // 只往后追加：已经开过的地址留在原位，点它也不再挪位置。最多留 8 个，先开的先退。
-    var seen = pages.some(function (page) { return page.href === here; });
-    if (!seen) pages.push({ href: here, label: pageTitle() });
+    // 同一个名字只占一个标签；花名册这类固定入口（带 data-tab-skip）不进这一列。
+    var label = pageTitle();
+    var fixed = document.querySelector('[data-tab-skip]');
+    var fixedHere = !!fixed && fixed.getAttribute('href') === here;
+    var at = -1;
+    pages.forEach(function (page, i) { if (page.href === here) at = i; });
+    if (!fixedHere) {
+      if (at >= 0) {
+        pages[at].label = label;            // 同址再进只更新名字，不挪位置
+      } else if (!pages.some(function (page) { return page.label === label; })) {
+        pages.push({ href: here, label: label });
+      }
+    }
     if (pages.length > MAX) pages = pages.slice(pages.length - MAX);
     write(TABS_KEY, pages);
 
@@ -1736,49 +1720,30 @@ body { margin: 0; background: var(--bg); color: var(--ink);
         if (list.length) list[0].focus();
       }
     }
-    function close(remember) {
+    function close() {
       panel.hidden = true;
       btn.setAttribute('aria-expanded', 'false');
       panel.dispatchEvent(new Event('oams-close'));
-      if (remember) write(SEEN_KEY, true);
+      write(OPEN_KEY, false);
     }
 
-    // 第一次进站展开一次给人看这里能去哪儿；之后按人自己的开合来，
-    // 不再每次刷页都弹一次（弹一次是提示，弹每次是打扰）。
-    if (!read(SEEN_KEY, false) && items().length) {
+    // 开合只看「开始」这颗按钮：开着就一直是开着，换页、点别处、按 Esc 都不收起；
+    // 开合状态记在本机，换页回来还是上一次的样子。
+    if (read(OPEN_KEY, false) && items().length) {
       open(false);
-      write(SEEN_KEY, true);
     }
 
     btn.addEventListener('click', function () {
-      if (panel.hidden) open(true);
-      else close(true);
+      if (panel.hidden) { open(true); write(OPEN_KEY, true); }
+      else close();
     });
     btn.addEventListener('keydown', function (event) {
-      if (event.key === 'ArrowUp') {
+      if (event.key === 'ArrowUp' && panel.hidden) {
         event.preventDefault();
         open(true);
+        write(OPEN_KEY, true);
       }
     });
-
-    panel.addEventListener('keydown', function (event) {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      close(true);
-      btn.focus();
-    });
-    // 焦点走出面板（Tab 走到最后一项之后）也收起，画面不留一个开着的浮层。
-    panel.addEventListener('focusout', function (event) {
-      var next = event.relatedTarget;
-      if (!next || panel.contains(next) || next === btn) return;
-      close(true);
-    });
-    // 点外面收起：用 pointerdown，按压开始按钮自己不算外面。
-    document.addEventListener('pointerdown', function (event) {
-      if (panel.hidden) return;
-      if (panel.contains(event.target) || btn.contains(event.target)) return;
-      close(true);
-    }, true);
   })();
   // 面板里那颗共享胶囊（从左栏原样搬来）。整条列只有一个提示节点；换入口时移动的
   // 是这颗胶囊的窗口，里头的文字轨道反向位移同样的距离，所以上下切换看起来是上一

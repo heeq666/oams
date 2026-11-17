@@ -60,15 +60,15 @@ def _script() -> None:
         return call
 
     def _rail_block(html):
-        """开始面板里「本节」那一段（data-sect="rail"）的原始 HTML。"""
-        found = re.search(r'<div class="start-sect" data-sect="rail">(.*?)</div>', html, re.S)
+        """开始面板本体：面板里只有当前的二级导航，一条竖列。"""
+        found = re.search(r'<nav class="start-panel"[^>]*>(.*?)</nav>', html, re.S)
         return found.group(1) if found else ""
 
     def shell(html):
         """Return (has_nav, rail_names, top_links).
 
-        导航从「左侧常驻栏」改成了「开始面板」：面板里第一节是本节自己的那几屏，
-        第二节是全站六处。外壳是否成立，看的是底栏与面板这两块都在。
+        导航从「左侧常驻栏」改成了「开始面板」：面板里只有本节自己的那几屏
+        （与 request.state.rail 同源）。外壳是否成立，看的是底栏与面板这两块都在。
         """
         has_nav = 'id="statusbar"' in html and 'id="start-panel"' in html
         block = _rail_block(html)

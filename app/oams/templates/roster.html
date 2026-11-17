@@ -2,6 +2,7 @@
 {% block title %}花名册 · OAMS{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ static_url('oams-roster.css') }}">{% endblock %}
 {% block content %}
+{% block main_attrs %} data-tab-label="花名册"{% endblock %}
 {# 花名册：这公司里有谁。一张表、按部门分组——找人的时候先想的是「哪个部的」，
    从部门往下看比从一长串姓名里扫要快。部门只做分组行，不另起一张表：五张表就是
    五遍表头，吵，而且列宽各自为政。 #}

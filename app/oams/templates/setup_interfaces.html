@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}新建页面 · OAMS{% endblock %}
 {% block content %}
+{% block main_attrs %} data-tab-label="新建页面"{% endblock %}
 {# 这一屏是「部门页面」上的动作，不是左栏里的一格：给了退路，人不会困在这里。 #}
 <p class="sub" style="margin-bottom:8px"><a href="/interfaces">← 返回部门页面</a></p>
 <h1>新建页面</h1>
