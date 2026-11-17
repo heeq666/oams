@@ -460,7 +460,6 @@ PERSONNEL_ACCESS_POINTS: dict[str, tuple[int, str]] = {
     # ---- 身份与会话：token_version 只用来比对，不出现在任何响应里 ----
     "security.py::issue_session": (1, "读在职状态与 token_version 校验并发会话，值只写进会话表"),
     "security.py::principal_for_token": (1, "票校验，token_version 只做比对"),
-    "security.py::promotion_signatures": (1, "双签列表联表取签字人姓名，只取 display_name，不碰内部字段"),
     "security.py::<module>": (2, "开发模式的取身份 SQL，token_version 只做会话比对，不进响应"),
     # ---- Web 层：服务端渲染，模板只读公开列 ----
     "web.py::setup": (1, "初始化页成员表，只选公开列"),

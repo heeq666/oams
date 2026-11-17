@@ -1,14 +1,12 @@
-"""组织规则落库三件（2026-11-16 负责人派）：主岗唯一、代理岗位最多 90 天、双签。
+"""组织规则落库两件（2026-11-16 负责人派）：主岗唯一、代理岗位最多 90 天。
 
-三件事的共同点：**判据在库里，或只在一处**。
+两件事的共同点：**判据在库里，或只在一处**。
 - 主岗唯一：表上两条排他约束分工不同——
   `position_assignments_single_primary_per_position` 管「一个岗位同时坐一个人」，
   `position_assignments_single_primary_per_member` 管「一个人同时只有一个主岗」。
   两条撞的是不同的事，api 侧按约束名给不同的 409 标记，别都翻成一句。
 - 代理 90 天：`position_assignments_acting_max_90_days` 早就在表上，这一轮补的是
   「撞了给人话」，不是判据本身。
-- 双签：表 + 一条写入路径（`security.record_promotion_signature`），「够不够两票」
-  的判据只在那里一处；同一人签两次不算两票，由库的唯一约束兜底。
 
 数据都造在这一轮自己建的一次性库里（跑完 DROP），不写共享库 55433。
 """
@@ -23,7 +21,6 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
@@ -315,90 +312,6 @@ def test_acting_exactly_ninety_days_is_allowed(world):
     with _conn(world) as conn:
         conn.execute("DELETE FROM oams.position_assignments WHERE assignment_id = %s",
                      (made["assignment_id"],))
-
-
-# ---------------------------------------------------------------------------
-# ③ 双签：表 + 一条写入路径
-# ---------------------------------------------------------------------------
-
-
-def _sign(world, member_code: str, note: str = "这一页该给全公司看"):
-    from oams.security import record_promotion_signature
-
-    with _conn(world) as conn:
-        return record_promotion_signature(conn, world["page"]["expenses"],
-                                          world["member"][member_code], note)
-
-
-def _clear_signatures(world) -> None:
-    with _conn(world) as conn:
-        conn.execute("DELETE FROM oams.interface_promotion_signatures")
-
-
-def test_one_signature_is_not_enough_and_two_different_people_are(world):
-    _clear_signatures(world)
-
-    first = _sign(world, "GA001")
-    assert first["required"] == 2
-    assert first["ready"] is False
-    assert len(first["signatures"]) == 1
-
-    second = _sign(world, "GA002", "我复核过，数据不涉及个人")
-    assert second["ready"] is True
-    assert sorted(second["signers"]) == sorted([world["member"]["GA001"],
-                                                world["member"]["GA002"]])
-    assert [row["note"] for row in second["signatures"]][0] == "这一页该给全公司看"
-
-
-def test_the_same_person_signing_twice_does_not_count_as_two(world):
-    """第二次是改主意，不是第二票：拒，而且票数不加。"""
-    _clear_signatures(world)
-    _sign(world, "GA001")
-
-    with pytest.raises(Exception) as caught:
-        _sign(world, "GA001", "我再签一次")
-
-    error = caught.value
-    assert getattr(error, "status_code", None) == 409, error
-    assert "其他成员" in str(error.detail)
-
-    with _conn(world) as conn:
-        count = conn.execute(
-            "SELECT count(*) AS n FROM oams.interface_promotion_signatures").fetchone()["n"]
-    assert count == 1
-
-
-def test_the_database_itself_keeps_one_vote_per_person(world):
-    """绕过 api 直接插第二票：库里的唯一约束挡住（不是只有函数在防）。"""
-    _clear_signatures(world)
-    _sign(world, "GA001")
-
-    with _conn(world) as conn:
-        with pytest.raises(UniqueViolation) as caught:
-            conn.execute(
-                """INSERT INTO oams.interface_promotion_signatures
-                       (interface_id, signer_member_id, note)
-                   VALUES (%s, %s, '再签一次')""",
-                (world["page"]["expenses"], world["member"]["GA001"]))
-
-    assert caught.value.diag.constraint_name == "interface_promotion_signatures_one_per_person"
-
-
-def test_a_signature_must_say_why_and_a_page_must_exist(world):
-    _clear_signatures(world)
-
-    with pytest.raises(Exception) as blank:
-        _sign(world, "GA001", "   ")
-    assert getattr(blank.value, "status_code", None) == 422
-    assert "理由" in str(blank.value.detail)
-
-    from oams.security import record_promotion_signature
-
-    with _conn(world) as conn:
-        with pytest.raises(Exception) as missing:
-            record_promotion_signature(conn, "00000000-0000-0000-0000-000000000000",
-                                       world["member"]["GA001"], "这一页该给全公司看")
-    assert getattr(missing.value, "status_code", None) == 404
 
 
 # ---------------------------------------------------------------------------

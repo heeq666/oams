@@ -10,7 +10,6 @@ from typing import Any
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from oams.config import settings
@@ -956,69 +955,6 @@ def set_interface_audience(conn, owner_org_unit_id: Any, slug: str, rows: list[d
             (owner_org_unit_id, slug, org_unit_id, can_read, can_write, can_base,
              granted_by, note),
         )
-
-
-PROMOTION_SIGNATURES_REQUIRED = 2
-
-
-def promotion_signatures(conn, interface_id: Any) -> list[dict[str, Any]]:
-    """这一页已经收到的签名票，按先来后到。
-
-    签名是「谁在什么时候为什么同意把这一页升成公司级」的证据，只追加不删改；
-    因此这里只读、不做任何覆盖。
-    """
-    return conn.execute(
-        """SELECT s.signature_id, s.interface_id, s.signer_member_id, s.signed_at, s.note,
-                  m.display_name AS signer_name
-             FROM oams.interface_promotion_signatures s
-             LEFT JOIN oams.workforce_members m ON m.member_id = s.signer_member_id
-            WHERE s.interface_id = %s
-            ORDER BY s.signed_at, s.signature_id""",
-        (interface_id,),
-    ).fetchall()
-
-
-def record_promotion_signature(conn, interface_id: Any, signer_member_id: Any, note: str) -> dict[str, Any]:
-    """给「页面升公司级」投一票：一页要两个不同的人各签一次。
-
-    只落库，不接界面——升公司级那道门还没接上，这一票先存着。
-    「够不够两票」的判据只在这里一处，`ready` 就是将来那道门要看的开关；
-    别在页面上另算一遍，两个地方各算一次迟早会给出两种答案。
-
-    同一页同一个人只能签一次（表上 `one_per_person` 管着）：第二票必须换人，
-    换人不是流程洁癖——双签的意义就在于「不是一个人说了算」。
-    """
-    row = conn.execute(
-        "SELECT interface_id, name, status FROM oams.interfaces WHERE interface_id = %s",
-        (interface_id,),
-    ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="没有这一页：签字是对着一张页签的，先确认它在不在。")
-    text = (note or "").strip()
-    if not text:
-        raise HTTPException(status_code=422, detail="签字须填写理由：说明本次同意的依据。")
-    try:
-        conn.execute(
-            """INSERT INTO oams.interface_promotion_signatures (interface_id, signer_member_id, note)
-               VALUES (%s, %s, %s)""",
-            (interface_id, signer_member_id, text),
-        )
-    except UniqueViolation:
-        raise HTTPException(
-            status_code=409,
-            detail="本人已签署：同一成员的第二份签署不计入，第二位签字须由其他成员完成。",
-        )
-    signatures = promotion_signatures(conn, interface_id)
-    signers = [str(item["signer_member_id"]) for item in signatures]
-    return {
-        "interface_id": str(row["interface_id"]),
-        "page_name": row["name"],
-        "page_status": row["status"],
-        "signatures": signatures,
-        "signers": signers,
-        "required": PROMOTION_SIGNATURES_REQUIRED,
-        "ready": len(signers) >= PROMOTION_SIGNATURES_REQUIRED,
-    }
 
 
 def grantable_org_unit_ids(conn, member_id: Any) -> set[Any] | None:
