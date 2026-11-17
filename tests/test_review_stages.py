@@ -16,7 +16,6 @@ import contextlib
 import hashlib
 import hmac
 import json
-import re
 import urllib.parse
 import uuid
 
@@ -629,60 +628,3 @@ def test_the_json_outlet_can_send_a_page_back(room):
     assert sent_back.status_code == 200, sent_back.text
     assert sent_back.json()["status"] == "draft"
     assert _row(room, waiting)["status"] == "draft"
-
-
-# ------------------------------------------------------------------ 底栏那个数
-#
-# 底栏「待本人审核 N」与 /reviews 待审核页是同一批页面：一个数在壳上、一个数在
-# 页头，差一个就等于把人指到一个对不上的清单里。取值固定从 /board 读——/reviews
-# 那一页底栏不画这个入口（页头自己就有数），模板里写死的。
-
-def _badge(room) -> int:
-    body = room["client"]().get("/board").text
-    found = re.search(r'待本人审核<span class="n">(\d+)</span>', body)
-    if found:
-        return int(found.group(1))
-    assert "待本人审核</a>" in body, "底栏没有「待本人审核」入口"
-    return 0
-
-
-def _queue_pill(room) -> int:
-    body = room["client"]().get("/reviews").text
-    found = re.search(r"待本人审核 (\d+)</span>", body)
-    assert found, "审核页头上没有待审数"
-    return int(found.group(1))
-
-
-def test_the_status_bar_count_is_the_queue_count(room):
-    """底栏数与清单数必须相等，而且是按人、按部门范围算出来的那一个。"""
-    room["as_"](DESIGN_REVIEWER)
-    before_reviewer = _badge(room)
-    room["as_"](PLATFORM)
-    before_platform = _badge(room)
-
-    mine = room["page"](room["design"])
-    elsewhere = room["page"](room["hr"])
-    at_company = room["page"](room["design"], stage="company")
-
-    # 部门负责人：只多出自己部门那张，别的部门和公司终审都不进这个数。
-    room["as_"](DESIGN_REVIEWER)
-    assert _badge(room) == before_reviewer + 1
-    assert _queue_pill(room) == before_reviewer + 1
-    queue = room["client"]().get("/reviews").text
-    assert f"/reviews/{mine}/approve" in queue
-    assert f"/reviews/{elsewhere}/approve" not in queue
-    assert f"/reviews/{at_company}/approve" not in queue
-
-    # 系统管理员不看部门：三张全算，底栏与清单仍然相等。
-    room["as_"](PLATFORM)
-    assert _badge(room) == before_platform + 3
-    assert _queue_pill(room) == before_platform + 3
-
-
-def test_a_member_without_review_rights_gets_no_number(room):
-    """/reviews 对没有审核权的人是一个拒绝页，底栏就不该出现一个点进去没有页的数。"""
-    room["page"](room["design"])
-    room["as_"](DESIGN_AUTHOR)
-
-    body = room["client"]().get("/board").text
-    assert "待本人审核" not in body

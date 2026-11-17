@@ -2358,26 +2358,6 @@ def _review_refusal(powers: dict[str, Any], page: Any) -> str | None:
     return "初审需要 workforce.interfaces/review 权限"
 
 
-def pending_review_count(conn, principal: dict[str, Any]) -> int:
-    """底栏「待本人审核 N」里那个 N：与 `/reviews` 待审核页是同一批页面。
-
-    页面自己列的是 `mine`（这个人能签的 pending 页，构造方式是
-    `_review_refusal(powers, row) is None`），这个数就是它的条数——所以这里读的
-    是同一对函数，不再写一份 SQL 判据。两处各算一套是这个数最容易走偏的地方：
-    底栏说 3、点进去 2，比不显示还坏。
-
-    取不到审核权的人返回 0：`/reviews` 对他们是一个拒绝页，
-    底栏不该出现一个点进去没有对应页面的数字。底栏本来也只在有审核入口时画。
-    """
-    powers = _review_powers(conn, principal)
-    if not (powers["department"] or powers["company"]):
-        return 0
-    rows = conn.execute(
-        """SELECT org_unit_id, review_stage, status FROM oams.interfaces
-            WHERE status = 'pending'""").fetchall()
-    return sum(1 for row in rows if _review_refusal(powers, row) is None)
-
-
 def _cross_department(conn, page: Any) -> bool:
     """Whether this version was written on top of another department's page.
 

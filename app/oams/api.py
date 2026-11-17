@@ -2110,9 +2110,6 @@ async def attach_browser_principal(request, call_next):
     request.state.dept_active = None
     # 协作室入口按钮上的未读数。只在整页渲染时算：htmx 片段不画外壳，算了就是白查。
     request.state.collab_unread = 0
-    # 底栏「待本人审核 N」里的数。判据不在这里写：`web.pending_review_count` 用的
-    # 就是 `/reviews` 待审核页那一对函数，两处差一个数都算 bug。
-    request.state.review_pending = 0
     # Highlight the department the URL is inside, so the sidebar shows where you are.
     parts = [p for p in request.url.path.split("/") if p]
     if len(parts) >= 2 and parts[0] == "departments":
@@ -2165,10 +2162,6 @@ async def attach_browser_principal(request, call_next):
             # 徽章只在整页出现。片段响应（/collab 里那几条）不画外壳，跳过这次查询。
             if request.method == "GET" and not request.url.path.startswith("/collab"):
                 request.state.collab_unread = collab.unread_total(conn, member_id)
-                # 审核页自己头上就有待审数，底栏在那页不画（见 base.html），也就不必算。
-                if nav["review"] and not request.url.path.startswith("/reviews"):
-                    request.state.review_pending = web_ui.pending_review_count(
-                        conn, request.state.member)
     return await call_next(request)
 
 
