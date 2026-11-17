@@ -933,9 +933,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .statusbar-tab.on, .statusbar-roster.on { color: var(--ink); }
   .statusbar-tab .label { position: relative; display: block; overflow: hidden;
                           text-overflow: ellipsis; white-space: nowrap; }
-  .statusbar-tab.on .label::after { content: ""; position: absolute; left: 0; right: 0;
-                                    bottom: -3px; height: 2px; border-radius: 1px;
-                                    background: var(--ink-2); }
+  .statusbar-tab.on .label::after,
+  .statusbar-roster.on .label::after { content: ""; position: absolute; left: 0; right: 0;
+                                       bottom: -3px; height: 2px; border-radius: 1px;
+                                       background: var(--ink-2); }
   /* 右侧只有花名册：固定入口，不占「打开过的页面」那一列。 */
   .statusbar-right { flex: none; margin-left: auto; display: flex; align-items: center; gap: 8px; }
   .statusbar-roster .roster-ico { width: 16px; height: 16px; display: block; }
