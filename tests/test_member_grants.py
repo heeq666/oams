@@ -249,7 +249,7 @@ def test_revoking_keeps_the_row_and_only_stamps_the_time(room):
 
 
 def test_the_list_separates_named_grants_from_position_grants(room):
-    """清单要能分清「被点名」和「岗位」：同一个人两种来源都在时，标签不能混。"""
+    """清单要能分清「点名授权」和「岗位」：同一个人两种来源都在时，标签不能混。"""
     room["as_"](PLATFORM)
     room["wipe"]()
     assert room["grant"](units=[room["hr"]]).status_code == 303
@@ -257,7 +257,7 @@ def test_the_list_separates_named_grants_from_position_grants(room):
     shown = room["page"]()
     assert shown.status_code == 200, shown.text
     assert "成员与权限" in shown.text
-    assert "被点名" in shown.text
+    assert "点名授权" in shown.text
     # 种子里设计负责人的那些是岗位档，收不动，页面上要说清去哪里改
     assert "岗位" in shown.text
 

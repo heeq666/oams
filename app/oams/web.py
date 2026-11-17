@@ -4007,7 +4007,7 @@ def _member_grant_rows(conn, where: str) -> list[dict[str, Any]]:
     shaped = []
     for row in rows:
         if row["subject_type"] == "member":
-            who, source = row["member_name"] or "（已删除的成员）", "被点名"
+            who, source = row["member_name"] or "（已删除的成员）", "点名授权"
         else:
             # 岗位档是长期安排，它的范围靠岗位所在的部门来解释（授权行本身写 all 是
             # 历史原因，部门边界在路由层收窄，见 _grant_pilot_department_lead 的注释）。
@@ -4021,7 +4021,9 @@ def _member_grant_rows(conn, where: str) -> list[dict[str, Any]]:
 
 
 @router.get("/admin/grants", response_class=HTMLResponse)
-def admin_grants(request: Request, saved: str | None = None, error: str | None = None):
+def admin_grants(request: Request, saved: str | None = None, error: str | None = None,
+                 app_changed: str | None = None, app_revoked: str | None = None,
+                 app_name: str | None = None, app_error: str | None = None):
     """「成员与权限」：点名给某个人几个部门，不给系统配置。
 
     读的就是授权表本身，不另造聚合接口（契约 docs/architecture/member-grant-contract.md）：
@@ -4043,6 +4045,10 @@ def admin_grants(request: Request, saved: str | None = None, error: str | None =
         names = {row["org_unit_id"]: row["name"] for row in units}
         grantable = _reachable_departments(conn, principal["member_id"])
         can_company = security.has_company_scope(conn, principal["member_id"])
+        # 外部应用也是授权的一种，清单并在这一页（2026-11-17 老大定的）：
+        # 判据跟原来那页一样——公司级 + workforce.grants/manage。
+        can_manage_apps = _is_company_app_admin(conn, principal)
+        apps = _connected_app_rows(conn) if can_manage_apps else []
         active_rows = _member_grant_rows(
             conn, "g.revoked_at IS NULL AND g.valid_from <= now()"
                   " AND (g.valid_until IS NULL OR now() < g.valid_until)")
@@ -4076,6 +4082,10 @@ def admin_grants(request: Request, saved: str | None = None, error: str | None =
         "saved": saved, "error": error,
         "csrf": _form_token(request, MEMBER_GRANT_PURPOSE),
         "csrf_revoke": _form_token(request, MEMBER_GRANT_REVOKE_PURPOSE),
+        "apps": apps, "can_manage_apps": can_manage_apps,
+        "app_csrf": _form_token(request, CONNECTED_APPS_PURPOSE),
+        "app_changed": app_changed, "app_revoked": app_revoked,
+        "app_name": app_name, "app_error": app_error,
     })
 
 
@@ -4979,41 +4989,28 @@ def _is_company_app_admin(conn, member: dict[str, Any]) -> bool:
             and has_permission(conn, member["member_id"], "workforce.grants", "manage"))
 
 
-@router.get("/settings/apps", response_class=HTMLResponse)
-def connected_apps_page(request: Request, changed: str | None = None,
-                        revoked: str | None = None, name: str | None = None,
-                        error: str | None = None):
-    """公司里连了哪些应用；公司级管理员才能看，其余人看到一句为什么。"""
+def _connected_app_rows(conn) -> list[Any]:
+    """公司里连了哪些应用：清单要的那几列（「谁建的」只取 display_name）。"""
 
-    member = _member(request)
-    if member is None:
-        return RedirectResponse(url="/login?next=/settings/apps", status_code=302)
-    with connection() as conn:
-        allowed = _is_company_app_admin(conn, member)
-        apps = []
-        if allowed:
-            apps = conn.execute(
-                """SELECT p.app_id, p.name, p.status, p.created_at,
-                          (SELECT count(*) FROM oams.app_authorizations a
-                            WHERE a.app_id = p.app_id AND a.revoked_at IS NULL
-                              AND a.valid_until > now()) AS authorized_members,
-                          (SELECT max(a.last_token_issued_at) FROM oams.app_authorizations a
-                            WHERE a.app_id = p.app_id) AS last_token_issued_at,
-                          m.display_name AS owner_name
-                     FROM oams.connected_apps p
-                     LEFT JOIN oams.workforce_members m ON m.member_id = p.owner_member_id
-                    ORDER BY last_token_issued_at DESC NULLS LAST, p.created_at DESC"""
-            ).fetchall()
-    return TEMPLATES.TemplateResponse(request, "connected_apps.html", {
-        "member": member,
-        "apps": apps,
-        "can_manage": allowed,
-        "csrf": _form_token(request, CONNECTED_APPS_PURPOSE),
-        "changed": changed,
-        "revoked": revoked,
-        "changed_name": name,
-        "error": error,
-    })
+    return conn.execute(
+        """SELECT p.app_id, p.name, p.status, p.created_at,
+                  (SELECT count(*) FROM oams.app_authorizations a
+                    WHERE a.app_id = p.app_id AND a.revoked_at IS NULL
+                      AND a.valid_until > now()) AS authorized_members,
+                  (SELECT max(a.last_token_issued_at) FROM oams.app_authorizations a
+                    WHERE a.app_id = p.app_id) AS last_token_issued_at,
+                  m.display_name AS owner_name
+             FROM oams.connected_apps p
+             LEFT JOIN oams.workforce_members m ON m.member_id = p.owner_member_id
+            ORDER BY last_token_issued_at DESC NULLS LAST, p.created_at DESC"""
+    ).fetchall()
+
+
+@router.get("/settings/apps")
+def connected_apps_page():
+    """旧入口：外部应用的清单已经并进「成员与权限」页，这里只把人送过去。"""
+
+    return RedirectResponse(url="/admin/grants#apps", status_code=303)
 
 
 @router.post("/settings/apps/{app_id}/status")
@@ -5028,21 +5025,22 @@ def connected_app_status(request: Request, app_id: UUID, csrf: str = Form(...),
     with connection() as conn:
         if not _is_company_app_admin(conn, member):
             return RedirectResponse(
-                url="/settings/apps?error=" + urllib.parse.quote("只有公司级管理员能改应用状态。"),
+                url="/admin/grants?app_error=" + urllib.parse.quote("只有公司级管理员能改应用状态。") + "#apps",
                 status_code=303)
     try:
         result = api.set_connected_app_status(
             app_id, AppStatusUpdate(status=status, reason=reason), member)
     except HTTPException as exc:
         return RedirectResponse(
-            url="/settings/apps?error=" + urllib.parse.quote(str(exc.detail)), status_code=303)
+            url="/admin/grants?app_error=" + urllib.parse.quote(str(exc.detail)) + "#apps",
+            status_code=303)
     except (ValidationError, ValueError):
         return RedirectResponse(
-            url="/settings/apps?error=" + urllib.parse.quote("状态只能是启用或停用。"),
+            url="/admin/grants?app_error=" + urllib.parse.quote("状态只能是启用或停用。") + "#apps",
             status_code=303)
-    query = f"changed={result['status']}&revoked={result['sessions_revoked']}&name=" + \
+    query = f"app_changed={result['status']}&app_revoked={result['sessions_revoked']}&app_name=" + \
             urllib.parse.quote(result["name"])
-    return RedirectResponse(url=f"/settings/apps?{query}", status_code=303)
+    return RedirectResponse(url=f"/admin/grants?{query}#apps", status_code=303)
 
 
 @router.post("/settings/departments/{org_unit_id}/icon")
