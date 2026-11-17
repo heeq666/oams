@@ -1535,6 +1535,16 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       if (el.scrollTop <= 24) pullEarlier(el);
     }, true);
   })();
+  // 权限弹窗里的签字：签完换回来的是弹窗这一块内容，人正停在弹窗下半截。
+  // 后端把拒绝的话放在弹窗顶上（与保存权限同一个位置），不滚上去就看不见——
+  // 签字失败时把弹窗滚回顶部，只在这一种情况下动，别把人从刚看的地方拉走。
+  document.body.addEventListener("htmx:afterSwap", function (event) {
+    var target = event.detail && event.detail.target;
+    if (!target || target.id !== "access-sheet-body") return;
+    if (!target.querySelector(".flash.error")) return;
+    var sheet = document.getElementById("access-sheet");
+    if (sheet) sheet.scrollTop = 0;
+  });
 </script>
 </body>
 </html>

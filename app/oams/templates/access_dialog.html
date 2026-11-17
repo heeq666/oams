@@ -78,6 +78,7 @@
     <span class="pill success">你已签</span>
     {% endif %}
   </div>
+  {% if signed %}<div class="flash" role="status">已签字。这一票记下了。</div>{% endif %}
   {% if promotions.signatures %}
   <ul class="sign-list">
     {% for s in promotions.signatures %}
@@ -93,8 +94,12 @@
 </section>
 
 <dialog id="sign-sheet" class="access-sheet narrow" aria-label="签这一票">
+  {# 交回弹窗里换这一块，而不是整页跳走：签完人还在原来那段权限旁边，
+     后端 303 回来的「已签字」与新的票况就地生效。没有 htmx 时退回普通表单提交。 #}
   <form method="post"
         action="/reviews/settings/{{ page.org_code }}/{{ page.slug }}/access/sign"
+        hx-post="/reviews/settings/{{ page.org_code }}/{{ page.slug }}/access/sign"
+        hx-target="#access-sheet-body" hx-swap="innerHTML"
         class="access-form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="card-head">
@@ -106,8 +111,8 @@
               onclick="document.getElementById('sign-sheet').close()">取消</button>
     </div>
     <div class="field" style="margin-top:12px">
-      <label for="sign-reason">理由</label>
-      <textarea id="sign-reason" name="reason" rows="4" required maxlength="500"></textarea>
+      <label for="sign-note">理由</label>
+      <textarea id="sign-note" name="note" rows="4" required maxlength="500"></textarea>
     </div>
     <div style="margin-top:16px">
       <button type="submit">确认签字</button>
