@@ -2043,8 +2043,9 @@ def _shell_rail(path, nav, departments, dept_active, caps):
     head = path.strip("/").split("/")[0] if path.strip("/") else ""
     items = []
 
-    def add(label, href, on=False):
-        items.append({"label": label, "href": href, "on": bool(on)})
+    def add(label, href, on=False, code=""):
+        # code 只给部门项：模板靠它挑图标（FIN 财务、OPS 运维…），没有就按名字认。
+        items.append({"label": label, "href": href, "on": bool(on), "code": code})
 
     # 建页是「部门页面」那一页上的动作，URL 仍在 /setup 下：它不占左栏，从
     # 「部门页面」上的按钮进去，停在它上面时加亮父项。
@@ -2056,7 +2057,7 @@ def _shell_rail(path, nav, departments, dept_active, caps):
             add("公司总览", "/progress", path.startswith("/progress"))
         for row in departments:
             add(row["name"], "/departments/" + str(row["org_unit_id"]),
-                dept_active == row["org_unit_id"])
+                dept_active == row["org_unit_id"], row.get("org_code") or "")
     elif head in ("interfaces", "board"):
         add("汇报汇总", "/interfaces/board", path.startswith("/interfaces/board"))
         if nav.get("departments"):
@@ -2125,7 +2126,7 @@ async def attach_browser_principal(request, call_next):
             if nav["departments"]:
                 if has_company_scope(conn, member_id):
                     request.state.dept_rail = conn.execute(
-                        """SELECT org_unit_id, name FROM oams.org_units
+                        """SELECT org_unit_id, org_code, name FROM oams.org_units
                            WHERE status = 'active' AND unit_type <> 'company' ORDER BY name""").fetchall()
                 else:
                     # 自己的部门 + 有页面开给我的部门。第二类只在被勾了「查看/编辑」
@@ -2135,7 +2136,7 @@ async def attach_browser_principal(request, call_next):
                     scoped |= shared_org_unit_ids(conn, member_id)
                     if scoped:
                         request.state.dept_rail = conn.execute(
-                            """SELECT org_unit_id, name FROM oams.org_units
+                            """SELECT org_unit_id, org_code, name FROM oams.org_units
                                WHERE status = 'active' AND org_unit_id = ANY(%s) ORDER BY name""",
                             (list(scoped),)).fetchall()
             caps = {
