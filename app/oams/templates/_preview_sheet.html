@@ -20,29 +20,38 @@
 <style>
   .thumb {
     display: block;
-    width: 288px;
-    max-width: 100%;
+    width: 100%;
     height: auto;            /* 外壳给 button 定死 30 高，缩略要按自己的框走 */
-    margin: 12px auto 0;
+    margin: 12px 0 0;
     padding: 0;
     border: 1px solid var(--line);
     border-radius: 18px;
     background: var(--card);
     overflow: hidden;
+    position: relative;
     cursor: zoom-in;
     text-align: left;
   }
   .thumb:hover { border-color: var(--ring); }
   .thumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .thumb-frame { display: block; width: 100%; height: 176px; overflow: hidden; }
+  /* 底边淡出：撑不满一屏也看得出「下面还有」，不用滚动条。 */
+  .thumb::after {
+    content: "";
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    height: 48px;
+    background: linear-gradient(to bottom, transparent, var(--card));
+    pointer-events: none;
+  }
+  .thumb-frame { display: block; width: 100%; height: 360px; overflow: hidden; }
   .thumb-scaled {
     display: block;
     width: 1200px;
-    transform: scale(0.24);
+    transform: scale(var(--thumb-scale, .32));
     transform-origin: top left;
     pointer-events: none;
   }
-  .thumb-scaled:empty { background: var(--subtle); height: 733px; }
+  .thumb-scaled:empty { background: var(--subtle); height: 1100px; }
 
   .pick-row { cursor: pointer; }
   .pick-row.on { background: var(--subtle); }
@@ -75,54 +84,77 @@
 <script>
   // 页面设置：点一行换右栏那张小图；点小图开弹窗。待审核卡片的小图自带 load，不靠这里。
   (function () {
-    var sheet = document.getElementById('preview-sheet');
-    if (!sheet) return;
-    var sheetTitle = document.getElementById('preview-sheet-title');
-    var sheetBody = document.getElementById('preview-sheet-body');
-
-    function openSheet(url, title) {
-      sheetTitle.textContent = title || '';
-      sheetBody.innerHTML = '';
-      sheet.showModal();
-      htmx.ajax('GET', url, { target: sheetBody, swap: 'innerHTML' });
+    function fitThumb(thumb) {
+      var frame = thumb.querySelector('.thumb-frame');
+      if (!frame) return;
+      var width = frame.clientWidth;
+      if (!width) return;
+      thumb.style.setProperty('--thumb-scale', (width / 1200).toFixed(4));
+      frame.style.height = Math.max(340, Math.min(420, Math.round(width * 0.42))) + 'px';
+    }
+    function fitThumbs() {
+      document.querySelectorAll('.thumb').forEach(fitThumb);
     }
 
-    document.addEventListener('click', function (event) {
-      var close = event.target.closest('[data-preview-close]');
-      if (close) { sheet.close(); return; }
+    function init() {
+      fitThumbs();
+      if (window.htmx && htmx.onLoad) htmx.onLoad(fitThumbs);
+      window.addEventListener('resize', fitThumbs);
 
-      var opener = event.target.closest('[data-preview-open]');
-      if (opener) { openSheet(opener.dataset.previewUrl, opener.dataset.previewTitle); return; }
+      var sheet = document.getElementById('preview-sheet');
+      if (!sheet) return;
+      var sheetTitle = document.getElementById('preview-sheet-title');
+      var sheetBody = document.getElementById('preview-sheet-body');
 
-      var row = event.target.closest('tr[data-preview-url]');
-      if (row && !event.target.closest('button, a, input, select')) selectRow(row);
-    });
+      function openSheet(url, title) {
+        sheetTitle.textContent = title || '';
+        sheetBody.innerHTML = '';
+        sheet.showModal();
+        htmx.ajax('GET', url, { target: sheetBody, swap: 'innerHTML' });
+      }
 
-    // 键盘：行和缩略都能 Tab 到，回车/空格跟点一下同效。
-    document.addEventListener('keydown', function (event) {
-      if (event.key !== 'Enter' && event.key !== ' ') return;
-      var opener = event.target.closest && event.target.closest('[data-preview-open]');
-      if (opener) { event.preventDefault(); openSheet(opener.dataset.previewUrl, opener.dataset.previewTitle); return; }
-      var row = event.target.closest && event.target.closest('tr[data-preview-url]');
-      if (row) { event.preventDefault(); selectRow(row); }
-    });
+      function selectRow(row) {
+        document.querySelectorAll('tr.pick-row.on').forEach(function (other) {
+          if (other !== row) other.classList.remove('on');
+        });
+        row.classList.add('on');
+        var thumb = document.getElementById('preview-thumb');
+        var body = document.getElementById('preview-thumb-body');
+        var title = document.getElementById('preview-title');
+        if (!thumb || !body) return;
+        thumb.dataset.previewUrl = row.dataset.previewUrl;
+        thumb.dataset.previewTitle = row.dataset.previewTitle;
+        if (title) title.textContent = row.dataset.previewShort || '';
+        body.innerHTML = '';
+        htmx.ajax('GET', row.dataset.previewUrl, { target: body, swap: 'innerHTML' });
+      }
 
-    sheet.addEventListener('close', function () { sheetBody.innerHTML = ''; });
+      document.addEventListener('click', function (event) {
+        if (event.target.closest('[data-preview-close]')) { sheet.close(); return; }
 
-    function selectRow(row) {
-      document.querySelectorAll('tr.pick-row.on').forEach(function (other) {
-        if (other !== row) other.classList.remove('on');
+        var opener = event.target.closest('[data-preview-open]');
+        if (opener) { openSheet(opener.dataset.previewUrl, opener.dataset.previewTitle); return; }
+
+        var row = event.target.closest('tr[data-preview-url]');
+        if (row && !event.target.closest('button, a, input, select')) selectRow(row);
       });
-      row.classList.add('on');
-      var thumb = document.getElementById('preview-thumb');
-      var body = document.getElementById('preview-thumb-body');
-      var title = document.getElementById('preview-title');
-      if (!thumb || !body) return;
-      thumb.dataset.previewUrl = row.dataset.previewUrl;
-      thumb.dataset.previewTitle = row.dataset.previewTitle;
-      if (title) title.textContent = row.dataset.previewShort || '';
-      body.innerHTML = '';
-      htmx.ajax('GET', row.dataset.previewUrl, { target: body, swap: 'innerHTML' });
+
+      // 键盘：行和缩略都能 Tab 到，回车/空格与点击同效。
+      document.addEventListener('keydown', function (event) {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        var opener = event.target.closest && event.target.closest('[data-preview-open]');
+        if (opener) { event.preventDefault(); openSheet(opener.dataset.previewUrl, opener.dataset.previewTitle); return; }
+        var row = event.target.closest && event.target.closest('tr[data-preview-url]');
+        if (row) { event.preventDefault(); selectRow(row); }
+      });
+
+      sheet.addEventListener('close', function () { sheetBody.innerHTML = ''; });
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
     }
   })();
 </script>

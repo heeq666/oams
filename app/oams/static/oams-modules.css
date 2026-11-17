@@ -1050,15 +1050,8 @@
   color: var(--oams-ink);
 }
 
-/* Preview mode is a review artefact: a dashed outline says "this is not live".
- * 原来这里还有一条 padding-top: 18px，是给「预览」角标让位置的——角标 2026-10-30
- * 就下线了（render_preview 的 docstring 写着），18 是档外值，随之删掉。 */
-.wh-interface-preview .wh-container,
-.wh-interface-preview .wh-input,
-.wh-interface-preview .wh-display {
-  outline: 1px dashed var(--oams-line-strong);
-  outline-offset: -1px;
-}
+/* 预览态不再画虚线框（2026-11-17）：外壳一道、里面每个输入框各一道，缩略里叠成
+ * 一堆重叠的框，老大看图说「像草稿」。这块已删；分隔件只留留白与标题，不画点线。 */
 
 /* Readonly is the manager view: no widgets at all, so no widget affordances. */
 .wh-interface-readonly .wh-input-role { display: none; }
