@@ -953,6 +953,78 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .dev-item .nm { font-weight: 500; }
   .dev-item .role { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
   .dev-menu .sep { height: 1px; margin: 8px 0; background: var(--line); }
+
+  /* ---- 底部状态栏与开始面板（2026-11-17） ------------------------------------
+     左栏不再在内容区占一列：它变成底栏最左边的一颗开始按钮，竖排入口从按钮
+     上方浮起。底栏贴底全宽、浮在内容之上，内容区底内距就是它的高度。 */
+  :root { --statusbar-h: 45px; }   /* 44 的栏 + 1 的边线 */
+  .app-frame, .app-frame.no-rail { display: block; }
+  .app-frame > main { padding-bottom: calc(var(--statusbar-h) + 16px); }
+
+  .statusbar { position: fixed; right: 0; bottom: 0; left: 0; z-index: 30;
+               box-sizing: content-box; height: 44px;
+               display: flex; align-items: center; gap: 8px; padding: 0 8px;
+               background: var(--card); border-top: 1px solid var(--line); }
+  .statusbar .start-btn { flex: none; width: 44px; height: 44px; padding: 0;
+                          display: grid; place-items: center; border: 0;
+                          border-radius: var(--r-control); background: none;
+                          color: var(--ink-2); cursor: pointer; }
+  .statusbar .start-btn:hover { background: var(--line-soft); color: var(--ink); }
+  .statusbar .start-btn[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+  .start-btn svg { width: 24px; height: 24px; display: block; }
+
+  /* 已打开的页面：最近打开的在最左，最多 8 个；装不下就横滚，不裁成省略号。 */
+  .statusbar-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
+                    gap: 8px; overflow-x: auto; scrollbar-width: none; }
+  .statusbar-tabs::-webkit-scrollbar { display: none; }
+  .statusbar-tab { flex: none; display: inline-flex; align-items: center; gap: 8px;
+                   max-width: 220px; height: 30px; padding: 0 8px 0 12px;
+                   border-radius: var(--r-small); color: var(--muted);
+                   text-decoration: none; font-size: 13px; }
+  .statusbar-tab:hover { background: var(--line-soft); color: var(--ink); }
+  .statusbar-tab.on { background: var(--hover); color: var(--ink); font-weight: 500; }
+  .statusbar-tab .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .statusbar-tab .x { flex: none; width: 20px; height: 20px; padding: 0; display: grid;
+                      place-items: center; border: 0; border-radius: var(--r-small);
+                      background: none; color: var(--muted); font: inherit;
+                      font-size: 14px; line-height: 1; cursor: pointer; }
+  .statusbar-tab .x:hover { background: var(--subtle); color: var(--ink); }
+  .statusbar-todo { flex: none; margin-left: auto; display: inline-flex; align-items: center;
+                    gap: 8px; height: 30px; padding: 0 12px; border-radius: var(--r-pill);
+                    color: var(--ink); text-decoration: none; font-size: 13px; }
+  .statusbar-todo:hover { background: var(--line-soft); }
+  .statusbar-todo .n { box-sizing: border-box; min-width: 20px; height: 20px; padding: 0 6px;
+                       border-radius: var(--r-pill); background: var(--accent);
+                       color: var(--on-accent); font-size: 12px; line-height: 20px;
+                       text-align: center; }
+
+  /* 开始面板：从底栏上方浮起，竖排；上面一节是本页所在的那组，下面是全站入口。 */
+  .start-panel { position: fixed; left: 8px; bottom: calc(var(--statusbar-h) + 8px);
+                 z-index: var(--z-popover); box-sizing: border-box; width: 320px;
+                 max-height: calc(100vh - var(--statusbar-h) - 96px); overflow-y: auto;
+                 padding: 8px; background: var(--card); border: 1px solid var(--line);
+                 border-radius: var(--r-card); box-shadow: var(--tip-shadow); }
+  .start-panel[hidden] { display: none; }
+  .start-item { display: flex; align-items: center; gap: 12px; height: 30px;
+                padding: 0 8px; border-radius: var(--r-small);
+                color: var(--ink); text-decoration: none; font-size: 14px; }
+  .start-item:hover { background: var(--line-soft); }
+  .start-item.on { background: var(--hover); font-weight: 500; }
+  .start-item .rail-ico { flex: none; }
+  .start-sep { height: 1px; margin: 8px 0; background: var(--line); }
+
+  /* 贴底的浮层给底栏让位：错误提示、开发角标都往上挪一个栏高，
+     否则它们会压在底栏上，把开始按钮和待办盖掉。 */
+  .flash.error { bottom: calc(var(--statusbar-h) + 20px); }
+  .dev-switch { bottom: calc(var(--statusbar-h) + 16px); }
+  body.has-collab .dev-switch { bottom: calc(var(--statusbar-h) + 34px); }
+
+  @media (max-width: 760px) {
+    /* 窄屏只留三样：开始、当前页、待办。 */
+    .statusbar-tab:not(.on) { display: none; }
+    .statusbar-tab .x { display: none; }
+    .start-panel { right: 8px; width: auto; }
+  }
 </style>
 </head>
 {% set path = request.url.path %}
@@ -1050,16 +1122,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
    agrees about what sits under the entry it belongs to. #}
 {% set rails = request.state.rail or [] %}
 {% from "_rail_icons.html" import rail_icon %}
-<div class="app-frame{% if not rails %} no-rail{% endif %}">
-  {% if rails %}
-  {# 一列图标，名字由下面那颗共享胶囊说（脚本建）。文字仍留在链接里，字号 0 藏起来，
-     读屏照念，所以图标栏不丢无障碍；部门用同一个建筑图标，靠名字区分。 #}
-  <aside class="app-rail" aria-label="本节导航">
-    {% for item in rails %}
-      <a href="{{ item.href }}" class="rail-item{% if item.on %} on{% endif %}"{% if item.on %} aria-current="page"{% endif %}>{{ rail_icon(item.label, item.code or '', item.icon_key or '') }}<span class="rail-sr">{{ item.label }}</span></a>
-    {% endfor %}
-  </aside>
-  {% endif %}
+<div class="app-frame no-rail">
   <main>
   {# A one-pixel marker at the top of the content: it leaves the scrolling
      viewport at exactly 40px, which is the threshold the capsule waits for.
@@ -1068,6 +1131,45 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   <div class="bar-sentinel" aria-hidden="true"></div>
   {% block content %}{% endblock %}
   </main>
+</div>
+{# 开始面板与底部状态栏（2026-11-17）。左栏不再占内容区一列：入口都收在底栏最左边
+   的开始按钮里，上面一节是本页所在的那一组（与 rail 同源，停在哪项上就加亮哪项），
+   下面是全站入口。已打开的页面由脚本按 localStorage 里最近打开过的地址画出来。 #}
+{% set review_pending = request.state.review_pending or 0 %}
+<nav class="start-panel" id="start-panel" aria-label="开始" hidden>
+  {# 两节分开包：第一节点进某处后看的是「这一节里还有哪几屏」，第二节是全站六处。
+     包一层是为了让图标、读屏名和「哪一节」这件事有地方落，而不是靠顺序猜。 #}
+  <div class="start-sect" data-sect="rail">
+  {% for item in rails %}
+  <a class="start-item{% if item.on %} on{% endif %}" href="{{ item.href }}"{% if item.on %} aria-current="page"{% endif %}>{{ rail_icon(item.label, item.code or '', item.icon_key or '') }}<span class="start-label">{{ item.label }}</span></a>
+  {% endfor %}
+  </div>
+  {% if rails %}<div class="start-sep" aria-hidden="true"></div>{% endif %}
+  <div class="start-sect" data-sect="global">
+  {% if caps.progress %}<a class="start-item{% if path.startswith('/progress') %} on{% endif %}" href="/progress"{% if path.startswith('/progress') %} aria-current="page"{% endif %}>{{ rail_icon('公司总览', '', 'gauge') }}<span class="start-label">公司总览</span></a>{% endif %}
+  {% if caps.departments %}<a class="start-item{% if path.startswith('/departments') %} on{% endif %}" href="/departments"{% if path.startswith('/departments') %} aria-current="page"{% endif %}>{{ rail_icon('各部门', '', 'building-2') }}<span class="start-label">各部门</span></a>{% endif %}
+  {% if caps.progress %}<a class="start-item{% if path.startswith('/interfaces/board') %} on{% endif %}" href="/interfaces/board"{% if path.startswith('/interfaces/board') %} aria-current="page"{% endif %}>{{ rail_icon('汇报中心', '', 'clipboard-list') }}<span class="start-label">汇报中心</span></a>{% endif %}
+  {% if caps.departments %}<a class="start-item{% if path == '/interfaces' or path.startswith('/setup/interfaces') %} on{% endif %}" href="/interfaces"{% if path == '/interfaces' or path.startswith('/setup/interfaces') %} aria-current="page"{% endif %}>{{ rail_icon('部门页面', '', 'files') }}<span class="start-label">部门页面</span></a>{% endif %}
+  {% if caps.review %}<a class="start-item{% if path.startswith('/reviews') %} on{% endif %}" href="/reviews"{% if path.startswith('/reviews') %} aria-current="page"{% endif %}>{{ rail_icon('审核', '', 'clipboard-check') }}<span class="start-label">审核</span></a>{% endif %}
+  {% if caps.admin %}<a class="start-item{% if path.startswith('/settings') or path.startswith('/admin') or path.startswith('/setup') %} on{% endif %}" href="/settings"{% if path.startswith('/settings') or path.startswith('/admin') or path.startswith('/setup') %} aria-current="page"{% endif %}>{{ rail_icon('设置', '', 'settings') }}<span class="start-label">设置</span></a>{% endif %}
+  </div>
+</nav>
+<div class="statusbar" id="statusbar">
+  <button type="button" class="start-btn" id="start-btn" aria-controls="start-panel"
+          aria-expanded="false" aria-haspopup="true" aria-label="开始" title="开始">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+      <rect x="4" y="4" width="7" height="7" rx="1.6"></rect>
+      <rect x="13" y="4" width="7" height="7" rx="1.6"></rect>
+      <rect x="4" y="13" width="7" height="7" rx="1.6"></rect>
+      <rect x="13" y="13" width="7" height="7" rx="1.6"></rect>
+    </svg>
+  </button>
+  <div class="statusbar-tabs" id="statusbar-tabs" aria-label="已打开的页面"></div>
+  {% if caps.review and not path.startswith('/reviews') %}
+  {# 审核页自己头上就有待审数，底栏在这一页不重复。 #}
+  <a class="statusbar-todo" href="/reviews">待本人审核{% if review_pending %}<span class="n">{{ review_pending }}</span>{% endif %}</a>
+  {% endif %}
 </div>
 {% endblock %}
 {# Floating panels live at the end of <body>, never inside their trigger: <details>,
@@ -1697,6 +1799,134 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     window.addEventListener('resize', function () {
       if (drawn >= 0) show(drawn);
     });
+  })();
+</script>
+<script>
+  // 底部状态栏：开始面板 + 已打开的页面（2026-11-17）。
+  // 标签只记「最近打开过的页面」：标题与地址存 localStorage，刷新后还在；
+  // 点一下就是整页跳转，不做单页应用那套状态保留。
+  (function () {
+    var TABS_KEY = 'oams.tabs.v1', SEEN_KEY = 'oams.start.seen', MAX = 8;
+    var bar = document.getElementById('statusbar');
+    var tabs = document.getElementById('statusbar-tabs');
+    var panel = document.getElementById('start-panel');
+    var btn = document.getElementById('start-btn');
+    if (!bar || !tabs || !panel || !btn) return;
+
+    function read(key, fallback) {
+      try {
+        var raw = localStorage.getItem(key);
+        return raw === null ? fallback : JSON.parse(raw);
+      } catch (e) { return fallback; }
+    }
+    function write(key, value) {
+      try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+    }
+    function pageTitle() {
+      var parts = (document.title || '').split(' · ');
+      if (parts.length > 1 && parts[parts.length - 1] === 'OAMS') parts.pop();
+      return (parts.join(' · ') || location.pathname).trim();
+    }
+
+    var here = location.pathname + location.search;
+    var pages = read(TABS_KEY, []);
+    if (!Array.isArray(pages)) pages = [];
+    // 最近打开过的页面：新的在前，同一个地址只留一条，最多 8 条。
+    pages = pages.filter(function (page) {
+      return page && typeof page.href === 'string' && page.href !== here;
+    });
+    pages.unshift({ href: here, label: pageTitle() });
+    pages = pages.slice(0, MAX);
+    write(TABS_KEY, pages);
+
+    function draw() {
+      tabs.textContent = '';
+      pages.forEach(function (page) {
+        var current = page.href === here;
+        var link = document.createElement('a');
+        link.className = 'statusbar-tab' + (current ? ' on' : '');
+        link.href = page.href;
+        link.title = page.label;
+        if (current) link.setAttribute('aria-current', 'page');
+        var label = document.createElement('span');
+        label.className = 'label';
+        label.textContent = page.label;
+        link.appendChild(label);
+        // 当前这一页关不掉：关掉底栏就没有「你在哪」了。
+        if (!current) {
+          var x = document.createElement('button');
+          x.type = 'button';
+          x.className = 'x';
+          x.textContent = '×';
+          x.title = '关闭';
+          x.setAttribute('aria-label', '关闭 ' + page.label);
+          x.addEventListener('click', function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+            pages = pages.filter(function (item) { return item.href !== page.href; });
+            write(TABS_KEY, pages);
+            draw();
+          });
+          link.appendChild(x);
+        }
+        tabs.appendChild(link);
+      });
+    }
+    draw();
+
+    function items() {
+      return Array.prototype.slice.call(panel.querySelectorAll('.start-item'));
+    }
+    function open(focusFirst) {
+      panel.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      if (focusFirst) {
+        var list = items();
+        if (list.length) list[0].focus();
+      }
+    }
+    function close(remember) {
+      panel.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+      if (remember) write(SEEN_KEY, true);
+    }
+
+    // 第一次进站展开一次给人看这里能去哪儿；之后按人自己的开合来，
+    // 不再每次刷页都弹一次（弹一次是提示，弹每次是打扰）。
+    if (!read(SEEN_KEY, false)) {
+      open(false);
+      write(SEEN_KEY, true);
+    }
+
+    btn.addEventListener('click', function () {
+      if (panel.hidden) open(true);
+      else close(true);
+    });
+    btn.addEventListener('keydown', function (event) {
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        open(true);
+      }
+    });
+
+    panel.addEventListener('keydown', function (event) {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      close(true);
+      btn.focus();
+    });
+    // 焦点走出面板（Tab 走到最后一项之后）也收起，画面不留一个开着的浮层。
+    panel.addEventListener('focusout', function (event) {
+      var next = event.relatedTarget;
+      if (!next || panel.contains(next) || next === btn) return;
+      close(true);
+    });
+    // 点外面收起：用 pointerdown，按压开始按钮自己不算外面。
+    document.addEventListener('pointerdown', function (event) {
+      if (panel.hidden) return;
+      if (panel.contains(event.target) || btn.contains(event.target)) return;
+      close(true);
+    }, true);
   })();
 </script>
 </body>

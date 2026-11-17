@@ -13,7 +13,7 @@
 .collab-entry {
   position: fixed;
   right: 24px;
-  bottom: 24px;
+  bottom: calc(var(--statusbar-h, 45px) + 24px);
   z-index: 60;
   display: inline-flex;
   align-items: center;
@@ -60,7 +60,7 @@
 .roster-entry {
   position: fixed;
   left: 24px;
-  bottom: 24px;
+  bottom: calc(var(--statusbar-h, 45px) + 24px);
   z-index: 59;
   display: inline-flex;
   align-items: center;
@@ -85,7 +85,7 @@
 .roster-entry.is-hidden { opacity: 0; pointer-events: none; }
 /* 窄屏跟协作室同一个缩法，两个按钮不至于挤在一起。 */
 @media (max-width: 760px) {
-  .roster-entry { left: 16px; bottom: 16px; width: 44px; height: 44px; }
+  .roster-entry { left: 16px; bottom: calc(var(--statusbar-h, 45px) + 16px); width: 44px; height: 44px; }
 }
 
 /* --- 弹层 --- */

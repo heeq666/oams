@@ -1,4 +1,8 @@
-"""Measure the running site in a real browser: is the rail a persistent column?
+"""Measure the running site in a real browser: is the nav a persistent bar?
+
+导航从左侧常驻栏改成了贴底的开始栏：本条验的是「导航永远在那儿」这件事还在——
+底栏贴底、拉满全宽、页面滚动时不移动，内容不再被左侧栏占掉一列。旧的左栏断言
+换成底栏断言，语义（导航常驻、内容让位）保持不变。
 
 Layout is a claim about pixels, so it is checked in a real browser rather than by
 reading the served HTML. The browser is ego (see AGENTS.md「浏览器自动化」),
@@ -13,38 +17,44 @@ pytestmark = pytest.mark.db  # needs the served app plus a real browser
 
 DEFAULT_PATHS = ["/board", "/progress", "/reports", "/settings"]
 MEASURE_JS = """(() => {
-  const rail = document.querySelector('.app-rail');
+  const bar = document.querySelector('#statusbar');
   const main = document.querySelector('.app-frame > main');
-  if (!rail || !main) return { hasRail: !!rail, hasMain: !!main };
-  const r = rail.getBoundingClientRect();
+  if (!bar || !main) return { hasBar: !!bar, hasMain: !!main };
+  const r = bar.getBoundingClientRect();
   const m = main.getBoundingClientRect();
-  const bar = document.querySelector('header.topbar');
-  const b = bar ? bar.getBoundingClientRect() : { top: 0, width: 0, height: 0 };
+  const top = document.querySelector('header.topbar');
+  const b = top ? top.getBoundingClientRect() : { top: 0, width: 0, height: 0 };
   return {
-    railLeft: Math.round(r.left), railRight: Math.round(r.right),
-    railTop: Math.round(r.top), railBottom: Math.round(r.bottom),
-    railHeight: Math.round(r.height), viewportHeight: window.innerHeight,
+    barLeft: Math.round(r.left), barRight: Math.round(r.right),
+    barTop: Math.round(r.top), barBottom: Math.round(r.bottom),
+    barHeight: Math.round(r.height), viewportHeight: window.innerHeight,
+    barPosition: getComputedStyle(bar).position,
+    // 底栏贴底拉满：左右到视口两边，下沿压着视口下沿。
+    barPinnedBottom: Math.abs(r.bottom - window.innerHeight) <= 1,
+    barFullWidth: Math.abs(r.width - window.innerWidth) <= 1,
+    barTall: Math.round(r.height) >= 44 && Math.round(r.height) <= 46,
+    barTopBorder: getComputedStyle(bar).borderTopWidth === '1px',
     barTop: Math.round(b.top), barWidth: Math.round(b.width),
-    barHeight: Math.round(b.height),
-    barScrolled: !!(bar && bar.classList.contains('is-scrolled')),
+    barFloatsOnTop: Math.round(b.top) >= 8 && Math.round(b.top) <= 28
+      && Math.round(b.height) === 40,
+    barWideAtRest: Math.round(b.width) >= window.innerWidth - 2,
+    barScrolled: !!(top && top.classList.contains('is-scrolled')),
     // A short page has nothing to scroll, so the capsule legitimately stays at
     // rest: the narrowing is only asserted where the content is taller than the
     // frame.
     scrolls: (m.scrollHeight > m.clientHeight + 1)
       || (document.documentElement.scrollHeight > window.innerHeight + 1),
+    // 内容区不再被左栏占一列：从视口最左边开始。
     mainLeft: Math.round(m.left),
-    railIsLeftOfContent: r.right <= m.left + 1,
-    // The rail is a column of the frame: the frame owns the whole viewport now,
-    // because the top bar floats over it instead of taking a row of it.
-    railSpansViewport: Math.abs(r.top) <= 2
-      && Math.abs(r.bottom - window.innerHeight) <= 2,
-    // The capsule sits below the top edge and is 40px tall.
-    barFloatsOnTop: Math.round(b.top) >= 8 && Math.round(b.top) <= 28
-      && Math.round(b.height) === 40,
-    // At rest the bar runs edge to edge (40px gutter), so the logo and the
-    // account sit at the screen edges; the content column slides underneath.
-    barWideAtRest: Math.round(b.width) >= window.innerWidth - 2,
-    position: getComputedStyle(rail).position,
+    // 底栏浮在内容之上，内容底部要让出它的高度，否则最后一屏被盖住。
+    mainBottomPad: Math.round(parseFloat(getComputedStyle(main).paddingBottom)),
+    // 开始按钮是底栏的第一件东西，44 见方。
+    startBtn: (() => {
+      const el = document.querySelector('#start-btn');
+      if (!el) return null;
+      const s = el.getBoundingClientRect();
+      return Math.round(s.width) === 44 && Math.round(s.height) === 44;
+    })(),
   };
 })()"""
 
@@ -74,20 +84,26 @@ def test_layout_persistent_rail(site, tmp_path) -> None:
         before, after = report[path]["before"], report[path]["afterScroll"]
         narrowed = (not before.get("scrolls")) or (
             after.get("barScrolled") and after.get("barWidth", 9999) <= 722)
-        ok = (before.get("railIsLeftOfContent") and before.get("railSpansViewport")
+        # 滚动前后底栏位置不动，才算「常驻」。
+        stays = (abs(before.get("barBottom", -1) - after.get("barBottom", -2)) <= 1
+                 and abs(before.get("barTop", -1) - after.get("barTop", -2)) <= 1)
+        ok = (before.get("barPosition") == "fixed"
+              and before.get("barPinnedBottom") and before.get("barFullWidth")
+              and before.get("barTall") and before.get("barTopBorder")
+              and before.get("mainLeft") == 0
+              and (before.get("mainBottomPad") or 0) >= 44
+              and before.get("startBtn") is True
               and before.get("barFloatsOnTop") and before.get("barWideAtRest")
-              and narrowed
-              and after.get("railLeft") == 0 and before.get("railLeft") == 0)
+              and narrowed and stays)
         print(("PASS " if ok else "FAIL ") + path +
-              f"  rail={before.get('railRight')}x{before.get('railHeight')}"
-              f"  bar={before.get('barWidth')}x{before.get('barHeight')}"
-              f"  bar_top={before.get('barTop')}"
+              f"  bar={before.get('barRight')}x{before.get('barHeight')}"
+              f"  pinned={before.get('barPinnedBottom')}"
+              f"  full_width={before.get('barFullWidth')}"
+              f"  main_left={before.get('mainLeft')}"
+              f"  pad_bottom={before.get('mainBottomPad')}"
+              f"  capsule={before.get('barWidth')}x{before.get('barHeight')}"
               f"  floats={before.get('barFloatsOnTop')}"
-              f"  wide_at_rest={before.get('barWideAtRest')}"
-              f"  scrolls={before.get('scrolls')}"
-              f"  scrolled={after.get('barScrolled')}"
-              f"  narrowed_to={after.get('barWidth')}"
-              f"  spans_viewport={before.get('railSpansViewport')}")
+              f"  stable={stays}")
         if not ok:
             failures.append(path)
-    assert not failures, f"the rail is not a persistent column on: {failures}"
+    assert not failures, f"the nav bar is not a persistent bar on: {failures}"

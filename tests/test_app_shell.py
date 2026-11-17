@@ -1,4 +1,4 @@
-"""Every page uses the same shell: departments on the left, globals on top."""
+"""Every page uses the same shell: a start panel for navigation, globals on top."""
 import os
 import re
 import sys
@@ -59,17 +59,23 @@ def _script() -> None:
         call("/login", "POST", {"token": token})
         return call
 
+    def _rail_block(html):
+        """开始面板里「本节」那一段（data-sect="rail"）的原始 HTML。"""
+        found = re.search(r'<div class="start-sect" data-sect="rail">(.*?)</div>', html, re.S)
+        return found.group(1) if found else ""
+
     def shell(html):
-        """Return (has_rail, rail_names, top_links)."""
-        has_rail = 'class="app-rail"' in html
-        rail = re.search(r'<aside class="app-rail".*?</aside>', html, re.S)
-        # 左栏每项 = 内联图标 + 读屏用的名字（.rail-sr，绝对定位，不参与网格）。
-        names = re.findall(r'class="rail-item[^"]*"[^>]*>\s*(?:<svg\b.*?</svg>)?\s*'
-                           r'<span class="rail-sr">([^<]+)</span></a>',
-                           rail.group(0), re.S) if rail else []
+        """Return (has_nav, rail_names, top_links).
+
+        导航从「左侧常驻栏」改成了「开始面板」：面板里第一节是本节自己的那几屏，
+        第二节是全站六处。外壳是否成立，看的是底栏与面板这两块都在。
+        """
+        has_nav = 'id="statusbar"' in html and 'id="start-panel"' in html
+        block = _rail_block(html)
+        names = re.findall(r'<span class="start-label">([^<]+)</span>', block, re.S)
         top = re.search(r"<nav[^>]*>(.*?)</nav>", html, re.S)
         links = re.findall(r">([^<]+)<", top.group(1)) if top else []
-        return has_rail, [n.strip() for n in names], [l.strip() for l in links if l.strip()]
+        return has_nav, [n.strip() for n in names], [l.strip() for l in links if l.strip()]
 
     admin_call = session(admin)
     lead_call = session(lead)
@@ -125,15 +131,14 @@ def _script() -> None:
     # /reviews 加 #decided / #catalog，而「待审核」那条正好就是那一页本身，于是另外
     # 两条读起来像被塞进了它里面（用户原话：「为什么最近决定和各部门页面会在待审核里」）。
     def rail_items(html):
-        aside = re.search(r'<aside class="app-rail".*?</aside>', html, re.S)
-        block = aside.group(0) if aside else ""
-        return re.findall(r'<a href="([^"]+)" class="rail-item([^"]*)"', block)
+        block = _rail_block(html)
+        return re.findall(r'<a class="start-item([^"]*)" href="([^"]+)"', block)
 
     views = (("/reviews", "/reviews"), ("/reviews/settings", "/reviews/settings"),
              ("/reviews/decided", "/reviews/decided"))
     for path, own in views:
         status, html, _ = admin_call(path)
-        items = rail_items(html)
+        items = [(href, cls) for cls, href in rail_items(html)]
         hrefs = [href for href, _ in items]
         on = [href for href, cls in items if "on" in cls]
         _, names, _ = shell(html)

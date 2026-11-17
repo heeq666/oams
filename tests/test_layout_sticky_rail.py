@@ -1,10 +1,11 @@
-"""The department rail and top bar stay put; only the content pane scrolls.
+"""The bottom nav bar and top bar stay put; only the content pane scrolls.
 
-The first version of this check scrolled the window, so it reported success while
-the rail was actually sliding under the top bar. It now scrolls the content pane,
-which is the region that scrolls in this shell, and asserts the rail never moves
-and never hides behind the bar above it. The browser is ego (see AGENTS.md
-「浏览器自动化」), skipped (not failed) when it is not installed.
+导航从左侧常驻栏改成贴底开始栏后，本条的语义不变：滚动只发生在内容区，导航
+（现在是底栏）一步都不许动、也不许被内容盖住。The first version of this check
+scrolled the window, so it reported success while the rail was actually sliding
+under the top bar. It now scrolls the content pane, which is the region that
+scrolls in this shell. The browser is ego (see AGENTS.md「浏览器自动化」),
+skipped (not failed) when it is not installed.
 """
 import pytest
 
@@ -16,25 +17,27 @@ DEFAULT_PATHS = ["/board", "/progress", "/reports", "/settings"]
 VIEWPORT = {"width": 1280, "height": 700}  # short enough that the content scrolls
 SCROLL = "document.querySelector('.app-frame > main').scrollTop = 600"
 PROBE = """(() => {
-  const rail = document.querySelector('.app-rail');
+  const bar = document.querySelector('#statusbar');
   const main = document.querySelector('.app-frame > main');
-  const bar = document.querySelector('header.topbar');
-  if (!rail || !main) return { error: 'missing shell elements' };
-  const r = rail.getBoundingClientRect();
-  const b = bar ? bar.getBoundingClientRect() : null;
+  const top = document.querySelector('header.topbar');
+  if (!bar || !main) return { error: 'missing shell elements' };
+  const r = bar.getBoundingClientRect();
+  const b = top ? top.getBoundingClientRect() : null;
   return {
-    railTop: Math.round(r.top), railBottom: Math.round(r.bottom), railHeight: Math.round(r.height),
-    barBottom: b ? Math.round(b.bottom) : null,
+    barTop: Math.round(r.top), barBottom: Math.round(r.bottom), barHeight: Math.round(r.height),
+    barBottomGap: Math.round(window.innerHeight - r.bottom),
+    topBarBottom: b ? Math.round(b.bottom) : null,
     viewport: window.innerHeight,
     mainScrollTop: Math.round(main.scrollTop),
     mainScrollable: main.scrollHeight - main.clientHeight,
-    railFullyVisible: r.top >= -1 && r.bottom <= window.innerHeight + 1,
-    // The top bar floats above the frame (a capsule with gutters), so the rail
-    // starts at the viewport top instead of being pushed below the bar.
-    railSpansViewport: Math.abs(r.top) <= 2 && Math.abs(r.bottom - window.innerHeight) <= 2,
+    // 底栏整条都在视口里，且贴着下沿。
+    barFullyVisible: Math.round(window.innerHeight - r.bottom) >= 0
+      && Math.round(window.innerHeight - r.bottom) <= 1,
+    barFixed: getComputedStyle(bar).position === 'fixed',
+    // 顶栏是浮在帧上方的胶囊（有留白、40 高），这一点没变。
     barFloats: b ? (Math.abs(b.top - 20) <= 2 && Math.abs(b.height - 40) <= 2) : false,
-    barScrolled: bar ? bar.classList.contains('is-scrolled') : false,
-    barWidth: b ? Math.round(b.width) : null,
+    topBarScrolled: top ? top.classList.contains('is-scrolled') : false,
+    topBarWidth: b ? Math.round(b.width) : null,
   };
 })()"""
 
@@ -56,25 +59,25 @@ def test_layout_sticky_rail(site, tmp_path) -> None:
             print("FAIL", path, before)
             failures.append(path)
             continue
-        # The top bar is a floating capsule now: it sits above the frame, and the
-        # frame (rail + content) owns the whole viewport. What matters is that the
-        # rail keeps the full height and never moves while the content scrolls.
+        # 顶栏仍是浮在帧上方的胶囊；导航改成贴底的一条，滚动时底栏一步都不动。
         bar_ok = before["barFloats"] and after["barFloats"]
+        nav_ok = (before["barFixed"] and after["barFixed"]
+                  and before["barFullyVisible"] and after["barFullyVisible"])
+        stays = (abs(after["barBottom"] - before["barBottom"]) <= 1
+                 and abs(after["barTop"] - before["barTop"]) <= 1)
         if after["mainScrollable"] < 100:
-            ok = before["railFullyVisible"] and before["railSpansViewport"] and bar_ok
+            ok = nav_ok and stays and bar_ok
             print(("PASS " if ok else "FAIL ") +
-                  f"{path:<12} no scroll needed; rail visible={before['railFullyVisible']} "
-                  f"spans={before['railSpansViewport']} bar_floats={before['barFloats']}")
+                  f"{path:<12} no scroll needed; bar_visible={before['barFullyVisible']} "
+                  f"fixed={before['barFixed']} bar_floats={before['barFloats']}")
         else:
-            moved = abs(after["railTop"] - before["railTop"]) <= 1
             scrolled = after["mainScrollTop"] > 100
-            ok = (moved and scrolled and after["railFullyVisible"]
-                  and after["railSpansViewport"] and bar_ok)
+            ok = (stays and scrolled and nav_ok and bar_ok)
             print(("PASS " if ok else "FAIL ") +
                   f"{path:<12} content_scroll={before['mainScrollTop']}->{after['mainScrollTop']} "
-                  f"rail_top={before['railTop']}->{after['railTop']} "
-                  f"visible={after['railFullyVisible']} spans={after['railSpansViewport']} "
+                  f"bar_bottom={before['barBottom']}->{after['barBottom']} "
+                  f"visible={after['barFullyVisible']} fixed={after['barFixed']} "
                   f"bar_floats={after['barFloats']}")
         if not ok:
             failures.append(path)
-    assert not failures, f"the rail does not stay put on: {failures}"
+    assert not failures, f"the nav bar does not stay put on: {failures}"
