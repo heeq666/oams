@@ -9,7 +9,7 @@
 {% macro preview_thumb(interface_id, title, load_now=False) -%}
 <button type="button" class="thumb" data-preview-open
         data-preview-url="/reviews/{{ interface_id }}/preview"
-        data-preview-title="{{ title }}" aria-label="放大看详情">
+        data-preview-title="{{ title }}" aria-label="查看整页">
   <span class="thumb-frame">
     <span class="thumb-scaled"{% if load_now %} hx-get="/reviews/{{ interface_id }}/preview"
           hx-trigger="load" hx-swap="innerHTML"{% endif %}></span>

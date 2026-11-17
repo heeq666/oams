@@ -7,11 +7,11 @@
   <div>
     <h1>页面管理</h1>
     {% if view == 'settings' %}
-    <p class="sub">你能管的每一页。<strong>谁能查看、谁能编辑</strong>在这张表里，点「调整权限」改。</p>
+    <p class="sub">本页列出可管理的页面。<strong>可见范围与编辑权限</strong>见下表，点击「调整权限」修改。</p>
     {% elif view == 'decided' %}
-    <p class="sub">已经签过的页面：谁签的、按什么理由退回。</p>
+    <p class="sub">已审核的页面：审核人与退回理由。</p>
     {% else %}
-    <p class="sub">等着你签字的页面。</p>
+    <p class="sub">待审核的页面。</p>
     {% endif %}
   </div>
   <span class="pill neutral">待我审 {{ pending | length }}</span>
@@ -205,7 +205,7 @@
     </tbody>
   </table>
   {% else %}
-  <p class="empty" style="margin-top:12px">你可以管的部门里还没有页面。</p>
+  <p class="empty" style="margin-top:12px">可管理的部门暂无页面。</p>
   {% endif %}
 </div>
 
