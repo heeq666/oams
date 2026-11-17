@@ -8,13 +8,13 @@
 <div class="collab-empty">
   {% if thread.kind == 'dm' %}
   <p class="collab-empty-title">还没说过话</p>
-  <p class="collab-empty-hint">发第一句吧，只有你们两个人看得到。</p>
+  <p class="collab-empty-hint">发送第一条消息。内容仅双方可见。</p>
   {% elif thread.kind == 'manage' %}
-  <p class="collab-empty-title">这个群还没人说过话</p>
-  <p class="collab-empty-hint">说第一句话，部门管理员都看得到。</p>
+  <p class="collab-empty-title">群内尚无消息</p>
+  <p class="collab-empty-hint">发送第一条消息。部门管理员均可见。</p>
   {% else %}
-  <p class="collab-empty-title">这个群还没人说过话</p>
-  <p class="collab-empty-hint">说第一句话，管理员和填这页的同事都看得到。</p>
+  <p class="collab-empty-title">群内尚无消息</p>
+  <p class="collab-empty-hint">发送第一条消息。管理员与填报该页面的成员均可见。</p>
   {% endif %}
 </div>
 {% else %}

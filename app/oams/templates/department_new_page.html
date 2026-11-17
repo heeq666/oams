@@ -13,6 +13,8 @@
   <a class="page-tab add on" aria-current="page" href="/departments/{{ unit.org_unit_id }}/new">＋ 新页面</a>
 </nav>
 
+<p class="sub" style="margin-bottom:8px"><a href="/departments/{{ unit.org_unit_id }}">← 返回部门工作台</a></p>
+
 <h1>在 {{ unit.name }} 里新建页面</h1>
 <p class="sub">把 AI 按公司规则产出的页面描述贴进来。新页面会先作为<b>待提交审核</b>存在，本部门可以立刻预览和试填；试填内容不会进入公司汇总。</p>
 
@@ -46,11 +48,11 @@
     {% endif %}
     <div class="field"><label for="descriptor_text">页面描述</label>
       <textarea id="descriptor_text" name="descriptor_text" rows="16" required
-        placeholder='粘贴 AI 产出的页面描述。对不上的地方保存时会告诉你原因。'></textarea>
+        placeholder='粘贴 AI 产出的页面描述。校验未通过时，保存会给出原因。'></textarea>
     </div>
   </section>
   <button type="submit">保存并预览</button>
 </form>
 
-<p class="sub" style="margin-top:16px">写法有疑问时，把它交给 AI 助手按公司规则改一遍再粘回来；不符规则的地方保存时会逐条告诉你哪里要改。</p>
+<p class="sub" style="margin-top:16px">写法有疑问时，可由 AI 助手按公司规则修改后重新粘贴；不符合规则之处，保存时会逐条列出。</p>
 {% endblock %}

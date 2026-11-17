@@ -38,6 +38,28 @@ BANNED = {
     "咱们": "去掉",
     "搞一下": "去掉",
     "弄一下": "去掉",
+    # 第二批（2026-11-17 清理剩余口语时补）：不直接对用户说话、不写行话、不带语气。
+    "你": "去掉（改陈述句或写「成员」）",
+    "咱": "去掉",
+    "这个码": "「此连接码」",
+    "拿到": "「获取」",
+    "替你": "「代为」",
+    "代表你": "「代表成员」",
+    "让他": "「由成员」",
+    "给他": "「为该成员」",
+    "做不了": "「无法执行」",
+    "告诉": "「提示」/「说明」",
+    "帮": "「协助」",
+    "一下": "去掉（要点击就写「点击」）",
+    "就行": "去掉",
+    "再试": "「重试」",
+    "换一个": "「更换」",
+    "待我审": "「待本人审核」",
+    "别跨页": "去掉（说明句只写约束）",
+    "动的手": "「执行的操作」",
+    "界面": "「页面」",
+    "服务端": "「后台」",
+    "JSON": "「页面描述（格式）」",
 }
 
 #: 放行：键是「文件名:行号」，值是理由。空着是常态，别拿它当消音器。
@@ -57,7 +79,7 @@ def _visible_text(source: str) -> str:
 
 def _hits() -> list[tuple[str, int, str]]:
     found: list[tuple[str, int, str]] = []
-    for path in sorted(TEMPLATES.glob("*.html")):
+    for path in sorted(TEMPLATES.rglob("*.html")):
         raw = path.read_text()
         # 逐行剥注释不现实（注释会跨行），整段剥完之后按词找，报告仍指回原文件。
         text = _visible_text(raw)
@@ -72,7 +94,7 @@ def test_no_colloquial_labels_in_templates():
     """页面正文里不许出现口语标签：给谁 / 能做什么 / 发出去 …"""
 
     problems: list[str] = []
-    for path in sorted(TEMPLATES.glob("*.html")):
+    for path in sorted(TEMPLATES.rglob("*.html")):
         text = _visible_text(path.read_text())
         for word, expected in BANNED.items():
             if word not in text:

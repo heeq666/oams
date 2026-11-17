@@ -14,39 +14,39 @@
     <div class="auth-card">
       <h1>这次连接不能继续</h1>
       <p class="auth-error" role="alert">{{ reason }}</p>
-      <p class="auth-help">让发起它的应用重新取一个码，再打开一次。</p>
-      <p><a class="btn" href="/board">回看板</a></p>
+      <p class="auth-help">由发起连接的应用重新发起连接后再打开。</p>
+      <p><a class="btn" href="/board">← 返回看板</a></p>
     </div>
     {% elif authorization and app.approved_at %}
     <div class="auth-card">
-      <h1>你允许了 {{ app.app_name }}</h1>
-      <p class="sub">这次允许代表 <strong>{{ member.display_name }}</strong>，用到
-        <strong>{{ authorization.valid_until.strftime('%Y-%m-%d %H:%M') }}</strong> 为止。</p>
+      <h1>已允许 {{ app.app_name }} 连接</h1>
+      <p class="sub">本次授权以成员 <strong>{{ member.display_name }}</strong> 的名义生效，有效期至
+        <strong>{{ authorization.valid_until.strftime('%Y-%m-%d %H:%M') }}</strong>。</p>
       <ul class="connect-scopes">
         {% for scope in authorization.scopes %}
         <li>{{ labels.get(scope, scope) }}</li>
         {% else %}
-        <li>（没有允许任何范围，它做不了任何事）</li>
+        <li>（未授权任何权限项，该应用无法执行操作）</li>
         {% endfor %}
       </ul>
       {% if authorization.revoked_at %}
-      <p class="auth-error" role="alert">这次允许已被撤销，应用拿到的授权同时失效了。</p>
+      <p class="auth-error" role="alert">本次授权已撤销，该应用持有的授权同时失效。</p>
       {% else %}
-      <p class="auth-help">返回应用继续操作即可，应用凭此码完成连接。需提前撤销时，由管理员在审计记录中按应用名撤销。</p>
+      <p class="auth-help">应用凭此连接码完成连接。需提前撤销时，由管理员在审计记录中按应用名撤销。</p>
       {% endif %}
-      <p><a class="btn" href="/board">回看板</a></p>
+      <p><a class="btn" href="/board">← 返回看板</a></p>
     </div>
     {% else %}
     <form method="post" action="/connect/{{ code }}" class="auth-card">
-      <h1>允许 {{ app.app_name }} 代表你？</h1>
+      <h1>允许 {{ app.app_name }} 代为操作？</h1>
       <p class="sub">
-        这是应用 <strong>{{ app.app_name }}</strong> 自己报的名字，不是 OAMS 发的证书——只在你认得它时才允许。
-        这个码 {{ app.expires_at.strftime('%H:%M') }} 前有效。
+        该名称由应用 <strong>{{ app.app_name }}</strong> 自行申报，并非 OAMS 签发的证书；确认名称无误后再授权。
+        本次连接码于 {{ app.expires_at.strftime('%H:%M') }} 前有效。
       </p>
       {% if error %}<p class="auth-error" role="alert">{{ error }}</p>{% endif %}
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <fieldset class="field">
-        <legend>它想做的事（可只勾一部分）</legend>
+        <legend>申请的权限项（可部分勾选）</legend>
         {% for scope in scopes %}
         <label class="connect-scope">
           <input type="checkbox" name="scope" value="{{ scope }}"
@@ -54,11 +54,11 @@
           <span>{{ labels.get(scope, scope) }}</span>
         </label>
         {% else %}
-        <p class="auth-help">这个应用没有申请任何范围。</p>
+        <p class="auth-help">该应用未申请任何权限项。</p>
         {% endfor %}
       </fieldset>
       <div class="field">
-        <label for="days">允许到什么时候</label>
+        <label for="days">有效期至</label>
         <select id="days" name="days">
           {% for day in days_options %}
           <option value="{{ day }}"{% if day == default_days %} selected{% endif %}>
@@ -67,14 +67,14 @@
           {% endfor %}
         </select>
       </div>
-      <button type="submit">允许</button>
+      <button type="submit">允许连接</button>
       <p class="auth-help">
-        允许之后，它替你做的一切都记在你名下，审计里能看到是这个应用动的手。范围只在你的岗位权限之内，不会多出一点。
+        授权后，该应用代为执行的操作均记在成员名下，审计记录中标注为应用代为执行；可操作范围不超过该成员本人的岗位权限。
       </p>
     </form>
     {% endif %}
 
-    <p class="auth-foot">OAMS · 这一下只该由你本人点</p>
+    <p class="auth-foot">OAMS · 仅限成员本人操作</p>
   </div>
 </div>
 {% endblock %}

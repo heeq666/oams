@@ -16,11 +16,11 @@
      那一版上，而字段是按当前这一版的 descriptor 映射的——老条目里没有的字段就是空的。
      这句必须说出来，否则读到空字段的人只会以为数据丢了。hit 是普通字典，且 _lookup_hit
      每条路径都带 older；这里仍用 .get 取，少一层「键没了就 500」的风险。 #}
-  {% if hit.get('older') %}<p class="wh-meta">这条记在更早的那一版上，字段按现在这一版显示。</p>{% endif %}
+  {% if hit.get('older') %}<p class="wh-meta">该条目记在更早的版本上，字段按当前版本显示。</p>{% endif %}
   {% if more %}<p class="wh-meta">另外还有 {{ more }} 条同号，这里显示最新的一条。</p>{% endif %}
 </div>
 {% elif query %}
-<p class="wh-empty">本页没有这个单号。别跨页找——这个框只看当前这一页。</p>
+<p class="wh-empty">本页没有该单号。此查询仅限当前页面。</p>
 {% else %}
-<p class="wh-empty">输入单号后在这里看结果。</p>
+<p class="wh-empty">输入单号后显示结果。</p>
 {% endif %}

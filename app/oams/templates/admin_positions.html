@@ -5,7 +5,7 @@
 <p class="sub">岗位是工作项和权限的挂靠点。权限跟着岗位走，不跟着人走。</p>
 
 {% if created %}<div class="flash">已创建。</div>{% endif %}
-{% if error == 'duplicate' %}<div class="flash error">这个岗位代码已经存在了。</div>{% endif %}
+{% if error == 'duplicate' %}<div class="flash error">该岗位代码已存在。</div>{% endif %}
 {% if error == 'org' %}<div class="flash error">选择的组织不存在。</div>{% endif %}
 
 {% if can_manage %}

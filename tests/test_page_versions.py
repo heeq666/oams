@@ -28,7 +28,7 @@ pytestmark = pytest.mark.db
 ROOM_COOKIE = "review-stage-test"
 
 ARCHIVED_REASON = "该版本已归档，不可继续填写"
-ARCHIVED_NOTICE = "你打开的是这一页的归档版本"
+ARCHIVED_NOTICE = "所打开的是归档版本"
 
 
 def _form_csrf(purpose: str) -> str:

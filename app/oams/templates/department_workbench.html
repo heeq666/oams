@@ -37,7 +37,7 @@
 
     {# 旧书签指向已归档版本时，后端把我们送到当前版本并带 `?archived=1`：一行说明即可，
        它既不是错误也不是成功——所以不借 .flash 的绿底、也不给错误色。只在为真时进 DOM。 #}
-    {% if archived_notice %}<div class="flash note" role="status">你打开的是这一页的归档版本，已带你看当前版本；页面上的数字都按当前版本算。</div>{% endif %}
+    {% if archived_notice %}<div class="flash note" role="status">所打开的是归档版本，页面已显示当前版本；页面数字均按当前版本计算。</div>{% endif %}
     {% if page and page.status != 'active' %}
       <div class="flash">当前页面<b>{{ page_status_label }}</b>。这里填的内容只存在测试区，不会进入公司汇总。</div>
     {% endif %}
@@ -96,7 +96,7 @@
       <form method="post" action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <div class="card">{{ page_visibility() }}{{ rendered | safe }}</div>
-        <p class="sub">提交后由填写的岗位负责；AI 帮你整理的文字请先核对事实。</p>
+        <p class="sub">提交后由填报岗位负责；AI 整理的文字请先核对事实。</p>
         <button type="submit">{{ '保存试填' if page.status != 'active' else '提交汇报' }}</button>
       </form>
       {% else %}
@@ -107,8 +107,8 @@
          叠起来只是噪音。只有在拿不到那条说明（例如代管进来）时才用下面这句兜底。 #}
       {% if not access_note %}
       <p class="strip neutral" style="margin-top:12px">
-        你在这个页面<strong>只能查看</strong>：内容、条目都看得到，但不能编辑。
-        要往这里提数据，请联系{{ unit.name }}——这一页的权限由他们在「页面设置」里调整。
+        本页<strong>仅可查看</strong>：内容与条目均可见，不可编辑。
+        需在本页提交数据时，请联系{{ unit.name }}——该页权限由其在「页面设置」中调整。
       </p>
       {% endif %}
       {% endif %}
@@ -255,7 +255,7 @@
           {% endfor %}
         </ul>
         {% else %}
-        <p class="empty" style="margin:0">这个页面还没有要统计的数字。想让这里出现数字，让 AI 助手按公司规则给它加一项统计再重新提交。</p>
+        <p class="empty" style="margin:0">该页面没有可统计的指标。如需在此显示指标，可由 AI 助手按公司规则补充统计项后重新提交。</p>
         {% endif %}
       </div>
       {% elif rollup %}
@@ -290,14 +290,14 @@
             <option value="adhoc">adhoc</option>
           </select>
           <button type="submit">新建</button>
-          {% if not link_positions %}<span class="pos">这个部门还没有岗位，先在 /admin/positions 建。</span>{% endif %}
+          {% if not link_positions %}<span class="pos">本部门尚无岗位，请先在「岗位目录」建立岗位。</span>{% endif %}
         </form>
       </div>
       {% endif %}
     {% else %}
       <div class="card">
         <h2 style="margin-top:0">{{ unit.name }}</h2>
-        <p class="sub">这个部门还没有页面。用 AI 按公司规则做一个，再导入。</p>
+        <p class="sub">本部门尚无页面。可按公司规则制作页面后导入。</p>
         <p><a class="btn" href="/departments/{{ unit.org_unit_id }}/new">＋ 新建页面</a></p>
       </div>
     {% endif %}

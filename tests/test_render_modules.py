@@ -664,7 +664,7 @@ def test_table_without_columns_is_a_definition_error_only_the_reviewer_sees():
     node = {"type": "table", "params": {"columns": []}, "source_fields": ["title", "status"]}
     assert 'data-type="table"' not in render_interface(page(node))
     assert 'data-type="table"' not in render_read_only(page(node))
-    assert "这个表还没声明列，配页时补上列才能填。" in render_preview(page(node))
+    assert "该表格尚未声明列，配置页面时补充列后方可填写。" in render_preview(page(node))
 
 
 def test_readonly_table_with_nothing_recorded_says_so():

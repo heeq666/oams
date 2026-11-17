@@ -20,7 +20,7 @@
   <tbody>
   {% for i in interfaces %}
     <tr>
-      <td><span>{{ i.name }}</span>{% if i.interface_id not in mine %} <span class="pill neutral">别的部门开给你的</span>{% endif %}</td>
+      <td><span>{{ i.name }}</span>{% if i.interface_id not in mine %} <span class="pill neutral">其他部门共享</span>{% endif %}</td>
       <td class="col-phone">{{ i.org_name }}</td>
       <td class="col-phone">{{ i.position_title or '—' }}</td>
       {# 别部门开给我的页，这一格说的是「我拿到哪一档」——它和本部门页的可见范围是
@@ -44,6 +44,6 @@
   </tbody>
 </table>
 {% else %}
-<p class="empty">你所在的部门还没有启用任何页面。请让部门负责人用 AI 按公司规则制作一个，或由管理员点「新建页面」导入描述。</p>
+<p class="empty">所属部门尚未启用任何页面。请部门负责人按公司规则制作页面，或由管理员导入页面描述。</p>
 {% endif %}
 {% endblock %}

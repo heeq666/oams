@@ -202,13 +202,13 @@ def test_the_two_conflicts_are_told_apart_on_the_page(pilot_room):
 
     taken = pilot_room["client"]().get("/setup?error=pilot-position-taken")
     assert taken.status_code == 200
-    assert "这个岗位已经有人了" in taken.text
-    assert "这个员工编号已经存在" not in taken.text
+    assert "该岗位已有任职成员" in taken.text
+    assert "该员工编号已存在" not in taken.text
 
     duplicate = pilot_room["client"]().get("/setup?error=pilot-duplicate")
     assert duplicate.status_code == 200
-    assert "这个员工编号已经存在" in duplicate.text
-    assert "这个岗位已经有人了" not in duplicate.text
+    assert "该员工编号已存在" in duplicate.text
+    assert "该岗位已有任职成员" not in duplicate.text
 
 
 def test_a_taken_position_is_not_reported_as_a_duplicate_code(pilot_room):

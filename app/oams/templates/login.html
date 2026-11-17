@@ -12,7 +12,7 @@
     </a>
     <form method="post" action="/login" class="auth-card">
       <h1>登录</h1>
-      <p class="sub">用管理员发给你的会话令牌登录。</p>
+      <p class="sub">使用管理员发放的会话令牌登录。</p>
       <input type="hidden" name="next" value="{{ next }}">
       {% if error %}<p class="auth-error" role="alert">{{ error }}</p>{% endif %}
       <div class="field">
@@ -21,7 +21,7 @@
                placeholder="粘贴令牌，或直接打开管理员给的链接"{% if error %} aria-invalid="true" aria-describedby="token-error"{% endif %}>
       </div>
       <button type="submit">登录</button>
-      <p class="auth-help">没有令牌？找你所在部门的负责人或系统管理员，让他把登录链接直接发给你。</p>
+      <p class="auth-help">无令牌时，请联系所在部门的负责人或系统管理员获取登录链接。</p>
     </form>
     <p class="auth-foot">OAMS · 内部系统，仅限公司网络访问</p>
   </div>

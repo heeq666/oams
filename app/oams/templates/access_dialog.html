@@ -7,7 +7,7 @@
   <div class="card-head">
     <div>
       <h3 style="margin:0">「{{ page.name }}」的可见范围</h3>
-      <p class="meta">{{ page.org_name }} · <span class="mono">{{ page.slug }}</span></p>
+      <p class="meta">{{ page.org_name }}</p>
     </div>
     <span class="spacer"></span>
     <button type="button" class="ghost"
@@ -15,8 +15,8 @@
   </div>
   {% if error %}<div class="flash error" role="alert">{{ error }}</div>{% endif %}
   <p class="strip neutral" style="margin-top:8px">
-    这里改的是<strong>谁能查看、谁能编辑、谁能参考</strong>，不是审核：已经上线的页不用重新送审。
-    本部门三样都永远有，不用勾；别的部门要哪一样就勾哪一样。保存时服务端按你的权限再核一遍。
+    这里设置的是<strong>查看、编辑与参考</strong>权限，不涉及审核：已上线的页面无需重新送审。
+    本部门始终具备三项权限，无需勾选；其他部门按需勾选对应项。保存时再次校验操作人权限。
   </p>
   <table style="margin-top:12px">
     <thead><tr><th>部门</th><th>查看</th><th>编辑</th><th>可作参考</th><th>说明</th></tr></thead>
