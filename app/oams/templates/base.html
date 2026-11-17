@@ -314,7 +314,6 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   @media (max-width: 900px) { .page-tab { padding: 8px 12px; } }
   /* One persistent frame: the department rail is a column that stays put while the
      content scrolls, and the top bar stays above both. */
-  :root { --rail-w: 208px; }
   .app-frame { flex: 1 1 auto; min-height: 0; overflow: hidden;
                display: grid; grid-template-columns: var(--rail-w) minmax(0, 1fr); }
   .app-frame.no-rail { grid-template-columns: minmax(0, 1fr); }
@@ -384,7 +383,13 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     /* legacy names, mapped onto the scale so older rules keep a sane value */
     --r-sm: var(--r-micro); --r-md: 8px; --r-lg: var(--r-small);
     --r-xl: var(--r-card);
-    --ring: #a1a1a1; --rail-w: 127px;
+    /* 左栏是图标栏：44 的方块加左右各 12 内距 = 68。 */
+    --rail-w: 68px; --ring: #a1a1a1;
+    /* 左栏图标的气泡是全站唯一的深色胶囊（--tip-bg / --tip-ink），浅底上只有它深。
+       动效：胶囊窗口走 .43 秒 expo.out，文字轨道反向走同样时长，所以字不动、窗口动。 */
+    --tip-bg: #1e1e23; --tip-ink: #f2f2f3;
+    --tip-shadow: 0 6px 22px rgba(27, 32, 58, .07);
+    --tip-move: .43s; --tip-ease: cubic-bezier(.16, 1, .3, 1);
     /* 浮层的唯一层级：高于顶栏（30）与开发角标（60）。新增浮层不要自己写 z-index。 */
     --z-popover: 70;
   }
@@ -512,23 +517,44 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                              color: var(--ink); font-size: 13px; font-weight: 400;
                              line-height: 32px; text-align: left; cursor: pointer; }
   .account-menu .menu-item:hover { background: var(--subtle); color: var(--ink); }
-  /* The rail holds the current section's views, centred on the screen rather
-     than stacked from the top: the bottom padding is the bar's height, so the
-     group reads as centred in the window instead of drooping below the bar. */
+  /* 左栏是一列图标，不是一列文字：每个入口一个 44 的方块，名字由下面那颗共享的
+     深色胶囊说。名字仍在链接里（字号 0 藏起来、读屏照读），所以没有标签也不丢无障碍。
+     整条栏跟着全站的浅底，不把栏本身做成深色块。 */
   .app-rail { background: var(--bg); border-right: 0; padding: 16px 12px 72px;
-              display: flex; flex-direction: column; justify-content: center;
-              gap: 2px; overflow-y: auto; }
-  .app-rail .rail-item { display: flex; align-items: center; gap: 8px;
-                         padding: 8px 8px 8px 12px; border-radius: var(--r-small);
-                         font-size: 13px; line-height: 16px; color: var(--ink-2);
+              display: flex; flex-direction: column; align-items: center;
+              justify-content: center; gap: 8px; overflow-y: auto; }
+  .app-rail .rail-item { position: relative; flex: none; width: 44px; height: 44px;
+                         display: grid; place-items: center; padding: 0; font-size: 0;
+                         border-radius: var(--r-control); color: var(--ink-2);
                          text-decoration: none; }
-  .app-rail .rail-item:hover { color: var(--ink); }
-  /* A short rule, not a filled row: it marks the current view without turning
-     the rail into a second column of buttons competing with the bar. */
-  .app-rail .rail-item .mark { width: 3px; height: 16px; border-radius: var(--r-pill);
-                               background: transparent; flex: none; }
-  .app-rail .rail-item.on { color: var(--ink); font-weight: 600; }
-  .app-rail .rail-item.on .mark { background: var(--accent); }
+  .app-rail .rail-item .rail-ico { width: 24px; height: 24px; display: block; }
+  /* 悬停只是提示，不改变选中的是哪一页。 */
+  .app-rail .rail-item:hover { background: var(--line-soft); color: var(--ink); }
+  .app-rail .rail-item.on { background: var(--hover); color: var(--ink); }
+  /* 共享气泡：整条栏只有这一个节点，跟着鼠标/焦点竖向滑动。里头的文字轨道反向
+     位移同样的距离，于是每一行字在画布上的高度不动，动的是胶囊这个窗口——上下
+     切换看起来就是上一行的字被裁掉、下一行从上沿露出来。 */
+  .rail-tip { position: fixed; top: 0; left: 0; z-index: var(--z-popover);
+              height: 30px; width: 0; border-radius: var(--r-pill);
+              background: var(--tip-bg); color: var(--tip-ink);
+              box-shadow: var(--tip-shadow); overflow: hidden; pointer-events: none;
+              opacity: 0;
+              transition: transform var(--tip-move) var(--tip-ease),
+                          width var(--tip-move) var(--tip-ease),
+                          opacity .15s linear; }
+  .rail-tip.on { opacity: 1; }
+  .rail-tip .rail-tip-track { position: absolute; top: 0; left: 0;
+                              transition: transform var(--tip-move) var(--tip-ease); }
+  .rail-tip .rail-tip-row { position: absolute; top: 0; left: 0; height: 30px;
+                            line-height: 30px; white-space: nowrap;
+                            font-size: 13px; font-weight: 600; color: var(--tip-ink); }
+  /* 减少动效：不动，直接到位；交互一样能用。 */
+  @media (prefers-reduced-motion: reduce) {
+    .rail-tip, .rail-tip .rail-tip-track { transition: none; }
+  }
+  /* 不在画面上、读屏能读到的那种隐藏。 */
+  .rail-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+             overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   /* The content area sits on the same ground as the rail: on the canvas the
      white belongs to the panels inside it, not to a big white sheet. */
   .app-frame > main { background: var(--bg); border-radius: var(--r-card) 0 0 var(--r-card);
@@ -782,7 +808,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   td input, td select, td textarea,
   .wh-interface input.wh-input, .wh-interface textarea.wh-input,
   .wh-interface select.wh-input { border-radius: var(--r-control); }
-  ul.items > li, .app-rail .rail-item, .tabs.layers a,
+  ul.items > li, .tabs.layers a,
   .account-menu .menu-item { border-radius: var(--r-small); }
   /* A 16px box cannot take the 20px control radius -- it would become a circle. */
   input[type="checkbox"] { border-radius: var(--r-micro); }
@@ -1025,11 +1051,14 @@ body { margin: 0; background: var(--bg); color: var(--ink);
    server's answer (request.state.rail), not a page's markup, so every screen
    agrees about what sits under the entry it belongs to. #}
 {% set rails = request.state.rail or [] %}
+{% from "_rail_icons.html" import rail_icon %}
 <div class="app-frame{% if not rails %} no-rail{% endif %}">
   {% if rails %}
+  {# 一列图标，名字由下面那颗共享胶囊说（脚本建）。文字仍留在链接里，字号 0 藏起来，
+     读屏照念，所以图标栏不丢无障碍；部门用同一个建筑图标，靠名字区分。 #}
   <aside class="app-rail" aria-label="本节导航">
     {% for item in rails %}
-      <a href="{{ item.href }}" class="rail-item{% if item.on %} on{% endif %}"{% if item.on %} aria-current="page"{% endif %}><span class="mark" aria-hidden="true"></span>{{ item.label }}</a>
+      <a href="{{ item.href }}" class="rail-item{% if item.on %} on{% endif %}"{% if item.on %} aria-current="page"{% endif %}>{{ rail_icon(item.label) }}{{ item.label }}</a>
     {% endfor %}
   </aside>
   {% endif %}
@@ -1545,6 +1574,123 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     var sheet = document.getElementById("access-sheet");
     if (sheet) sheet.scrollTop = 0;
   });
+  // 左栏那颗共享气泡。整条栏只有一个节点；换入口时移动的是这颗胶囊的窗口，
+  // 里头的文字轨道反向位移同样的距离，于是每行字在画布上的高度不动——上下切换
+  // 就是上一行被下沿裁掉、下一行从上沿露出来，而不是两行一起淡入淡出。
+  // 光标/焦点进来就出、离开 75 毫秒后收；Esc 立刻收但保留焦点；减少动效时不动、直接到位。
+  (function () {
+    var rail = document.querySelector('.app-rail');
+    if (!rail) return;
+    var items = Array.prototype.slice.call(rail.querySelectorAll('.rail-item'));
+    if (!items.length) return;
+
+    var H = 30, PAD = 12, LEAVE = 75;
+    var tip = document.createElement('div');
+    tip.className = 'rail-tip';
+    tip.setAttribute('role', 'tooltip');
+    tip.setAttribute('aria-hidden', 'true');
+    var track = document.createElement('div');
+    track.className = 'rail-tip-track';
+    tip.appendChild(track);
+    document.body.appendChild(tip);
+
+    var named = document.createElement('span');
+    named.id = 'rail-tip-name';
+    named.className = 'rail-sr';
+    rail.appendChild(named);
+
+    var rows = items.map(function (item) {
+      var row = document.createElement('div');
+      row.className = 'rail-tip-row';
+      row.textContent = (item.textContent || '').trim();
+      track.appendChild(row);
+      return row;
+    });
+
+    var drawn = -1, timer = 0;
+
+    function horizontal() {
+      return window.getComputedStyle(rail).flexDirection === 'row';
+    }
+
+    function measure() {
+      var box = rail.getBoundingClientRect();
+      var widest = 0;
+      var meta = rows.map(function (row, i) {
+        var w = row.offsetWidth;
+        if (w > widest) widest = w;
+        return { row: row, w: w, rect: items[i].getBoundingClientRect() };
+      });
+      return { box: box, widest: widest, meta: meta };
+    }
+
+    function show(index) {
+      window.clearTimeout(timer);
+      var m = measure();
+      var here = m.meta[index];
+      var width, x, y, along;
+      if (horizontal()) {
+        // 窄屏时这条栏变成横条：窗口改成横向滑动，夹持方式一样。
+        width = m.widest + PAD * 2;
+        x = here.rect.left + here.rect.width / 2 - width / 2;
+        y = m.box.bottom + 8;
+        along = x;
+        m.meta.forEach(function (one) {
+          one.row.style.left = (one.rect.left + one.rect.width / 2 - one.w / 2) + 'px';
+          one.row.style.top = '0px';
+        });
+        track.style.transform = 'translate3d(' + (-along) + 'px,0,0)';
+      } else {
+        width = here.w + PAD * 2;
+        x = m.box.right + 12;
+        y = here.rect.top + here.rect.height / 2 - H / 2;
+        along = y;
+        m.meta.forEach(function (one) {
+          one.row.style.left = PAD + 'px';
+          one.row.style.top = (one.rect.top + one.rect.height / 2 - H / 2) + 'px';
+        });
+        track.style.transform = 'translate3d(0,' + (-along) + 'px,0)';
+      }
+      tip.style.width = width + 'px';
+      tip.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+      tip.classList.add('on');
+      tip.setAttribute('aria-hidden', 'false');
+      named.textContent = (items[index].textContent || '').trim();
+      if (drawn >= 0 && drawn !== index) items[drawn].removeAttribute('aria-describedby');
+      items[index].setAttribute('aria-describedby', 'rail-tip-name');
+      drawn = index;
+    }
+
+    function dismiss() {
+      window.clearTimeout(timer);
+      if (drawn < 0) return;
+      items[drawn].removeAttribute('aria-describedby');
+      tip.classList.remove('on');
+      tip.setAttribute('aria-hidden', 'true');
+      drawn = -1;
+    }
+
+    function leave() {
+      // 键盘焦点还停在本组件里时，提示要留着（人是用 Tab 走到这儿来的）。
+      if (rail.contains(document.activeElement)) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(dismiss, LEAVE);
+    }
+
+    items.forEach(function (item, i) {
+      item.addEventListener('pointerenter', function () { show(i); });
+      item.addEventListener('pointerleave', leave);
+      item.addEventListener('focus', function () { show(i); });
+      item.addEventListener('blur', leave);
+    });
+    rail.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') { dismiss(); }
+    });
+    rail.addEventListener('scroll', dismiss, { passive: true });
+    window.addEventListener('resize', function () {
+      if (drawn >= 0) show(drawn);
+    });
+  })();
 </script>
 </body>
 </html>
