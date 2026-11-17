@@ -562,7 +562,7 @@ def _submit_page(context: Any, arguments: dict[str, Any]) -> ToolResult:
     try:
         verified = client.get_interface(interface_id)
     except (LiveConfigError, LiveApiError) as error:
-        verified, verify_note = None, f"回读没成功（{error.message}），去页面右上角「待我审」看一眼。"
+        verified, verify_note = None, f"回读没成功（{error.message}），去页面右上角「待本人审核」看一眼。"
     else:
         state = str(verified.get("status") or "")
         verify_note = (f"回读确认：库里 status={state}，在部门的待审列表里。"
