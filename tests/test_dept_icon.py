@@ -106,11 +106,13 @@ def room(seeded_database, monkeypatch):
                             (org_code,)).fetchone()["icon_key"]
 
     def audits():
+        # 不排序：审计行的 occurred_at 默认 now()，同一事务里是同一个值（事务开始时刻），
+        # event_id 又是随机 uuid——按哪个都排不出「谁先谁后」。要证明先挑了再清空，
+        # 就看每条自己的 before/after，而不是看它们在结果里的次序。
         return conn.execute(
             """SELECT actor_member_id, reason, before_state, after_state, metadata
                  FROM oams.workforce_audit_events
-                WHERE event_type = 'dept.icon.changed'
-                ORDER BY occurred_at, event_id""").fetchall()
+                WHERE event_type = 'dept.icon.changed'""").fetchall()
 
     def rail_items(org_code="DESIGN"):
         """左栏怎么收到这颗图标：按人查一遍部门行，再交给 `_shell_rail` 排版。"""
@@ -185,10 +187,17 @@ def test_an_empty_key_clears_it_back_to_the_automatic_one(room):
     assert items["设计部"]["icon_key"] is None
 
     audit = room["audits"]()
-    assert [row["reason"] for row in audit] == [
+    assert {row["reason"] for row in audit} == {
         "把「设计部」的图标改成 banknote",
         "把「设计部」的图标改回自动认",
-    ]
+    }
+    # 顺序不靠对比序：清空那条自己写着「从 banknote 改回自动」，前一条写着「从无到 banknote」。
+    cleared = [row for row in audit if row["after_state"]["icon_key"] is None]
+    assert len(cleared) == 1
+    assert cleared[0]["before_state"]["icon_key"] == "banknote"
+    picked = [row for row in audit if row["after_state"]["icon_key"] == "banknote"]
+    assert len(picked) == 1
+    assert picked[0]["before_state"]["icon_key"] is None
 
 
 def test_a_foreign_form_token_is_refused_before_touching_anything(room):
