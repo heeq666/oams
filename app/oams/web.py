@@ -4274,7 +4274,7 @@ def admin_audit(request: Request, limit: int = Query(default=100, ge=1, le=500))
 
 
 @router.get("/settings", response_class=HTMLResponse)
-def settings_home(request: Request):
+def settings_home(request: Request, changed: str | None = None, error: str | None = None):
     """Who exists, what each job can reach, what changed lately.
 
     One screen answers the three questions a manager actually asks about the
@@ -4288,9 +4288,12 @@ def settings_home(request: Request):
         return RedirectResponse(url="/login?next=/settings", status_code=302)
     except _NotPermitted:
         return _denied(request, "设置页只有管理员可以打开。")
+    member = _member(request)
     with connection() as conn:
+        # 左栏图标改的是全站导航的视觉：只有公司级管理员能挑（与 /settings/apps 同一道判据）。
+        can_pick_icon = bool(member) and _is_company_app_admin(conn, member)
         org_units = conn.execute(
-            """SELECT u.org_unit_id, u.name, u.org_code, u.unit_type,
+            """SELECT u.org_unit_id, u.name, u.org_code, u.unit_type, u.icon_key,
                       parent.name AS parent_name,
                       (SELECT count(*)
                          FROM oams.position_assignments a
@@ -4333,10 +4336,16 @@ def settings_home(request: Request):
     ]
     recent = [dict(row, action=admin_labels.describe_event(row["event_type"])) for row in events]
     return TEMPLATES.TemplateResponse(request, "settings.html", {
-        "member": _member(request),
+        "member": member,
         "org_units": org_units,
         "positions": position_rows,
         "recent": recent,
+        # 部门图标的入口：清单与令牌都在这里给，模板只管照着画（不自己拼一把钥）。
+        "icon_keys": api.DEPARTMENT_ICON_KEYS,
+        "icon_csrf": _form_token(request, DEPT_ICON_PURPOSE),
+        "can_pick_icon": can_pick_icon,
+        "changed": changed,
+        "error": error,
     })
 
 
@@ -4961,6 +4970,8 @@ def my_app_authorization_revoke(request: Request, authorization_id: UUID, csrf: 
 # ---------------------------------------------------------------------------
 
 CONNECTED_APPS_PURPOSE = "oams:connected-apps:v1"
+# 部门图标那张小表单的用途串：跟 /connect 那几张表单一样，令牌按用途单独签一份。
+DEPT_ICON_PURPOSE = "oams:dept-icon:v1"
 
 
 def _is_company_app_admin(conn, member: dict[str, Any]) -> bool:
@@ -5032,6 +5043,30 @@ def connected_app_status(request: Request, app_id: UUID, csrf: str = Form(...),
     query = f"changed={result['status']}&revoked={result['sessions_revoked']}&name=" + \
             urllib.parse.quote(result["name"])
     return RedirectResponse(url=f"/settings/apps?{query}", status_code=303)
+
+
+@router.post("/settings/departments/{org_unit_id}/icon")
+def department_icon(request: Request, org_unit_id: UUID, csrftoken: str = Form(...),
+                    icon_key: str = Form("")):
+    """系统管理员给部门挑左栏图标：转发给 api 那一处，判据与失败话都在那边。
+
+    失败一律 303 回设置页并带一个短原因码（`denied` / `unknown-icon` /
+    `no-such-department`）——这张表单是页面里的一个小提交，回整页比回 JSON 好懂。
+    令牌对不上照旧 403：那是「别处的页面在替我提交」，不是可以漂白成提示的错误。
+    """
+    member = _member(request)
+    if member is None:
+        return RedirectResponse(url="/login?next=/settings", status_code=302)
+    _check_form_token(request, csrftoken, DEPT_ICON_PURPOSE)
+    with connection() as conn:
+        if not _is_company_app_admin(conn, member):
+            return RedirectResponse(url="/settings?error=denied", status_code=303)
+    try:
+        api.set_department_icon(org_unit_id, icon_key, member)
+    except HTTPException as exc:
+        code = "unknown-icon" if exc.status_code == 422 else "no-such-department"
+        return RedirectResponse(url=f"/settings?error={code}", status_code=303)
+    return RedirectResponse(url="/settings?changed=icon", status_code=303)
 
 
 @router.post("/v1/interfaces", status_code=201)

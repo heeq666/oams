@@ -2043,9 +2043,11 @@ def _shell_rail(path, nav, departments, dept_active, caps):
     head = path.strip("/").split("/")[0] if path.strip("/") else ""
     items = []
 
-    def add(label, href, on=False, code=""):
+    def add(label, href, on=False, code="", icon_key=None):
         # code 只给部门项：模板靠它挑图标（FIN 财务、OPS 运维…），没有就按名字认。
-        items.append({"label": label, "href": href, "on": bool(on), "code": code})
+        # icon_key 是系统管理员自己挑的那颗；空值表示没挑过，仍旧按 code 与名字自动认。
+        items.append({"label": label, "href": href, "on": bool(on), "code": code,
+                      "icon_key": icon_key})
 
     # 建页是「部门页面」那一页上的动作，URL 仍在 /setup 下：它不占左栏，从
     # 「部门页面」上的按钮进去，停在它上面时加亮父项。
@@ -2057,7 +2059,8 @@ def _shell_rail(path, nav, departments, dept_active, caps):
             add("公司总览", "/progress", path.startswith("/progress"))
         for row in departments:
             add(row["name"], "/departments/" + str(row["org_unit_id"]),
-                dept_active == row["org_unit_id"], row.get("org_code") or "")
+                dept_active == row["org_unit_id"], row.get("org_code") or "",
+                row.get("icon_key"))
     elif head in ("interfaces", "board"):
         add("汇报汇总", "/interfaces/board", path.startswith("/interfaces/board"))
         if nav.get("departments"):
@@ -2126,7 +2129,7 @@ async def attach_browser_principal(request, call_next):
             if nav["departments"]:
                 if has_company_scope(conn, member_id):
                     request.state.dept_rail = conn.execute(
-                        """SELECT org_unit_id, org_code, name FROM oams.org_units
+                        """SELECT org_unit_id, org_code, name, icon_key FROM oams.org_units
                            WHERE status = 'active' AND unit_type <> 'company' ORDER BY name""").fetchall()
                 else:
                     # 自己的部门 + 有页面开给我的部门。第二类只在被勾了「查看/编辑」
@@ -2136,7 +2139,7 @@ async def attach_browser_principal(request, call_next):
                     scoped |= shared_org_unit_ids(conn, member_id)
                     if scoped:
                         request.state.dept_rail = conn.execute(
-                            """SELECT org_unit_id, org_code, name FROM oams.org_units
+                            """SELECT org_unit_id, org_code, name, icon_key FROM oams.org_units
                                WHERE status = 'active' AND org_unit_id = ANY(%s) ORDER BY name""",
                             (list(scoped),)).fetchall()
             caps = {
@@ -2194,6 +2197,21 @@ APP_SCOPE_LABELS = {
     "collab:read": "读协作室",
     "collab:post": "替你发言",
 }
+
+
+# 左栏部门图标能挑哪几个：这份清单是**唯一一处的口径**，服务端校验与模板画图标
+# 都读它（web 把它原样塞进设置页上下文）。
+#
+# 只收 Lucide 里真有、且语义分得开的名字：部门多半是「钱、人、机器、货、人脉、
+# 章、书本」这几种行当，凑一堆近义图标等于让人挑半天还挑错。空串不在表里——
+# 它表示「不挑，按代码自动认」，单独当合法值处理。
+DEPARTMENT_ICON_KEYS = (
+    "wallet", "banknote", "calculator", "building-2", "building", "monitor",
+    "server", "wrench", "settings", "users", "user-round", "megaphone",
+    "headset", "scale", "shopping-cart", "package", "truck", "palette",
+    "factory", "flask-conical", "briefcase", "shield-check", "graduation-cap",
+    "heart-pulse", "coffee", "globe", "layers", "box",
+)
 
 
 def app_id_of(principal: dict[str, Any] | None) -> str | None:
@@ -2578,6 +2596,41 @@ def set_connected_app_status(app_id: UUID, payload: AppStatusUpdate,
     return {"app_id": str(app_id), "name": row["name"], "status": payload.status,
             "previous_status": previous, "sessions_revoked": sessions_revoked,
             "changed": changed, "reason": reason}
+
+
+def set_department_icon(org_unit_id: UUID, icon_key: str,
+                        actor: dict = Depends(require_company_app_admin)) -> dict:
+    """给一个部门挑左栏图标；空串表示「不挑了，回到自动认」。
+
+    改的是全站导航的视觉，所以判据与 `/settings/apps` 同一道：公司级管理员。
+    键名在这里对着 `DEPARTMENT_ICON_KEYS` 核一遍，库里不设 CHECK——界面那份图标
+    清单会随界面增删，让库跟着约束走，等于每加一颗图标都要改一次库。
+    """
+    key = (icon_key or "").strip()
+    if key and key not in DEPARTMENT_ICON_KEYS:
+        raise HTTPException(status_code=422,
+                            detail="没有这个图标：从给定的图标里挑一个，或者选「自动认」。")
+    with connection() as conn:
+        row = conn.execute(
+            """SELECT org_unit_id, name, icon_key FROM oams.org_units
+                WHERE org_unit_id = %s FOR UPDATE""", (org_unit_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="没有这个部门：确认一下地址里的编号。")
+        previous = row["icon_key"]
+        changed = (previous or "") != key
+        if changed:
+            conn.execute(
+                """UPDATE oams.org_units SET icon_key = NULLIF(%s, ''), updated_at = now()
+                    WHERE org_unit_id = %s""", (key, org_unit_id))
+            if key:
+                reason = f"把「{row['name']}」的图标改成 {key}"
+            else:
+                reason = f"把「{row['name']}」的图标改回自动认"
+            audit(conn, actor["member_id"], "dept.icon.changed", "org_unit", org_unit_id,
+                  reason, {"icon_key": key or None}, before={"icon_key": previous},
+                  metadata={"org_unit_id": str(org_unit_id), "org_name": row["name"]})
+    return {"org_unit_id": str(org_unit_id), "name": row["name"], "icon_key": key or None,
+            "previous_icon_key": previous, "changed": changed}
 
 
 def _api_or_browser_principal(request: Request) -> dict[str, Any]:

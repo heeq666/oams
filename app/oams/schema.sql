@@ -343,6 +343,13 @@ CREATE TABLE IF NOT EXISTS oams.org_units (
     CONSTRAINT org_units_unit_type_check CHECK ((unit_type = ANY (ARRAY['company'::text, 'department'::text, 'team'::text, 'group'::text])))
 );
 
+-- 左栏每个部门旁边那颗图标：系统管理员自己挑，改的是全站导航的视觉。
+-- 空值 = 没挑过，按组织代码与名字自动认（老库里全是空，行为跟以前一样）。
+-- 这里故意不加 CHECK：键名是界面那份 Lucide 图标清单里的名字，会随界面增删；
+-- 真正的闸在 `api.set_department_icon` 的白名单上，库只负责记住挑了哪个。
+-- 老库补列：`db init` 每次整份重跑，所以这里也写成幂等的。
+ALTER TABLE oams.org_units ADD COLUMN IF NOT EXISTS icon_key text;
+
 --
 -- Name: permission_grants; Type: TABLE; Schema: oams; Owner: -
 --
