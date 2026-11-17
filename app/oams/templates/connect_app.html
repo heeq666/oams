@@ -32,7 +32,7 @@
       {% if authorization.revoked_at %}
       <p class="auth-error" role="alert">这次允许已被撤销，应用拿到的授权同时失效了。</p>
       {% else %}
-      <p class="auth-help">回到应用里继续就行，它拿着这个码就能连上来。要用完之前撤销，找管理员在审计里按应用名撤。</p>
+      <p class="auth-help">返回应用继续操作即可，应用凭此码完成连接。需提前撤销时，由管理员在审计记录中按应用名撤销。</p>
       {% endif %}
       <p><a class="btn" href="/board">回看板</a></p>
     </div>

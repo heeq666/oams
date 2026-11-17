@@ -47,7 +47,7 @@
     {% elif saved == 'retracted' %}<div class="flash">这条记录已撤回：它不再计入部门数字，记录本身还留着，审计里能查到谁在什么时候撤的。</div>
     {% elif saved and saved.isdigit() and saved != '1' %}<div class="flash">已保存 {{ saved }} 条，每一行各算一条。</div>
     {% elif saved == 'transitioned' %}<div class="flash">已改。下面那条记录的状态已经变了，谁在什么时候改的记在审计里。</div>
-    {% elif saved == 'evidence' %}<div class="flash">凭证挂上了。就在那条记录的下面，点一下看原件。</div>
+    {% elif saved == 'evidence' %}<div class="flash">凭证已上传，可在对应记录下方查看原件。</div>
     {% elif saved %}<div class="flash">{{ '已保存到测试区——页面还没正式使用，这条不计入公司汇总。' if draft_mode else '已保存。关联到工作项后，这条才会计入公司汇总。' }}</div>{% endif %}
     {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
 
