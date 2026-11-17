@@ -1136,27 +1136,52 @@ body { margin: 0; background: var(--bg); color: var(--ink);
    的开始按钮里，上面一节是本页所在的那一组（与 rail 同源，停在哪项上就加亮哪项），
    下面是全站入口。已打开的页面由脚本按 localStorage 里最近打开过的地址画出来。 #}
 {% set review_pending = request.state.review_pending or 0 %}
+{# 面板里的地址只出现一次、只带一个名字：先按 href 把本节去重，再让全站六处
+   避开本节已经有的地址——同一屏从两个名字点进去，人会以为它们是两个地方。 #}
+{% set rail_seen = [] %}
+{% set rail_items = [] %}
+{% for item in rails %}
+  {% if item.href not in rail_seen %}
+    {% set _ = rail_seen.append(item.href) %}
+    {% set _ = rail_items.append(item) %}
+  {% endif %}
+{% endfor %}
+{% set global_all = [
+  ('公司总览', '/progress', 'gauge', caps.progress),
+  ('各部门', '/departments', 'building-2', caps.departments),
+  ('汇报中心', '/interfaces/board', 'clipboard-list', caps.progress),
+  ('部门页面', '/interfaces', 'files', caps.departments),
+  ('审核', '/reviews', 'clipboard-check', caps.review),
+  ('设置', '/settings', 'settings', caps.admin),
+] %}
+{% set global_items = [] %}
+{% for label, href, key, allowed in global_all %}
+  {% if allowed and href not in rail_seen %}{% set _ = global_items.append((label, href, key)) %}{% endif %}
+{% endfor %}
 <nav class="start-panel" id="start-panel" aria-label="开始" hidden>
-  {# 两节分开包：第一节点进某处后看的是「这一节里还有哪几屏」，第二节是全站六处。
-     包一层是为了让图标、读屏名和「哪一节」这件事有地方落，而不是靠顺序猜。 #}
   <div class="start-sect" data-sect="rail">
-  {% for item in rails %}
-  <a class="start-item{% if item.on %} on{% endif %}" href="{{ item.href }}"{% if item.on %} aria-current="page"{% endif %}>{{ rail_icon(item.label, item.code or '', item.icon_key or '') }}<span class="start-label">{{ item.label }}</span></a>
+  {% for item in rail_items %}
+  <a class="start-item{% if item.on %} on{% endif %}" href="{{ item.href }}"{% if item.on %} aria-current="page"{% endif %}>{{ rail_icon(item.label, item.code or '', item.icon_key or '') }}<span class="start-label">{% if item.href == '/interfaces/board' %}汇报中心{% else %}{{ item.label }}{% endif %}</span></a>
   {% endfor %}
   </div>
-  {% if rails %}<div class="start-sep" aria-hidden="true"></div>{% endif %}
+  {% if rail_items and global_items %}<div class="start-sep" aria-hidden="true"></div>{% endif %}
   <div class="start-sect" data-sect="global">
-  {% if caps.progress %}<a class="start-item{% if path.startswith('/progress') %} on{% endif %}" href="/progress"{% if path.startswith('/progress') %} aria-current="page"{% endif %}>{{ rail_icon('公司总览', '', 'gauge') }}<span class="start-label">公司总览</span></a>{% endif %}
-  {% if caps.departments %}<a class="start-item{% if path.startswith('/departments') %} on{% endif %}" href="/departments"{% if path.startswith('/departments') %} aria-current="page"{% endif %}>{{ rail_icon('各部门', '', 'building-2') }}<span class="start-label">各部门</span></a>{% endif %}
-  {% if caps.progress %}<a class="start-item{% if path.startswith('/interfaces/board') %} on{% endif %}" href="/interfaces/board"{% if path.startswith('/interfaces/board') %} aria-current="page"{% endif %}>{{ rail_icon('汇报中心', '', 'clipboard-list') }}<span class="start-label">汇报中心</span></a>{% endif %}
-  {% if caps.departments %}<a class="start-item{% if path == '/interfaces' or path.startswith('/setup/interfaces') %} on{% endif %}" href="/interfaces"{% if path == '/interfaces' or path.startswith('/setup/interfaces') %} aria-current="page"{% endif %}>{{ rail_icon('部门页面', '', 'files') }}<span class="start-label">部门页面</span></a>{% endif %}
-  {% if caps.review %}<a class="start-item{% if path.startswith('/reviews') %} on{% endif %}" href="/reviews"{% if path.startswith('/reviews') %} aria-current="page"{% endif %}>{{ rail_icon('审核', '', 'clipboard-check') }}<span class="start-label">审核</span></a>{% endif %}
-  {% if caps.admin %}<a class="start-item{% if path.startswith('/settings') or path.startswith('/admin') or path.startswith('/setup') %} on{% endif %}" href="/settings"{% if path.startswith('/settings') or path.startswith('/admin') or path.startswith('/setup') %} aria-current="page"{% endif %}>{{ rail_icon('设置', '', 'settings') }}<span class="start-label">设置</span></a>{% endif %}
+  {% for label, href, key in global_items %}
+  {% set on = (path == href)
+     or (href == '/interfaces' and path.startswith('/setup/interfaces'))
+     or (href == '/reviews' and path.startswith('/reviews'))
+     or (href == '/settings' and (path.startswith('/admin') or path.startswith('/setup')))
+     or (href == '/progress' and path.startswith('/progress'))
+     or (href == '/departments' and path.startswith('/departments')) %}
+  <a class="start-item{% if on %} on{% endif %}" href="{{ href }}"{% if on %} aria-current="page"{% endif %}>{{ rail_icon(label, '', key) }}<span class="start-label">{{ label }}</span></a>
+  {% endfor %}
   </div>
 </nav>
 <div class="statusbar" id="statusbar">
+  {# 面板里一件东西都没有的页面（例如没有导航的独立房间页）不给空的开始按钮：
+     点开一个空盒子比没有按钮更让人困惑。 #}
   <button type="button" class="start-btn" id="start-btn" aria-controls="start-panel"
-          aria-expanded="false" aria-haspopup="true" aria-label="开始" title="开始">
+          aria-expanded="false" aria-haspopup="true" aria-label="开始" title="开始"{% if not (rail_items or global_items) %} hidden{% endif %}>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
       <rect x="4" y="4" width="7" height="7" rx="1.6"></rect>
@@ -1893,7 +1918,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 
     // 第一次进站展开一次给人看这里能去哪儿；之后按人自己的开合来，
     // 不再每次刷页都弹一次（弹一次是提示，弹每次是打扰）。
-    if (!read(SEEN_KEY, false)) {
+    if (!read(SEEN_KEY, false) && items().length) {
       open(false);
       write(SEEN_KEY, true);
     }
