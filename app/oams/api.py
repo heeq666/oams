@@ -2062,9 +2062,14 @@ def _shell_rail(path, nav, departments, dept_active, caps):
                 dept_active == row["org_unit_id"], row.get("org_code") or "",
                 row.get("icon_key"))
     elif head in ("interfaces", "board"):
-        add("汇报汇总", "/interfaces/board", path.startswith("/interfaces/board"))
+        # /interfaces/board 是「汇报汇总」，/interfaces/<编号> 是某一页的详情与预览
+        # ——后者属于「部门页面」，落在它上面时加亮那一项，但不许把 board 抢走。
+        board = path.startswith("/interfaces/board")
+        detail = path.startswith("/interfaces/") and not board
+        add("汇报汇总", "/interfaces/board", board)
         if nav.get("departments"):
-            add("部门页面", "/interfaces", path in ("/interfaces", "/setup/interfaces"))
+            add("部门页面", "/interfaces",
+                path.rstrip("/") in ("/interfaces", "/setup/interfaces") or detail)
     elif head == "reviews":
         # 三条是**三个页面**，不是一页里的三个锚点：左侧栏是二级菜单，菜单项得是
         # 真页面。原来三条都指 /reviews 加锚点，而「待审核」正好就是页面本身，
