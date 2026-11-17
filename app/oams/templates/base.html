@@ -931,8 +931,9 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                    text-decoration: none; font-size: 13px; }
   .statusbar-tab:hover, .statusbar-roster:hover { background: var(--line-soft); color: var(--ink); }
   .statusbar-tab.on, .statusbar-roster.on { color: var(--ink); }
-  .statusbar-tab .label { position: relative; display: block; overflow: hidden;
-                          text-overflow: ellipsis; white-space: nowrap; }
+  .statusbar-tab .label,
+  .statusbar-roster .label { position: relative; display: block; overflow: hidden;
+                            text-overflow: ellipsis; white-space: nowrap; }
   .statusbar-tab.on .label::after,
   .statusbar-roster.on .label::after { content: ""; position: absolute; left: 0; right: 0;
                                        bottom: -3px; height: 2px; border-radius: 1px;
@@ -1730,7 +1731,8 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 
     // 开合只看「开始」这颗按钮：开着就一直是开着，换页、点别处、按 Esc 都不收起；
     // 开合状态记在本机，换页回来还是上一次的样子。
-    if (read(OPEN_KEY, false) && items().length) {
+    // 没存过就当开着：默认先让人看见这里能去哪儿，收起是人的主动选择。
+    if (read(OPEN_KEY, true) && items().length) {
       open(false);
     }
 
