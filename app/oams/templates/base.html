@@ -1055,7 +1055,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
      读屏照念，所以图标栏不丢无障碍；部门用同一个建筑图标，靠名字区分。 #}
   <aside class="app-rail" aria-label="本节导航">
     {% for item in rails %}
-      <a href="{{ item.href }}" class="rail-item{% if item.on %} on{% endif %}"{% if item.on %} aria-current="page"{% endif %}>{{ rail_icon(item.label) }}{{ item.label }}</a>
+      <a href="{{ item.href }}" class="rail-item{% if item.on %} on{% endif %}"{% if item.on %} aria-current="page"{% endif %}>{{ rail_icon(item.label) }}<span class="rail-sr">{{ item.label }}</span></a>
     {% endfor %}
   </aside>
   {% endif %}

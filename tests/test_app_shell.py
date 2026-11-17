@@ -63,8 +63,9 @@ def _script() -> None:
         """Return (has_rail, rail_names, top_links)."""
         has_rail = 'class="app-rail"' in html
         rail = re.search(r'<aside class="app-rail".*?</aside>', html, re.S)
-        # 左栏每项现在带着一个内联图标，名字仍是链接里的裸文本。
-        names = re.findall(r'class="rail-item[^"]*"[^>]*>(?:<svg\b.*?</svg>)?\s*([^<]+?)\s*</a>',
+        # 左栏每项 = 内联图标 + 读屏用的名字（.rail-sr，绝对定位，不参与网格）。
+        names = re.findall(r'class="rail-item[^"]*"[^>]*>\s*(?:<svg\b.*?</svg>)?\s*'
+                           r'<span class="rail-sr">([^<]+)</span></a>',
                            rail.group(0), re.S) if rail else []
         top = re.search(r"<nav[^>]*>(.*?)</nav>", html, re.S)
         links = re.findall(r">([^<]+)<", top.group(1)) if top else []
