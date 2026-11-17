@@ -38,7 +38,7 @@ CAPABILITY_NOUNS = {
     "workforce.grants": "权限",
     "workforce.work_items": "工作项",
     "workforce.reports": "汇报",
-    "workforce.interfaces": "界面",
+    "workforce.interfaces": "页面",
     "workforce.audit": "审计",
 }
 

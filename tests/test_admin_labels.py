@@ -26,7 +26,7 @@ def test_unknown_event_is_passed_through_not_guessed():
 
 def test_capability_reads_as_noun_verb():
     assert admin_labels.describe_capability("workforce.reports", "submit") == "汇报·提交"
-    assert admin_labels.describe_capability("workforce.interfaces", "review") == "界面·审核"
+    assert admin_labels.describe_capability("workforce.interfaces", "review") == "页面·审核"
 
 
 def test_capability_falls_back_one_half_at_a_time():
