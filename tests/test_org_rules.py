@@ -360,7 +360,7 @@ def test_the_same_person_signing_twice_does_not_count_as_two(world):
 
     error = caught.value
     assert getattr(error, "status_code", None) == 409, error
-    assert "另一个人" in str(error.detail)
+    assert "其他成员" in str(error.detail)
 
     with _conn(world) as conn:
         count = conn.execute(

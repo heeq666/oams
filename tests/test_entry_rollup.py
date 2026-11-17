@@ -407,7 +407,7 @@ def test_rollup_entries_missing_page_is_an_answer_not_an_error(world):
     result = api.rollup_entries(world["conn"], world["empty_dept"],
                                 "dept.ROLLUPD.progress_sum")
     assert result["available"] is False
-    assert result["reason"] == "找不到这个界面"
+    assert result["reason"] == "界面不存在"
 
 
 def test_the_trace_route_asks_for_the_department_scope():

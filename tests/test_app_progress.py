@@ -229,7 +229,7 @@ def test_a_ticket_cannot_create_a_work_item(world):
     status, body = _call(world["base"], "POST", "/v1/work-items",
                          {"title": "AI 自己发明的一件事"}, token)
     assert status == 403, body
-    assert "这张票没有被允许做这件事" in body["detail"], body
+    assert "本次授权不包含该操作" in body["detail"], body
 
 
 def test_cannot_report_on_another_departments_item(world):

@@ -857,7 +857,7 @@ def _review_page(context: Any, arguments: dict[str, Any]) -> ToolResult:
 
 
 #: 协作室的两个范围 -> 中文名。与站点 `api.APP_SCOPE_LABELS` 同一套说法。
-COLLAB_SCOPE_LABELS = {"collab:read": "读协作室", "collab:post": "替你发言"}
+COLLAB_SCOPE_LABELS = {"collab:read": "读协作室", "collab:post": "代为发言"}
 
 
 def _collab_scope_gap(client: OamsLive, scope: str) -> str | None:

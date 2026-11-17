@@ -27,7 +27,7 @@ pytestmark = pytest.mark.db
 # room fixture 里 TestClient 带的会话串，表单令牌就是拿它算的（web._form_token）。
 ROOM_COOKIE = "review-stage-test"
 
-ARCHIVED_REASON = "这一版已归档，不能再往里写"
+ARCHIVED_REASON = "该版本已归档，不可继续填写"
 ARCHIVED_NOTICE = "你打开的是这一页的归档版本"
 
 

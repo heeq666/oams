@@ -1044,7 +1044,7 @@ def departments_root(request: Request):
     with connection() as conn:
         found = _visible_departments(conn, principal["member_id"])
     if not found:
-        return _denied(request, "你目前没有可进入的部门。")
+        return _denied(request, "当前没有可进入的部门。")
     return RedirectResponse(url="/departments/" + str(found[0]["org_unit_id"]), status_code=302)
 
 
@@ -1063,10 +1063,10 @@ def department_workbench(request: Request, org_unit_id: UUID, saved: str | None 
             # 不是这个部门的人，但那里有页面开给了自己：让他进来，只看开给的那几页。
             shared = _pages_for_reader(conn, principal, org_unit_id)
             if not shared:
-                return _denied(request, "你不在这个部门的范围内。")
+                return _denied(request, "不在该部门范围内。")
             unit = _department_row(conn, org_unit_id)
             if unit is None:
-                return _denied(request, "你不在这个部门的范围内。")
+                return _denied(request, "不在该部门范围内。")
             return RedirectResponse(
                 url=f"/pages/{unit['org_code']}/{shared[0]['slug']}", status_code=302)
         pages = _department_pages(conn, org_unit_id)
@@ -1099,7 +1099,7 @@ def department_new_page(request: Request, org_unit_id: UUID, saved: str | None =
     with connection() as conn:
         unit = _resolve_department(conn, principal, org_unit_id)
         if unit is None:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
         positions = conn.execute(
             """SELECT position_id, position_code, title FROM oams.positions
                WHERE org_unit_id = %s AND status = 'active' ORDER BY position_code""",
@@ -1145,7 +1145,7 @@ def department_create_page(request: Request, org_unit_id: UUID, csrf: str = Form
     with connection() as conn:
         unit = _resolve_department(conn, principal, org_unit_id)
         if unit is None:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
         codes = {row["org_code"] for row in conn.execute(
             "SELECT org_code FROM oams.org_units WHERE status = 'active'").fetchall()}
         known_positions = {row["position_code"] for row in conn.execute(
@@ -1166,7 +1166,7 @@ def department_create_page(request: Request, org_unit_id: UUID, csrf: str = Form
         if open_version is not None:
             return RedirectResponse(
                 url=f"/departments/{org_unit_id}/{open_version['interface_id']}?error="
-                    + urllib.parse.quote("这个页面已经有一版在改或待审核，先把那一版处理掉"),
+                    + urllib.parse.quote("该页面已有一版在修改或待审核：请先处理该版本。"),
                 status_code=303)
         # The live version keeps serving while the next one is written and
         # reviewed. Archiving it here would blank the department's page for as
@@ -1201,7 +1201,7 @@ def department_create_page(request: Request, org_unit_id: UUID, csrf: str = Form
                 # "不存在" and "不开放给你" are one sentence on purpose: telling them
                 # apart would confirm that a page you may not see exists.
                 return RedirectResponse(
-                    url=back + "?error=" + urllib.parse.quote("这个来源页面不存在，或者不开放给你"),
+                    url=back + "?error=" + urllib.parse.quote("来源页面不存在，或未获授权访问"),
                     status_code=303)
             if source["org_unit_id"] == org_unit_id:
                 return RedirectResponse(
@@ -1238,7 +1238,7 @@ def department_create_page(request: Request, org_unit_id: UUID, csrf: str = Form
 # 版本上追加条目，人却以为写进了页面。
 # ---------------------------------------------------------------------------
 
-ARCHIVED_WRITE_REFUSAL = ("这一版已归档，不能再往里写。刷新页面会回到这个页面现在的版本；"
+ARCHIVED_WRITE_REFUSAL = ("该版本已归档，不可继续填写。刷新后将回到该页面当前版本；"
                           "旧版本上记的条目在新的版本里照旧算数。")
 
 
@@ -1280,7 +1280,7 @@ def _archived_reader_response(request: Request, conn, org_unit_id, row):
     """
     current = _current_version_id(conn, org_unit_id, row["slug"])
     if current is None:
-        return _denied(request, "这一版已归档，这个页面目前没有在用的版本。")
+        return _denied(request, "该版本已归档，该页面目前无启用版本。")
     response = RedirectResponse(url=f"/departments/{org_unit_id}/{current}?archived=1",
                                status_code=303)
     return response
@@ -1329,11 +1329,11 @@ def page_by_slug(request: Request, org_code: str, slug: str):
                 LIMIT 1""",
             (org_code, slug)).fetchone()
         if row is None:
-            return _denied(request, "这个页面不存在，或者还没有可打开的版本。")
+            return _denied(request, "该页面不存在，或尚无可用版本。")
         can_view, _ = _page_access(conn, principal,
                                    {"org_unit_id": row["org_unit_id"], "slug": slug})
         if not can_view:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
     return RedirectResponse(url=f"/departments/{row['org_unit_id']}/{row['interface_id']}",
                             status_code=303)
 
@@ -1421,17 +1421,17 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         unit = _resolve_department(conn, principal, org_unit_id)
         page = _page_version(conn, org_unit_id, interface_id)
         if page is None:
-            return _denied(request, "这个页面不存在或不属于该部门。")
+            return _denied(request, "该页面不存在或不属于该部门。")
         # 部门内恒为能看能填；部门外只看页面自己的可见范围（页面设置里授权的那些部门）。
         can_view, can_fill = _page_access(conn, principal, page)
         if not can_view:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
         unit_owned = unit is not None
         if unit is None:
             # 别人共享给我的页：我没有这个部门的业务，只为页头显示「这是谁的页」。
             unit = _department_row(conn, org_unit_id)
             if unit is None:
-                return _denied(request, "这个页面不存在或不属于该部门。")
+                return _denied(request, "该页面不存在或不属于该部门。")
             # 页头那句「谁开的」：只有靠授权跨部门进来的人才有，本部门的人（主人）没有。
             access_note = _access_note(conn, principal, page)
         else:
@@ -1590,14 +1590,14 @@ async def department_page_submit(request: Request, org_unit_id: UUID, interface_
     with connection() as conn:
         page = _page_version(conn, org_unit_id, interface_id)
         if page is None:
-            return _denied(request, "这个页面不存在或不属于该部门。")
+            return _denied(request, "该页面不存在或不属于该部门。")
         # 能看≠能填：别的部门可以只读共享这一页，那时候表单一颗字都不该收。
         can_view, can_fill = _page_access(conn, principal, page)
         if not can_view:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
         if not can_fill:
             owner = _department_row(conn, page["org_unit_id"])
-            return _denied(request, f"这一页你只能查看，不能编辑：这一页的内容由「{owner['name'] if owner else '所属部门'}」负责。")
+            return _denied(request, f"该页面仅可查看，不可编辑：内容由「{owner['name'] if owner else '所属部门'}」负责。")
         if page["status"] == "archived":
             return _archived_writer_response(org_unit_id, page, conn)
         descriptor = page["descriptor"]
@@ -1663,15 +1663,15 @@ def entry_link(request: Request, org_unit_id: UUID, interface_id: UUID, entry_id
         with connection() as conn:
             unit = _resolve_department(conn, principal, org_unit_id)
             if unit is None:
-                return _denied(request, "你不在这个部门的范围内。")
+                return _denied(request, "不在该部门范围内。")
             page = _page_version(conn, org_unit_id, interface_id)
             if page is None:
-                return _denied(request, "这个页面不存在或不属于该部门。")
+                return _denied(request, "该页面不存在或不属于该部门。")
             can_view, can_fill = _page_access(conn, principal, page)
             if not can_view:
-                return _denied(request, "你不在这个部门的范围内。")
+                return _denied(request, "不在该部门范围内。")
             if not can_fill:
-                return _denied(request, "这一页你只能查看，不能编辑它的条目：这一页的内容由所属部门负责。")
+                return _denied(request, "该页面仅可查看，不可编辑条目：内容由所属部门负责。")
             if page["status"] == "archived":
                 # The entry itself is still the page's entry (contract 6.4), but a
                 # write aimed at an archived version is refused like the other three
@@ -1732,13 +1732,13 @@ def entry_retract(request: Request, org_unit_id: UUID, interface_id: UUID, entry
     with connection() as conn:
         unit = _resolve_department(conn, principal, org_unit_id)
         if unit is None:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
         page = _page_version(conn, org_unit_id, interface_id)
         if page is None:
-            return _denied(request, "这个页面不存在或不属于该部门。")
+            return _denied(request, "该页面不存在或不属于该部门。")
         can_view, _can_fill = _page_access(conn, principal, page)
         if not can_view:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
         # 管理员判定用的是「这个部门归不归你管」，不是「你能不能填这一页」：
         # 共享进来能填的人也不该能撤回别人的记录。
         if page["org_unit_id"] not in security.administered_org_unit_ids(conn, principal["member_id"]):
@@ -1785,18 +1785,18 @@ def _apply_entry_action(conn, principal, page, entry, action: str, note: str) ->
     descriptor = page["descriptor"] or {}
     declared = action_for(descriptor, action)
     if declared is None:
-        raise _EntryActionRefused("这一页没有这个动作。")
+        raise _EntryActionRefused("该页面没有此动作。")
     word = _entry_status_word(descriptor, entry)
     if not action_applies(declared, word):
         # 请求里带的动作不算数：能不能做由这条记录现在是什么状态决定。
-        raise _EntryActionRefused("这条记录现在的状态不能点这个动作。")
+        raise _EntryActionRefused("该记录当前状态不可执行此动作。")
     target_word = str(declared.get("to") or "")
     target_status = action_target_status(descriptor, declared)
     if target_status is None:
-        raise _EntryActionRefused("这一页没有这个动作。")
+        raise _EntryActionRefused("该页面没有此动作。")
     reason = (note or "").strip()
     if declared.get("note") and not reason:
-        raise _EntryActionRefused("驳回要写一句原因，看的人才知道该改什么。")
+        raise _EntryActionRefused("驳回须填写原因：便于查看者了解需修改之处。")
     status_field = next(
         (str(f.get("key")) for f in (descriptor.get("fields") or [])
          if isinstance(f, dict) and f.get("map_to") == "status" and f.get("key")),
@@ -1862,15 +1862,15 @@ def entry_transition(request: Request, org_unit_id: UUID, interface_id: UUID, en
     with connection() as conn:
         unit = _resolve_department(conn, principal, org_unit_id)
         if unit is None:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
         page = _page_version(conn, org_unit_id, interface_id)
         if page is None:
-            return _denied(request, "这个页面不存在或不属于该部门。")
+            return _denied(request, "该页面不存在或不属于该部门。")
         can_view, can_fill = _page_access(conn, principal, page)
         if not can_view:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
         if not can_fill:
-            return _denied(request, "这一页你只能查看，不能改它的记录：这一页归所属部门管。")
+            return _denied(request, "该页面仅可查看，不可修改记录：归所属部门管理。")
         if page["status"] == "archived":
             return _archived_writer_response(org_unit_id, page, conn)
         descriptor = page["descriptor"]
@@ -1919,15 +1919,15 @@ async def entry_attach_file(request: Request, org_unit_id: UUID, interface_id: U
     with connection() as conn:
         unit = _resolve_department(conn, principal, org_unit_id)
         if unit is None:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
         page = _page_version(conn, org_unit_id, interface_id)
         if page is None:
-            return _denied(request, "这个页面不存在或不属于该部门。")
+            return _denied(request, "该页面不存在或不属于该部门。")
         can_view, can_fill = _page_access(conn, principal, page)
         if not can_view:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
         if not can_fill:
-            return _denied(request, "这一页你只能查看，不能往里挂凭证：这一页归所属部门管。")
+            return _denied(request, "该页面仅可查看，不可上传凭证：归所属部门管理。")
         if page["status"] == "archived":
             return _archived_writer_response(org_unit_id, page, conn)
         entry = conn.execute(
@@ -2139,18 +2139,18 @@ def department_export(request: Request, org: str, slug: str):
     with connection() as conn:
         unit = _department_by_ref(conn, org)
         if unit is None:
-            return _export_refusal("没有这个部门，或者它已经停用了。", status_code=404)
+            return _export_refusal("部门不存在，或已停用。", status_code=404)
         org_unit_id = unit["org_unit_id"]
         units = readable_org_unit_ids(conn, principal["member_id"], "workforce.reports", "read")
         if units is not None and org_unit_id not in units:
-            return _export_refusal("这个部门不在你的范围内：部门数据只能导自己部门那几页。")
+            return _export_refusal("该部门不在授权范围内：仅可导出本部门页面。")
         powers = _review_powers(conn, principal)
         if not (powers["system_admin"] or powers["company"]
                 or (powers["department"] and org_unit_id in powers["units"])):
-            return _export_refusal("导出要部门管理员或公司级权限：能看见一页，不等于能把整页带走。")
+            return _export_refusal("导出须具备部门管理员或公司级权限：可见某一页面，不代表可导出整页。")
         page = _page_for_export(conn, org_unit_id, slug)
         if page is None:
-            return _export_refusal("这个页面不存在，或者还没有可导出的版本。", status_code=404)
+            return _export_refusal("该页面不存在，或尚无可用版本。", status_code=404)
         descriptor = page["descriptor"] or {}
         fields = [field for field in descriptor.get("fields") or []
                   if isinstance(field, dict) and field.get("key")]
@@ -2192,21 +2192,21 @@ def department_submit_review(request: Request, org_unit_id: UUID, interface_id: 
     with connection() as conn:
         unit = _resolve_department(conn, principal, org_unit_id)
         if unit is None:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
         prior = _page_version(conn, org_unit_id, interface_id)
         if prior is None:
-            return _denied(request, "这个页面不存在或不属于该部门。")
+            return _denied(request, "该页面不存在或不属于该部门。")
         if prior["status"] == "archived":
             return _archived_writer_response(org_unit_id, prior, conn)
         if prior["status"] == "pending":
-            return RedirectResponse(url=base + "?error=" + urllib.parse.quote("这个页面已经提交，正在等审核"),
+            return RedirectResponse(url=base + "?error=" + urllib.parse.quote("该页面已提交，正在等待审核"),
                                     status_code=303)
         if prior["status"] == "active":
-            return RedirectResponse(url=base + "?error=" + urllib.parse.quote("这个页面已经启用，无需再次提交"),
+            return RedirectResponse(url=base + "?error=" + urllib.parse.quote("该页面已启用，无须再次提交"),
                                     status_code=303)
         if not _is_page_author(prior, principal):
             return RedirectResponse(
-                url=base + "?error=" + urllib.parse.quote("这一页不是你建的，别替别人送审——让作者自己送"),
+                url=base + "?error=" + urllib.parse.quote("该页面非本人创建，不可代为提交审核：须由作者提交。"),
                 status_code=303)
         conn.execute(
             """UPDATE oams.interfaces
@@ -2214,8 +2214,8 @@ def department_submit_review(request: Request, org_unit_id: UUID, interface_id: 
                WHERE interface_id = %s""", (interface_id,))
         app_name = _app_name_for(conn, principal)
         api.audit(conn, principal["member_id"], "interface.review_requested", "interface", interface_id,
-                  (f"通过 {app_name} 代表 {principal.get('display_name') or '这个人'} 提交了页面送审，等公司审"
-                   if app_name else "提交了页面送审，等公司审"),
+                  (f"通过 {app_name} 代表 {principal.get('display_name') or '该成员'} 提交了页面送审，等公司审"
+                   if app_name else "提交了页面送审，等待公司审核"),
                   {"from": prior["status"], "to": "pending"})
     return RedirectResponse(url=base + "?saved=review", status_code=303)
 
@@ -2241,13 +2241,13 @@ def department_withdraw_review(request: Request, org_unit_id: UUID, interface_id
     with connection() as conn:
         unit = _resolve_department(conn, principal, org_unit_id)
         if unit is None:
-            return _denied(request, "你不在这个部门的范围内。")
+            return _denied(request, "不在该部门范围内。")
         prior = conn.execute(
             """SELECT * FROM oams.interfaces
                WHERE interface_id = %s AND org_unit_id = %s FOR UPDATE""",
             (interface_id, org_unit_id)).fetchone()
         if prior is None:
-            return _denied(request, "这个页面不存在或不属于该部门。")
+            return _denied(request, "该页面不存在或不属于该部门。")
         if prior["status"] == "archived":
             return _archived_writer_response(org_unit_id, prior, conn)
         if prior["status"] != "pending":
@@ -2340,13 +2340,13 @@ def _review_refusal(powers: dict[str, Any], page: Any) -> str | None:
     范围（允许时勾了「替你签页面审核」），它代表的那个人又真的够权限。
     """
     if page["status"] != "pending":
-        return "这个页面不在待审核状态"
+        return "该页面不在待审核状态"
     if powers["app_id"] is not None:
         if not powers["app_review"]:
-            return ("这是接入方的动作，审核要人自己点：代表你的应用没有被允许"
-                    "「替你签页面审核」")
+            return ("接入方不可代为审核：仅成员本人可操作，当前应用未获授权"
+                    "「代为签署页面审核」")
         if not (powers["system_admin"] or powers["department"] or powers["company"]):
-            return "这是接入方的动作，审核要人自己点：你本人没有审核权限"
+            return "接入方不可代为审核：本人无审核权限"
     if powers["system_admin"]:
         return None
     if page["review_stage"] == "company":
@@ -2354,7 +2354,7 @@ def _review_refusal(powers: dict[str, Any], page: Any) -> str | None:
     if powers["department"] and page["org_unit_id"] in powers["units"]:
         return None
     if powers["department"]:
-        return "这个页面不在你所在部门的范围内"
+        return "该页面不在所属部门范围内"
     return "初审需要 workforce.interfaces/review 权限"
 
 
@@ -2475,7 +2475,7 @@ def _activate_page(conn, principal: dict[str, Any], page: Any, note: str,
     # "declare a public page" impossible to do honestly.
     signer = _employee_code_of(conn, principal)
     if not signer:
-        return "这个账号没有工号，签不了批：批准要写进页面描述，而那上面只认在职成员工号"
+        return "该账号无工号，无法签署：批准须写入页面描述，且仅认可在职成员工号"
     stamped = review_rules.stamp_approval(
         page["descriptor"] or {},
         reviewed_by=signer,
@@ -2619,7 +2619,7 @@ def page_access_dialog(request: Request, org_code: str, slug: str,
             "closed_reason": (None if allowed else
                               ("只有系统管理员能把页面开给全公司" if root is not None
                                and unit["org_unit_id"] == root["org_unit_id"]
-                               else f"你没有「{unit['name']}」的管理范围")),
+                               else f"「{unit['name']}」不在管理范围内")),
         })
         choices[-1]["summary"] = _access_summary(choices[-1])
     return TEMPLATES.TemplateResponse(request, "access_dialog.html", {
@@ -2687,7 +2687,7 @@ async def page_access_save(request: Request, org_code: str, slug: str, csrf: str
                 if over:
                     return RedirectResponse(
                         url=f"/reviews/settings/{org_code}/{slug}/access?error="
-                            + urllib.parse.quote("你没有这些部门的管理范围：" + "、".join(over)),
+                            + urllib.parse.quote("以下部门不在管理范围内：" + "、".join(over)),
                         status_code=303)
         before = security.interface_audience(conn, owner_id, slug)
         if grantable is not None:
@@ -2815,7 +2815,7 @@ def _preview_refusal(powers: dict[str, Any], page: Any) -> str | None:
     somebody) is asked unchanged, by handing the same row back as pending.
     """
     if page["status"] not in PREVIEW_STATUSES:
-        return "这个页面现在既不在待审核、也没有上线，没有可预览的版本"
+        return "该页面当前既不在待审核、也未上线，无可预览版本"
     if page["status"] == "pending":
         return _review_refusal(powers, page)
     probe = dict(page)
@@ -2914,7 +2914,7 @@ def review_preview(request: Request, interface_id: UUID):
                JOIN oams.org_units o USING (org_unit_id)
                WHERE i.interface_id = %s""", (interface_id,)).fetchone()
     if page is None:
-        return _preview_problem(request, "找不到这个页面。", status_code=404)
+        return _preview_problem(request, "页面不存在。", status_code=404)
     refusal = _preview_refusal(powers, page)
     if refusal is not None:
         return _preview_problem(request, refusal + "。", status_code=403)
@@ -3005,7 +3005,7 @@ def review_approve(request: Request, interface_id: UUID, csrf: str = Form(...),
                FROM oams.interfaces i WHERE i.interface_id = %s FOR UPDATE""",
             (interface_id,)).fetchone()
         if page is None:
-            return RedirectResponse(url="/reviews?error=" + urllib.parse.quote("找不到这个页面"), status_code=303)
+            return RedirectResponse(url="/reviews?error=" + urllib.parse.quote("页面不存在"), status_code=303)
         refusal = _review_refusal(powers, page)
         if refusal is not None:
             return RedirectResponse(url="/reviews?error=" + urllib.parse.quote(refusal), status_code=303)
@@ -3040,7 +3040,7 @@ def review_reject(request: Request, interface_id: UUID, csrf: str = Form(...),
                FROM oams.interfaces WHERE interface_id = %s FOR UPDATE""",
             (interface_id,)).fetchone()
         if page is None:
-            return RedirectResponse(url="/reviews?error=" + urllib.parse.quote("找不到这个页面"), status_code=303)
+            return RedirectResponse(url="/reviews?error=" + urllib.parse.quote("页面不存在"), status_code=303)
         refusal = _review_refusal(powers, page)
         if refusal is not None:
             return RedirectResponse(url="/reviews?error=" + urllib.parse.quote(refusal), status_code=303)
@@ -3187,7 +3187,7 @@ def interface_fill(request: Request, interface_id: UUID, saved: str | None = Non
                WHERE i.interface_id = %s AND i.status = 'active'
                  AND (%s OR i.org_unit_id = ANY(%s))""", (interface_id, company_scope, scoped)).fetchone()
         if row is None:
-            return _denied(request, "找不到这个部门页面，或你不在该部门范围内。")
+            return _denied(request, "部门页面不存在，或不在该部门范围内。")
         mode = _entry_mode_for(row["status"])
         if lookup is not None and request.headers.get("HX-Request"):
             # 填报表单页也画查件框（同一个 render_interface(edit)），模板里
@@ -3268,7 +3268,7 @@ async def interface_submit(request: Request, interface_id: UUID, csrf: str = For
                WHERE i.interface_id = %s AND i.status = 'active'
                  AND (%s OR i.org_unit_id = ANY(%s))""", (interface_id, company_scope, scoped)).fetchone()
         if row is None:
-            return _denied(request, "找不到这个部门页面，或你不在该部门范围内。")
+            return _denied(request, "部门页面不存在，或不在该部门范围内。")
         descriptor = row["descriptor"]
         fields = [f for f in descriptor.get("fields", []) if isinstance(f, dict) and f.get("key")]
         form = await request.form()
@@ -3474,7 +3474,7 @@ def department_reports(request: Request, org: UUID | None = None, saved: str | N
     visible = [row for row in items if row["position_id"] in allowed]
     departments = list(dict.fromkeys((row["org_unit_id"], row["org_name"]) for row in visible))
     if org and org not in {department_id for department_id, _ in departments}:
-        return _denied(request, "当前没有这个部门的汇报事项。")
+        return _denied(request, "该部门当前没有汇报事项。")
     selected = org or (departments[0][0] if departments else None)
     return TEMPLATES.TemplateResponse(request, "reports.html", {
         "member": _member(request), "departments": departments, "selected": selected,
@@ -4132,7 +4132,7 @@ async def admin_create_grant(request: Request):
         return refuse("capability", "这一屏只发「提交汇报」和「审页面」两件事。")
     reason = str(form.get("reason") or "").strip()
     if not reason:
-        return refuse("reason", "请写一句原因：这句话是以后判断这条授权为什么给的唯一依据。")
+        return refuse("reason", "请填写授权理由：这是后续判断该授权依据的唯一说明。")
     valid_until = _grant_until_from(str(form.get("valid_until") or ""))
     if valid_until is None:
         return refuse("date", "到期日要填成 2026-12-31 这样的一天。")
@@ -4168,7 +4168,7 @@ async def admin_create_grant(request: Request):
             """SELECT member_id, display_name, employment_status FROM oams.workforce_members
                 WHERE member_id = %s""", (target_member,)).fetchone()
         if target is None:
-            return refuse("member", "这个成员不存在。")
+            return refuse("member", "成员不存在。")
         if target["employment_status"] != "active":
             return refuse("member", f'{target["display_name"]} 已经不在职，不能给他在职授权。')
         grantable = _reachable_departments(conn, principal["member_id"])
@@ -4182,7 +4182,7 @@ async def admin_create_grant(request: Request):
                 return refuse("scope", "这些部门里有不在用的，不能授权。")
         over = [by_id[unit_id]["name"] for unit_id in wanted if unit_id not in grantable]
         if over:
-            return _denied(request, "你没有这些部门的管理范围：" + "、".join(over))
+            return _denied(request, "以下部门不在管理范围内：" + "、".join(over))
 
         # 同一个人、同一件事、同一个部门，只许一行有效授权：两行到期时间不一样，
         # 谁也说不清哪行算数。所以不覆盖，直接拒，并把已有的那一行指出来。
@@ -4254,9 +4254,9 @@ async def admin_revoke_grant(request: Request, grant_id: UUID):
                 status_code=303)
         if row["scope_type"] == "all":
             if not security.has_company_scope(conn, principal["member_id"]):
-                return _denied(request, "全公司范围的授权只有系统管理员能收。")
+                return _denied(request, "全公司范围的授权仅可由系统管理员撤销。")
         elif row["scope_org_unit_id"] not in _reachable_departments(conn, principal["member_id"]):
-            return _denied(request, f'「{row["org_name"] or "这个部门"}」不在你的范围内，收不了这条授权。')
+            return _denied(request, f'「{row["org_name"] or "该部门"}」不在你的范围内，收不了这条授权。')
         api.revoke_grant(grant_id, reason, {"member_id": principal["member_id"]})
     return RedirectResponse(url=f"{back}?saved=0", status_code=303)
 
@@ -4375,8 +4375,8 @@ def settings_home(request: Request, changed: str | None = None, error: str | Non
 COLLAB_PAGE_LIMIT = 30
 
 COLLAB_PLACEHOLDER = {
-    collab.KIND_MANAGE: "对这个部门发言…",
-    collab.KIND_FILL: "对这页的填报口径发言…",
+    collab.KIND_MANAGE: "向该部门发言…",
+    collab.KIND_FILL: "就该页填报口径发言…",
 }
 
 #: 发言表单的 CSRF 用途串。跟其它表单一样，令牌绑在会话 cookie 上。
@@ -4652,7 +4652,7 @@ def collab_thread(request: Request, thread_id: UUID):
     with connection() as conn:
         thread = collab.get_thread(conn, thread_id)
         if thread is None or thread["status"] != "active" or not collab.can_see(conn, member_id, thread):
-            return _collab_error(request, member, "这个会话不存在，或者不开放给你。")
+            return _collab_error(request, member, "该会话不存在，或未获授权访问。")
         collab.mark_read(conn, thread_id, member_id)
         payload = _collab_thread_payload(conn, member_id, thread,
                                          csrf=_form_token(request, COLLAB_FORM_PURPOSE))
@@ -4707,7 +4707,7 @@ def collab_post_message(request: Request, thread_id: UUID, body: str = Form(""),
     with connection() as conn:
         thread = collab.get_thread(conn, thread_id)
         if thread is None or thread["status"] != "active" or not collab.can_see(conn, member_id, thread):
-            return _collab_error(request, member, "这个会话不存在，或者不开放给你。")
+            return _collab_error(request, member, "该会话不存在，或未获授权访问。")
         error = None
         try:
             collab.post_message(conn, thread, member_id, body,
@@ -4832,11 +4832,11 @@ def connect_app_page(request: Request, code: str, error: str | None = None):
     now = datetime.now(timezone.utc)
     reason = None
     if row is None:
-        reason = "这个码不存在。"
+        reason = "此码不存在。"
     elif row["app_status"] != "active":
-        reason = "这个应用已经被停用。"
+        reason = "该应用已停用。"
     elif row["approved_at"] is None and row["expires_at"] <= now:
-        reason = "这个码已经过期了，让应用重新取一个。"
+        reason = "此码已过期，请重新获取。"
     return TEMPLATES.TemplateResponse(request, "connect_app.html", {
         "member": member, "code": code, "app": row, "authorization": authorization,
         "reason": reason, "error": error, "now": now,
@@ -4869,12 +4869,12 @@ def connect_app_approve(request: Request, code: str, csrf: str = Form(...),
                  FROM oams.app_codes c JOIN oams.connected_apps p USING (app_id)
                 WHERE c.code = %s FOR UPDATE""", (code.strip(),)).fetchone()
         if row is None:
-            return RedirectResponse(url=back + "?error=" + urllib.parse.quote("这个码不存在"), status_code=303)
+            return RedirectResponse(url=back + "?error=" + urllib.parse.quote("此码不存在"), status_code=303)
         if row["app_status"] != "active":
-            return RedirectResponse(url=back + "?error=" + urllib.parse.quote("这个应用已经被停用"),
+            return RedirectResponse(url=back + "?error=" + urllib.parse.quote("该应用已停用"),
                                     status_code=303)
         if row["approved_at"] is None and row["expires_at"] <= now:
-            return RedirectResponse(url=back + "?error=" + urllib.parse.quote("这个码已经过期，让应用重新取一个"),
+            return RedirectResponse(url=back + "?error=" + urllib.parse.quote("此码已过期，请重新获取"),
                                     status_code=303)
         requested = list(row["requested_scopes"] or [])
         chosen = [item for item in dict.fromkeys(scope or []) if item in requested and item in api.APP_SCOPES]
@@ -5108,7 +5108,7 @@ async def api_create_interface(request: Request):
             org_hint = (descriptor.get("meta") or {}).get("org_unit_code")
         if not org_hint:
             return _json_error(
-                "没说清要建哪个部门的页面：请在请求体里给 org_unit_code（或 org_unit_id），"
+                "未指明页面所属部门：请在请求体提供 org_unit_code（或 org_unit_id），"
                 "或写进 descriptor 的顶层 org_unit_code。")
         # 先认出部门，再判权限：「认不出这个部门」是请求写错了，不是「你没有权限」。
         row = None
@@ -5125,10 +5125,10 @@ async def api_create_interface(request: Request):
             except (ValueError, TypeError):
                 row = None
         if row is None:
-            return _json_error(f"没有这个部门：{org_hint}——请给部门的 org_code（如 IT）或 org_unit_id")
+            return _json_error(f"部门不存在：{org_hint}——请提供部门的 org_code（如 IT）或 org_unit_id")
         unit = _resolve_department(conn, principal, row["org_unit_id"])
         if unit is None:
-            raise HTTPException(status_code=403, detail="你不在这个部门的范围内")
+            raise HTTPException(status_code=403, detail="不在该部门范围内")
         org_unit_id = unit["org_unit_id"]
         codes = {row["org_code"] for row in conn.execute(
             "SELECT org_code FROM oams.org_units WHERE status = 'active'").fetchall()}
@@ -5143,13 +5143,13 @@ async def api_create_interface(request: Request):
                 "SELECT 1 FROM oams.positions WHERE position_id = %s AND org_unit_id = %s AND status = 'active'",
                 (target, org_unit_id)).fetchone()
             if owned is None:
-                return _json_error("position_id 不是这个部门在用的岗位")
+                return _json_error("position_id 不是该部门在用的岗位")
         open_version = conn.execute(
             """SELECT interface_id FROM oams.interfaces
                 WHERE org_unit_id = %s AND slug = %s AND status IN ('draft', 'pending')
                 ORDER BY version_no DESC LIMIT 1""", (org_unit_id, slug)).fetchone()
         if open_version is not None:
-            return JSONResponse({"error": "这个页面已经有一版在改或待审核",
+            return JSONResponse({"error": "该页面已有一版在修改或待审核",
                                  "interface_id": str(open_version["interface_id"])}, status_code=409)
         live = conn.execute(
             """SELECT interface_id FROM oams.interfaces
@@ -5169,7 +5169,7 @@ async def api_create_interface(request: Request):
              principal["member_id"], principal["member_id"])).fetchone()
         app_name = _app_name_for(conn, principal) or "接入方"
         api.audit(conn, principal["member_id"], "interface.created", "interface", row["interface_id"],
-                  f"通过 {app_name} 代表 {principal.get('display_name') or '这个人'} 新建了页面草稿"
+                  f"通过 {app_name} 代表 {principal.get('display_name') or '该成员'} 新建了页面草稿"
                   f"「{name}」",
                   {"slug": slug, "version_no": version,
                    "app_id": api.app_id_of(principal)},
@@ -5198,18 +5198,18 @@ def api_submit_interface(request: Request, interface_id: UUID):
         page = conn.execute("SELECT * FROM oams.interfaces WHERE interface_id = %s",
                             (interface_id,)).fetchone()
         if page is None:
-            raise HTTPException(status_code=404, detail="没有这个页面")
+            raise HTTPException(status_code=404, detail="页面不存在")
         if not (has_permission(conn, principal["member_id"], "workforce.reports", "read")
                 and has_permission(conn, principal["member_id"], "workforce.reports", "submit")):
             raise HTTPException(status_code=403, detail="送审需要 workforce.reports 读写权限")
         api.require_app_scope(principal, "interfaces:draft")
         if _resolve_department(conn, principal, page["org_unit_id"]) is None:
-            raise HTTPException(status_code=403, detail="你不在这个部门的范围内")
+            raise HTTPException(status_code=403, detail="不在该部门范围内")
         status_now = page["status"]
         if status_now == "pending":
-            return _json_error("这个页面已经提交，正在等审核", 409)
+            return _json_error("该页面已提交，正在等待审核", 409)
         if status_now == "active":
-            return _json_error("这个页面已经启用，无需再次提交", 409)
+            return _json_error("该页面已启用，无须再次提交", 409)
         if status_now == "archived":
             current = _current_version_id(conn, page["org_unit_id"], page["slug"])
             return JSONResponse({
@@ -5217,16 +5217,16 @@ def api_submit_interface(request: Request, interface_id: UUID):
                 "current_interface_id": str(current) if current is not None else None,
             }, status_code=409)
         if not _is_page_author(page, principal):
-            return _json_error("这一页不是你建的，别替别人送审——让作者自己送", 403)
+            return _json_error("该页面非本人创建，不可代为提交审核：须由作者提交。", 403)
         conn.execute(
             """UPDATE oams.interfaces
                   SET status = 'pending', review_stage = 'department', review_note = NULL,
                       updated_at = now()
                 WHERE interface_id = %s""", (interface_id,))
         app_name = _app_name_for(conn, principal)
-        who = principal.get("display_name") or "这个人"
+        who = principal.get("display_name") or "该成员"
         reason = (f"通过 {app_name} 代表 {who} 提交了页面送审，等公司审"
-                  if app_name else "提交了页面送审，等公司审")
+                  if app_name else "提交了页面送审，等待公司审核")
         api.audit(conn, principal["member_id"], "interface.review_requested", "interface",
                   interface_id, reason, {"from": status_now, "to": "pending"},
                   metadata={"app_id": api.app_id_of(principal), "slug": page["slug"]})
@@ -5276,7 +5276,7 @@ async def api_review_interface(request: Request, interface_id: UUID):
                FROM oams.interfaces WHERE interface_id = %s FOR UPDATE""",
             (interface_id,)).fetchone()
         if page is None:
-            raise HTTPException(status_code=404, detail="没有这个页面")
+            raise HTTPException(status_code=404, detail="页面不存在")
         refusal = _review_refusal(powers, page)
         if refusal is not None:
             raise HTTPException(status_code=403, detail=refusal)
@@ -5309,11 +5309,11 @@ def _require_any_app_scope(principal, *scopes):
         return None
     authorization = api.live_app_authorization(principal)
     if authorization is None:
-        raise HTTPException(status_code=403, detail="这张票的授权已被撤销或已到期")
+        raise HTTPException(status_code=403, detail="该授权已被撤销或已到期")
     allowed = authorization["scopes"] or []
     if not any(scope in allowed for scope in scopes):
         wanted = "或".join(f"「{api.APP_SCOPE_LABELS.get(scope, scope)}」" for scope in scopes)
-        raise HTTPException(status_code=403, detail=f"这个接入方没有被允许{wanted}")
+        raise HTTPException(status_code=403, detail=f"该接入方未获授权{wanted}")
     return authorization
 
 
@@ -5371,7 +5371,7 @@ def _page_for_app(conn, principal, interface_id):
                                           page["org_unit_id"], page["slug"]):
             raise HTTPException(
                 status_code=403,
-                detail="这个部门不在你的范围内：你的岗位和被授权的部门都不含它")
+                detail="该部门不在授权范围内：本人岗位与被授权部门均不含该部门。")
     return page
 
 
@@ -5390,7 +5390,7 @@ def _page_for_app_or_reference(conn, principal, interface_id):
     if not (rights.get("can_read") or rights.get("can_base")):
         raise HTTPException(
             status_code=403,
-            detail="这个部门不在你的范围内：你的岗位和被授权的部门都不含它")
+            detail="该部门不在授权范围内：本人岗位与被授权部门均不含该部门。")
     return page
 
 
@@ -5398,7 +5398,7 @@ def _one_page(conn, interface_id):
     page = conn.execute("SELECT * FROM oams.interfaces WHERE interface_id = %s",
                         (interface_id,)).fetchone()
     if page is None:
-        raise HTTPException(status_code=404, detail="没有这个页面")
+        raise HTTPException(status_code=404, detail="页面不存在")
     return page
 
 
@@ -5466,15 +5466,15 @@ async def api_create_entry(request: Request, interface_id: UUID):
         page = conn.execute("SELECT * FROM oams.interfaces WHERE interface_id = %s FOR UPDATE",
                             (interface_id,)).fetchone()
         if page is None:
-            raise HTTPException(status_code=404, detail="没有这个页面")
+            raise HTTPException(status_code=404, detail="页面不存在")
         if not can_access_org_unit(conn, principal["member_id"], page["org_unit_id"]):
             if not security.can_fill_interface(conn, principal["member_id"],
                                               page["org_unit_id"], page["slug"]):
                 raise HTTPException(
                     status_code=403,
-                    detail="这一页对你只读：你的部门能看，不能填；填写由页面所属部门负责")
+                    detail="该页面对本部门只读：可查看，不可填表；填写由页面所属部门负责。")
         if page["status"] == "archived":
-            return _json_error("这一版已归档，不能再往里写；先打开这个页面现在的版本", 409)
+            return _json_error("该版本已归档，不可继续填写：请先打开该页面当前版本。", 409)
         descriptor = page["descriptor"] or {}
         fields = [field for field in descriptor.get("fields", [])
                   if isinstance(field, dict) and field.get("key")]
@@ -5497,7 +5497,7 @@ async def api_create_entry(request: Request, interface_id: UUID):
         wrote = "本页现行的条目" if mode == "live" else "草稿版里的条目"
         api.audit(conn, principal["member_id"], "interface_entry.created", "interface_entry",
                   entry["entry_id"],
-                  f"通过 {app_name} 代表 {principal.get('display_name') or '这个人'} 记了一条"
+                  f"通过 {app_name} 代表 {principal.get('display_name') or '该成员'} 记了一条"
                   f"「{entry['title']}」（{wrote}）",
                   dict(entry, app_id=api.app_id_of(principal)),
                   metadata={"app_id": api.app_id_of(principal)})
@@ -5530,7 +5530,7 @@ def api_department_interfaces(request: Request, org_code: str = ""):
                 WHERE upper(org_code) = upper(%s) AND status = 'active'""",
             ((org_code or "").strip(),)).fetchone()
         if unit is None:
-            return _json_error(f"没有这个部门：{org_code}——部门码从 /v1/me 的 "
+            return _json_error(f"部门不存在：{org_code}——部门码取自 /v1/me 的 "
                                "writable_org_units 里取")
         # 读页面清单与读条目同一条范围：`interfaces:draft`（要建页的人）或
         # `entries:read:dept`（只看不建的人）。两个都没有就是没被允许读这一部门。
@@ -5538,7 +5538,7 @@ def api_department_interfaces(request: Request, org_code: str = ""):
         if _resolve_department(conn, principal, unit["org_unit_id"]) is None:
             raise HTTPException(
                 status_code=403,
-                detail="你不在这个部门的范围内：要照别人开给你的参考页做，用 /v1/me 的 "
+                detail="不在该部门范围内：如需以他人开放的参考页为基础，请使用 /v1/me 的 "
                        "reference_pages")
         rows = _department_pages(conn, unit["org_unit_id"])
     pages = [{
@@ -5580,13 +5580,13 @@ async def api_entry_action(request: Request, interface_id: UUID, entry_id: UUID)
         api.require_app_scope(principal, "entries:write")
         page = _one_page(conn, interface_id)
         if page["status"] == "archived":
-            return _json_error("这一版已归档，不能再改它的记录；先打开这个页面现在的版本", 409)
+            return _json_error("该版本已归档，不可修改记录：请先打开该页面当前版本。", 409)
         if not can_access_org_unit(conn, principal["member_id"], page["org_unit_id"]):
             if not security.can_fill_interface(conn, principal["member_id"],
                                               page["org_unit_id"], page["slug"]):
                 raise HTTPException(
                     status_code=403,
-                    detail="这一页对你只读：你的部门能看，不能改它的记录")
+                    detail="该页面对本部门只读：可查看，不可修改记录。")
         entry = conn.execute(
             """SELECT entry_id, title, status, extra, interface_id
                  FROM oams.interface_entries
@@ -5663,13 +5663,13 @@ async def api_attach_file(request: Request, interface_id: UUID, entry_id: UUID):
         api.require_app_scope(principal, "entries:write")
         page = _page_for_app(conn, principal, interface_id)
         if page["status"] == "archived":
-            return _json_error("这一版已归档，不能再往里挂凭证；先打开这个页面现在的版本", 409)
+            return _json_error("该版本已归档，不可上传凭证：请先打开该页面当前版本。", 409)
         if not can_access_org_unit(conn, principal["member_id"], page["org_unit_id"]):
             if not security.can_fill_interface(conn, principal["member_id"],
                                               page["org_unit_id"], page["slug"]):
                 raise HTTPException(
                     status_code=403,
-                    detail="这一页对你只读：你的部门能看，不能往里挂凭证")
+                    detail="该页面对本部门只读：可查看，不可上传凭证。")
         entry = conn.execute(
             """SELECT entry_id, title FROM oams.interface_entries
                 WHERE entry_id = %s AND interface_id = %s AND status_entry = 'active'""",

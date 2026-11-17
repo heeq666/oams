@@ -173,7 +173,7 @@ def test_a_reviewer_cannot_preview_another_departments_page(room):
     room["as_"](DESIGN_REVIEWER)
     refused = _preview(room, elsewhere)
     assert refused.status_code == 403
-    assert "这个页面不在你所在部门的范围内" in refused.text
+    assert "该页面不在所属部门范围内" in refused.text
 
 
 def test_a_company_level_page_is_the_platforms_to_preview(room):
@@ -213,7 +213,7 @@ def test_a_draft_has_no_version_to_show_yet(room):
     room["as_"](DESIGN_REVIEWER)
     refused = _preview(room, created)
     assert refused.status_code == 403
-    assert "既不在待审核、也没有上线" in refused.text
+    assert "既不在待审核、也未上线" in refused.text
 
 
 def test_an_archived_version_has_nothing_to_show_either(room):
@@ -233,7 +233,7 @@ def test_an_archived_version_has_nothing_to_show_either(room):
 
     refused = _preview(room, old)
     assert refused.status_code == 403
-    assert "既不在待审核、也没有上线" in refused.text
+    assert "既不在待审核、也未上线" in refused.text
 
 
 def test_a_page_that_does_not_exist_is_a_404_not_a_403(room):
@@ -241,7 +241,7 @@ def test_a_page_that_does_not_exist_is_a_404_not_a_403(room):
     room["as_"](PLATFORM)
     missing = _preview(room, uuid.uuid4())
     assert missing.status_code == 404
-    assert "找不到这个页面" in missing.text
+    assert "页面不存在" in missing.text
 
 
 def test_signed_out_visitors_are_sent_to_the_review_queue_login(room, monkeypatch):

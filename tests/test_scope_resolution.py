@@ -244,7 +244,7 @@ def test_a_page_can_be_built_in_a_granted_department(world) -> None:
 def test_the_same_person_cannot_build_in_a_department_they_were_not_given(world) -> None:
     status, payload = _build(world, _token(world["member_id"]), "IT", "scope-it-page")
     assert status == 403
-    assert "你不在这个部门的范围内" in json.dumps(payload, ensure_ascii=False)
+    assert "不在该部门范围内" in json.dumps(payload, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------

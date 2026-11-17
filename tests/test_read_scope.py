@@ -366,7 +366,7 @@ def test_reading_one_department_outside_the_range_is_refused_in_chinese(world):
             "SELECT org_unit_id FROM oams.org_units WHERE org_code = 'HR'").fetchone()["org_unit_id"])
     status, body = _get(world["base"], f"/v1/board/org-units/{hr}", _token(world["url"], "READER"))
     assert status == 403, body
-    assert "这个部门不在你的范围内" in body["detail"], body
+    assert "该部门不在授权范围内" in body["detail"], body
 
 
 # ---------------------------------------------------------------------------

@@ -291,7 +291,7 @@ def test_the_uuid_address_gives_the_same_file(world):
 def test_another_departments_head_is_refused_not_silently_short(world):
     status, _headers, body = _get(world, "/departments/GA/pages/expenses/export", "FIN001")
     assert status == 403, body
-    assert "不在你的范围内" in body
+    assert "不在授权范围内" in body
     assert "打车去客户现场" not in body
 
 
@@ -313,7 +313,7 @@ def test_the_scope_gate_asks_the_read_scope_not_the_review_scope(world):
     """
     status, _headers, body = _get(world, "/departments/FIN/pages/budget/export", "GA001")
     assert status == 403, body
-    assert "不在你的范围内" in body
+    assert "不在授权范围内" in body
     assert "差旅超出预算" not in body
 
 
@@ -334,7 +334,7 @@ def test_signed_out_is_sent_to_the_login_page(world):
 def test_an_unknown_page_is_a_404_not_an_empty_file(world):
     status, _headers, body = _get(world, "/departments/GA/pages/no-such-page/export", "GA001")
     assert status == 404, body
-    assert "没有可导出的版本" in body
+    assert "尚无可用版本" in body
 
 
 # ---------------------------------------------------------------------------

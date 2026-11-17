@@ -302,7 +302,7 @@ def test_opening_a_thread_i_cannot_see_answers_with_the_error_panel(monkeypatch,
 
     传输层用 404，不用 403 也不用 200（负责人 2026-10-30 拍）：403 等于承认
     「这个会话确实存在」，给枚举留缝；200 又让浏览器和外部工具以为这是一张
-    打开了的正常页面。文案本来就同时盖住「不存在」与「不开放给你」两种情况，
+    打开了的正常页面。文案本来就同时盖住「不存在」与「未获授权访问」两种情况，
     所以两种原因共用一个码，页面本身照旧画出来。
     """
 
@@ -310,7 +310,7 @@ def test_opening_a_thread_i_cannot_see_answers_with_the_error_panel(monkeypatch,
     with _served_as(monkeypatch, room, SALES_LEAD) as client:
         response = client.get(f"/collab/threads/{thread['thread_id']}")
     assert response.status_code == 404
-    assert "这个会话不存在，或者不开放给你" in response.text
+    assert "该会话不存在，或未获授权访问" in response.text
     # 回的是右栏那一块带 role="alert" 的提示，不是一张空白页
     assert 'role="alert"' in response.text
 

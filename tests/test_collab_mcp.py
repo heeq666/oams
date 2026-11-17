@@ -6,7 +6,7 @@
 不扩大这个人能进的群。
 
 本文件钉四件事，每一件都能单独被改坏：
-1. **票的范围**：只有 `collab:read` 的票发不出去（403，文案带「替你发言」）；
+1. **票的范围**：只有 `collab:read` 的票发不出去（403，文案带「代为发言」）；
 2. **群成员**：非成员读也读不到、发也发不进（403，文案是 can_see 那句）；
 3. **身份**：票发出去的行是 `author_kind='agent'` 且 `agent_model` 非空；人自己发的仍是
    `human`——AI 代发不能装成本人。
@@ -37,10 +37,10 @@ import test_connected_apps as edges  # noqa: E402  同一套建票流程，别�
 pytestmark = pytest.mark.db
 
 #: 票范围不给时的拒绝里必须出现的词（`APP_SCOPE_LABELS` 的中文名）。
-POST_SCOPE_REFUSAL = "替你发言"
+POST_SCOPE_REFUSAL = "代为发言"
 READ_SCOPE_REFUSAL = "读协作室"
 #: 非成员被拦时 can_see 的措辞（端点与页面共用一句）。
-NON_MEMBER_REFUSAL = "这个会话不开放给你"
+NON_MEMBER_REFUSAL = "该会话未获授权访问"
 
 WORLD_SQL = """
 INSERT INTO oams.org_units (org_code, name, unit_type)
@@ -547,7 +547,7 @@ def test_sending_into_someone_elses_target_is_refused_by_the_same_judgement(worl
                          {"target": {"kind": "manage", "org_unit_id": str(world["units"]["OPS"])},
                           "body": "我不是运维部的人", "agent_model": "opencode"}, token=token)
     assert status == 403, (status, body)
-    assert "部门的管理员" in body["detail"], body
+    assert "该部门管理员" in body["detail"], body
     assert _rows(world["url"], "SELECT 1 FROM oams.collab_messages WHERE body = %s",
                  ("我不是运维部的人",)) == []
 

@@ -174,7 +174,7 @@ def test_the_row_is_wide_and_the_behaviour_is_narrow(pilot_room):
     refused = _approve(pilot_room, hr_page, note="想越界")
     # 审核这条路的拒绝是「跳回列表带 ?error=」，不是 403 页面——和预览路由不同。
     assert refused.status_code == 303, refused.text
-    assert "这个页面不在你所在部门的范围内" in urllib.parse.unquote(refused.headers["location"])
+    assert "该页面不在所属部门范围内" in urllib.parse.unquote(refused.headers["location"])
 
     # 三、自己提交的页：签得动——2026-11-04 起主管签自己交的页（「作者回避」作废）。
     pilot_room["as_"]("PILOT301")

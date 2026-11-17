@@ -99,7 +99,7 @@ def writable_org_units(conn, member_id: Any) -> tuple[list[dict[str, Any]], bool
                  and has_permission(conn, member_id, "workforce.reports", "submit"))
     company = has_company_scope(conn, member_id)
     if not can_build:
-        return [], False, "你缺 workforce.reports 的读与提交权限，任何部门都建不了页"
+        return [], False, "缺少 workforce.reports 的读与提交权限：无法在任何部门建页"
     if company:
         rows = conn.execute(
             """SELECT org_unit_id, org_code, name FROM oams.org_units
@@ -125,16 +125,16 @@ def writable_org_units(conn, member_id: Any) -> tuple[list[dict[str, Any]], bool
                 unit["positions"].append({"position_code": position["position_code"],
                                           "title": position["title"]})
     if not units:
-        note = "你不在任何在用的部门里，建不了页——先请管理员把岗位挂到你名下"
+        note = "不在任何在用部门内，无法建页：请管理员先指派岗位"
     elif company:
-        note = "你是公司级管理员，哪个在用部门都能建页"
+        note = "公司级管理员可在任何在用部门建页"
     elif (not active_org_unit_ids(conn, member_id)
           and has_all_scope_grant(conn, member_id, "workforce.reports", "read")):
         # 没有岗位座位、却拿着全公司范围的填报授权：他本来就是公司级角色。
         # 有座位的人不写这句——「只有 GA 一个部门」时这两种情况看起来一模一样。
-        note = "你的授权覆盖所有在用部门，哪个都能建页"
+        note = "授权覆盖所有在用部门，均可在其中建页"
     else:
-        note = "你只能给这些部门建页：" + "、".join(unit["org_code"] for unit in units)
+        note = "仅可在以下部门建页：" + "、".join(unit["org_code"] for unit in units)
     return units, company, note
 
 
@@ -269,12 +269,12 @@ def insert_assignment(conn, payload: AssignmentCreate, actor_member_id: Any) -> 
         name = (exc.diag.constraint_name or "") if exc.diag is not None else ""
         if name == "position_assignments_single_primary_per_member":
             raise _conflict(CONFLICT_MEMBER_PRIMARY_TAKEN,
-                            "这个人已经有一条在用的主岗：换岗要先把旧的那条结束"
-                            "（填结束时间，或把它改成已结束），再开新的。")
+                            "该成员已有一条在用主岗：换岗须先结束原岗"
+                            "（填写结束时间，或改为已结束），再新建。")
         if name == "position_assignments_no_overlap":
             raise _conflict(CONFLICT_ASSIGNMENT_OVERLAP,
-                            "同一段时间里这个人已经在这个岗位上了：两段任职不能叠在一起，"
-                            "要接续请从上一段的结束时间之后开始。")
+                            "该成员在同一时段已在该岗位上：两段任职不可重叠，"
+                            "如需接续，请从上一段结束时间之后开始。")
         # 走到这里几乎总是 schema.sql 的 position_assignments_single_primary_per_position
         # （一个岗位同时只能坐一个人）。两条约束说的都是「这段安排和已有安排撞了」，
         # 而 /setup 这张表单只会遇到这条——它每次都新造成员。
@@ -1678,7 +1678,7 @@ def rollup_entries(conn, interface_id, metric_key=None, *, company=True):
                  FROM oams.interfaces WHERE interface_id = %s""",
             (interface_id,)).fetchone()
         if not page:
-            return {"available": False, "reason": "找不到这个界面", "entries": [],
+            return {"available": False, "reason": "界面不存在", "entries": [],
                     "metric_key": metric_key, "value": None}
         base = {"available": True, "reason": None, "interface_id": page["interface_id"],
                 "interface_name": page["name"], "metric_key": metric_key, "company": company,
@@ -1690,7 +1690,7 @@ def rollup_entries(conn, interface_id, metric_key=None, *, company=True):
             if binding is None:
                 base.update({
                     "available": False,
-                    "reason": "这个页面没有声明指标 " + str(metric_key) + "，因此没有条目参与它",
+                    "reason": "该页面未声明指标 " + str(metric_key) + "，因此没有条目参与它",
                     "value": None, "entries": [], "entry_count": 0})
                 return base
             rows = _binding_entries(conn, page["interface_id"], binding, company=company)
@@ -2189,13 +2189,13 @@ APP_SCOPE_LABELS = {
     "entries:read:dept": "读本部门的填报条目",
     "interfaces:draft": "新建草稿页面并送审",
     "entries:write": "往本部门页面里填报条目",
-    "interfaces:review": "替你签页面审核",
+    "interfaces:review": "代为签署页面审核",
     "work_items:read:dept": "读本部门的工作项",
-    "reports:submit": "替你申报进度",
+    "reports:submit": "代为申报进度",
     # 协作室是「人跟 AI 一起说话」的地方：读会话与发言故意分成两个范围，因为
     # 「看群」和「以我的名义说话」不应当一次勾选绑在一起。
     "collab:read": "读协作室",
-    "collab:post": "替你发言",
+    "collab:post": "代为发言",
 }
 
 
@@ -2246,10 +2246,10 @@ def require_app_scope(principal: dict[str, Any] | None, scope: str):
         return None
     authorization = live_app_authorization(principal)
     if authorization is None:
-        raise HTTPException(status_code=403, detail="这张票的授权已被撤销或已到期")
+        raise HTTPException(status_code=403, detail="该授权已被撤销或已到期")
     if scope not in (authorization["scopes"] or []):
         label = APP_SCOPE_LABELS.get(scope, scope)
-        raise HTTPException(status_code=403, detail=f"这个接入方没有被允许「{label}」")
+        raise HTTPException(status_code=403, detail=f"该接入方未获授权「{label}」")
     return authorization
 
 
@@ -2376,15 +2376,15 @@ async def block_routes_outside_app_whitelist(request: Request, call_next):
             return await call_next(request)
         return JSONResponse(
             status_code=403,
-            content={"detail": "这张票没有被允许做这件事：它能做的只有建草稿页、读条目、"
-                               "往本部门页面里记条目、送审，以及查看自己的授权。"},
+            content={"detail": "本次授权不包含该操作：当前仅可建草稿页、读条目、"
+                               "往本部门页面记录条目、送审，以及查看自身授权。"},
         )
     cookie_token = request.cookies.get(settings.web_session_cookie, "")
     if cookie_token and app_id_of(principal_for_token(cookie_token)) is not None:
         return JSONResponse(
             status_code=403,
-            content={"detail": "接入方的票不能当浏览器会话用：它只能打 JSON 出口"
-                               "（请求头带 Authorization: Bearer），打不开工作台的页面。"},
+            content={"detail": "接入方的授权不能当浏览器会话使用：仅可调用 JSON 接口"
+                               "（请求头带 Authorization: Bearer），不可打开工作台页面。"},
         )
     return await call_next(request)
 
@@ -2419,14 +2419,14 @@ def create_app_code(payload: AppCodeCreate, request: Request):
                 "INSERT INTO oams.connected_apps (name, status) VALUES (%s, 'active') RETURNING app_id",
                 (name,)).fetchone()
         elif app_row["status"] != "active":
-            raise HTTPException(status_code=409, detail="这个应用已被停用")
+            raise HTTPException(status_code=409, detail="该应用已停用")
         pending = conn.execute(
             """SELECT count(*) AS n FROM oams.app_codes
                 WHERE app_id = %s AND approved_at IS NULL AND expires_at > now()""",
             (app_row["app_id"],)).fetchone()["n"]
         if pending >= 5:
             # 码是让人点一次的东西，不是队列：攒着只会让人分不清哪一个是刚才那个。
-            raise HTTPException(status_code=429, detail="这个应用已经有 5 个还没用掉的码，先让人处理或等它们过期")
+            raise HTTPException(status_code=429, detail="该应用已有 5 个未使用的码：请先处理，或等待其过期。")
         code = _six_digit_code(conn)
         expires_at = now + timedelta(seconds=APP_CODE_TTL_SECONDS)
         conn.execute(
@@ -2458,18 +2458,18 @@ def exchange_app_token(payload: AppTokenRequest):
                  FROM oams.app_codes c JOIN oams.connected_apps p USING (app_id)
                 WHERE c.code = %s""", (code,)).fetchone()
         if row is None:
-            raise HTTPException(status_code=404, detail="没有这个码")
+            raise HTTPException(status_code=404, detail="此码不存在")
         now = datetime.now(timezone.utc)
         if row["token_issued_at"] is not None:
-            raise HTTPException(status_code=409, detail="这个码已经换过票了，要再连就重新取一个码")
+            raise HTTPException(status_code=409, detail="此码已换取过授权：如需重新连接，请再次获取。")
         if row["approved_at"] is None:
             if row["expires_at"] <= now:
-                raise HTTPException(status_code=410, detail="这个码已经过期，重新取一个")
-            raise HTTPException(status_code=409, detail="这个码还没有人点允许")
+                raise HTTPException(status_code=410, detail="此码已过期，请重新获取。")
+            raise HTTPException(status_code=409, detail="此码尚无成员授权。")
         if now >= row["approved_at"] + timedelta(seconds=APP_TOKEN_EXCHANGE_SECONDS):
-            raise HTTPException(status_code=410, detail="人点允许之后要在 10 分钟内换票，这个码已作废")
+            raise HTTPException(status_code=410, detail="成员授权后须在 10 分钟内换取授权，此码已作废。")
         if row["app_status"] != "active":
-            raise HTTPException(status_code=409, detail="这个应用已被停用")
+            raise HTTPException(status_code=409, detail="该应用已停用")
         authorization = conn.execute(
             "SELECT * FROM oams.app_authorizations WHERE authorization_id = %s",
             (row["authorization_id"],)).fetchone()
@@ -2484,7 +2484,7 @@ def exchange_app_token(payload: AppTokenRequest):
         str(authorization["member_id"]),
         provider=f"{APP_PROVIDER_PREFIX}{row['app_id']}",
         expires_at=authorization["valid_until"],
-        reason=f"接入方「{row['app_name']}」凭一次码换到了票")
+        reason=f"接入方「{row['app_name']}」凭一次码换取授权")
     with connection() as conn:
         conn.execute("UPDATE oams.app_codes SET token_issued_at = now() WHERE code = %s", (code,))
         conn.execute(
@@ -2565,13 +2565,13 @@ def set_connected_app_status(app_id: UUID, payload: AppStatusUpdate,
     reason = (payload.reason or "").strip()
     if not reason:
         raise HTTPException(status_code=422,
-                            detail="停用或启用都要写一句理由：为什么现在改这个应用的状态。")
+                            detail="停用或启用均须填写理由：说明本次状态变更的原因。")
     with connection() as conn:
         row = conn.execute(
             "SELECT app_id, name, status FROM oams.connected_apps WHERE app_id = %s FOR UPDATE",
             (app_id,)).fetchone()
         if row is None:
-            raise HTTPException(status_code=404, detail="没有这个应用：确认一下地址里的编号。")
+            raise HTTPException(status_code=404, detail="应用不存在：请核对地址中的编号。")
         previous = row["status"]
         changed = previous != payload.status
         sessions_revoked = 0
@@ -2609,13 +2609,13 @@ def set_department_icon(org_unit_id: UUID, icon_key: str,
     key = (icon_key or "").strip()
     if key and key not in DEPARTMENT_ICON_KEYS:
         raise HTTPException(status_code=422,
-                            detail="没有这个图标：从给定的图标里挑一个，或者选「自动认」。")
+                            detail="图标不存在：请从给定图标中选择，或选择「自动认」。")
     with connection() as conn:
         row = conn.execute(
             """SELECT org_unit_id, name, icon_key FROM oams.org_units
                 WHERE org_unit_id = %s FOR UPDATE""", (org_unit_id,)).fetchone()
         if row is None:
-            raise HTTPException(status_code=404, detail="没有这个部门：确认一下地址里的编号。")
+            raise HTTPException(status_code=404, detail="部门不存在：请核对地址中的编号。")
         previous = row["icon_key"]
         changed = (previous or "") != key
         if changed:
@@ -2690,7 +2690,7 @@ def revoke_authorization(conn, actor_member_id, authorization_id, reason: str, *
         if app_ticket:
             raise HTTPException(
                 status_code=403,
-                detail="这张票只能断开它自己那条授权：别人的授权得那个人自己在工作台上断开")
+                detail="本次授权仅可断开自身授权：他人的授权须由本人在工作台断开。")
         if not has_company_scope(conn, actor_member_id):
             raise HTTPException(status_code=403, detail="只有被代表的本人或公司管理员能撤销")
     if row["revoked_at"] is not None:
@@ -2706,10 +2706,10 @@ def revoke_authorization(conn, actor_member_id, authorization_id, reason: str, *
     actor = conn.execute(
         "SELECT display_name FROM oams.workforce_members WHERE member_id = %s",
         (actor_member_id,)).fetchone()
-    who = actor["display_name"] if actor else "某人"
+    who = actor["display_name"] if actor else "未知成员"
     audit(conn, actor_member_id, "app.authorization.revoked", "app_authorization",
           authorization_id,
-          f"通过 {row['app_name']} 代表 {who} 撤销授权（同时吊销 {len(killed)} 张票）",
+          f"通过 {row['app_name']} 代表 {who} 撤销授权（同时吊销 {len(killed)} 个授权会话）",
           {"app_id": str(row["app_id"]), "scopes": list(row["scopes"] or []),
            "sessions_revoked": len(killed), "reason": reason},
           metadata={"app_id": str(row["app_id"]), "app_name": row["app_name"]})
@@ -2848,9 +2848,9 @@ def read_collab_messages(thread_id: UUID, before_seq: int | None = None, limit: 
     with connection() as conn:
         thread = collab.get_thread(conn, thread_id)
         if thread is None or thread["status"] != "active":
-            raise HTTPException(status_code=404, detail="没有这个会话")
+            raise HTTPException(status_code=404, detail="会话不存在")
         if not collab.can_see(conn, principal["member_id"], thread):
-            raise HTTPException(status_code=403, detail="这个会话不开放给你")
+            raise HTTPException(status_code=403, detail="该会话未获授权访问")
         header = collab.thread_header(conn, principal["member_id"], thread)
         messages = collab.list_messages(conn, thread_id, before_seq=before_seq, limit=limit)
     return {"thread": {"thread_id": str(thread_id), "kind": header["kind"],
@@ -2869,7 +2869,7 @@ def _send_into_thread(conn, thread: dict, principal: dict, payload: CollabMessag
             status_code=422,
             detail="AI 代发要写明是哪个客户端：agent_model 给一个标识，例如 opencode")
     if not collab.can_see(conn, principal["member_id"], thread):
-        raise HTTPException(status_code=403, detail="这个会话不开放给你")
+        raise HTTPException(status_code=403, detail="该会话未获授权访问")
     mentions = _resolve_mentions(conn, payload.mentions)
     try:
         message = collab.post_message(
@@ -2899,7 +2899,7 @@ def post_collab_message(thread_id: UUID, payload: CollabMessageIn,
     with connection() as conn:
         thread = collab.get_thread(conn, thread_id)
         if thread is None or thread["status"] != "active":
-            raise HTTPException(status_code=404, detail="没有这个会话")
+            raise HTTPException(status_code=404, detail="会话不存在")
         message = _send_into_thread(conn, thread, principal, payload)
     return {"message": message}
 

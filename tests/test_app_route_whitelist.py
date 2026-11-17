@@ -28,7 +28,7 @@ import test_connected_apps as edges  # noqa: E402  同一套真客户端与建�
 pytestmark = pytest.mark.db
 
 #: 白名单外被拦时那句中文——所有拒绝共用一个措辞，用例只认它的头半句。
-REFUSAL = "这张票没有被允许做这件事"
+REFUSAL = "本次授权不包含该操作"
 
 #: 管理面里最要命的几条：都是「改组织」而不是「用组织」。逐条点名，别只靠穷举闸门，
 #: 这样红的时候能直接看出是哪一扇门开了。
@@ -234,7 +234,7 @@ def test_a_ticket_in_a_cookie_cannot_open_the_workbench(world):
     except urllib.error.HTTPError as error:
         status, text = error.code, error.read().decode()
     assert status == 403, text
-    assert "接入方的票不能当浏览器会话用" in text, text
+    assert "接入方的授权不能当浏览器会话使用" in text, text
     assert jar is not None  # 只是让 CookieJar 的导入不被当成没用
 
 
@@ -270,7 +270,7 @@ def test_a_ticket_can_only_revoke_its_own_authorization(world):
                          f"/api/apps/authorizations/{foreign}/revoke",
                          {"reason": "票来断别人的"}, token)
     assert status == 403, body
-    assert "只能断开它自己那条授权" in body["detail"], body
+    assert "本次授权仅可断开自身授权" in body["detail"], body
 
     with psycopg.connect(world["url"], autocommit=True) as conn:
         untouched = conn.execute(

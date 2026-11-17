@@ -190,7 +190,7 @@ def test_resubmitting_a_pending_page_is_a_409_that_says_why(world):
 
     status, body = _submit(world, page, ticket["token"])
     assert status == 409, body
-    assert "已经提交" in body["error"] and "等审核" in body["error"]
+    assert "已提交" in body["error"] and "等待审核" in body["error"]
     assert _status_of(world, page["interface_id"]) == "pending", "被拒的那次不许改状态"
 
 
@@ -203,7 +203,7 @@ def test_an_active_page_cannot_be_sent_again(world):
 
     status, body = _submit(world, page, ticket["token"])
     assert status == 409, body
-    assert "已经启用" in body["error"]
+    assert "已启用" in body["error"]
     assert _status_of(world, page["interface_id"]) == "active"
 
 
@@ -213,7 +213,7 @@ def test_a_colleague_in_the_same_department_cannot_submit_your_page(world):
     colleague = _session_token(world["colleague_member_id"])
     status, body = _submit(world, page, colleague)
     assert status == 403, body
-    assert "不是你建的" in (body.get("detail") or body.get("error") or ""), body
+    assert "非本人创建" in (body.get("detail") or body.get("error") or ""), body
     assert _status_of(world, page["interface_id"]) == "draft", "别人的手不许把页推上去"
 
     # 作者自己送得成——不然那不是「限制替别人」，是「谁都送不了」
@@ -246,7 +246,7 @@ def test_a_department_member_only_gets_their_own_department(world):
     assert status == 200, body
     assert body["writable_all"] is False
     assert [unit["org_code"] for unit in body["writable_org_units"]] == ["GA"]
-    assert "只能给这些部门建页" in body["writable_note"] and "GA" in body["writable_note"]
+    assert "仅可在以下部门建页" in body["writable_note"] and "GA" in body["writable_note"]
 
 
 # ---------------------------------------------------------------------------
@@ -387,7 +387,7 @@ def test_the_ai_finds_the_pages_of_a_department_instead_of_asking_for_ids(world,
 
     missing = _call("oams_department_pages", {"org_code": "NOPE"})
     assert missing.ok is False and missing.error_code == "LIVE_API_ERROR"
-    assert "没有这个部门" in missing.payload["message"]
+    assert "部门不存在" in missing.payload["message"]
 
 
 def test_the_ai_fills_a_record_and_reads_it_back(world, monkeypatch, tmp_path):
@@ -612,7 +612,7 @@ def test_a_ticket_allowed_only_to_build_pages_cannot_open_evidence(world, monkey
     narrow = _app_ticket(world, ["interfaces:draft"])
     status, body, _ = _get_bytes(url, token=narrow["token"])
     assert status == 403, body[:300]
-    assert "没有被允许" in body.decode("utf-8", errors="replace")
+    assert "未获授权" in body.decode("utf-8", errors="replace")
 
     # 没有任何身份：连门都没有
     status, _, _ = _get_bytes(url)

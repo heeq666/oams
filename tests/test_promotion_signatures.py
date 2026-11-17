@@ -93,7 +93,7 @@ def test_one_person_cannot_sign_twice_function_and_db_both_reject(db_ready):
         finally:
             conn.execute("ROLLBACK TO SAVEPOINT dup_fn")
         assert caught.value.status_code == 409
-        assert "另一个人" in str(caught.value.detail)
+        assert "其他成员" in str(caught.value.detail)
 
         # 函数拒绝后票数不叠。
         assert _count_signatures(conn, page) == 1

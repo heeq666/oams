@@ -121,7 +121,7 @@ def test_a_button_left_open_cannot_be_pressed_twice(room):
         f"/departments/{room['design']}/{interface_id}/entries/{entry_id}/transition",
         data={"csrf": stale, "action": "approve"}, follow_redirects=False)
     assert again.status_code == 303
-    assert "不能点这个动作" in unquote(again.headers["location"]), again.headers["location"]
+    assert "该记录当前状态不可执行此动作" in unquote(again.headers["location"]), again.headers["location"]
     assert _entry(room, entry_id) == snapshot
     assert _audit_count(room, entry_id) == audit_before
 
@@ -131,7 +131,7 @@ def test_rejecting_without_a_reason_is_refused(room):
     refused = _press(room, interface_id, entry_id, action="reject", note="")
     assert refused.status_code == 303
     from urllib.parse import unquote
-    assert "要写一句原因" in unquote(refused.headers["location"])
+    assert "驳回须填写原因" in unquote(refused.headers["location"])
     assert _entry(room, entry_id)["extra"]["state_word"] == "进行中"
 
     refused_note = _press(room, interface_id, entry_id, action="reject", note="病假条看不清")

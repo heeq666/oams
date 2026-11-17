@@ -696,7 +696,7 @@ def require_org_unit_access(conn, member_id: Any, org_unit_id: Any) -> None:
     if not can_access_org_unit(conn, member_id, org_unit_id):
         raise HTTPException(
             status_code=403,
-            detail="这个部门不在你的范围内：你的岗位和被授权的部门都不含它")
+            detail="该部门不在授权范围内：本人岗位与被授权部门均不含该部门。")
 
 
 # ---------------------------------------------------------------------------
@@ -996,7 +996,7 @@ def record_promotion_signature(conn, interface_id: Any, signer_member_id: Any, n
         raise HTTPException(status_code=404, detail="没有这一页：签字是对着一张页签的，先确认它在不在。")
     text = (note or "").strip()
     if not text:
-        raise HTTPException(status_code=422, detail="签字要写一句理由：这一票为什么同意。")
+        raise HTTPException(status_code=422, detail="签字须填写理由：说明本次同意的依据。")
     try:
         conn.execute(
             """INSERT INTO oams.interface_promotion_signatures (interface_id, signer_member_id, note)
@@ -1006,7 +1006,7 @@ def record_promotion_signature(conn, interface_id: Any, signer_member_id: Any, n
     except UniqueViolation:
         raise HTTPException(
             status_code=409,
-            detail="这一页你已经签过了：同一个人的第二票不算数，第二个签字要另一个人来签。",
+            detail="本人已签署：同一成员的第二份签署不计入，第二位签字须由其他成员完成。",
         )
     signatures = promotion_signatures(conn, interface_id)
     signers = [str(item["signer_member_id"]) for item in signatures]

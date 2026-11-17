@@ -546,13 +546,13 @@ def test_the_system_administrator_signs_a_page_they_built_themselves(room):
 
 
 def test_an_app_without_the_review_scope_cannot_sign(room):
-    """人本来能签，但允许时没勾「替你签页面审核」——应用这一步不许走。"""
+    """人本来能签，但允许时没有勾「代为签署页面审核」——应用这一步不许走。"""
     waiting = room["page"](room["design"])
     room["as_app"](DESIGN_REVIEWER, ["interfaces:draft"])
 
     refused = _approve(room, waiting, note="我想替你签")
     assert refused.status_code == 303, refused.text
-    assert "这是接入方的动作，审核要人自己点" in urllib.parse.unquote(
+    assert "接入方不可代为审核" in urllib.parse.unquote(
         refused.headers["location"])
     assert _row(room, waiting)["status"] == "pending"
 
@@ -575,7 +575,7 @@ def test_an_app_cannot_widen_the_range_of_the_person_behind_it(room):
 
     refused = _approve(room, waiting, note="替他签")
     assert refused.status_code == 303, refused.text
-    assert "你本人没有审核权限" in urllib.parse.unquote(refused.headers["location"])
+    assert "本人无审核权限" in urllib.parse.unquote(refused.headers["location"])
     assert _row(room, waiting)["status"] == "pending"
 
 
@@ -606,7 +606,7 @@ def test_the_json_outlet_refuses_an_app_that_was_not_allowed_to_review(room):
 
     refused = _review_api(room, waiting, decision="approve", note="我来签")
     assert refused.status_code == 403, refused.text
-    assert "替你签页面审核" in refused.json()["detail"]
+    assert "代为签署页面审核" in refused.json()["detail"]
     assert _row(room, waiting)["status"] == "pending"
 
 
@@ -616,7 +616,7 @@ def test_the_json_outlet_cannot_beat_the_persons_own_rights(room):
 
     refused = _review_api(room, waiting, decision="approve", note="替他签")
     assert refused.status_code == 403, refused.text
-    assert "你本人没有审核权限" in refused.json()["detail"]
+    assert "本人无审核权限" in refused.json()["detail"]
     assert _row(room, waiting)["status"] == "pending"
 
 

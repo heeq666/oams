@@ -235,13 +235,13 @@ def test_a_code_hands_out_no_ticket_before_a_human_approves(world):
     code = _issue_code(world, ["interfaces:draft"])
     status, body = _exchange(world, code["code"])
     assert status == 409
-    assert "还没有人点允许" in body["detail"]
+    assert "此码尚无成员授权" in body["detail"]
 
 
 def test_an_unknown_code_is_a_404_not_a_ticket(world):
     status, body = _exchange(world, "000000")
     assert status == 404
-    assert "没有这个码" in body["detail"]
+    assert "此码不存在" in body["detail"]
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +259,7 @@ def test_one_code_exchanges_exactly_once(world):
 
     second, refusal = _exchange(world, code["code"])
     assert second == 409
-    assert "已经换过票" in refusal["detail"]
+    assert "此码已换取过授权" in refusal["detail"]
 
 
 # ---------------------------------------------------------------------------
@@ -309,7 +309,7 @@ def test_a_read_only_ticket_cannot_write_and_names_the_missing_permission(world)
         {"values": _entry_values()}, token=ticket["token"],
     )
     assert status == 403, body
-    assert "没有被允许" in body["detail"] and "填报条目" in body["detail"], body
+    assert "未获授权" in body["detail"] and "填报条目" in body["detail"], body
 
 
 def test_a_write_only_ticket_cannot_read_entries(world):
@@ -493,7 +493,7 @@ def test_the_descriptor_naming_its_department_is_enough(world):
     """descriptor 顶层自报 org_unit_code=GA，请求体不抄一遍，也该建得出来。
 
     外部 AI 就是照说明书只交 descriptor 的；顶层那个字段被忽略时，我们回的是
-    403「你不在这个部门的范围内」，让它以为是人没权限——其实它什么都没做错。
+    403「不在该部门范围内」，让它以为是人没权限——其实它什么都没做错。
     """
 
     token = _draft_ticket(world)
@@ -532,7 +532,7 @@ def test_a_page_with_no_department_anywhere_is_a_422_not_a_403(world):
 
 
 def test_an_unknown_department_is_a_422_not_a_misleading_403(world):
-    """部门代码写错了，也要说「没有这个部门」，别让人回去猜自己的权限。"""
+    """部门代码写错了，也要说「部门不存在」，不要求助者回去猜自己的权限。"""
 
     token = _draft_ticket(world)
     status, body = _post_json(
@@ -543,7 +543,7 @@ def test_an_unknown_department_is_a_422_not_a_misleading_403(world):
         token=token,
     )
     assert status == 422, body
-    assert "没有这个部门" in body["error"], body
+    assert "部门不存在" in body["error"], body
 
 
 def test_a_person_outside_the_department_still_gets_the_403(world):
@@ -588,4 +588,4 @@ def test_a_person_outside_the_department_still_gets_the_403(world):
         token=ticket["token"],
     )
     assert status == 403, body
-    assert "你不在这个部门的范围内" in body["detail"], body
+    assert "不在该部门范围内" in body["detail"], body

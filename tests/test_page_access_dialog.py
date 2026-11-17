@@ -168,17 +168,17 @@ def test_a_department_admin_cannot_open_a_page_to_another_department(room):
     room["as_"](DESIGN_LEAD)
     room["clear"]()
 
-    # 弹窗先把勾不上的行说清楚：人事部是「你没有管理范围」，公司根是「只有系统管理员」。
+    # 弹窗先把勾不上的行说清楚：人事部是「不在管理范围内」，公司根是「只有系统管理员」。
     form = room["dialog"]()
     assert form.status_code == 200, form.text
-    assert "你没有「人事部」的管理范围" in form.text
+    assert "「人事部」不在管理范围内" in form.text
     assert "只有系统管理员能把页面开给全公司" in form.text
 
     refused = room["save"](read=[room["hr"]])
     assert refused.status_code == 303, refused.text
     location = urllib.parse.unquote(refused.headers["location"])
     assert "/reviews/settings/DESIGN/design-sampling/access?error=" in location, location
-    assert "你没有这些部门的管理范围：人事部" in location
+    assert "以下部门不在管理范围内：人事部" in location
     assert room["rows"]() == []
 
 

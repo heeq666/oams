@@ -228,9 +228,9 @@ def test_a_page_you_cannot_see_cannot_be_chosen_as_a_basis(room):
         follow_redirects=False)
     assert response.status_code == 303
     message = urllib.parse.unquote(response.headers["location"])
-    assert "不存在，或者不开放给你" in message, message
+    assert message.endswith("来源页面不存在，或未获授权访问"), message
     # 同一句话同时盖住「没有这一页」和「你不能看」：分开说就等于确认它存在。
-    assert "不开放" in message
+    assert "未获授权访问" in message
 
 
 def test_choosing_your_own_departments_previous_version_is_pointless_and_says_so(room):

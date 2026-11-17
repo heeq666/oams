@@ -402,7 +402,7 @@ def ensure_thread(conn, member_id: Any, *, kind: str,
             raise CollabError("管理群需要指定部门。")
         if not (has_company_scope(conn, member_id)
                 or org_unit_id in administered_org_unit_ids(conn, member_id)):
-            raise CollabError("只有这个部门的管理员能进这个管理群。")
+            raise CollabError("仅该部门管理员可进入该管理群。")
         conn.execute(
             """INSERT INTO oams.collab_threads (kind, org_unit_id, title)
                VALUES ('manage', %s, %s)
@@ -435,7 +435,7 @@ def ensure_thread(conn, member_id: Any, *, kind: str,
     if row is None:
         raise CollabError("会话没能建起来，请刷新再试。")
     if not can_see(conn, member_id, row):
-        raise CollabError("这个会话不开放给你。")
+        raise CollabError("该会话未获授权访问。")
     return row
 
 
