@@ -1637,14 +1637,16 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       var x, y;
       if (sideways) {
         x = here.left + here.width / 2 - width / 2;
-        y = box.bottom + 8;
+        // 横条时胶囊挂在栏底下方，离栏底 7——跟竖栏里离图标 7 是同一个数。
+        y = box.bottom + 7;
         boxes.forEach(function (one, i) {
           rows[i].style.left = (one.left + one.width / 2 - textWidth(i) / 2) + 'px';
           rows[i].style.top = '0px';
         });
         track.style.transform = 'translate3d(' + (-x) + 'px,0,0)';
       } else {
-        x = box.right + 12;
+        // 参考图折算：从图标右边缘量 7，而不是从栏右边缘量（栏右侧只留 12）。
+        x = here.right + 7;
         y = here.top + here.height / 2 - H / 2;
         boxes.forEach(function (one, i) {
           rows[i].style.left = PAD + 'px';
