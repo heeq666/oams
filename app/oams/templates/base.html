@@ -881,10 +881,14 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   @media (max-width: 560px) { .col-phone { display: none; } }
   @media (max-width: 760px) {
     .app-frame { height: auto; }
-    /* 窄屏这条侧栏变成横条、排在正文之上，但它自己的上沿是 0；顶栏是浮在外面的
-       （fixed，20–60），不给它让位就会被顶栏压住第一行（实测 700/420 都是）。
-       64 = 顶栏底边 60 + 4，与正文那条 padding-top 同档。 */
-    .app-rail { padding-top: 64px; }
+    /* 窄屏这条侧栏得真的横过来：上面两条规则里 flex-direction 还是 column，
+       不覆盖就是三五个图标竖着叠在正中，手机上先被导航吃掉两三百像素。
+       横条自己不留顶距，改由整块框架下移 64（顶栏底边 60 + 4）——否则横条为了
+       躲开浮着的顶栏要加 64 上内距，一条 44 高的图标行会被撑成 120 高。
+       图标多到一行放不下就换行，不做横向滚动：真机上滚动条不显示，等于把入口藏了。 */
+    .app-frame { margin-top: 64px; }
+    .app-rail { flex-direction: row; align-items: center; justify-content: flex-start;
+                flex-wrap: wrap; height: auto; padding: 12px; overflow: visible; }
     /* The marker must stay rendered: a display:none element never intersects, so
        the capsule would think the page had already scrolled on first paint. */
     .bar-sentinel { height: 1px; }
@@ -1557,17 +1561,21 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       if (el.scrollTop <= 24) pullEarlier(el);
     }, true);
   })();
-  // 左栏那颗共享气泡。整条栏只有一个节点；换入口时移动的是这颗胶囊的窗口，
+  // 左栏那颗共享胶囊。整条栏只有一个节点；换入口时移动的是这颗胶囊的窗口，
   // 里头的文字轨道反向位移同样的距离，于是每行字在画布上的高度不动——上下切换
   // 就是上一行被下沿裁掉、下一行从上沿露出来，而不是两行一起淡入淡出。
-  // 光标/焦点进来就出、离开 75 毫秒后收；Esc 立刻收但保留焦点；减少动效时不动、直接到位。
+  // 胶囊里同时只有当前这一行（以及正在滑走的那一行）带文字，过渡走完就清掉，
+  // 所以任何时刻它读出来就是菜单名本身，一个词。
+  // 光标/焦点进来就出、离开 75 毫秒后收；Esc 立刻收但保留焦点；减少动效时直接到位。
   (function () {
     var rail = document.querySelector('.app-rail');
     if (!rail) return;
     var items = Array.prototype.slice.call(rail.querySelectorAll('.rail-item'));
     if (!items.length) return;
 
-    var H = 30, PAD = 12, LEAVE = 75;
+    var H = 30, PAD = 12, LEAVE = 75, MOVE = 430;
+    var labels = items.map(function (item) { return (item.textContent || '').trim(); });
+
     var tip = document.createElement('div');
     tip.className = 'rail-tip';
     tip.setAttribute('role', 'tooltip');
@@ -1577,75 +1585,88 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     tip.appendChild(track);
     document.body.appendChild(tip);
 
+    // 量文字宽度用的一把尺子，不参与布局；胶囊里只放看得见的那一行字。
+    var ruler = document.createElement('div');
+    ruler.className = 'rail-tip-row';
+    ruler.style.position = 'absolute';
+    ruler.style.left = '-9999px';
+    ruler.style.top = '0';
+    ruler.style.visibility = 'hidden';
+    document.body.appendChild(ruler);
+
+    function textWidth(index) {
+      ruler.textContent = labels[index];
+      return ruler.offsetWidth;
+    }
+
     var named = document.createElement('span');
     named.id = 'rail-tip-name';
     named.className = 'rail-sr';
     rail.appendChild(named);
 
-    var rows = items.map(function (item) {
+    var rows = labels.map(function () {
       var row = document.createElement('div');
       row.className = 'rail-tip-row';
-      row.textContent = (item.textContent || '').trim();
       track.appendChild(row);
       return row;
     });
 
-    var drawn = -1, timer = 0;
+    var drawn = -1, leaveTimer = 0, tidyTimer = 0;
 
     function horizontal() {
       return window.getComputedStyle(rail).flexDirection === 'row';
     }
 
-    function measure() {
-      var box = rail.getBoundingClientRect();
-      var widest = 0;
-      var meta = rows.map(function (row, i) {
-        var w = row.offsetWidth;
-        if (w > widest) widest = w;
-        return { row: row, w: w, rect: items[i].getBoundingClientRect() };
-      });
-      return { box: box, widest: widest, meta: meta };
+    function rects() {
+      return items.map(function (item) { return item.getBoundingClientRect(); });
     }
 
     function show(index) {
-      window.clearTimeout(timer);
-      var m = measure();
-      var here = m.meta[index];
-      var width, x, y, along;
-      if (horizontal()) {
-        // 窄屏时这条栏变成横条：窗口改成横向滑动，夹持方式一样。
-        width = m.widest + PAD * 2;
-        x = here.rect.left + here.rect.width / 2 - width / 2;
-        y = m.box.bottom + 8;
-        along = x;
-        m.meta.forEach(function (one) {
-          one.row.style.left = (one.rect.left + one.rect.width / 2 - one.w / 2) + 'px';
-          one.row.style.top = '0px';
+      window.clearTimeout(leaveTimer);
+      window.clearTimeout(tidyTimer);
+      var box = rail.getBoundingClientRect();
+      var boxes = rects();
+      var here = boxes[index];
+      var sideways = horizontal();
+      var width = sideways
+        ? labels.reduce(function (widest, _, i) { return Math.max(widest, textWidth(i)); }, 0) + PAD * 2
+        : textWidth(index) + PAD * 2;
+      // 当前这一行、以及正在滑走的那一行，才带字。
+      rows.forEach(function (row, i) { row.textContent = (i === index || i === drawn) ? labels[i] : ''; });
+
+      var x, y;
+      if (sideways) {
+        x = here.left + here.width / 2 - width / 2;
+        y = box.bottom + 8;
+        boxes.forEach(function (one, i) {
+          rows[i].style.left = (one.left + one.width / 2 - textWidth(i) / 2) + 'px';
+          rows[i].style.top = '0px';
         });
-        track.style.transform = 'translate3d(' + (-along) + 'px,0,0)';
+        track.style.transform = 'translate3d(' + (-x) + 'px,0,0)';
       } else {
-        width = here.w + PAD * 2;
-        x = m.box.right + 12;
-        y = here.rect.top + here.rect.height / 2 - H / 2;
-        along = y;
-        m.meta.forEach(function (one) {
-          one.row.style.left = PAD + 'px';
-          one.row.style.top = (one.rect.top + one.rect.height / 2 - H / 2) + 'px';
+        x = box.right + 12;
+        y = here.top + here.height / 2 - H / 2;
+        boxes.forEach(function (one, i) {
+          rows[i].style.left = PAD + 'px';
+          rows[i].style.top = (one.top + one.height / 2 - H / 2) + 'px';
         });
-        track.style.transform = 'translate3d(0,' + (-along) + 'px,0)';
+        track.style.transform = 'translate3d(0,' + (-y) + 'px,0)';
       }
       tip.style.width = width + 'px';
       tip.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
       tip.classList.add('on');
       tip.setAttribute('aria-hidden', 'false');
-      named.textContent = (items[index].textContent || '').trim();
+      named.textContent = labels[index];
       if (drawn >= 0 && drawn !== index) items[drawn].removeAttribute('aria-describedby');
       items[index].setAttribute('aria-describedby', 'rail-tip-name');
       drawn = index;
+      tidyTimer = window.setTimeout(function () {
+        rows.forEach(function (row, i) { if (i !== drawn) row.textContent = ''; });
+      }, MOVE);
     }
 
     function dismiss() {
-      window.clearTimeout(timer);
+      window.clearTimeout(leaveTimer);
       if (drawn < 0) return;
       items[drawn].removeAttribute('aria-describedby');
       tip.classList.remove('on');
@@ -1656,8 +1677,8 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     function leave() {
       // 键盘焦点还停在本组件里时，提示要留着（人是用 Tab 走到这儿来的）。
       if (rail.contains(document.activeElement)) return;
-      window.clearTimeout(timer);
-      timer = window.setTimeout(dismiss, LEAVE);
+      window.clearTimeout(leaveTimer);
+      leaveTimer = window.setTimeout(dismiss, LEAVE);
     }
 
     items.forEach(function (item, i) {
