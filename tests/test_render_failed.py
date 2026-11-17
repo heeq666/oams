@@ -109,7 +109,7 @@ def test_a_page_the_renderer_cannot_draw_says_so_instead_of_redirecting(served_a
     # 这页是哪个 schema 版本的，以及它叫什么
     assert "0.1" in response.text and LEGACY_DESCRIPTOR["name"] in response.text
     # 一句话把「坏」和「没权限」分开，别再让人去申请授权
-    assert "不是你没有权限" in response.text
+    assert "与访问权限无关" in response.text
     # 同一段事实进了服务端日志，不用复述
     assert any("render failed" in record.getMessage() for record in caplog.records)
 

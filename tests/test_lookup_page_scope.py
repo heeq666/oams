@@ -103,8 +103,8 @@ def test_an_entry_on_an_older_version_is_still_found_from_the_current_one(room):
     fragment = _lookup(room, v2, "SF-OLD-001")
 
     assert "SF-OLD-001" in fragment
-    assert "这条记在更早的那一版上" in fragment
-    assert "本页没有这个单号" not in fragment
+    assert "该条目记在更早的版本上，字段按当前版本显示。" in fragment
+    assert "本页没有该单号" not in fragment
 
 
 def test_the_lookup_does_not_reach_into_another_page(room):
@@ -123,5 +123,5 @@ def test_the_lookup_does_not_reach_into_another_page(room):
     assert "SF-MINE-001" in own_hit  # 正向对照：口径不是全都不查
 
     fragment = _lookup(room, mine, "SF-OTHER-999")
-    assert "本页没有这个单号" in fragment
+    assert "本页没有该单号。此查询仅限当前页面。" in fragment
     assert "SF-OTHER-999" not in fragment

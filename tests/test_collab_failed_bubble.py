@@ -109,7 +109,7 @@ def test_the_bubble_says_it_has_not_gone_out_yet():
     """时间那一格不能显示发送时间：这条根本没有发送时间。"""
 
     html = bubble()
-    assert "还没发出去" in html
+    assert "尚未发送" in html
     assert MEMBER["display_name"] in html, "得说清是谁没发出去"
 
 
