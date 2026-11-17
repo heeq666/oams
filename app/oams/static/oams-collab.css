@@ -53,41 +53,6 @@
 }
 .collab-entry-count:empty { display: none; }
 
-/* --- 花名册入口 --- */
-/* 左下角，跟协作室左右对称。协作室是「说话」，花名册是「认人」：一个是主按钮的实心色，
-   这个用卡片底 + 描边，两个按钮摆在一起不会互相抢。
-   层级压到 59：左下角还住着错误提示（.flash.error，60）。报错比找人生气，让提示盖住它。 */
-.roster-entry {
-  position: fixed;
-  left: 24px;
-  bottom: calc(var(--statusbar-h, 45px) + 24px);
-  z-index: 59;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 48px;
-  height: 48px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--r-pill);
-  background: var(--card);
-  color: var(--ink);
-  cursor: pointer;
-  box-shadow: 0 24px 48px -12px rgba(15, 23, 42, .16);
-  transition: background .12s ease, opacity .12s ease;
-}
-.roster-entry:hover { background: var(--subtle); }
-.roster-entry { text-decoration: none; }
-.roster-entry[aria-current="page"] { border-color: var(--ink); }
-.roster-entry:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.roster-entry svg { width: 20px; height: 20px; display: block; }
-/* 面板升起时一起藏：它在左下角，面板整宽时正好被压在下面。 */
-.roster-entry.is-hidden { opacity: 0; pointer-events: none; }
-/* 窄屏跟协作室同一个缩法，两个按钮不至于挤在一起。 */
-@media (max-width: 760px) {
-  .roster-entry { left: 16px; bottom: calc(var(--statusbar-h, 45px) + 16px); width: 44px; height: 44px; }
-}
-
 /* --- 弹层 --- */
 /* 靠右下角停：右边缘贴视口右边，跟 FAB 同侧，不从屏幕正中升起来。
    宽度 1313 / 960 / 704 三档都是「视口宽 − 64」，1440 时正好 1313，
