@@ -60,3 +60,58 @@
     <span class="meta">保存后立刻生效；审计里会多一条「改了可见范围」，原来的授权范围也记在里面。</span>
   </div>
 </form>
+
+{# 升公司级签字：一件单独的动作，所以是表单外面的另一块，不嵌进上面那张权限表单里
+   （表单不能套表单——套了浏览器会把内层整颗丢掉）。数据由后端传；没传就整块不出现。 #}
+{% if promotions %}
+<section class="access-sign">
+  <div class="card-head">
+    <div>
+      <h3 style="margin:0">升公司级签字</h3>
+    </div>
+    <span class="pill{% if promotions.ready %} success{% else %} neutral{% endif %}">{{ promotions.signatures | length }} / {{ promotions.required }}</span>
+    <span class="spacer"></span>
+    {% if promotions.can_sign and not promotions.ready and not promotions.you_signed %}
+    <button type="button" class="ghost"
+            onclick="document.getElementById('sign-sheet').showModal()">我签这一票</button>
+    {% elif promotions.you_signed and not promotions.ready %}
+    <span class="pill success">你已签</span>
+    {% endif %}
+  </div>
+  {% if promotions.signatures %}
+  <ul class="sign-list">
+    {% for s in promotions.signatures %}
+    <li>
+      <b>{{ s.signer_name }}</b>
+      <span class="meta">{{ s.signed_at | dt }}</span>
+      {% if s.note %}<span class="sign-note">{{ s.note }}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if not promotions.ready %}<p class="meta">{{ promotions.missing_text }}</p>{% endif %}
+</section>
+
+<dialog id="sign-sheet" class="access-sheet narrow" aria-label="签这一票">
+  <form method="post"
+        action="/reviews/settings/{{ page.org_code }}/{{ page.slug }}/access/sign"
+        class="access-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="card-head">
+      <div>
+        <h3 style="margin:0">签「{{ page.name }}」升公司级</h3>
+      </div>
+      <span class="spacer"></span>
+      <button type="button" class="ghost"
+              onclick="document.getElementById('sign-sheet').close()">取消</button>
+    </div>
+    <div class="field" style="margin-top:12px">
+      <label for="sign-reason">理由</label>
+      <textarea id="sign-reason" name="reason" rows="4" required maxlength="500"></textarea>
+    </div>
+    <div style="margin-top:16px">
+      <button type="submit">确认签字</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
