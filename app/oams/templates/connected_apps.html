@@ -5,13 +5,14 @@
   <div>
     <h1>已连接应用</h1>
   </div>
+  <a class="btn btn-ghost sm" href="/settings">← 返回设置</a>
 </div>
 
 {% if error %}<div class="flash error" role="alert">{{ error }}</div>{% endif %}
 {% if changed %}
 <div class="flash" role="status">
-  {% if changed == 'disabled' %}已停用「{{ changed_name }}」。它手里的票已作废{% if revoked and revoked != '0' %}（吊销 {{ revoked }} 张）{% endif %}。
-  {% else %}已启用「{{ changed_name }}」。它可以重新取码、重新换票。{% endif %}
+  {% if changed == 'disabled' %}已停用「{{ changed_name }}」。它拿到的授权都作废了{% if revoked and revoked != '0' %}（{{ revoked }} 个）{% endif %}。
+  {% else %}已启用「{{ changed_name }}」。它可以重新连上来、重新拿授权。{% endif %}
 </div>
 {% endif %}
 
@@ -27,7 +28,7 @@
 <table>
   <thead>
     <tr><th>应用</th><th>状态</th><th>连着几个人</th>
-        <th class="col-phone">最近一次换票</th><th class="col-phone">谁建的</th><th></th></tr>
+        <th class="col-phone">最近一次授权</th><th class="col-phone">谁建的</th><th></th></tr>
   </thead>
   <tbody>
   {% for a in apps %}

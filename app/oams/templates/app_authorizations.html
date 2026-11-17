@@ -4,13 +4,13 @@
 <div class="pagehead">
   <div>
     <h1>我的授权</h1>
-    <p class="sub">这些应用可以代表你在 OAMS 里做事。断开之后，它们手里的票当场失效，想再连得重新让你点一次允许。</p>
+    <p class="sub">这些应用可以代表你在 OAMS 里做事。断开之后，它马上就不能再替你做事，想再连得重新让你点一次允许。</p>
   </div>
   <span class="pill neutral">连着 {{ authorizations | length }} 个</span>
 </div>
 
 {% if disconnected is not none %}
-<div class="flash" role="status">已断开。它手里的票一起作废了{% if disconnected and disconnected != '0' %}（吊销 {{ disconnected }} 张）{% endif %}。</div>
+<div class="flash" role="status">已断开。它拿到的授权一起作废了{% if disconnected and disconnected != '0' %}（{{ disconnected }} 个）{% endif %}。</div>
 {% endif %}
 
 {% if not authorizations %}
@@ -26,7 +26,7 @@
       <span class="title-line">{{ a.app_name }}</span>
       <p class="meta">
         你允许于 {{ a.approved_at | dt }} · 用到 {{ a.valid_until | dt }}
-        {% if a.last_token_issued_at %}· 最近换过一次票{% endif %}
+        {% if a.last_token_issued_at %}· 最近换过一次授权{% endif %}
       </p>
     </div>
     <span class="spacer"></span>
