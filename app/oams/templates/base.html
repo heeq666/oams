@@ -520,7 +520,17 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                          display: grid; place-items: center; padding: 0; font-size: 0;
                          border-radius: var(--r-control); color: var(--ink-2);
                          text-decoration: none; }
-  .app-rail .rail-item .rail-ico { width: 24px; height: 24px; display: block; }
+  .rail-ico { width: 24px; height: 24px; display: block; }
+  /* 换部门图标：按行当分组，一格一个图形，当前那个描深边、底色跟选中的左栏瓦片一样。 */
+  .icon-groups { display: flex; flex-wrap: wrap; gap: 12px 16px; margin: 12px 0 16px; }
+  .icon-group { display: flex; flex-direction: column; gap: 8px; }
+  .icon-group-title { font-size: 12px; line-height: 16px; color: var(--muted); }
+  .icon-row { display: flex; gap: 8px; }
+  .icon-cell { width: 44px; height: 44px; display: grid; place-items: center; padding: 0;
+               border: 1px solid var(--line); border-radius: var(--r-control);
+               background: var(--card); color: var(--ink-2); cursor: pointer; }
+  .icon-cell:hover { background: var(--line-soft); color: var(--ink); }
+  .icon-cell.on { border-color: var(--accent); background: var(--hover); color: var(--ink); }
   /* 悬停只是提示，不改变选中的是哪一页。 */
   .app-rail .rail-item:hover { background: var(--line-soft); color: var(--ink); }
   .app-rail .rail-item.on { background: var(--hover); color: var(--ink); }
@@ -1055,7 +1065,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
      读屏照念，所以图标栏不丢无障碍；部门用同一个建筑图标，靠名字区分。 #}
   <aside class="app-rail" aria-label="本节导航">
     {% for item in rails %}
-      <a href="{{ item.href }}" class="rail-item{% if item.on %} on{% endif %}"{% if item.on %} aria-current="page"{% endif %}>{{ rail_icon(item.label, item.code or '') }}<span class="rail-sr">{{ item.label }}</span></a>
+      <a href="{{ item.href }}" class="rail-item{% if item.on %} on{% endif %}"{% if item.on %} aria-current="page"{% endif %}>{{ rail_icon(item.label, item.code or '', item.icon_key or '') }}<span class="rail-sr">{{ item.label }}</span></a>
     {% endfor %}
   </aside>
   {% endif %}
