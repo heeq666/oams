@@ -23,7 +23,7 @@
     width: 100%;
     height: auto;            /* 外壳给 button 定死 30 高，缩略要按自己的框走 */
     margin: 12px 0 0;
-    padding: 0;
+    padding: 10px;
     border: 1px solid var(--line);
     border-radius: 18px;
     background: var(--card);
@@ -38,7 +38,7 @@
   .thumb::after {
     content: "";
     position: absolute;
-    left: 0; right: 0; bottom: 0;
+    left: 10px; right: 10px; bottom: 10px;
     height: 48px;
     background: linear-gradient(to bottom, transparent, var(--card));
     pointer-events: none;
@@ -66,6 +66,7 @@
   .preview-full {
     border: 1px solid var(--line);
     border-radius: 18px;
+    padding: 16px;
     max-height: calc(100vh - 200px);
     overflow: auto;
     background: var(--card);
