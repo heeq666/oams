@@ -348,7 +348,7 @@ def test_a_department_with_an_empty_queue_says_so_plainly(room):
     room["as_"](DESIGN_REVIEWER)
     body = room["client"]().get("/reviews").text
 
-    assert "没有轮到你审的页面。" in body
+    assert "当前无需审核的页面。" in body
     assert "全公司还在等" not in body
 
 
@@ -367,7 +367,7 @@ def test_the_platform_says_the_departments_are_done_when_nothing_is_waiting(room
     room["as_"](PLATFORM)
     body = room["client"]().get("/reviews").text
 
-    assert "部门都签完了，没有等你终审的页面。" in body
+    assert "各部门均已审核完成，当前无需终审的页面。" in body
     assert "别处还在等" not in body
 
 
