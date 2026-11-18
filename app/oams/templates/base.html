@@ -925,6 +925,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       /* 页面底边两角用最大容器档 26（与卡片一致，不再用 40 那条具名例外）。
          页面自己不投影：贴边那道暗带由下面的 body::after 画，叠在内容之上。 */
       border-radius: 0 0 var(--r-card) var(--r-card);
+      /* 开始面板常驻在最左边（x 0–68，圆 12–56），内容区让开它：
+         96 = 面板 68 + 28 呼吸；右侧比原来的 32 宽一档，给 48。窄屏 ≤760 不动。 */
+      padding-left: 96px;
+      padding-right: 48px;
     }
     /* 页面底部两个圆角缺口里要露出底栏同款玻璃，否则圆角与页面身下的地面同色、
        看不见。衬底必须在页面「下面」：贴住底栏上沿往上 40（与圆角等高），页面
@@ -941,7 +945,16 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     body::after { content: ""; position: fixed; left: 0; right: 0;
                   bottom: 44px; height: var(--r-card);
                   border-radius: 0 0 var(--r-card) var(--r-card);
-                  box-shadow: inset 0 -9px 18px -2px rgba(15, 23, 42, .09);
+                  /* 贴边暗带用渐变、不用 inset 阴影：inset 的最深点落在离底边约 8px 处、
+                     底边反而变浅，看着像一块浮灰；渐变的最深处就在底边、往上淡出，
+                     弧线那段也不会有侧边阴影叠出深浅不均。 */
+                  background: none;
+                  background-image: linear-gradient(to top,
+                    rgba(15, 23, 42, .070) 0px,
+                    rgba(15, 23, 42, .040) 8px,
+                    rgba(15, 23, 42, .013) 17px,
+                    rgba(15, 23, 42, 0) 26px);
+                  box-shadow: none;
                   pointer-events: none; z-index: 5; }
     .statusbar { background: rgba(255, 255, 255, .70);
                  -webkit-backdrop-filter: saturate(1.2) blur(10px);
@@ -1752,14 +1765,18 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     var btn = document.getElementById('start-btn');
     if (!bar || !panel || !btn) return;
 
+    // 开合状态存 sessionStorage：新开浏览器进来一定是开着的；同一次浏览里按「开始」
+    // 收起后翻页回来还是收着（老大 11-17 定的「不要切页面就隐藏，开始按钮才是收放
+    // 开关」）。以前存 localStorage，本机存过 false 就再也不自动展开——老大 11-18
+    // 要「侧栏默认显示」，正是这条旧状态坏了事。
     function read(key, fallback) {
       try {
-        var raw = localStorage.getItem(key);
+        var raw = sessionStorage.getItem(key);
         return raw === null ? fallback : JSON.parse(raw);
       } catch (e) { return fallback; }
     }
     function write(key, value) {
-      try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+      try { sessionStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
     }
     // 旧版「开过就记一颗」的标签记录已经不用了：顺手清掉，别留在本机。
     LEGACY_KEYS.forEach(function (key) {
