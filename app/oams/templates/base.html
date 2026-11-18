@@ -915,19 +915,19 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                box-sizing: content-box; height: 44px;
                display: flex; align-items: center; gap: 8px; padding: 0 8px;
                background: var(--card); border-top: 1px solid var(--line); }
-  /* 页面与底栏是一整块（2026-11-18 老大否掉「纸浮在栏上」那版）：不投影、页面底部
-     不收口，圆角只画在底栏上沿两端，页面底色从两个缺口露出来，读作页面的圆角压住
-     底栏。不画描边、不发丝线、不加内高光；--statusbar-h 仍留给其它定位用。 */
+  /* 页面与底栏是一整块（2026-11-18 老大否掉「纸浮在栏上」那版）：不投影，圆角画在
+     页面底部两角，底面直接压在底栏上沿，底栏自己的上沿不圆。不画描边、不发丝线、
+     不加内高光；--statusbar-h 仍留给其它定位用。 */
   @media (min-width: 761px) {
     .app-frame > main {
       height: calc(100vh - 44px);
       padding-bottom: 28px;
-      border-radius: 0;
+      border-radius: 0 0 var(--r-card) var(--r-card);
       box-shadow: none;
     }
     .statusbar { border-top: 0;
-                 border-top-left-radius: var(--r-card);
-                 border-top-right-radius: var(--r-card); }
+                 border-top-left-radius: 0;
+                 border-top-right-radius: 0; }
   }
   .statusbar .start-btn { flex: none; width: 44px; height: 44px; padding: 0;
                           display: grid; place-items: center; border: 0;
