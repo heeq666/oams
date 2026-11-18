@@ -922,17 +922,16 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     .app-frame > main {
       height: calc(100vh - 44px);
       padding-bottom: 28px;
-      /* 40 按老大参考图量出来，比卡片档 26 大一号：只给页面底边两角，弧度才立得住
-         （具名例外 page-bottom-corner，见 docs/design/design-system-v1.md §3）。
+      /* 页面底边两角用最大容器档 26（与卡片一致，不再用 40 那条具名例外）。
          页面自己不投影：贴边那道暗带由下面的 body::after 画，叠在内容之上。 */
-      border-radius: 0 0 40px 40px;
+      border-radius: 0 0 var(--r-card) var(--r-card);
     }
     /* 页面底部两个圆角缺口里要露出底栏同款玻璃，否则圆角与页面身下的地面同色、
        看不见。衬底必须在页面「下面」：贴住底栏上沿往上 40（与圆角等高），页面
        不透明处把它整块挡住，只有两个缺口露出来。放 .statusbar 里会画在页面上面，
        页底会多出一条白带（实测 249→251），也仍然没有弧线。 */
     body::before { content: ""; position: fixed; left: 0; right: 0;
-                   bottom: 44px; height: 40px;
+                   bottom: 44px; height: var(--r-card);
                    background: rgba(255, 255, 255, .70);
                    pointer-events: none; z-index: 0; }
     /* 贴边暗带：跟着 40 的弧一起弯，只在页面内侧压一道很淡的影。
@@ -940,8 +939,8 @@ body { margin: 0; background: var(--bg); color: var(--ink);
        被内容块（白底）盖住，实测 x=200、y=810–854 全是 255，影根本看不见；
        这里用一层压在内容之上的浮层（z 5，底栏 30 之下），不吃鼠标。 */
     body::after { content: ""; position: fixed; left: 0; right: 0;
-                  bottom: 44px; height: 40px;
-                  border-radius: 0 0 40px 40px;
+                  bottom: 44px; height: var(--r-card);
+                  border-radius: 0 0 var(--r-card) var(--r-card);
                   box-shadow: inset 0 -9px 18px -2px rgba(15, 23, 42, .09);
                   pointer-events: none; z-index: 5; }
     .statusbar { background: rgba(255, 255, 255, .70);
@@ -1029,7 +1028,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
      的一层（2026-11-17）。宽 68 = 内距 12 + 图标 44 + 12；名字不在画面上，走下面
      那颗共享胶囊。左栏原来的占位还给正文。 */
   /* 容器本身透明：浮在内容上的只有那几颗圆底按钮，不是一张白卡。 */
-  .start-panel { position: fixed; top: auto; left: 0; bottom: calc(var(--statusbar-h) + 8px);
+  .start-panel { position: fixed; top: auto; left: 0; bottom: calc(var(--statusbar-h) - 5px);
                  z-index: var(--z-popover); box-sizing: border-box; width: 68px;
                  max-height: calc(100vh - 60px - var(--statusbar-h) - 8px); overflow-y: auto;
                  padding: 16px 12px; display: flex; flex-direction: column;
