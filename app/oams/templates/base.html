@@ -915,17 +915,19 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                box-sizing: content-box; height: 44px;
                display: flex; align-items: center; gap: 8px; padding: 0 8px;
                background: var(--card); border-top: 1px solid var(--line); }
-  /* 页面像一张圆角纸压在底栏上（2026-11-18）：四角同 26，页底收到 100vh − 44，
-     与去掉上沿线的底栏严丝合缝；分离靠圆角与一道浅影，不再画 hairline。
-     --statusbar-h 是 45（44 + 原那 1px 边线），没了边线要补回 1px，否则漏灰缝。 */
+  /* 页面与底栏是一整块（2026-11-18 老大否掉「纸浮在栏上」那版）：不投影、页面底部
+     不收口，圆角只画在底栏上沿两端，页面底色从两个缺口露出来，读作页面的圆角压住
+     底栏。不画描边、不发丝线、不加内高光；--statusbar-h 仍留给其它定位用。 */
   @media (min-width: 761px) {
     .app-frame > main {
-      height: calc(100vh - var(--statusbar-h) + 1px);
+      height: calc(100vh - 44px);
       padding-bottom: 28px;
-      border-radius: var(--r-card);
-      box-shadow: 0 6px 16px -10px rgba(15, 23, 42, .22);
+      border-radius: 0;
+      box-shadow: none;
     }
-    .statusbar { border-top: 0; }
+    .statusbar { border-top: 0;
+                 border-top-left-radius: var(--r-card);
+                 border-top-right-radius: var(--r-card); }
   }
   .statusbar .start-btn { flex: none; width: 44px; height: 44px; padding: 0;
                           display: grid; place-items: center; border: 0;
