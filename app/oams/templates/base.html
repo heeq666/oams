@@ -922,10 +922,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     .app-frame > main {
       height: calc(100vh - 44px);
       padding-bottom: 28px;
-      /* 40 按老大参考图量出来，比卡片档 26 大一号：只给页面底边两角，弧度才立得住。 */
+      /* 40 按老大参考图量出来，比卡片档 26 大一号：只给页面底边两角，弧度才立得住
+         （具名例外 page-bottom-corner，见 docs/design/design-system-v1.md §3）。
+         页面自己不投影：贴边那道暗带由下面的 body::after 画，叠在内容之上。 */
       border-radius: 0 0 40px 40px;
-      /* 紧贴底边的一道朝下淡影：弧与底栏玻璃之间要有一层灰，弧才看得见。 */
-      box-shadow: 0 4px 10px -6px rgba(15, 23, 42, .20);
     }
     /* 页面底部两个圆角缺口里要露出底栏同款玻璃，否则圆角与页面身下的地面同色、
        看不见。衬底必须在页面「下面」：贴住底栏上沿往上 40（与圆角等高），页面
@@ -935,13 +935,25 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                    bottom: 44px; height: 40px;
                    background: rgba(255, 255, 255, .70);
                    pointer-events: none; z-index: 0; }
+    /* 贴边暗带：跟着 40 的弧一起弯，只在页面内侧压一道很淡的影。
+       不能写成 main 自己的 inset —— 阴影绘在背景之上、子元素之下，页面底部整段
+       被内容块（白底）盖住，实测 x=200、y=810–854 全是 255，影根本看不见；
+       这里用一层压在内容之上的浮层（z 5，底栏 30 之下），不吃鼠标。 */
+    body::after { content: ""; position: fixed; left: 0; right: 0;
+                  bottom: 44px; height: 40px;
+                  border-radius: 0 0 40px 40px;
+                  box-shadow: inset 0 -9px 18px -2px rgba(15, 23, 42, .09);
+                  pointer-events: none; z-index: 5; }
     .statusbar { background: rgba(255, 255, 255, .70);
                  -webkit-backdrop-filter: saturate(1.2) blur(10px);
                  backdrop-filter: saturate(1.2) blur(10px);
-                 box-shadow: 0 -3px 10px -2px rgba(15, 23, 42, .20);
+                 /* 分离感交给页面内侧那道暗带（body::after），底栏上沿只留一丝极淡的影。 */
+                 box-shadow: 0 -3px 8px -2px rgba(15, 23, 42, .03);
                  border-top: 0;
                  border-top-left-radius: 0;
                  border-top-right-radius: 0; }
+    /* 三级项目整体右移：行内距 12 + 行起点 72，第一颗文字左边缘就是 84。 */
+    .statusbar { padding-left: 72px; }
   }
   .statusbar .start-btn { flex: none; width: 44px; height: 44px; padding: 0;
                           display: grid; place-items: center; border: 0;
@@ -950,6 +962,15 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .statusbar .start-btn:hover { background: var(--line-soft); color: var(--ink); }
   .statusbar .start-btn[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
   .start-btn svg { width: 24px; height: 24px; display: block; }
+  /* 开始按钮（≥761）：54×30 的胶囊，左边 7、上下各 7 居中，中心落在 x=34 ——
+     与开始面板那一列 44 圆的圆心同一条竖线。规则必须排在上面那条之后，
+     同特异性按先后覆盖。窄屏 ≤760 保持 44×44 见方。 */
+  @media (min-width: 761px) {
+    .statusbar .start-btn { position: absolute; left: 7px; top: 7px;
+                            width: 54px; height: 30px;
+                            border-radius: var(--r-control);
+                            background: var(--line); }
+  }
 
   /* 底栏那一排是我打开过的具体页面（三级）：按第一次打开的先后往后追加，点哪个都
      不挪位置；没有关闭。当前这一页在名字下面画一条 2px 小横线，不换整块高亮。
