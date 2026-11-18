@@ -60,7 +60,7 @@ MEASURE_JS = """(() => {
     mainBottomGapToBar: Math.round(r.top - m.bottom),
     mainHeightMatchesViewportMinus44: Math.abs(Math.round(m.height) - (window.innerHeight - 44)) <= 1,
     mainBottomFlushToBar: Math.abs(r.top - m.bottom) <= 1,
-    // 交接处（Figma 定稿 ef101c5）：页面底边两角 40（具名例外 page-bottom-corner）、
+    // 交接处（Figma 定稿 + 2026-11-19 老大把 40 收回规范最大档 26）：页面底边两角 26、
     // 左上角仍是 0；贴边那条暗带由 body::after 固定浮层扛（main 自己的 inset
     // 阴影绘在内容之下、会被页底白底内容块盖住，实测看不见）；底栏是白 70% 玻璃。
     mainBottomRadius: Math.round(parseFloat(getComputedStyle(main).borderBottomLeftRadius)),
@@ -69,8 +69,8 @@ MEASURE_JS = """(() => {
       const s = getComputedStyle(document.body, '::after');
       return s.position === 'fixed' && s.pointerEvents === 'none'
         && Math.round(parseFloat(s.bottom)) === 44
-        && Math.round(parseFloat(s.height)) === 40
-        && Math.round(parseFloat(s.borderBottomLeftRadius)) === 40;
+        && Math.round(parseFloat(s.height)) === 26
+        && Math.round(parseFloat(s.borderBottomLeftRadius)) === 26;
     })(),
     barGlass: (() => {
       const s = getComputedStyle(bar);
@@ -125,7 +125,7 @@ def test_layout_persistent_rail(site, tmp_path) -> None:
               and before.get("mainHeightMatchesViewportMinus44")
               and before.get("mainBottomFlushToBar")
               and before.get("startBtn") is True
-              and before.get("mainBottomRadius") == 40
+              and before.get("mainBottomRadius") == 26
               and before.get("mainTopLeftRadius") == 0
               and before.get("band") is True
               and before.get("barGlass") is True
