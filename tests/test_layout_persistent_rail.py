@@ -4,9 +4,9 @@
 底栏贴底、拉满全宽、页面滚动时不移动，内容不再被左侧栏占掉一列。旧的左栏断言
 换成底栏断言，语义（导航常驻、内容让位）保持不变。
 
-设计口径 80cb58a（2026-11-18）：≥761 时页面与底栏交接处改圆角，内容区高度收到
-100vh − 44px、四角 --r-card(26)、padding-bottom 28px，底栏撤掉 border-top
-（原 45 高含 1px 发丝线，现 44 高）；≤760 仍保留 1px 上边线（总高 45）。
+设计口径 ef101c5（2026-11-19 照 Figma 定稿）：≥761 时页面底边两角 40px（具名例外 page-bottom-corner）、内容区高度收到
+100vh − 44px，底栏撤掉 border-top
+（原 45 高含 1px 发丝线，现 44 高）；≤760 仍保留 1px 上边线（总高 45）、按钮仍是 44×44。
 
 Layout is a claim about pixels, so it is checked in a real browser rather than by
 reading the served HTML. The browser is ego (see AGENTS.md「浏览器自动化」),
@@ -37,7 +37,7 @@ MEASURE_JS = """(() => {
     // 底栏贴底拉满：左右到视口两边，下沿压着视口下沿。
     barPinnedBottom: Math.abs(r.bottom - window.innerHeight) <= 1,
     barFullWidth: Math.abs(r.width - window.innerWidth) <= 1,
-    // 80cb58a：≥761 撤掉 border-top（原 45 高含 1px 发丝线，现 44 高）；
+    // ef101c5：≥761 撤掉 border-top（原 45 高含 1px 发丝线，现 44 高）；
     // ≤760 仍保留 1px 上边线，总高 45。按视口宽判定两档口径。
     barTall: Math.abs(Math.round(r.height) - (wide ? 44 : 45)) <= 1,
     // 宽 ≥761 时无发丝线（0），宽 ≤760 时仍为 1px。
@@ -54,18 +54,37 @@ MEASURE_JS = """(() => {
       || (document.documentElement.scrollHeight > window.innerHeight + 1),
     // 内容区不再被左栏占一列：从视口最左边开始。
     mainLeft: Math.round(m.left),
-    // 80cb58a（≥761）：主区高度收到 100vh − 44、padding-bottom 为 28px，
+    // ef101c5（≥761）：主区高度收到 100vh − 44、页底与底栏上沿齐平，
     // 页底与底栏上沿齐平（gap 0），不再靠 44px 内边距让位。
     mainHeight: Math.round(m.height),
     mainBottomGapToBar: Math.round(r.top - m.bottom),
     mainHeightMatchesViewportMinus44: Math.abs(Math.round(m.height) - (window.innerHeight - 44)) <= 1,
     mainBottomFlushToBar: Math.abs(r.top - m.bottom) <= 1,
-    // 开始按钮是底栏的第一件东西，44 见方。
+    // 交接处（Figma 定稿 ef101c5）：页面底边两角 40（具名例外 page-bottom-corner）、
+    // 左上角仍是 0；贴边那条暗带由 body::after 固定浮层扛（main 自己的 inset
+    // 阴影绘在内容之下、会被页底白底内容块盖住，实测看不见）；底栏是白 70% 玻璃。
+    mainBottomRadius: Math.round(parseFloat(getComputedStyle(main).borderBottomLeftRadius)),
+    mainTopLeftRadius: Math.round(parseFloat(getComputedStyle(main).borderTopLeftRadius)),
+    band: (() => {
+      const s = getComputedStyle(document.body, '::after');
+      return s.position === 'fixed' && s.pointerEvents === 'none'
+        && Math.round(parseFloat(s.bottom)) === 44
+        && Math.round(parseFloat(s.height)) === 40
+        && Math.round(parseFloat(s.borderBottomLeftRadius)) === 40;
+    })(),
+    barGlass: (() => {
+      const s = getComputedStyle(bar);
+      const bf = s.backdropFilter || s.webkitBackdropFilter || '';
+      return s.backgroundColor === 'rgba(255, 255, 255, 0.7)' && /blur[(]10px[)]/.test(bf);
+    })(),
+    // 开始按钮是底栏第一件东西：54×30 小胶囊，中心 x=34，与开始面板那列 44 圆
+    // （left 12、圆心 34）在同一条竖线上。
     startBtn: (() => {
       const el = document.querySelector('#start-btn');
       if (!el) return null;
       const s = el.getBoundingClientRect();
-      return Math.round(s.width) === 44 && Math.round(s.height) === 44;
+      return Math.round(s.width) === 54 && Math.round(s.height) === 30
+        && Math.round(s.x + s.width / 2) === 34;
     })(),
   };
 })()"""
@@ -106,6 +125,10 @@ def test_layout_persistent_rail(site, tmp_path) -> None:
               and before.get("mainHeightMatchesViewportMinus44")
               and before.get("mainBottomFlushToBar")
               and before.get("startBtn") is True
+              and before.get("mainBottomRadius") == 40
+              and before.get("mainTopLeftRadius") == 0
+              and before.get("band") is True
+              and before.get("barGlass") is True
               and before.get("barFloatsOnTop") and before.get("barWideAtRest")
               and narrowed and stays)
         print(("PASS " if ok else "FAIL ") + path +
