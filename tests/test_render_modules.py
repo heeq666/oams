@@ -34,7 +34,7 @@ from oams.render import (  # noqa: E402
 
 TEMPLATE_DIR = Path(render.__file__).resolve().parent / "templates" / "modules"
 
-CONTAINER_KEYS = {"columns", "rows", "grid", "card", "tabs", "divider", "spacer"}
+CONTAINER_KEYS = {"columns", "rows", "grid", "card", "tabs", "divider", "spacer", "page_nav"}
 INPUT_KEYS = {
     "progress_row", "table", "timeline", "blocker_list", "metric_input", "evidence_gallery",
 }
@@ -117,6 +117,10 @@ MODULES: dict[str, dict] = {
     "tabs": {"type": "tabs", "params": {"labels": ["概览", "明细"]}, "children": [LEAF, LEAF]},
     "divider": {"type": "divider", "params": {"label": "分隔"}},
     "spacer": {"type": "spacer", "params": {"size": "lg"}},
+    "page_nav": {"type": "page_nav", "children": [
+        {"type": "card", "params": {"title": "待处理"}, "children": [LEAF]},
+        {"type": "card", "params": {"title": "已处理"}, "children": [LEAF]},
+    ]},
     "progress_row": {"type": "progress_row",
                      "source_fields": ["title", "status", "progress_value", "note", "evidence"]},
     "table": {"type": "table",
@@ -177,8 +181,8 @@ BY_LAYER = [(key, get_module(key).layer) for key in ALL_KEYS]
 # --------------------------------------------------------------------------- #
 
 
-def test_registry_is_the_frozen_twenty_one():
-    assert len(MODULE_REGISTRY) == 21
+def test_registry_is_the_frozen_table():
+    assert len(MODULE_REGISTRY) == 22
     assert set(MODULE_REGISTRY) == CONTAINER_KEYS | INPUT_KEYS | DISPLAY_KEYS
     assert set(known_module_keys()) == set(MODULE_REGISTRY)
 
@@ -1062,3 +1066,98 @@ def test_timeline_hides_the_node_form_behind_a_disclosure():
                                     "params": {"items": [{"text": "定稿", "status": "done"}]}}))
     assert "加一个节点" in filled
     assert " open" in filled.split('class="wh-timeline-add"', 1)[1].split(">", 1)[0]
+
+
+# --------------------------------------------------------------------------- #
+# 页内导航（page_nav）：项和内容都由作者给，框架只画左侧那条栏
+# --------------------------------------------------------------------------- #
+
+def _pagenav(*titles: str, keys: bool = False) -> dict:
+    """一页只有一个页内导航，里面每项是一张带标题的卡片。"""
+    children = []
+    for index, title in enumerate(titles, start=1):
+        card = {"type": "card", "params": {"title": title}, "children": [LEAF]}
+        if keys:
+            card["key"] = f"nav-{index}"
+        children.append(card)
+    nav = {"type": "page_nav", "children": children}
+    if keys:
+        nav["key"] = "nav"
+    return page(nav)
+
+
+def _nav_problems(*children: dict) -> list[str]:
+    """只跑页内导航那一条校验：整份 descriptor 的必填项不是这里要验的东西。"""
+    from oams.descriptor import _Problems, _check_page_nav
+    problems = _Problems(coded=True)
+    _check_page_nav(problems, [{"type": "page_nav", "key": "nav",
+                                "children": list(children)}])
+    return [str(problem) for problem in problems]
+
+
+def test_page_nav_lists_exactly_the_sections_the_author_declared():
+    """导航项不猜：作者写几张卡片，栏里就是几个名字，顺序照写。"""
+    html = render_interface(_pagenav("待处理", "已处理", "本月统计"), VALUES, AGGREGATES)
+    labels = [chunk.split(">", 1)[1].split("<")[0]
+              for chunk in html.split('class="wh-pagenav-item"')[1:]]
+    assert labels == ["待处理", "已处理", "本月统计"]
+    # 每个链接都指向页面上真实存在的那一段，不留空锚点
+    anchors = re.findall(r'href="#([^"]+)"', html)
+    assert len(anchors) == 3
+    for anchor in anchors:
+        assert f'id="{anchor}"' in html
+
+
+def test_page_nav_hides_nothing_from_the_page():
+    """它只是导航，不是切换器：三段内容都还在页面上，窄屏收掉栏也读得完。"""
+    html = render_interface(_pagenav("待处理", "已处理"), VALUES, AGGREGATES)
+    assert html.count('data-type="card"') == 2
+    assert html.count('class="wh-pagenav-pane"') == 2
+
+
+def test_page_nav_without_children_draws_nothing():
+    assert "wh-pagenav" not in render_interface(
+        page({"type": "page_nav", "children": []}), VALUES, AGGREGATES)
+
+
+def test_page_nav_must_sit_at_the_top_level():
+    tree = {"type": "card", "params": {"title": "外壳"}, "key": "shell", "children": [
+        {"type": "page_nav", "key": "nav", "children": [
+            {"type": "card", "params": {"title": "甲"}, "key": "a", "children": [LEAF]},
+            {"type": "card", "params": {"title": "乙"}, "key": "b", "children": [LEAF]},
+        ]}]}
+    from oams.descriptor import _Problems, _check_page_nav
+    problems = _Problems(coded=True)
+    _check_page_nav(problems, [tree])
+    found = [str(problem) for problem in problems]
+    assert any("只能放在页面最外层" in problem for problem in found), found
+
+
+def test_page_nav_needs_two_to_eight_items():
+    def card(title: str, key: str) -> dict:
+        return {"type": "card", "params": {"title": title}, "key": key, "children": [LEAF]}
+
+    single = _nav_problems(card("只有一段", "a"))
+    assert any("2–8 项" in problem for problem in single), single
+
+    many = _nav_problems(*[card(f"第{index}段", f"k{index}") for index in range(1, 10)])
+    assert any("2–8 项" in problem for problem in many), many
+
+
+def test_page_nav_items_must_be_cards():
+    found = _nav_problems(
+        {"type": "note_block", "key": "n1", "params": {"text": "说明"}},
+        {"type": "note_block", "key": "n2", "params": {"text": "说明"}},
+    )
+    assert any("必须是一张卡片" in problem for problem in found), found
+
+
+def test_page_nav_does_not_use_up_a_nesting_level():
+    """「导航 > 卡片 > 行」是两层容器：导航是页面级的一层壳，自己不算一级。"""
+    from oams.modules import validate_module_tree
+    tree = {"type": "page_nav", "key": "nav", "children": [
+        {"type": "card", "params": {"title": "甲"}, "key": "a",
+         "children": [{"type": "rows", "key": "r", "children": [LEAF]}]},
+        {"type": "card", "params": {"title": "乙"}, "key": "b", "children": [LEAF]},
+    ]}
+    assert validate_module_tree([tree]) == []

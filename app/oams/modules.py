@@ -235,6 +235,11 @@ _register(
         "空隔，不承载任何数据。",
         {"size": _param("str", default="md")},
     ),
+    _spec(
+        "page_nav", "页内导航", "container",
+        "左侧竖排的页内导航：每张子卡片的标题就是导航项，点一下跳到那一段。",
+        {},
+    ),
 )
 
 # --- input modules ---------------------------------------------------------
@@ -670,7 +675,10 @@ def validate_module_tree(modules: list[dict]) -> list[str]:
                 continue
 
             # Only containers add a level (contract §1: leaves do not count).
-            level = container_level + 1 if spec.layer == "container" else container_level
+            # `page_nav` 是例外：它是页面级的一层壳（跟页面根同性质），自己不再
+            # 占一级——否则「导航 > 卡片 > 行」一上来就顶到 3 层，作者什么都不能放。
+            adds_level = spec.layer == "container" and mtype != "page_nav"
+            level = container_level + 1 if adds_level else container_level
             if spec.layer == "container" and level > CONTAINER_DEPTH_LIMIT:
                 problems.append(
                     f"[{LAYOUT_TOO_DEEP}] {path}: container level {level} exceeds the limit of "

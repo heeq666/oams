@@ -94,6 +94,21 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 
 两条死规矩：容器（`columns`/`rows`/`grid`/`card`/`tabs`/`divider`/`spacer`）只排版，**里头一个字都不能直接写**——要写话用 `note_block`；容器最多套两层（`columns` 里放 `card` 里再放叶子就是三层，会被拒）。
 
+### 页面要分几段？用 `page_nav`（页内导航）
+
+页面长了、想让人一眼看见有哪几段，就在最外层放一条 `page_nav`：**它下面写两到八张卡片，卡片标题就是左边栏里的项名，卡片内容就是那一段**——哪些段进导航由你定，框架不替你挑。
+
+```json
+{"key": "nav", "type": "page_nav", "children": [
+  {"key": "todo", "type": "card", "params": {"title": "待处理"},
+   "children": [{"key": "p1", "type": "progress_row"}]},
+  {"key": "done", "type": "card", "params": {"title": "已处理"},
+   "children": [{"key": "n1", "type": "note_block", "params": {"text": "这一段写一句说明。"}}]}
+]}
+```
+
+规矩：整页只能有一条、只能放在最外层、每一项必须是一张卡片（2–8 项）；所有段落都在页面上（点栏里的名字是跳到那一段，不是切换），窄屏会把左边栏收掉、内容照样读完。`page_nav` 不占嵌套层级，所以「导航 > 卡片 > 行」仍是两层，不会被拒。
+
 ## 第六步：写成 JSON（别写 YAML）
 
 工作台只收 JSON。你是 AI，直接产出 JSON，不需要转换工具、也不需要让人去转。
@@ -177,7 +192,7 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 | `METRIC_UNDEFINED` | 引了不存在的指标 | 本页 emit 一个 `dept.<CODE>.<名>`，或改成引用目录里有的平台指标 |
 | `CAPABILITY_ESCALATION` | 声明了词表外的能力 | 只用那七条 |
 | `CAPABILITY_NOT_IMPLEMENTED` | 写了当前版本还没实现的能力 | 删掉那个没实现的能力 |
-| `MODULE_NOT_WHITELISTED` | 模块名不在白名单 | 只用那 21 个（7 容器 / 6 录入 / 8 展示） |
+| `MODULE_NOT_WHITELISTED` | 模块名不在白名单 | 只用那 22 个（8 容器 / 6 录入 / 8 展示） |
 | `LAYOUT_TOO_DEEP` | 容器套太深 | 最多两层：容器里放容器，叶子在第二层 |
 | `DATA_RULE_VIOLATION` | 数据对不上 | 看它写的路径：部门码/岗位码不存在、字段重复、`display_only` 却 `aggregatable:true` |
 

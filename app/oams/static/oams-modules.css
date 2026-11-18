@@ -46,6 +46,37 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 页内导航（2026-11-18）：左侧一条竖栏，右侧内容照常上下排；条目由作者写在
+   page_nav 里的卡片决定，点一下跳到那一段。栏贴内容区左沿——外壳为此让出左边距
+   （base.html 的 main:has(.wh-pagenav)），所以它不是「被页面留白包住的一块」。
+   窄屏（≤1024）收掉这一栏：768 里再挤 200 的栏，正文就没宽度了；段落本来就在
+   页面上，缺了导航仍然读得完。 */
+/* 顶栏是浮着的（base.html 里 fixed top:20，约 54 高），所以竖栏吸附在 88 ——
+   贴着顶栏下沿再留一点，不是贴在视口顶上。 */
+.wh-pagenav { display: flex; align-items: flex-start; gap: 0; }
+.wh-pagenav-items {
+  flex: none; width: 200px; position: sticky; top: 88px;
+  display: flex; flex-direction: column; gap: 8px; padding: 0 16px 0 0;
+}
+.wh-pagenav-item {
+  display: block; height: 30px; line-height: 30px; padding: 0 12px;
+  border-radius: var(--oams-radius-sm); color: var(--oams-muted);
+  font-size: 14px; text-decoration: none;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.wh-pagenav-item:hover { background: var(--oams-fill); color: var(--oams-ink); }
+.wh-pagenav-panes {
+  flex: 1 1 auto; min-width: 0; padding-left: 32px;
+  display: flex; flex-direction: column; gap: 16px;
+}
+/* 跳到某一段时别让它藏进顶栏底下 */
+.wh-pagenav-pane { scroll-margin-top: 96px; }
+@media (max-width: 1024px) {
+  .wh-pagenav { display: block; }
+  .wh-pagenav-items { display: none; }
+  .wh-pagenav-panes { padding-left: 0; }
+}
+
 /* 预览横幅：预览里的控件是真能填的（老大 2026-11-10 定），所以必须当场说清
    「填了不保存」，否则试填的人会以为已经提交。与标题同宽、压在标题下面一行。 */
 .wh-preview-hint {

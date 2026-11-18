@@ -59,6 +59,7 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `tabs` | container | `labels: list[str]` | — | — | — |
 | `divider` | container | `label: str = ""` | — | — | — |
 | `spacer` | container | `size: str = "md"` | — | — | — |
+| `page_nav` | container | — | — | — | — |
 | `progress_row` | input | `title: str = ""` | title, status, progress_value, note, evidence | status, progress_value, note, evidence | True |
 | `table` | input | `columns: list[{key,label}]`、`rows: int = 1`（1–5）、`title: str = ""` | title, status, note | status, note | True |
 | `timeline` | input | `title: str = ""` | title, due_at, status | due_at, status | True |
@@ -75,6 +76,8 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `lookup_box` | display | `key_field: str = "order_no"`、`label: str = ""`、`title: str = ""` | — | — | False |
 
 > **每块积木可以给自己起名字（2026-11-12 加）**：`progress_row`、`table`、`timeline`、`blocker_list`、`metric_input`、`evidence_gallery`、`flow_strip`、`status_chart`、`rank_list`、`activity_feed`、`lookup_box` 都接受可选的 `title`，写了就画在块头（`.wh-module-title`），不写就与从前一样不画。名字是给读的人看的，不改变任何取值、不参与汇总。`rank_list` 写了 `title` 就不再拼「〈指标名〉排行」。同一个理由让 `flow_strip` 的 `metrics`、`labels` 都变成可选：阶段已经定了、数字还没接的页面也要能存下来（只写 `labels` 时值显示「—」）。
+
+> **`page_nav`（页内导航，2026-11-18 加，注册表第 22 个键）**：左侧一条竖栏，右侧是页面上全部段落，点栏里的名字跳到那一段——**不是切换器，所有段落都在页面上**。导航项和内容都由作者给：`children` 只能是 `card`，卡片标题就是项名、卡片内容就是那一段（框架不猜哪些段落该进导航）。整页只能有一条、只能放在页面最外层、项数 2–8。它**不占嵌套层级**（`page_nav > card > rows` 仍是两层），否则「卡片里放一行」一上来就顶到三层上限。窄屏（≤1024）收掉竖栏，段落本来就在页面上，内容照样读得完。
 
 > **`lookup_box` 是唯一一个 `aggregatable=False` 的 display 模块**（2026-11-01 加，注册表第 21 个键）：它按 `key_field` 查**这一页整页口径**的条目（与列表、数字、状态统计同一口径 `PAGE_ENTRY_SCOPE_SQL`：记在更早那一版的条目，仍然是这一页的条目），只看本页、不跨页跨部门、不参与公司汇总；命中落在更早版本上时，结果卡注明「这条记在更早的那一版上」。只读视角整块剔除它。形态与三态文案见 `docs/design/lookup-box.md`。
 

@@ -1,4 +1,4 @@
-"""Module registry acceptance tests (contract §1, frozen 21-module table).
+"""Module registry acceptance tests (contract §1, frozen module table).
 
 Every assertion here is a frozen fact from docs/architecture/p0-interface-contract.md
 §1: the key set, the layer split, what a container may nest, and how layout depth is
@@ -31,7 +31,7 @@ from oams.modules import (  # noqa: E402
     written_param_names,
 )
 
-CONTAINER_KEYS = {"columns", "rows", "grid", "card", "tabs", "divider", "spacer"}
+CONTAINER_KEYS = {"columns", "rows", "grid", "card", "tabs", "divider", "spacer", "page_nav"}
 INPUT_KEYS = {
     "progress_row", "table", "timeline", "blocker_list", "metric_input", "evidence_gallery",
 }
@@ -46,12 +46,12 @@ DISPLAY_KEYS = {
 # --------------------------------------------------------------------------- #
 
 
-def test_registry_holds_exactly_the_twenty_one_frozen_keys():
+def test_registry_holds_exactly_the_frozen_keys():
     assert set(MODULE_REGISTRY) == CONTAINER_KEYS | INPUT_KEYS | DISPLAY_KEYS
-    assert len(MODULE_REGISTRY) == 21
+    assert len(MODULE_REGISTRY) == 22
 
 
-def test_layer_split_is_seven_six_eight():
+def test_layer_split_matches_the_registry():
     assert LAYERS == ("container", "input", "display")
     by_layer: dict[str, set[str]] = {layer: set() for layer in LAYERS}
     for spec in MODULE_REGISTRY.values():
@@ -59,7 +59,7 @@ def test_layer_split_is_seven_six_eight():
     assert by_layer["container"] == CONTAINER_KEYS
     assert by_layer["input"] == INPUT_KEYS
     assert by_layer["display"] == DISPLAY_KEYS
-    assert (len(by_layer["container"]), len(by_layer["input"]), len(by_layer["display"])) == (7, 6, 8)
+    assert (len(by_layer["container"]), len(by_layer["input"]), len(by_layer["display"])) == (8, 6, 8)
 
 
 def test_only_containers_can_nest():
@@ -122,9 +122,9 @@ def test_get_module_unknown_and_non_string():
 
 
 def test_list_modules_filters_by_layer():
-    assert len(list_modules()) == 21
-    assert len(list_modules(None)) == 21
-    assert len(list_modules("all")) == 21
+    assert len(list_modules()) == 22
+    assert len(list_modules(None)) == 22
+    assert len(list_modules("all")) == 22
     assert {m["key"] for m in list_modules("container")} == CONTAINER_KEYS
     assert {m["key"] for m in list_modules("input")} == INPUT_KEYS
     assert {m["key"] for m in list_modules("display")} == DISPLAY_KEYS

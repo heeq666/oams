@@ -498,6 +498,43 @@ def emitted_metric_keys(descriptor: dict) -> set[str]:
     return keys
 
 
+#: 页内导航的项数区间：一项没有意义，九项以上 30 高的行会把那条栏撑出屏幕。
+PAGE_NAV_MIN_ITEMS = 2
+PAGE_NAV_MAX_ITEMS = 8
+
+
+def _check_page_nav(problems: _Problems, modules: Any) -> None:
+    """页内导航（`page_nav`）的形态：整页一条、放在最外层、每项是一张带标题的卡片。
+
+    导航项和内容都由作者给——框架不去猜「哪些段落该进导航」，所以这里只查形态：
+    嵌进卡片里会让那条栏画在卡片内部；项数太少它没有存在的意义；项数太多会把栏
+    撑出屏幕。卡片标题是必填参数，名字不会空。
+    """
+    if not isinstance(modules, list):
+        return
+    tops = [m for m in modules if isinstance(m, dict) and m.get("type") == "page_nav"]
+    if len(tops) > 1:
+        problems.add("DATA_RULE_VIOLATION", "modules",
+                     f"一个页面只能有一条页内导航，现在有 {len(tops)} 条")
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "page_nav":
+            continue
+        if ".children" in path:
+            problems.add("DATA_RULE_VIOLATION", path,
+                         "页内导航只能放在页面最外层，不能嵌在别的模块里")
+            continue
+        kids = node.get("children")
+        kids = [kid for kid in kids if isinstance(kid, dict)] if isinstance(kids, list) else []
+        if not PAGE_NAV_MIN_ITEMS <= len(kids) <= PAGE_NAV_MAX_ITEMS:
+            problems.add("DATA_RULE_VIOLATION", path,
+                         f"页内导航要有 {PAGE_NAV_MIN_ITEMS}–{PAGE_NAV_MAX_ITEMS} 项，"
+                         f"现在 {len(kids)} 项")
+        for index, kid in enumerate(kids):
+            if kid.get("type") != "card":
+                problems.add("DATA_RULE_VIOLATION", f"{path}.children[{index}]",
+                             "页内导航的每一项必须是一张卡片（card）：卡片标题就是导航项的名字")
+
+
 def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
                        field_keys: set[str], mapped_fields: set[str],
                        produced: set[str], strict_v02: bool,
@@ -506,6 +543,7 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
     # Structural gate first (types, versions, container iron law, depth).
     for message in validate_module_tree(modules):
         problems.append(message)
+    _check_page_nav(problems, modules)
 
     if not isinstance(modules, list):
         return

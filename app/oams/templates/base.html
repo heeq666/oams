@@ -775,6 +775,12 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   body { display: block; height: 100vh; overflow: hidden; }
   .app-frame { height: 100vh; }
   .app-frame > main { position: relative; padding: 72px 32px 40px; }
+  /* 页内导航（2026-11-18）：页面自带一条左侧竖栏时，让出左边距，让那条栏贴着
+     内容区左沿——它属于页面自己的一列，不该被页面留白再包一层。窄屏那条栏由
+     模块层收掉（≤1024），这里不加媒体查询就只在宽屏生效。 */
+  @media (min-width: 1025px) {
+    .app-frame > main:has(.wh-pagenav) { padding-left: 0; }
+  }
   .bar-sentinel { position: absolute; top: 0; left: 0; width: 1px; height: 40px;
                   pointer-events: none; }
   /* Buttons: one pill, four roles -- solid ink primary, quiet grey secondary,
