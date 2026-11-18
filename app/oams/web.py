@@ -663,6 +663,64 @@ def _pages_for_reader(conn, principal, org_unit_id):
             and security.can_view_interface(conn, member_id, org_unit_id, row["slug"])]
 
 
+def rail_three(conn, principal, path: str) -> list[dict[str, Any]]:
+    """底栏那一排三级页：当前二级项底下、这个人能打开的那几页。
+
+    这一版只做部门这一支：人停在 `/departments/<id>`、`/departments/<id>/<uuid>`
+    或 `/pages/<部门代码>/<slug>` 上时，列出该部门下的页面；其余二级项（设置、
+    页面管理、汇报汇总…）一律空列表，底栏就不出项。
+
+    「与部门页自己列的是同一批、同一顺序」不是巧合，是同一个函数：
+    `_pages_for_reader` 决定那一屏列哪些页（本部门成员列全部含草稿，被共享进来
+    的只列开给他的那几页；顺序是 active 在前、再按页面名）。这里另写一份判据，
+    迟早会出现「部门页有、底栏没有」或者反过来——那正是底栏最容易骗人的地方。
+
+    取不到范围的地址返回空列表，不猜：底栏给一个点进去被拒的链接，比不给还坏。
+    """
+    parts = [part for part in path.split("/") if part]
+    if len(parts) < 2:
+        return []
+    unit = None
+    current_slug = None
+    if parts[0] == "departments":
+        try:
+            org_unit_id = UUID(parts[1])
+        except (ValueError, TypeError):
+            return []
+        unit = conn.execute(
+            """SELECT org_unit_id, org_code FROM oams.org_units
+               WHERE org_unit_id = %s AND status = 'active'""", (org_unit_id,)).fetchone()
+        if unit is None:
+            return []
+        if len(parts) >= 3:
+            try:
+                interface_id = UUID(parts[2])
+            except (ValueError, TypeError):
+                return []
+            row = conn.execute(
+                """SELECT slug FROM oams.interfaces
+                    WHERE interface_id = %s AND org_unit_id = %s""",
+                (interface_id, org_unit_id)).fetchone()
+            current_slug = row["slug"] if row is not None else None
+    elif parts[0] == "pages" and len(parts) == 3:
+        unit = conn.execute(
+            """SELECT org_unit_id, org_code FROM oams.org_units
+               WHERE org_code = %s AND status = 'active'""",
+            (urllib.parse.unquote(parts[1]),)).fetchone()
+        if unit is None:
+            return []
+        current_slug = urllib.parse.unquote(parts[2])
+    else:
+        return []
+    pages = _pages_for_reader(conn, principal, unit["org_unit_id"])
+    return [
+        {"label": row["name"],
+         "href": f"/pages/{unit['org_code']}/{row['slug']}",
+         "on": current_slug is not None and row["slug"] == current_slug}
+        for row in pages
+    ]
+
+
 def _department_pages(conn, org_unit_id):
     """Every page of a department, drafts included: a department must see what it is building.
 

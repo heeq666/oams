@@ -2108,6 +2108,8 @@ async def attach_browser_principal(request, call_next):
     request.state.dept_rail = []
     request.state.rail = []
     request.state.dept_active = None
+    # 底栏那一排三级页（`web.rail_three` 现算，这一版只有部门这一支）。
+    request.state.rail3 = []
     # 协作室入口按钮上的未读数。只在整页渲染时算：htmx 片段不画外壳，算了就是白查。
     request.state.collab_unread = 0
     # Highlight the department the URL is inside, so the sidebar shows where you are.
@@ -2159,6 +2161,10 @@ async def attach_browser_principal(request, call_next):
             }
             request.state.rail = _shell_rail(request.url.path, nav, request.state.dept_rail,
                                              request.state.dept_active, caps)
+            # 底栏那一排三级页：只在整页 GET 上算，片段不画外壳。
+            if request.method == "GET" and request.url.path.startswith(("/departments/", "/pages/")):
+                request.state.rail3 = web_ui.rail_three(conn, request.state.member,
+                                                        request.url.path)
             # 徽章只在整页出现。片段响应（/collab 里那几条）不画外壳，跳过这次查询。
             if request.method == "GET" and not request.url.path.startswith("/collab"):
                 request.state.collab_unread = collab.unread_total(conn, member_id)
