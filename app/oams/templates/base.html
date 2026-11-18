@@ -925,6 +925,14 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       border-radius: 0 0 var(--r-card) var(--r-card);
       box-shadow: none;
     }
+    /* 页面底部两个圆角缺口里要露出底栏同款玻璃，否则圆角与页面身下的地面同色、
+       看不见。衬底必须在页面「下面」：贴住底栏上沿往上 26（与圆角等高），页面
+       不透明处把它整块挡住，只有两个缺口露出来。放 .statusbar 里会画在页面上面，
+       页底会多出一条白带（实测 249→251），也仍然没有弧线。 */
+    body::before { content: ""; position: fixed; left: 0; right: 0;
+                   bottom: 44px; height: var(--r-card);
+                   background: rgba(255, 255, 255, .70);
+                   pointer-events: none; z-index: 0; }
     .statusbar { background: rgba(255, 255, 255, .70);
                  -webkit-backdrop-filter: saturate(1.2) blur(10px);
                  backdrop-filter: saturate(1.2) blur(10px);
