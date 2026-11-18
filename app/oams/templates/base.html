@@ -284,18 +284,8 @@ body { margin: 0; background: var(--bg); color: var(--ink);
      here (wrapping the nav onto its own row, order: 3) moved the account into
      the middle cell and overflowed the page, so only the page padding is kept. */
   @media (max-width: 720px) { main { padding: 64px 16px 48px; } .orgnav { flex-wrap: wrap; } }
-  /* A department's own pages, as tabs inside the content area. */
-  /* tab 之间 8。规范 §6 的 Tabs 外层原本是 2（tab 紧贴成一条），2 是档外值，代码按行内小件 8 收。 */
-  .page-tabs { display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
-  .page-tab { padding: 8px 16px; border: 1px solid transparent; border-bottom: none; border-radius: var(--r-small) var(--r-small) 0 0;
-    color: var(--muted); text-decoration: none; font-size: 14px; display: flex; align-items: center; gap: 8px; }
-  .page-tab:hover { color: var(--ink); background: var(--subtle); }
-  .page-tab.on { background: var(--card); border-color: var(--line); color: var(--ink); font-weight: 600; margin-bottom: -1px; }
-  .page-tab.add { color: var(--muted); }
-  /* 768 档：部门有 4 个页面时页签条差 14px 装不下一排（实测可用 609 / 需要 622.7），
-     折成两排后下边框会压在第二排底下。内距 16→12 是同一档（间距只用 16/12/8），
-     一排就装得下；页面再多也还是折行，不裁、不压省略号。 */
-  @media (max-width: 900px) { .page-tab { padding: 8px 12px; } }
+  /* 部门自己那几页原来在内容区顶部排成一条页签，2026-11-18 撤掉：底栏那排三级页面
+     就是同一批东西，内容区再画一遍等于同一件事说两遍。样式随之一并删除。 */
   /* One persistent frame: the department rail is a column that stays put while the
      content scrolls, and the top bar stays above both. */
   .app-frame { flex: 1 1 auto; min-height: 0; overflow: hidden; display: block; }
@@ -770,8 +760,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
      Separation comes from the ground colour and the radius, never from a
      hairline -- the same choice the canvas screens make. */
   .card, .metric, .channel-scorecard, .detail, .panel, .review-card,
-  ul.items > li, .auth-card, .flowstrip, .tabs a, .orgnav, .orgnav a + a,
-  .page-tab { border: 0; }
+  ul.items > li, .auth-card, .flowstrip, .tabs a, .orgnav, .orgnav a + a { border: 0; }
   /* The segmented switches keep their silhouette as a filled track. */
   .orgnav { background: var(--subtle); }
   .orgnav a + a { border-left: 0; }
@@ -1018,13 +1007,17 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   }
   .statusbar-tab:hover, .statusbar-roster:hover { background: var(--line-soft); color: var(--ink); }
   .statusbar-tab.on, .statusbar-roster.on { color: var(--ink); }
+  /* 名字过长要用省略号，所以 .label 自己必须 overflow:hidden——那条横线就不能画在框外
+     （画在外面会被这层整体裁掉，屏幕上什么都看不见）。做法是给它留 4px 下内距，
+     横线落在框内最下面 2px，字与线之间还剩 2px 空隙。 */
   .statusbar-tab .label,
   .statusbar-roster .label { position: relative; display: block; min-width: 0; overflow: hidden;
+                            padding-bottom: 4px;
                             text-overflow: ellipsis; white-space: nowrap; }
   /* 当前项：名字下面那条与字同宽的小横线，从左往右扫出来。 */
   .statusbar-tab.on .label::after,
   .statusbar-roster.on .label::after { content: ""; position: absolute; left: 0; right: 0;
-                                       bottom: -3px; height: 2px; border-radius: var(--r-micro);
+                                       bottom: 0; height: 2px; border-radius: var(--r-micro);
                                        background: var(--ink-2);
                                        transform-origin: left center;
                                        animation: underline-sweep 180ms
@@ -1036,6 +1029,18 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   /* 右侧只有花名册：固定入口，不占「打开过的页面」那一列。 */
   .statusbar-right { flex: none; margin-left: auto; display: flex; align-items: center; gap: 8px; }
   .statusbar-roster .roster-ico { width: 16px; height: 16px; display: block; }
+
+  /* 底栏按「页面｜动作」分区：页面区（三级列表）之后一条竖线，再往后是这一屏能做的事。
+     线只给真有两颗动作的页面画——没权限的人不该看到一条空线。
+     左右各 8 的空由底栏自己的 gap 提供：这里再写 margin 就变成 16 了。 */
+  .statusbar-sep { flex: none; width: 1px; height: 16px; background: var(--line); }
+  .statusbar-actions { flex: none; display: flex; align-items: center; gap: 8px; }
+  /* 动作不是页面项：类名单独一个，别挂 .statusbar-tab——不参与当前项下划线，也不参与进场延迟。 */
+  .statusbar-action { flex: none; display: inline-flex; align-items: center;
+                      height: 30px; padding: 0 12px; border-radius: var(--r-control);
+                      color: var(--ink); text-decoration: none; font-size: 13px;
+                      transition: background-color 160ms cubic-bezier(.4, 0, .2, 1); }
+  .statusbar-action:hover { background: var(--line-soft); }
 
   /* 开始面板：就是原来那条左栏图标列，只是不再占内容区的位置，改成浮在内容之上
      的一层（2026-11-17）。宽 68 = 内距 12 + 图标 44 + 12；名字不在画面上，走下面
@@ -1243,6 +1248,18 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     <a class="statusbar-tab{% if item.on %} on{% endif %}" href="{{ item.href }}"{% if item.on %} aria-current="page"{% endif %}><span class="label">{{ item.label }}</span></a>
     {% endfor %}
   </div>
+  {# 页面区右边那条竖线 + 动作区：只有这一屏真能建页或导出时才出现。
+     can_build / can_export / page / unit 由部门工作台传进来，别的页面没有这些变量，
+     所以一律先判 defined——没有就当假，底栏照旧只有页面区和花名册。 #}
+  {% set _can_build = can_build is defined and can_build and unit is defined %}
+  {% set _can_export = can_export is defined and can_export and page is defined and page and unit is defined %}
+  {% if _can_build or _can_export %}
+  <span class="statusbar-sep" aria-hidden="true"></span>
+  <div class="statusbar-actions">
+    {% if _can_build %}<a class="statusbar-action" href="/departments/{{ unit.org_unit_id }}/new">＋ 新页面</a>{% endif %}
+    {% if _can_export %}<a class="statusbar-action" href="/departments/{{ unit.org_code }}/pages/{{ page.slug }}/export">导出</a>{% endif %}
+  </div>
+  {% endif %}
   <div class="statusbar-right">
     {% if member %}
     {# 花名册：认人不是一种权限，登录就看得见。它是另一个地方，不是聊天里的一栏。

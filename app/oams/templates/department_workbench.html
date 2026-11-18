@@ -12,28 +12,8 @@
         title="别的部门可以拿这一页当底子另建一版；谁能看这页由「页面设置」里的授权决定">{{ '全公司公共模板' if page.visibility == 'public' else '仅本部门' }}</span>
   {%- endif -%}
 {%- endmacro %}
-{% if pages %}
-{# The department's own pages, as tabs. The department list lives in the shell. #}
-<nav class="page-tabs" aria-label="部门内页面">
-  {% for p in pages %}
-    {# 一律走不随版本变化的地址：`/pages/` 会挑「此刻值得打开的那一版」（在用的优先，其次版本号大的），
-       待审页、待提交页也能从自己部门进来。旧的书签式 /departments/{id}/{version} 仍会跳到当前版本。 #}
-    <a href="/pages/{{ unit.org_code }}/{{ p.slug }}"
-       class="page-tab{% if current and p.interface_id == current.interface_id %} on{% endif %}"
-       {% if current and p.interface_id == current.interface_id %}aria-current="page"{% endif %}>
-      {{ p.name }}
-      {% if p.status == 'pending' %}<span class="badge decision">审核中</span>
-      {% elif p.status != 'active' %}<span class="badge vacant">待提交</span>{% endif %}
-    </a>
-  {% endfor %}
-  {# 只在这是自己的部门时给建页入口：被共享进来的人能看到页，但在这里建不了页。 #}
-  {% if can_build %}<a class="page-tab add" href="/departments/{{ unit.org_unit_id }}/new">＋ 新页面</a>{% endif %}
-  {# 导出是「这一页」的动作，跟建页入口排在同一行末尾，不另起一块。
-     能不能导由后端判（部门管理员或公司级）后放进 can_export：没这个变量时
-     Jinja 当假，这行就不出现，也不报错——权限判据只在后端一处。 #}
-  {% if can_export and page %}<a class="page-tab add" href="/departments/{{ unit.org_code }}/pages/{{ page.slug }}/export">导出</a>{% endif %}
-</nav>
-{% endif %}
+{# 部门自己那几页不在这里排页签了：底栏那排三级页面就是同一批，工作台只管这一页的内容。
+   「＋ 新页面」「导出」两颗动作也搬到同一处底栏的动作区。 #}
 
     {# 旧书签指向已归档版本时，后端把我们送到当前版本并带 `?archived=1`：一行说明即可，
        它既不是错误也不是成功——所以不借 .flash 的绿底、也不给错误色。只在为真时进 DOM。 #}

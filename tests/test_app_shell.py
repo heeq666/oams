@@ -172,8 +172,10 @@ def _script() -> None:
           has_rail and names == ["公司总览", "设计部"], names)
     check("staff top bar keeps the pages they may read",
           links == ["进度中心", "汇报中心", "页面管理"], links)
-    check("department tabs are inside the content area, not the sidebar",
-          'class="page-tabs"' in html and names.count("设计部") == 1, names)
+    # 2026-11-18：部门自己的页面改由底栏那排三级页面承载，内容区顶部不再排一条同名页签。
+    check("department pages live in the bottom bar, not duplicated inside the content area",
+          'class="page-tabs"' not in html and 'id="statusbar-tabs"' in html
+          and names.count("设计部") == 1, names)
 
     if failures:
         raise AssertionError("failed checks: " + ", ".join(failures))
