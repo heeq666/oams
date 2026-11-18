@@ -832,6 +832,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   @media (max-width: 900px) { .col-narrow { display: none; } }
   @media (max-width: 560px) { .col-phone { display: none; } }
   @media (max-width: 760px) {
+    /* 786 那条 `body { height: 100vh; overflow: hidden; }` 写在文末、同特异性，
+       排在前面那条窄屏规则之后，所以窄屏下 body 仍是「视口高 + 裁切」，内容比
+       屏幕高就滚不动。这里必须再盖一次，而且位置要在它后面。 */
+    body { height: auto; overflow: visible; }
     .app-frame { height: auto; }
     /* 窄屏这条侧栏得真的横过来：上面两条规则里 flex-direction 还是 column，
        不覆盖就是内容顶上去被吃掉一截。框架整体下移 64（顶栏底边 60 + 4）。 */
