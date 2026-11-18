@@ -937,15 +937,37 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                    gap: 8px; max-width: 220px; height: 30px; padding: 0 12px;
                    border-radius: var(--r-small); color: var(--muted);
                    text-decoration: none; font-size: 13px; }
+  /* 进场：淡入 + 上浮 4px，逐颗 25ms 错开、最多 100ms；悬停底色是 160ms 的过渡。 */
+  .statusbar-tab, .statusbar-roster {
+    animation: statusbar-in 180ms cubic-bezier(.16, 1, .3, 1) both;
+    transition: background-color 160ms cubic-bezier(.4, 0, .2, 1),
+                color 160ms cubic-bezier(.4, 0, .2, 1); }
+  #statusbar-tabs .statusbar-tab:nth-child(2) { animation-delay: 25ms; }
+  #statusbar-tabs .statusbar-tab:nth-child(3) { animation-delay: 50ms; }
+  #statusbar-tabs .statusbar-tab:nth-child(4) { animation-delay: 75ms; }
+  #statusbar-tabs .statusbar-tab:nth-child(n + 5) { animation-delay: 100ms; }
+  .statusbar-roster { animation-delay: 100ms; }
+  @keyframes statusbar-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
   .statusbar-tab:hover, .statusbar-roster:hover { background: var(--line-soft); color: var(--ink); }
   .statusbar-tab.on, .statusbar-roster.on { color: var(--ink); }
   .statusbar-tab .label,
   .statusbar-roster .label { position: relative; display: block; min-width: 0; overflow: hidden;
                             text-overflow: ellipsis; white-space: nowrap; }
+  /* 当前项：名字下面那条与字同宽的小横线，从左往右扫出来。 */
   .statusbar-tab.on .label::after,
   .statusbar-roster.on .label::after { content: ""; position: absolute; left: 0; right: 0;
                                        bottom: -3px; height: 2px; border-radius: var(--r-micro);
-                                       background: var(--ink-2); }
+                                       background: var(--ink-2);
+                                       transform-origin: left center;
+                                       animation: underline-sweep 180ms
+                                                  cubic-bezier(.16, 1, .3, 1) both; }
+  @keyframes underline-sweep {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
+  }
   /* 右侧只有花名册：固定入口，不占「打开过的页面」那一列。 */
   .statusbar-right { flex: none; margin-left: auto; display: flex; align-items: center; gap: 8px; }
   .statusbar-roster .roster-ico { width: 16px; height: 16px; display: block; }
@@ -959,8 +981,18 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                  max-height: calc(100vh - 60px - var(--statusbar-h) - 8px); overflow-y: auto;
                  padding: 16px 12px; display: flex; flex-direction: column;
                  align-items: center; justify-content: flex-end; gap: 8px;
-                 background: none; border: 0; box-shadow: none; }
+                 background: none; border: 0; box-shadow: none;
+                 opacity: 0; transform: translateY(8px) scale(.985);
+                 transition: opacity 200ms cubic-bezier(.16, 1, .3, 1),
+                             transform 200ms cubic-bezier(.16, 1, .3, 1); }
   .start-panel[hidden] { display: none; }
+  /* 开：上浮 8px 落位、放大到原尺寸；关：反向沉 6px 再缩一点。关到动画结束才置
+     hidden，中途连点由脚本取消计时器，不会留半截。 */
+  .start-panel.is-open { opacity: 1; transform: translateY(0) scale(1); }
+  .start-panel.is-closing {
+    opacity: 0; transform: translateY(6px) scale(.99);
+    transition: opacity 140ms cubic-bezier(.4, 0, 1, 1),
+                transform 140ms cubic-bezier(.4, 0, 1, 1); }
   /* 每颗图标自己就是一颗小号导航胶囊：底色与顶栏那颗玻璃一模一样（同一层
      rgba 白 + 同一份模糊与投影），当前项与悬停只在圆内叠一层同款浸润，
      不换底色，玻璃才不会被盖掉。 */
@@ -997,6 +1029,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                             font-size: 13px; font-weight: 600; color: var(--tip-ink); }
   @media (prefers-reduced-motion: reduce) {
     .rail-tip, .rail-tip .rail-tip-track { transition: none; }
+    .start-panel, .start-panel.is-open, .start-panel.is-closing { transition: none; }
+    .statusbar-tab, .statusbar-roster { animation: none; transition: none; }
+    .statusbar-tab.on .label::after,
+    .statusbar-roster.on .label::after { animation: none; }
   }
   .rail-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
              overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
@@ -1679,8 +1715,20 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     function items() {
       return Array.prototype.slice.call(panel.querySelectorAll('.start-item'));
     }
+    // 开合都带过渡：关的时候面板还要在画面上沉 140ms 才能置 hidden，
+    // 所以用一个计时器兜住，连点就把上一轮的计时器取消，不会留下关到一半的面板。
+    var closeTimer = null;
+    function finishClose() {
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+      panel.classList.remove('is-open', 'is-closing');
+      panel.hidden = true;
+    }
     function open(focusFirst) {
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
       panel.hidden = false;
+      panel.classList.remove('is-closing');
+      void panel.offsetWidth;   // 先按收起态落一帧，打开才看得见这一下过渡
+      panel.classList.add('is-open');
       btn.setAttribute('aria-expanded', 'true');
       if (focusFirst) {
         var list = items();
@@ -1688,11 +1736,20 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       }
     }
     function close() {
-      panel.hidden = true;
+      if (panel.hidden && !panel.classList.contains('is-open')) return;
+      panel.classList.remove('is-open');
+      panel.classList.add('is-closing');
       btn.setAttribute('aria-expanded', 'false');
+      btn.focus();
       panel.dispatchEvent(new Event('oams-close'));
       write(OPEN_KEY, false);
+      if (closeTimer) clearTimeout(closeTimer);
+      closeTimer = setTimeout(finishClose, 200);
     }
+    panel.addEventListener('transitionend', function (event) {
+      if (event.target !== panel || event.propertyName !== 'opacity') return;
+      if (panel.classList.contains('is-closing')) finishClose();
+    });
 
     // 开合只看「开始」这颗按钮：开着就一直是开着，换页、点别处、按 Esc 都不收起；
     // 开合状态记在本机，换页回来还是上一次的样子。
@@ -1702,11 +1759,11 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     }
 
     btn.addEventListener('click', function () {
-      if (panel.hidden) { open(true); write(OPEN_KEY, true); }
-      else close();
+      if (panel.classList.contains('is-open')) close();
+      else { open(true); write(OPEN_KEY, true); }
     });
     btn.addEventListener('keydown', function (event) {
-      if (event.key === 'ArrowUp' && panel.hidden) {
+      if (event.key === 'ArrowUp' && !panel.classList.contains('is-open')) {
         event.preventDefault();
         open(true);
         write(OPEN_KEY, true);
