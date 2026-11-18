@@ -922,21 +922,23 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     .app-frame > main {
       height: calc(100vh - 44px);
       padding-bottom: 28px;
-      border-radius: 0 0 var(--r-card) var(--r-card);
-      box-shadow: none;
+      /* 40 按老大参考图量出来，比卡片档 26 大一号：只给页面底边两角，弧度才立得住。 */
+      border-radius: 0 0 40px 40px;
+      /* 紧贴底边的一道朝下淡影：弧与底栏玻璃之间要有一层灰，弧才看得见。 */
+      box-shadow: 0 4px 10px -6px rgba(15, 23, 42, .20);
     }
     /* 页面底部两个圆角缺口里要露出底栏同款玻璃，否则圆角与页面身下的地面同色、
-       看不见。衬底必须在页面「下面」：贴住底栏上沿往上 26（与圆角等高），页面
+       看不见。衬底必须在页面「下面」：贴住底栏上沿往上 40（与圆角等高），页面
        不透明处把它整块挡住，只有两个缺口露出来。放 .statusbar 里会画在页面上面，
        页底会多出一条白带（实测 249→251），也仍然没有弧线。 */
     body::before { content: ""; position: fixed; left: 0; right: 0;
-                   bottom: 44px; height: var(--r-card);
+                   bottom: 44px; height: 40px;
                    background: rgba(255, 255, 255, .70);
                    pointer-events: none; z-index: 0; }
     .statusbar { background: rgba(255, 255, 255, .70);
                  -webkit-backdrop-filter: saturate(1.2) blur(10px);
                  backdrop-filter: saturate(1.2) blur(10px);
-                 box-shadow: 0 -4px 12px -2px rgba(15, 23, 42, .10);
+                 box-shadow: 0 -3px 10px -2px rgba(15, 23, 42, .20);
                  border-top: 0;
                  border-top-left-radius: 0;
                  border-top-right-radius: 0; }
