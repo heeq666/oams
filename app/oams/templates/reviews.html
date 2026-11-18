@@ -4,7 +4,6 @@
 
 {% block content %}
 {# 三屏共用一张模板，标签上各用自己那一屏的名字，别都叫「页面管理」。 #}
-{% block main_attrs %} data-tab-label="{% if view == 'settings' %}页面设置{% elif view == 'decided' %}最近决定{% else %}待审核{% endif %}"{% endblock %}
 <div class="pagehead">
   <div>
     <h1>页面管理</h1>

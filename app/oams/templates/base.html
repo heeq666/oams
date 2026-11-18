@@ -923,16 +923,24 @@ body { margin: 0; background: var(--bg); color: var(--ink);
      不挪位置；没有关闭。当前这一页在名字下面画一条 2px 小横线，不换整块高亮。
      装不下就横滚，名字太长截断加省略号。 */
   .statusbar-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
-                    gap: 8px; overflow-x: auto; scrollbar-width: none; }
+                    gap: 8px; overflow-x: auto; scrollbar-width: none;
+                    scroll-snap-type: x proximity; }
   .statusbar-tabs::-webkit-scrollbar { display: none; }
-  .statusbar-tab, .statusbar-roster { flex: none; display: inline-flex; align-items: center;
+  /* 底栏那排是当前栏目的三级页面，由服务端给，固定一颗不多一颗不少：装不下就在
+     这一排里横着翻页（滚动条不画），不许丢标签、不许把底栏挤出屏幕。名字过长才截断。 */
+  .statusbar-tab { flex: none; display: inline-flex; align-items: center;
+                   gap: 8px; max-width: 220px; height: 30px; padding: 0 12px;
+                   overflow: hidden; scroll-snap-align: start;
+                   border-radius: var(--r-small); color: var(--muted);
+                   text-decoration: none; font-size: 13px; }
+  .statusbar-roster { flex: none; display: inline-flex; align-items: center;
                    gap: 8px; max-width: 220px; height: 30px; padding: 0 12px;
                    border-radius: var(--r-small); color: var(--muted);
                    text-decoration: none; font-size: 13px; }
   .statusbar-tab:hover, .statusbar-roster:hover { background: var(--line-soft); color: var(--ink); }
   .statusbar-tab.on, .statusbar-roster.on { color: var(--ink); }
   .statusbar-tab .label,
-  .statusbar-roster .label { position: relative; display: block; overflow: hidden;
+  .statusbar-roster .label { position: relative; display: block; min-width: 0; overflow: hidden;
                             text-overflow: ellipsis; white-space: nowrap; }
   .statusbar-tab.on .label::after,
   .statusbar-roster.on .label::after { content: ""; position: absolute; left: 0; right: 0;
@@ -999,10 +1007,6 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .dev-switch { bottom: calc(var(--statusbar-h) + 16px); }
   body.has-collab .dev-switch { bottom: calc(var(--statusbar-h) + 34px); }
 
-  @media (max-width: 760px) {
-    /* 窄屏只留两样：开始与当前页（花名册仍在右侧）。 */
-    .statusbar-tab:not(.on) { display: none; }
-  }
 </style>
 </head>
 {% set path = request.url.path %}
@@ -1089,9 +1093,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 {% set rails = request.state.rail or [] %}
 {% from "_rail_icons.html" import rail_icon %}
 <div class="app-frame no-rail">
-  {# 底栏标签用这一屏自己的名字（纯导航口吻）：各页在 main_attrs 里给它；
-     取不到时脚本退回页面里的 h1，再取不到才用页面标题。 #}
-  <main{% block main_attrs %}{% endblock %}>
+  <main>
   {# A one-pixel marker at the top of the content: it leaves the scrolling
      viewport at exactly 40px, which is the threshold the capsule waits for.
      Watching a marker beats listening to scroll -- no rAF loop, no jank, and a
@@ -1130,13 +1132,20 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       <rect x="13" y="13" width="7" height="7" rx="1.6"></rect>
     </svg>
   </button>
-  <div class="statusbar-tabs" id="statusbar-tabs" aria-label="已打开的页面"></div>
+  {% set rail3 = request.state.rail3 if request.state.rail3 is defined else [] %}
+  <div class="statusbar-tabs" id="statusbar-tabs" aria-label="本栏目的页面">
+    {# 底栏＝当前这个二级项下面固定的三级页面，服务端给什么画什么：停在行政部就是
+       它那几页，停在没有三级页的栏目（进度中心、设置这类）就一颗都不出。 #}
+    {% for item in rail3 %}
+    <a class="statusbar-tab{% if item.on %} on{% endif %}" href="{{ item.href }}"{% if item.on %} aria-current="page"{% endif %}><span class="label">{{ item.label }}</span></a>
+    {% endfor %}
+  </div>
   <div class="statusbar-right">
     {% if member %}
-    {# 花名册：认人不是一种权限，登录就看得见。它是另一个地方，不是聊天里的一栏。 #}
-    {# 花名册是固定入口，不是「我打开过的页面」：类名单独一个，脚本按 data-tab-skip 跳过它。 #}
+    {# 花名册：认人不是一种权限，登录就看得见。它是另一个地方，不是聊天里的一栏。
+       它也不属于底栏那排三级页面，所以类名单独一个、不掺进 .statusbar-tabs。 #}
     <a class="statusbar-roster{% if path.startswith('/roster') %} on{% endif %}" id="roster-entry"
-       href="/roster" title="花名册" aria-label="花名册" data-tab-skip
+       href="/roster" title="花名册" aria-label="花名册"
        {%- if path.startswith('/roster') %} aria-current="page"{% endif %}>
       {# 图标一律 Lucide（ISC）。入口 = book-user。 #}
       <svg class="roster-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -1644,16 +1653,14 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   })();
 </script>
 <script>
-  // 底部状态栏：开始面板 + 已打开的页面（2026-11-17）。
-  // 标签只记「最近打开过的页面」：标题与地址存 localStorage，刷新后还在；
-  // 点一下就是整页跳转，不做单页应用那套状态保留。
+  // 底部状态栏（2026-11-17）。底栏那排标签是服务端画好的固定三级页面列表，这里只
+  // 负责开始面板的开合：没存过就当开着，之后只看「开始」这颗按钮。
   (function () {
-    var TABS_KEY = 'oams.tabs.v1', OPEN_KEY = 'oams.start.open', MAX = 8;
+    var OPEN_KEY = 'oams.start.open', LEGACY_KEYS = ['oams.tabs.v1', 'oams.tabs.v2'];
     var bar = document.getElementById('statusbar');
-    var tabs = document.getElementById('statusbar-tabs');
     var panel = document.getElementById('start-panel');
     var btn = document.getElementById('start-btn');
-    if (!bar || !tabs || !panel || !btn) return;
+    if (!bar || !panel || !btn) return;
 
     function read(key, fallback) {
       try {
@@ -1664,61 +1671,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     function write(key, value) {
       try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
     }
-    // 标签写「这一屏自己的名字」：优先页面根上的 data-tab-label，
-    // 没有就退回页面里的 h1，最后才用 <title>（几个屏共用同一个 title）。
-    function pageTitle() {
-      var host = document.querySelector('[data-tab-label]');
-      var label = host ? (host.getAttribute('data-tab-label') || '').trim() : '';
-      if (!label) {
-        var h1 = document.querySelector('.app-frame > main h1');
-        if (h1) label = (h1.textContent || '').replace(/\s+/g, ' ').trim();
-      }
-      if (!label) {
-        var parts = (document.title || '').split(' · ');
-        if (parts.length > 1 && parts[parts.length - 1] === 'OAMS') parts.pop();
-        label = parts.join(' · ');
-      }
-      return (label || location.pathname).trim();
-    }
-
-    var here = location.pathname + location.search;
-    var pages = read(TABS_KEY, []);
-    if (!Array.isArray(pages)) pages = [];
-    pages = pages.filter(function (page) { return page && typeof page.href === 'string'; });
-    // 只往后追加：已经开过的地址留在原位，点它也不再挪位置。最多留 8 个，先开的先退。
-    // 同一个名字只占一个标签；花名册这类固定入口（带 data-tab-skip）不进这一列。
-    var label = pageTitle();
-    var fixed = document.querySelector('[data-tab-skip]');
-    var fixedHere = !!fixed && fixed.getAttribute('href') === here;
-    var at = -1;
-    pages.forEach(function (page, i) { if (page.href === here) at = i; });
-    if (!fixedHere) {
-      if (at >= 0) {
-        pages[at].label = label;            // 同址再进只更新名字，不挪位置
-      } else if (!pages.some(function (page) { return page.label === label; })) {
-        pages.push({ href: here, label: label });
-      }
-    }
-    if (pages.length > MAX) pages = pages.slice(pages.length - MAX);
-    write(TABS_KEY, pages);
-
-    function draw() {
-      tabs.textContent = '';
-      pages.forEach(function (page) {
-        var current = page.href === here;
-        var link = document.createElement('a');
-        link.className = 'statusbar-tab' + (current ? ' on' : '');
-        link.href = page.href;
-        link.title = page.label;
-        if (current) link.setAttribute('aria-current', 'page');
-        var label = document.createElement('span');
-        label.className = 'label';
-        label.textContent = page.label;
-        link.appendChild(label);
-        tabs.appendChild(link);
-      });
-    }
-    draw();
+    // 旧版「开过就记一颗」的标签记录已经不用了：顺手清掉，别留在本机。
+    LEGACY_KEYS.forEach(function (key) {
+      try { localStorage.removeItem(key); } catch (e) {}
+    });
 
     function items() {
       return Array.prototype.slice.call(panel.querySelectorAll('.start-item'));
