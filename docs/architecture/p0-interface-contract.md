@@ -75,12 +75,16 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `activity_feed` | display | `limit: int = 10`、`title: str = ""` | — | — | None |
 | `note_block` | display | `text: str` | — | — | None |
 | `lookup_box` | display | `key_field: str = "order_no"`、`label: str = ""`、`title: str = ""` | — | — | False |
+| `record_list` | display | `fields: list[str] = []`、`sort: str = "reported_at_desc"`（`reported_at_desc` / `reported_at_asc` / `title_asc`）、`page_size: int = 10`（5–50）、`show_mine: bool = false`、`title: str = ""` | — | — | None |
+| `record_detail` | display | `fields: list[str] = []`、`title: str = ""` | — | — | None |
 
 > **每块积木可以给自己起名字（2026-11-12 加）**：`progress_row`、`table`、`timeline`、`blocker_list`、`metric_input`、`evidence_gallery`、`flow_strip`、`status_chart`、`rank_list`、`activity_feed`、`lookup_box` 都接受可选的 `title`，写了就画在块头（`.wh-module-title`），不写就与从前一样不画。名字是给读的人看的，不改变任何取值、不参与汇总。`rank_list` 写了 `title` 就不再拼「〈指标名〉排行」。同一个理由让 `flow_strip` 的 `metrics`、`labels` 都变成可选：阶段已经定了、数字还没接的页面也要能存下来（只写 `labels` 时值显示「—」）。
 
 > **`page_nav`（页内导航，2026-11-18 加，注册表第 22 个键）**：左侧一条竖栏，右侧是页面上全部段落，点栏里的名字跳到那一段——**不是切换器，所有段落都在页面上**。导航项和内容都由作者给：`children` 只能是 `card`，卡片标题就是项名、卡片内容就是那一段（框架不猜哪些段落该进导航）。整页只能有一条、只能放在页面最外层、项数 2–8。它**不占嵌套层级**（`page_nav > card > rows` 仍是两层），否则「卡片里放一行」一上来就顶到三层上限。窄屏（≤1024）收掉竖栏，段落本来就在页面上，内容照样读得完。
 
 > **`lookup_box` 是唯一一个 `aggregatable=False` 的 display 模块**（2026-11-01 加，注册表第 21 个键）：它按 `key_field` 查**这一页整页口径**的条目（与列表、数字、状态统计同一口径 `PAGE_ENTRY_SCOPE_SQL`：记在更早那一版的条目，仍然是这一页的条目），只看本页、不跨页跨部门、不参与公司汇总；命中落在更早版本上时，结果卡注明「这条记在更早的那一版上」。只读视角整块剔除它。形态与三态文案见 `docs/design/lookup-box.md`。
+
+> **`record_list` / `record_detail`（记录列表 / 记录详情，2026-11-19 加，注册表第 24、25 个键）**：把这一页**生效版**已经提交的记录列出来——选哪几列、怎么排序、一页几条、首屏是不是只看本人；点一行，详情块里显示那一条的全部字段。两块都是 display，`aggregatable` 是默认的 `None`：既不进公司汇总，也不因为「不进汇总」被只读视角整块剔除（看这一页的人本来就该看见这些记录）。数据由 `web.py` 算好再交给模板，模板不查库、不拼地址，见 §6.5。
 
 > **`image_block`（图片块，2026-11-19 加，注册表第 23 个键）**：一张图配一句说明——地址用 http/https 外链，或本页字段里那张图（`image_url`）。`fit` 取 `cover`（默认，裁切填满）/ `contain`（整图不出框）。只认 http/https（`javascript:` / `data:` 不出图）；取不到时降级成「图片暂时取不到」的占位，不印地址，框架不代理不缓存外链。与 `evidence_gallery` 一样 `aggregatable=False`，但只读视角照旧渲染。形态与硬规矩见 `docs/architecture/media-modules.md`。
 
@@ -404,6 +408,51 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
   落 `extra` 的字段**改名**，旧版本里以旧字段名存下的值不会再算进新字段——改名前先想清楚，或另立
   一列。
 - 版本行仍然有用：审核、启用、归档、`based_on` 都按版本走；只有「读条目」这一件事按页面。
+
+### 6.5 记录列表与详情：数据由框架算好，模板只画（2026-11-19 定）
+
+两块记录模块的数据源只有一处：**本页生效版**（`status_entry='active'` 且 `entry_mode='live'` 的
+条目）。草稿版页面列的是公司现在看得到的那一版；这一页还没上线过（没有生效版）时给 `None`，
+模板画「还没有上线版本」的兜底，不抛异常。权限不在这一层另判——能走到这里的请求，路由已经判过
+这一页能不能看。
+
+**已经拍平的数据，模板不许自己再查库。** 行、列头、标题、链接全都随数据给到：模板不写 SQL、
+不碰 request、不拼 `?page=` 这类 query，也不依赖 htmx。
+
+`page_records()` 返回的字典（没有这两块模块的页面是 `None`）：
+
+| 键 | 类型 | 含义 |
+|---|---|---|
+| `rows` | list | 本页的行：`{entry_id: str, mine: bool, reported_at: 原时间戳, reporter: str, values: {字段 key: str}}`；`values` 里的值一律是字符串，空值给 `""` |
+| `total` | int | 符合条件的总条数（不是本页条数） |
+| `page` | int | 当前页，已收敛到 `1..pages` |
+| `pages` | int | 总页数，至少 1 |
+| `page_size` | int | 每页条数（5–50，默认 10） |
+| `sort` | str | 实际生效的排序 |
+| `show_mine` | bool | 这一屏是不是只看本人（**生效值**：网址没说时按模块参数的声明） |
+| `show_mine_default` | bool | 这一页声明的首屏口径；地址里省掉 `show_mine` 时回到它 |
+| `detail` | dict 或 None | 详情那一条，形状同 `rows` 的一行 |
+| `columns` | list | **列表用哪几列**：`[{key, label}]`，作者点名的顺序；没点名就是本页字段顺序。`label` 取字段的 `label`，没写就用 `key` |
+| `detail_columns` | list | **详情用哪几列**，形状同上 |
+| `titles` | dict | `{list: str, detail: str}`：两块各自的标题（模块的 `title` 参数），空串表示不画 |
+
+整页地址参数（普通 GET，没有脚本也能用）：`?page=<n>`（1 起，越界收敛到最后一页）、
+`?sort=`（三个值之一，不认识的回默认）、`?show_mine=1`（`1/true/on/yes` 为真，其余为假；
+**网址显式给了就以网址为准**，没给才用模块参数的声明）、`?record=<entry_id>`（打开那一行的详情；
+不是 UUID 或不属于本页生效版时详情为空，不报错）。
+
+**模板可用的 helper（jinja globals，和 `static_for` 同一路）**
+
+| helper | 返回 | 说明 |
+|---|---|---|
+| `page_records()` | dict 或 None | 上面那张表的整份数据 |
+| `record_href(entry_id)` | str | 点一行看详情的整页地址，带着当前页码、排序与「只看本人」 |
+| `records_page_href(page)` | str | 翻页地址：页码换掉，排序与「只看本人」照旧；第 1 页会把 `page` 去掉 |
+| `records_mine_href()` | str | 「只看我提交的」开关的地址：同页把开关取反、页码回第 1 页。声明默认只看本人的页面上，这条链接会显式写 `show_mine=0` |
+
+三条带地址的 helper 都有一条兜底：没有整页请求（预览、只读视角）或参数不合法时返回空串，模板画成
+纯文字即可。另外两个排版助手：`display_time(value, fmt="%m-%d %H:%M")` 与模板过滤器 `| dt`，UTC 转
+上海时区，`None` 给 `—`。
 
 ---
 
