@@ -6352,28 +6352,46 @@ def activity_add_item(request: Request, activity_id: str, csrf: str = Form(""),
 
 @router.post("/activities/{activity_id}/items/{item_id}/move")
 def activity_move_item(request: Request, activity_id: str, item_id: str,
-                       csrf: str = Form(""), dir: str = Form("up")):
-    """上移/下移一项：重排要整份顺序，所以先读一遍现状再换相邻两项。"""
+                       csrf: str = Form(""), dir: str = Form("up"), order: str = Form("")):
+    """调顺序，只有这一条路由：带 dir 换相邻两项，带 order 整份重排。
+
+    拖动落点是整份顺序（第 3 项拖到第 1 位不是一次相邻交换），所以拖完带
+    `order`（新顺序的完整排列）走这里，落到同一个 `reorder_items`；上移/下移
+    按钮仍带 `dir`，是触摸屏与键盘的兜底。
+    拖动要就地知道成没成，所以带 `X-Oams-Order` 头时回 JSON，失败给中文原因
+    与 409——页面据此把整列还原，而不是整页跳走。
+    """
     _check_form_token(request, csrf, "oams:form:v1")
     member = _member(request)
     if member is None:
         return _activity_redirect_to_login(activity_id)
     mod = _activity_module()
     wanted = _activity_uuid(activity_id)
+    wants_json = request.headers.get("x-oams-order") == "1"
+    ids: list[str] = []
     try:
         with connection() as conn:
-            items = mod.host_screen(conn, wanted, member["member_id"])["items"]
-            order = [item["item_id"] for item in items]
-            if UUID(item_id) in order:
-                at = order.index(UUID(item_id))
-                step = -1 if dir == "up" else 1
-                other = at + step
-                if 0 <= other < len(order):
-                    order[at], order[other] = order[other], order[at]
-                    mod.reorder_items(conn, wanted, actor_id=member["member_id"],
-                                      item_ids=order)
+            if order:
+                ids = [part.strip() for part in order.split(",") if part.strip()]
+                mod.reorder_items(conn, wanted, actor_id=member["member_id"],
+                                  item_ids=ids)
+            else:
+                items = mod.host_screen(conn, wanted, member["member_id"])["items"]
+                current = [item["item_id"] for item in items]
+                if UUID(item_id) in current:
+                    at = current.index(UUID(item_id))
+                    step = -1 if dir == "up" else 1
+                    other = at + step
+                    if 0 <= other < len(current):
+                        current[at], current[other] = current[other], current[at]
+                        mod.reorder_items(conn, wanted, actor_id=member["member_id"],
+                                          item_ids=current)
     except mod.ActivityError as exc:
+        if wants_json:
+            return JSONResponse({"error": str(exc)}, status_code=409)
         return _activity_back(request, f"/activities/{activity_id}/host", str(exc))
+    if wants_json:
+        return JSONResponse({"order": [str(item_id) for item_id in ids]})
     return _activity_back(request, f"/activities/{activity_id}/host")
 
 

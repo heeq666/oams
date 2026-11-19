@@ -145,3 +145,13 @@
 .activity-person-name { flex: 1; font-size: 13px; }
 .activity-person-note { color: var(--muted); font-size: 12px; }
 .activity-person form { margin: 0; }
+
+/* ── 拖动换位置：只给活动控制台那列项 ─────────────────────────── */
+/* 桌面鼠标拖整行；触摸屏与键盘不给拖拽，靠行内的上移/下移按钮兜底。
+   落点用上下各 2px 的强调色描线表示插在哪两行之间——不新增间距，只盖掉
+   原来那条 1px 分隔线，拖动结束就撤掉。 */
+.activity-table tbody tr[draggable="true"] { cursor: grab; }
+.activity-table tbody tr.dragging { opacity: .5; }
+.activity-table tbody tr.drop-before td { border-top: 2px solid var(--accent); }
+.activity-table tbody tr.drop-after td { border-bottom: 2px solid var(--accent); }
+.activity-table tbody tr[draggable="true"] .num { cursor: grab; }

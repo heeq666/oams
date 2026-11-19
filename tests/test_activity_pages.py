@@ -86,12 +86,13 @@ def meeting(seeded_database, monkeypatch):
         client.cookies.set(settings.web_session_cookie, "activity-pages-test")
         return client.get(path, follow_redirects=False, **kwargs)
 
-    def post(path: str, data: dict | None = None):
+    def post(path: str, data: dict | None = None, headers: dict | None = None):
         client = TestClient(oams.api.app)
         client.cookies.set(settings.web_session_cookie, "activity-pages-test")
         token = web._form_token(type("R", (), {
             "cookies": {settings.web_session_cookie: "activity-pages-test"}})())
-        return client.post(path, data={"csrf": token, **(data or {})}, follow_redirects=False)
+        return client.post(path, data={"csrf": token, **(data or {})},
+                           headers=headers or {}, follow_redirects=False)
 
     return {
         "as": as_, "page": page, "post": post, "conn": conn,
@@ -575,3 +576,71 @@ def test_a_finished_meeting_can_be_resumed_and_starts_over_at_the_first_item(mee
     assert row["status"] == "live"
     assert row["ended_at"] is None
     assert str(row["current_item_id"]) == meeting["first"]
+
+# --------------------------------------------------------------------------- #
+# 拖动换位置（桌面鼠标拖；按钮留着当触摸与键盘的兜底）
+# --------------------------------------------------------------------------- #
+def _order_of(meeting) -> list[str]:
+    return [str(row["item_id"]) for row in meeting["conn"].execute(
+        "SELECT item_id FROM oams.activity_items WHERE activity_id = %s "
+        "ORDER BY position", (meeting["activity_id"],)).fetchall()]
+
+
+def test_the_rows_can_be_dragged_and_the_buttons_stay(meeting):
+    """行带编号可以拖；上移/下移按钮仍在，拖完要交的整份顺序也备好了。"""
+    meeting["as"](ADMIN)
+    html = meeting["page"](f"/activities/{meeting['activity_id']}/host").text
+    body = _page_part(html)
+    assert body.count('draggable="true"') == 2
+    assert f'data-item-id="{meeting["first"]}"' in body
+    assert f'data-item-id="{meeting["second"]}"' in body
+    assert "上移" in body or "下移" in body
+    assert f'data-activity="{meeting["activity_id"]}"' in body
+    assert "X-Oams-Order" in body
+
+
+def test_dragging_the_last_item_to_the_top_saves_the_new_order(meeting):
+    """第 3 项拖到第 1 位：顺序落库、position 连续，刷新后仍是新顺序。"""
+    admin = meeting["people"][ADMIN]["member_id"]
+    third = activity.add_item(meeting["conn"], meeting["activity_id"],
+                              actor_id=admin, title="26C-1003 长款大衣")
+    wanted = [str(third["item_id"]), meeting["first"], meeting["second"]]
+    meeting["as"](ADMIN)
+    answer = meeting["post"](
+        f"/activities/{meeting['activity_id']}/items/{third['item_id']}/move",
+        {"order": ",".join(wanted)}, headers={"X-Oams-Order": "1"})
+    assert answer.status_code == 200
+    assert answer.json()["order"] == wanted
+    assert _order_of(meeting) == wanted
+    positions = [row["position"] for row in meeting["conn"].execute(
+        "SELECT position FROM oams.activity_items WHERE activity_id = %s "
+        "ORDER BY position", (meeting["activity_id"],)).fetchall()]
+    assert positions == [1, 2, 3]
+    body = _page_part(meeting["page"](f"/activities/{meeting['activity_id']}/host").text)
+    assert body.index("26C-1003 长款大衣") < body.index("26C-1001 宽松卫衣")
+
+
+def test_a_finished_activity_refuses_the_new_order_and_says_why(meeting):
+    """已结束的活动拖不动：409 加一句中文，页面据此整列还原。"""
+    admin = meeting["people"][ADMIN]["member_id"]
+    activity.end_activity(meeting["conn"], meeting["activity_id"], actor_id=admin)
+    meeting["as"](ADMIN)
+    answer = meeting["post"](
+        f"/activities/{meeting['activity_id']}/items/{meeting['first']}/move",
+        {"order": ",".join([meeting["second"], meeting["first"]])},
+        headers={"X-Oams-Order": "1"})
+    assert answer.status_code == 409
+    assert "活动已结束" in answer.json()["error"]
+    assert _order_of(meeting) == [meeting["first"], meeting["second"]]
+
+
+def test_only_the_host_may_change_the_order(meeting):
+    """参与人拖不动，也不许借着这条路由改顺序。"""
+    meeting["as"](VOTER)
+    answer = meeting["post"](
+        f"/activities/{meeting['activity_id']}/items/{meeting['first']}/move",
+        {"order": ",".join([meeting["second"], meeting["first"]])},
+        headers={"X-Oams-Order": "1"})
+    assert answer.status_code == 409
+    assert "主持人" in answer.json()["error"]
+    assert _order_of(meeting) == [meeting["first"], meeting["second"]]

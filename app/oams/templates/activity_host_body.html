@@ -5,7 +5,7 @@
 <table class="activity-table">
   <thead>
     <tr>
-      <th class="num">序</th>
+      <th class="num" title="按住一行可以拖动换位置">序</th>
       <th>项</th>
       {% for opt in options %}<th class="num">{{ opt }}</th>{% endfor %}
       <th class="num">已评</th>
@@ -14,7 +14,11 @@
   </thead>
   <tbody>
     {% for row in rows %}
-    <tr{% if row.current %} class="on"{% endif %}>
+    {# 行可以拖（桌面鼠标）：拖完走同一条排序路由。活动结束后不再给拖，
+       上移/下移按钮那时也不出——触摸屏与键盘靠按钮，不靠拖。 #}
+    <tr{% if row.current %} class="on"{% endif %}
+        data-item-id="{{ row.item.item_id }}"
+        {% if activity.status != 'ended' and rows | length > 1 %}draggable="true"{% endif %}>
       <td class="num">{{ loop.index }}</td>
       <td>
         {{ row.item.title }}
