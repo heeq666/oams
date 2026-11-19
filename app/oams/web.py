@@ -5834,11 +5834,20 @@ async def entry_attach_image(request: Request, org_unit_id: UUID, interface_id: 
     api.require_app_scope(principal, "entries:write")
     _check_form_token(request, csrf, ENTRY_FILE_PURPOSE)
     base = f"/departments/{org_unit_id}/{interface_id}"
+    # 选完文件就传、传完就地回显，所以页面上那颗按钮带 `Accept: application/json`：
+    # 同样一条地址，要 JSON 的回一句 {url, filename}，不带的仍 303 回页面（没有脚本也能用）。
+    wants_json = "application/json" in request.headers.get("accept", "")
+
+    def _refuse(why: str):
+        if wants_json:
+            return JSONResponse({"error": why}, status_code=400)
+        return RedirectResponse(url=base + "?error=" + urllib.parse.quote(why),
+                                status_code=303)
+
     try:
         data = await file.read()
     except Exception:  # noqa: BLE001 - 读上传流出错只可能来自客户端断线
-        return RedirectResponse(url=base + "?error=" + urllib.parse.quote(
-            "这张图没读上来，再传一次。"), status_code=303)
+        return _refuse("这张图没读上来，再传一次。")
     with connection() as conn:
         unit = _resolve_department(conn, principal, org_unit_id)
         if unit is None:
@@ -5864,21 +5873,23 @@ async def entry_attach_image(request: Request, org_unit_id: UUID, interface_id: 
         try:
             evidence_files.check_image(data)
         except evidence_files.FileRefused as refused:
-            return RedirectResponse(url=base + "?error=" + urllib.parse.quote(str(refused)),
-                                    status_code=303)
+            return _refuse(str(refused))
         try:
             stored = evidence_files.save(
                 conn, entry_id=entry_id, interface_id=interface_id,
                 org_unit_id=page["org_unit_id"], member_id=principal["member_id"],
                 filename=file.filename or "", data=data, uploaded_via="human")
         except evidence_files.FileRefused as refused:
-            return RedirectResponse(url=base + "?error=" + urllib.parse.quote(str(refused)),
-                                    status_code=303)
+            return _refuse(str(refused))
         api.audit(conn, principal["member_id"], "interface_entry.image_added", "interface_entry",
                   entry_id,
                   f"给「{entry['title']}」传了一张图「{stored['filename']}」",
                   dict(stored, via="human",
                        url=evidence_files.image_url(stored["file_id"])))
+        image_url = evidence_files.image_url(stored["file_id"])
+    if wants_json:
+        return JSONResponse({"url": image_url, "filename": stored["filename"],
+                             "content_type": stored.get("content_type")})
     return RedirectResponse(url=base + "?saved=image", status_code=303)
 
 

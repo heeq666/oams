@@ -23,6 +23,11 @@
   --oams-radius-sm: 9px;
   --oams-radius-micro: 4px;
   --oams-radius-pill: 999px;
+  /* 图片块的高度档：宽度随栅格，高度只认这一档，别在规则里再写裸像素。
+     cover 就按这一档裁切填满；contain 要整图不出框，所以往上放宽六成
+     （派生值，不另立档），再高就会把一列挤成一条缝。 */
+  --oams-image-h: 260px;
+  --oams-image-h-tall: calc(var(--oams-image-h) * 1.6);
   --oams-line: #E5E5E5;
   --oams-line-strong: #D4D4D4;
   --oams-bg: #ffffff;
@@ -193,8 +198,10 @@
   border-radius: var(--oams-radius-sm);
   background: var(--oams-bg-muted);
 }
-.wh-image-block-pic.wh-fit-cover { height: 260px; object-fit: cover; }
-.wh-image-block-pic.wh-fit-contain { height: auto; max-height: 420px; object-fit: contain; }
+.wh-image-block-pic.wh-fit-cover { height: var(--oams-image-h); object-fit: cover; }
+.wh-image-block-pic.wh-fit-contain {
+  height: auto; max-height: var(--oams-image-h-tall); object-fit: contain;
+}
 /* 图真取不到时 onerror 把 <img> 拿掉、给这一块加 -missing：占位那句原先藏着，
    加上才显出来。这样「地址画不出来」和「网断了」是同一句话，不必分两种说法。 */
 .wh-image-block-note { display: none; }

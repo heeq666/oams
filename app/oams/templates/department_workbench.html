@@ -141,6 +141,19 @@
             <label for="ev-{{ e.entry_id }}" class="btn-ghost file-add">传凭证</label>
             <span class="pos">照片或 PDF，一份不超过 8 MB</span>
           </form>
+          {# 单传一张图：图片块要的就是一张图，走 /image 那条口（只收 PNG/JPG/WebP）。
+             选完立刻传，传完整条记录上的缩略图就地长出来，不整页刷；没有脚本时
+             这张表照旧提交，回来也一样看得到。 #}
+          <form method="post" enctype="multipart/form-data" class="files" style="margin-top:8px"
+                action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}/entries/{{ e.entry_id }}/image"
+                data-wh-image-upload>
+            <input type="hidden" name="csrf" value="{{ file_csrf }}">
+            <input type="file" id="pg-{{ e.entry_id }}" name="file" hidden
+                   accept="image/png,image/jpeg,image/webp"
+                   onchange="this.form.submit()">
+            <label for="pg-{{ e.entry_id }}" class="btn-ghost file-add">传图</label>
+            <span class="pos">PNG、JPG 或 WebP，一张不超过 8 MB</span>
+          </form>
           {% endif %}
           {% if e.rollup_blocker %}<p class="meta">{{ e.rollup_blocker }}</p>{% endif %}
           {% if e.rollup_state == 'counted_unlinked' and can_fill %}
@@ -281,4 +294,71 @@
         <p><a class="btn" href="/departments/{{ unit.org_unit_id }}/new">＋ 新建页面</a></p>
       </div>
     {% endif %}
+
+<script>
+/* 传图：选完就传，传完整条记录上就地长出缩略图。表单本身仍指向同一条地址，
+   脚本不在（或不跑）时 onchange 的 submit 照旧把它送出去，回来一样看得到。 */
+(function () {
+  document.querySelectorAll("form[data-wh-image-upload]").forEach(function (form) {
+    var input = form.querySelector('input[type="file"]');
+    var say = form.querySelector(".pos");
+    if (!input || !say) return;
+    var hint = say.textContent;
+    // 没有脚本时靠标签上那条 onchange 提交整页；脚本在，就摘掉它改走就地回显，
+    // 否则选完文件页面立刻跳走，图还没回显出来就换了一次屏。
+    input.removeAttribute("onchange");
+    input.addEventListener("change", function () {
+      if (!input.files || !input.files.length) return;
+      var body = new FormData();
+      body.append("csrf", form.querySelector('input[name="csrf"]').value);
+      body.append("file", input.files[0]);
+      say.textContent = "正在传…";
+      fetch(form.action, {
+        method: "POST", body: body, credentials: "same-origin",
+        headers: { "Accept": "application/json" }
+      }).then(function (answer) {
+        return answer.json().then(function (data) {
+          return { ok: answer.ok, data: data };
+        }).catch(function () {
+          return { ok: false, data: {} };
+        });
+      }).then(function (result) {
+        if (!result.ok || !result.data.url) {
+          say.textContent = result.data.error || "这张图没传上，再试一次。";
+          input.value = "";
+          return;
+        }
+        var row = form.closest("li");
+        var holder = row && row.querySelector(".files");
+        if (!holder) {
+          holder = document.createElement("div");
+          holder.className = "files";
+          form.parentNode.insertBefore(holder, form);
+        }
+        var link = document.createElement("a");
+        link.className = "file-thumb";
+        link.href = result.data.url;
+        link.setAttribute("data-wh-preview", "");
+        link.setAttribute("data-kind", "image");
+        link.setAttribute("data-name", result.data.filename || "");
+        link.title = "看大图：" + (result.data.filename || "这张图");
+        var pic = document.createElement("img");
+        pic.src = result.data.url;
+        pic.alt = result.data.filename || "";
+        pic.width = 72;
+        pic.height = 72;
+        pic.loading = "lazy";
+        link.appendChild(pic);
+        holder.appendChild(link);
+        say.textContent = "已传上这张图。";
+        input.value = "";
+        window.setTimeout(function () { say.textContent = hint; }, 4000);
+      }).catch(function () {
+        say.textContent = "没能连上，检查网络后再试。";
+        input.value = "";
+      });
+    });
+  });
+})();
+</script>
 {% endblock %}

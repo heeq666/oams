@@ -228,12 +228,13 @@ def _token(room, interface_id) -> str:
     return found.group(1)
 
 
-def _upload(room, interface_id, entry_id, *, filename, data, content_type, path="image"):
+def _upload(room, interface_id, entry_id, *, filename, data, content_type, path="image",
+            headers=None):
     return room["client"]().post(
         f"/departments/{room['design']}/{interface_id}/entries/{entry_id}/{path}",
         data={"csrf": _token(room, interface_id)},
         files={"file": (filename, data, content_type)},
-        follow_redirects=False)
+        headers=headers or {}, follow_redirects=False)
 
 
 @pytest.mark.db
@@ -326,3 +327,57 @@ def test_someone_outside_the_department_cannot_open_the_picture(room, monkeypatc
     room["as_"]("MVP1001")
     denied = client.get(f"/images/{row['file_id']}")
     assert denied.status_code == 403, denied.text
+
+# --------------------------------------------------------------------------- #
+# 四、上传：选完就传，传完就地回显
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.db
+def test_the_page_offers_a_picture_upload_next_to_the_evidence_one(room):
+    """每条记录下面有一张「传图」表：地址就是图片那条口，只收三种图。"""
+    interface_id, entry_id = _a_record(room)
+    page = room["client"]().get(f"/departments/{room['design']}/{interface_id}")
+    assert page.status_code == 200, page.text
+    body = page.text
+    assert "data-wh-image-upload" in body
+    assert f"/departments/{room['design']}/{interface_id}/entries/{entry_id}/image" in body
+    assert 'accept="image/png,image/jpeg,image/webp"' in body
+    # 凭证那张表还在，别把「传凭证」换掉。
+    assert 'name="file"' in body
+    assert "传凭证" in body and "传图" in body
+
+
+@pytest.mark.db
+def test_an_upload_answers_with_the_address_so_the_page_can_show_it_at_once(room, monkeypatch, tmp_path):
+    """页面用脚本传图：同一条地址，要 JSON 就回地址，不再 303 把人带走。"""
+    monkeypatch.setenv("OAMS_UPLOAD_DIR", str(tmp_path / "uploads"))
+    interface_id, entry_id = _a_record(room)
+
+    said = _upload(room, interface_id, entry_id, filename="样衣.png", data=TINY_PNG,
+                   content_type="image/png", headers={"Accept": "application/json"})
+    assert said.status_code == 200, said.text
+    body = said.json()
+    assert body["url"].startswith("/images/"), body
+    assert "upload" not in body["url"]
+    assert body["filename"] == "样衣.png"
+    assert body["content_type"] == "image/png"
+    # 地址指的那张图真能打开，且是同一份字节。
+    opened = room["client"]().get(body["url"])
+    assert opened.status_code == 200
+    assert opened.content == TINY_PNG
+
+
+@pytest.mark.db
+def test_a_refused_upload_says_why_in_the_same_answer(room, monkeypatch, tmp_path):
+    """传错了（PDF、太大）也回 JSON，页面就地显示这句中文，不用整页跳走。"""
+    monkeypatch.setenv("OAMS_UPLOAD_DIR", str(tmp_path / "uploads"))
+    interface_id, entry_id = _a_record(room)
+    said = _upload(room, interface_id, entry_id, filename="合同.pdf", data=TINY_PDF,
+                   content_type="application/pdf", headers={"Accept": "application/json"})
+    assert said.status_code == 400, said.text
+    assert "PNG、JPG 或 WebP" in said.json()["error"]
+    count = room["conn"].execute(
+        "SELECT count(*) AS n FROM oams.entry_files WHERE entry_id = %s",
+        (entry_id,)).fetchone()["n"]
+    assert count == 0
