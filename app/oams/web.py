@@ -51,7 +51,8 @@ from oams.config import settings
 from oams.db import connection
 from oams.descriptor import (action_applies, action_for, action_target_status,
                              entry_actions, recorded_approval_gaps, validate_descriptor)
-from oams.render import (RenderError, render_interface, render_preview, render_read_only,
+from oams.render import (RenderError, display_time, params_of, render_interface,
+                         render_preview, render_read_only,
                          STATUS_TEXT as render_status_text)
 from oams.schemas import (AppStatusUpdate, AssignmentCreate, GrantCreate, MemberCreate,
                             OrgUnitCreate, PositionCreate,
@@ -71,11 +72,9 @@ DISPLAY_TZ = ZoneInfo("Asia/Shanghai")
 
 
 def _display_time(value: datetime | None, fmt: str = "%m-%d %H:%M") -> str:
-    if value is None:
-        return "—"
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    return value.astimezone(DISPLAY_TZ).strftime(fmt)
+    # 排版与时区只有一份（render.display_time）：模块列表里那一行「上报时间」和
+    # 工作台里同一行不能因为两处各写一遍而差一个小时。
+    return display_time(value, fmt)
 
 
 def _badge_count(value: Any) -> str:
@@ -981,6 +980,172 @@ def _entry_field_value(entry, field):
     return (entry.get("extra") or {}).get(field.get("key"))
 
 
+# --------------------------------------------------------------------------- #
+# 只读列表与详情：record_list / record_detail 的数据
+# --------------------------------------------------------------------------- #
+
+#: 列表能选的排序。值直接拼进 SQL，所以只从这张表里取——契约里的三个名字之外
+#: 一律回落到默认，作者写错排序不会变成一句 SQL 报错。
+RECORD_SORTS = {
+    "reported_at_desc": "e.reported_at DESC, e.entry_id DESC",
+    "reported_at_asc": "e.reported_at ASC, e.entry_id ASC",
+    "title_asc": "e.title ASC NULLS LAST, e.entry_id DESC",
+}
+RECORD_PAGE_SIZE = 10
+
+
+def _record_nodes(descriptor: dict) -> dict[str, dict | None]:
+    """这一页上第一个记录列表与第一个记录详情（放在容器里的也算）。"""
+    found: dict[str, dict | None] = {"record_list": None, "record_detail": None}
+    pending = list(descriptor.get("modules") or [])
+    while pending:
+        node = pending.pop(0)
+        if not isinstance(node, dict):
+            continue
+        kind = node.get("type")
+        if kind in found and found[kind] is None:
+            found[kind] = node
+        children = node.get("children")
+        if isinstance(children, list):
+            pending.extend(children)
+    return found
+
+
+def _record_fields(fields: list[dict], listed: Any) -> list[dict]:
+    """要列出来的字段：没写就按这一页的字段顺序全列，写了就按写的顺序。"""
+    by_key = {field["key"]: field for field in fields}
+    if not isinstance(listed, list) or not listed:
+        return list(fields)
+    return [by_key[key] for key in listed if isinstance(key, str) and key in by_key]
+
+
+def _records_args(request: Request) -> dict[str, Any]:
+    """整页的列表参数：?page= / ?sort= / ?show_mine= / ?record=。"""
+    query = request.query_params
+    try:
+        page_no = int(query.get("page") or 1)
+    except (TypeError, ValueError):
+        page_no = 1
+    sort = query.get("sort") or "reported_at_desc"
+    if sort not in RECORD_SORTS:
+        sort = "reported_at_desc"
+    return {
+        "page": max(1, page_no),
+        "sort": sort,
+        # 默认看全部：「只看本人」是收窄，不是默认口径——一页记录是给部门看的。
+        "show_mine": str(query.get("show_mine") or "").lower() in ("1", "true", "on", "yes"),
+        "record": (query.get("record") or "").strip() or None,
+    }
+
+
+def _record_row(entry: dict, fields: list[dict], member_id: Any) -> dict[str, Any]:
+    """一条记录压成模板要的形状：值一律是字符串，空值给空串。"""
+    values = _interface_values(fields, entry)
+    return {
+        "entry_id": str(entry["entry_id"]),
+        "mine": str(entry["reported_by"]) == str(member_id),
+        "reported_at": entry["reported_at"],
+        "reporter": entry.get("reporter_name") or "",
+        "values": {key: "" if value is None else str(value) for key, value in values.items()},
+    }
+
+
+def _record_columns(fields: list[dict]) -> list[dict[str, str]]:
+    """列头：模板拿不到字段表，所以标签跟着数据一起给。"""
+    return [{"key": field["key"], "label": str(field.get("label") or field["key"])}
+            for field in fields]
+
+
+def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
+                     member_id: Any) -> dict[str, Any] | None:
+    """只读列表与详情的整页数据；这一页没有这两种模块时是 None。
+
+    数据源是本页的 **active 版**：正在改的草稿版没有公司现在看得到的记录，
+    列表要列的是上线那一版的条目（与工作台「这几个数从哪来」同一口径）。
+    权限不在这里另造——能走到这个函数，说明这条路由已经判过这一页能不能看了。
+    """
+    nodes = _record_nodes(descriptor)
+    list_node, detail_node = nodes["record_list"], nodes["record_detail"]
+    if list_node is None and detail_node is None:
+        return None
+    fields = [field for field in descriptor.get("fields") or []
+              if isinstance(field, dict) and field.get("key")]
+    if page.get("status") == "active":
+        active_id = page["interface_id"]
+    else:
+        live = conn.execute(
+            """SELECT interface_id FROM oams.interfaces
+               WHERE org_unit_id = %s AND slug = %s AND status = 'active'""",
+            (page["org_unit_id"], page["slug"])).fetchone()
+        active_id = live["interface_id"] if live is not None else None
+    if active_id is None:
+        return None
+    args = _records_args(request)
+    list_params = params_of(list_node) if list_node is not None else {}
+    detail_params = params_of(detail_node) if detail_node is not None else {}
+
+    rows: list[dict[str, Any]] = []
+    total = 0
+    pages = 1
+    page_no = 1
+    size = RECORD_PAGE_SIZE
+    list_fields = _record_fields(fields, list_params.get("fields"))
+    if list_node is not None:
+        try:
+            size = min(50, max(5, int(list_params.get("page_size") or RECORD_PAGE_SIZE)))
+        except (TypeError, ValueError):
+            size = RECORD_PAGE_SIZE
+        where = ["e.interface_id = %s", "e.status_entry = 'active'", "e.entry_mode = 'live'"]
+        params: list[Any] = [str(active_id)]
+        if args["show_mine"] and member_id is not None:
+            where.append("e.reported_by = %s")
+            params.append(member_id)
+        total = int(conn.execute(
+            "SELECT count(*) AS n FROM oams.interface_entries e WHERE "
+            + " AND ".join(where), params).fetchone()["n"])
+        pages = max(1, (total + size - 1) // size)
+        page_no = min(args["page"], pages)
+        found = conn.execute(
+            "SELECT e.*, m.display_name AS reporter_name FROM oams.interface_entries e "
+            "LEFT JOIN oams.workforce_members m ON m.member_id = e.reported_by "
+            "WHERE " + " AND ".join(where)
+            + " ORDER BY " + RECORD_SORTS[args["sort"]]
+            + " LIMIT %s OFFSET %s", params + [size, (page_no - 1) * size]).fetchall()
+        rows = [_record_row(entry, list_fields, member_id) for entry in found]
+
+    detail = None
+    detail_fields = _record_fields(fields, detail_params.get("fields"))
+    if detail_node is not None and args["record"]:
+        try:
+            wanted = UUID(args["record"])
+        except ValueError:
+            wanted = None
+        if wanted is not None:
+            entry = conn.execute(
+                "SELECT e.*, m.display_name AS reporter_name FROM oams.interface_entries e "
+                "LEFT JOIN oams.workforce_members m ON m.member_id = e.reported_by "
+                "WHERE e.entry_id = %s AND e.interface_id = %s AND e.status_entry = 'active'",
+                (wanted, str(active_id))).fetchone()
+            if entry is not None:
+                detail = _record_row(entry, detail_fields, member_id)
+
+    return {
+        "rows": rows,
+        "total": total,
+        "page": page_no,
+        "pages": pages,
+        "page_size": size,
+        "sort": args["sort"],
+        "show_mine": args["show_mine"],
+        "detail": detail,
+        # 模板拿不到字段表：列头（字段 key + 标签）与两块的小标题跟数据一起给。
+        "columns": _record_columns(list_fields if list_node is not None else detail_fields),
+        "detail_columns": _record_columns(detail_fields),
+        "titles": {"list": str(list_params.get("title") or ""),
+                   "detail": str(detail_params.get("title") or "")},
+    }
+
+
 def _lookup_fields(descriptor, key_field):
     """Descriptor fields that carry the standard field the box looks up."""
     return [field for field in descriptor.get("fields") or []
@@ -1593,6 +1758,10 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
                 """SELECT interface_id, version_no, updated_at FROM oams.interfaces
                    WHERE org_unit_id = %s AND slug = %s AND status = 'active'""",
                 (org_unit_id, page["slug"])).fetchone()
+        # 只读列表/详情的数据也在 with 里算好：连接一关，渲染时的任何查询都会炸成 500。
+        records = _records_context(conn, request=request, page=page,
+                                   descriptor=page["descriptor"],
+                                   member_id=principal["member_id"])
     descriptor = page["descriptor"]
     fields = [f for f in descriptor.get("fields", []) if isinstance(f, dict) and f.get("key")]
     if values is None:
@@ -1604,6 +1773,7 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         rendered = render_interface(descriptor, values=values, include_unbound=True,
                                     aggregates=rollup.get("aggregates") or {},
                                     lookup=lookup_html,
+                                    records=records, request=request,
                                     # 靠授权跨部门进来时，页面标题旁加一枚小图标，
                                     # 这句话放进它的 title/aria-label——不再占一整行。
                                     title_note=access_note or "")
@@ -3317,10 +3487,14 @@ def _interface_fill_page(request: Request, row: dict[str, Any], *, latest: dict[
         rollup = api.build_department_aggregates(
             conn, row["org_unit_id"], descriptor=descriptor,
             interface_id=row.get("interface_id"))
+        records = _records_context(conn, request=request, page=row,
+                                   descriptor=descriptor,
+                                   member_id=(_member(request) or {}).get("member_id"))
     try:
         rendered = render_interface(descriptor, values=values, include_unbound=True,
                                     aggregates=rollup.get("aggregates") or {},
-                                    lookup=lookup_prefill)
+                                    lookup=lookup_prefill,
+                                    records=records, request=request)
     except RenderError as exc:
         return _render_failed(request, page=row, exc=exc, org_name=row.get("org_name"),
                               back_href="/interfaces", back_label="返回界面列表")

@@ -47,6 +47,8 @@ def _bad_value(declaration: dict):
         if minimum is not None:
             return minimum - 1
         return "三"                     # 类型错：写成中文数字
+    if type_name == "bool":
+        return "是"                     # 写成中文而不是 true/false
     if type_name == "str":
         return ["一段", "文字"]
     if type_name == "list[str]":

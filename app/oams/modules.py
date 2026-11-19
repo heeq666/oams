@@ -182,7 +182,7 @@ def _spec(
 
 
 # --------------------------------------------------------------------------- #
-# The registry (23 modules, keys frozen by contract §1)
+# The registry (25 modules, keys frozen by contract §1)
 # --------------------------------------------------------------------------- #
 
 MODULE_REGISTRY: dict[str, ModuleSpec] = {}
@@ -351,6 +351,21 @@ _register(
         {"limit": _param("int", default=10), "title": _param("str", default="")},
     ),
     _spec(
+        "record_list", "记录列表", "display",
+        "把这一页已经提交的记录列出来：选字段、排序、分页，点一行看详情。",
+        {"fields": _param("list[str]", default=[]),
+         "sort": _param("str", default="reported_at_desc",
+                        choices=("reported_at_desc", "reported_at_asc", "title_asc")),
+         "page_size": _param("int", default=10, minimum=5, maximum=50),
+         "show_mine": _param("bool", default=False),
+         "title": _param("str", default="")},
+    ),
+    _spec(
+        "record_detail", "记录详情", "display",
+        "一条记录的全部字段；从列表里点进来时显示那一条。",
+        {"fields": _param("list[str]", default=[]), "title": _param("str", default="")},
+    ),
+    _spec(
         "note_block", "说明块", "display",
         "纯文字说明，文字由参数给出。",
         {"text": _param("str", required=True)},
@@ -512,6 +527,11 @@ def param_problem(spec: ModuleSpec, name: str, value: Any) -> str | None:
         if isinstance(choices, (list, tuple)) and choices and value not in choices:
             named = "、".join(f"「{choice}」" for choice in choices)
             return f"{where} 只能写 {named} 其中一个，你写的是 {value!r}"
+        return None
+
+    if type_name == "bool":
+        if not isinstance(value, bool):
+            return f"{where} 要写 true 或 false，你写的是 {_written_value(value)}"
         return None
 
     if type_name == "list[str]":

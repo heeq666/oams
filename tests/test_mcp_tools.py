@@ -283,7 +283,7 @@ def test_the_sdk_server_serves_the_same_tools_and_refusals():
     assert [tool.name for tool in listed.tools] == [s.name for s in TOOL_SPECS]
     assert all(tool.input_schema for tool in listed.tools)
     assert called.is_error is False
-    assert json.loads(called.content[0].text)["count"] == 23
+    assert json.loads(called.content[0].text)["count"] == 25
     # A rejection must arrive as a tool error with its code intact, not as a
     # transport-level exception.
     assert refused.is_error is True
@@ -298,9 +298,9 @@ def test_list_modules_reads_the_module_registry(registry):
     assert result.ok is True
     modules = result.payload["modules"]
     expected = modules_contract.list_modules()
-    assert len(modules) == len(expected) == 23
+    assert len(modules) == len(expected) == 25
     assert [m["key"] for m in modules] == [m["key"] for m in expected]
-    assert result.payload["count"] == 23
+    assert result.payload["count"] == 25
     assert set(result.payload["by_layer"]) == {"container", "input", "display"}
     assert len(result.payload["by_layer"]["container"]) == 8
 

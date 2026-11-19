@@ -27,8 +27,8 @@ COMMENT = re.compile(r"/\*.*?\*/", re.S)
 ALL_TYPES = (
     "activity_feed", "blocker_list", "card", "columns", "divider", "evidence_gallery",
     "flow_strip", "grid", "image_block", "lookup_box", "metric_card", "metric_grid",
-    "metric_input", "note_block", "progress_row", "rank_list", "rows", "spacer",
-    "status_chart", "table", "tabs", "timeline",
+    "metric_input", "note_block", "progress_row", "rank_list", "record_detail",
+    "record_list", "rows", "spacer", "status_chart", "table", "tabs", "timeline",
 )
 #: 自带列数的容器与整行件：明细表列多、容器拼自己、流程条是一排阶段、分隔线要断开。
 WHOLE_ROW = ("table", "columns", "rows", "grid", "card", "tabs",

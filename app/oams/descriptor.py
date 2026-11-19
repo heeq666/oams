@@ -536,6 +536,41 @@ def _check_page_nav(problems: _Problems, modules: Any) -> None:
                              "页内导航的每一项必须是一张卡片（card）：卡片标题就是导航项的名字")
 
 
+def _check_record_modules(problems: _Problems, modules: Any, field_keys: set[str]) -> None:
+    """只读列表与详情的形态：字段名得是这一页真的有的，详情整页最多一条。
+
+    字段列表写错（`owner` 而不是 `assignee`）在页面上表现为「这一列永远是空的」，
+    不会报错，所以在这里拦：作者写的时候就得知道他抄的 key 不存在。空列表是合法的
+    ——不写就按这一页的字段顺序全列出来。
+    """
+    if not isinstance(modules, list):
+        return
+    details = 0
+    for node, path in _iter_modules(modules):
+        kind = node.get("type")
+        if kind not in ("record_list", "record_detail"):
+            continue
+        if kind == "record_detail":
+            details += 1
+        listed = (node.get("params") or {}).get("fields")
+        if listed is None:
+            continue
+        if not isinstance(listed, list):
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.fields",
+                         "fields 要写成字段 key 的列表，例如 [\"title\", \"status\"]")
+            continue
+        for index, key in enumerate(listed):
+            if not isinstance(key, str) or not key.strip():
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.fields[{index}]",
+                             "fields 里每一项都要是这一页的字段 key")
+            elif key not in field_keys:
+                problems.add("FIELD_UNKNOWN", f"{path}.params.fields[{index}]",
+                             f"这一页没有字段 {key!r}，写错的话那一列会永远是空的")
+    if details > 1:
+        problems.add("DATA_RULE_VIOLATION", "modules",
+                     f"一个页面只能有一条记录详情，现在有 {details} 条")
+
+
 def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
                        field_keys: set[str], mapped_fields: set[str],
                        produced: set[str], strict_v02: bool,
@@ -545,6 +580,7 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
     for message in validate_module_tree(modules):
         problems.append(message)
     _check_page_nav(problems, modules)
+    _check_record_modules(problems, modules, field_keys)
 
     if not isinstance(modules, list):
         return

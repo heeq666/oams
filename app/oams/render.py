@@ -39,9 +39,11 @@ import contextvars
 import html
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
+from zoneinfo import ZoneInfo
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, TemplateError
 from markupsafe import Markup
@@ -299,6 +301,12 @@ class _RenderState:
     seen_fields: dict  # field key -> how many widgets already rendered for it
     uid_seq: int = 0  # monotonic counter for unique in-page DOM ids
     lookup: str = ""  # 查件框的预填结果：整页带 ?lookup= 打开时由 web.py 先算好
+    # 只读列表与详情的数据：由 web.py 按整页口径查好、按本页字段拍平。渲染层
+    # 不认识数据库，只负责把已经算好的行画出来（分页、筛选都在 web.py 做）。
+    records: dict | None = None
+    # 整页请求对象只给「上一页/下一页」「点一行看详情」这类链接用；预览与
+    # 只读视角没有它，模板里必须容忍为空。
+    request: object | None = None
 
 
 _STATE: contextvars.ContextVar = contextvars.ContextVar("oams_render_state", default=None)
@@ -896,6 +904,103 @@ def lookup_result() -> Markup:
     return Markup('<p class="wh-empty">输入单号后在这里看结果。</p>')
 
 
+# --- 只读列表与详情 ---------------------------------------------------------
+#
+# 数据是 web.py 按整页口径查好、按本页字段拍平的：渲染层不认识数据库，只负责把
+# 已经算好的行画出来，分页与筛选的链接也由 web.py 那边定好的参数拼回来。三条都
+# 走 jinja globals（与 static_for 一路），不进模板上下文——契约 §6 那五个键是
+# 固定的，模板需要什么就从这里拿，免得每次加一屏就往上下文里塞一个键。
+
+#: 页面上显示时间用的时区：库里存 UTC，给中国人看的一律换成北京时间。
+DISPLAY_TZ = ZoneInfo("Asia/Shanghai")
+
+
+def display_time(value: Any, fmt: str = "%m-%d %H:%M") -> str:
+    """把一个时间排成人看的样子；已经是排好的文字就原样给出。
+
+    表格与列表里的「上报时间」要的是这一行，而不是让模板自己去碰时区：模块层
+    没有过滤器也没有逻辑，给它 datetime 等于把排版的活推给模板作者。web.py 的
+    ``dt`` 过滤器也走这一份，同一屏上的两个时间不会用一种写法、一种时区。
+    """
+    if value is None:
+        return "—"
+    if isinstance(value, str):
+        return value
+    if isinstance(value, datetime):
+        stamped = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return stamped.astimezone(DISPLAY_TZ).strftime(fmt)
+    return str(value)
+
+
+def page_records() -> dict | None:
+    """这一页的记录数据；没有记录列表/详情的页面是 None。"""
+    state = _STATE.get()
+    return state.records if state is not None else None
+
+
+def _records_href(**extra: Any) -> str:
+    """按当前筛选（页码、排序、只看本人）拼一条整页地址。"""
+    state = _STATE.get()
+    records = state.records if state is not None else None
+    request = state.request if state is not None else None
+    path = getattr(getattr(request, "url", None), "path", "") or ""
+    if not records or not path:
+        # 预览、只读视角没有整页请求：不给链接，模板画成纯文字即可。
+        return ""
+    query: dict[str, str] = {}
+    sort = records.get("sort") or "reported_at_desc"
+    if sort != "reported_at_desc":
+        query["sort"] = str(sort)
+    if records.get("show_mine"):
+        query["show_mine"] = "1"
+    # 页码：调用方点名就跟它走（翻到第 1 页要把 page 去掉），没点名就留在当前页。
+    wanted = extra.pop("page", None)
+    page = int(records.get("page") or 1) if wanted is None else int(wanted)
+    if page != 1:
+        query["page"] = str(page)
+    query.update({key: str(value) for key, value in extra.items()})
+    return f"{path}?{urlencode(query)}" if query else path
+
+
+def record_href(entry_id: Any) -> str:
+    """点一行看详情：带着当前页码与筛选打开同一条记录（整页，不靠脚本）。"""
+    if entry_id is None or str(entry_id) == "":
+        return ""
+    return _records_href(record=str(entry_id))
+
+
+def records_page_href(page: Any) -> str:
+    """翻页：页码换掉，排序与「只看本人」照旧。"""
+    try:
+        number = int(page)
+    except (TypeError, ValueError):
+        return ""
+    if number < 1:
+        return ""
+    return _records_href(page=number)
+
+
+def records_mine_href() -> str:
+    """「只看我提交的」开关：同一页把 show_mine 取反，页码回到第 1 页。
+
+    开关本身是普通链接（没有脚本也能点），所以取反要在服务端算好；查谁提交的
+    仍归 web.py，这里只翻参数。
+    """
+    state = _STATE.get()
+    records = state.records if state is not None else None
+    request = state.request if state is not None else None
+    path = getattr(getattr(request, "url", None), "path", "") or ""
+    if not records or not path:
+        return ""
+    query: dict[str, str] = {}
+    sort = records.get("sort") or "reported_at_desc"
+    if sort != "reported_at_desc":
+        query["sort"] = str(sort)
+    if not records.get("show_mine"):
+        query["show_mine"] = "1"
+    return f"{path}?{urlencode(query)}" if query else path
+
+
 def private_note(module: Any, spec: Any = None) -> Markup:
     """Inline honesty note in the department view for never-aggregated modules."""
     if _state().mode != "edit":
@@ -931,6 +1036,8 @@ _ENV = Environment(
     keep_trailing_newline=False,
 )
 
+_ENV.filters["dt"] = display_time
+
 _ENV.globals.update({
     "params_of": params_of,
     "field_of": field_of,
@@ -951,6 +1058,11 @@ _ENV.globals.update({
     "tabs_uid": tabs_uid,
     "uid_for": uid_for,
     "lookup_result": lookup_result,
+    "display_time": display_time,
+    "page_records": page_records,
+    "record_href": record_href,
+    "records_page_href": records_page_href,
+    "records_mine_href": records_mine_href,
     "inline_widgets": inline_widgets,
     "aggregate": aggregate,
     "aggregate_raw": aggregate_raw,
@@ -1014,6 +1126,8 @@ def render_module(module: Any) -> Markup:
     token_stack = _STACK.set(_STACK.get() + (module,))
     try:
         template = _ENV.get_template(template_name(key))
+        # 上下文就是契约 §6 那五个键，别往里加：模板要什么数据走 helper（jinja
+        # global），这样模板契约不会被某一次改动悄悄撑大。
         return Markup(template.render(module=module, spec=spec, values=state.values,
                                       aggregates=state.aggregates, mode=state.mode))
     except TemplateError as exc:  # a template bug must not 500 the page silently
@@ -1182,7 +1296,8 @@ _SHARED_ICON = (
 
 def _render(descriptor: dict, values: dict | None, aggregates: dict | None,
             mode: str, lookup: str = "", include_unbound: bool = False,
-            title_note: str = "") -> str:
+            title_note: str = "", records: dict | None = None,
+            request: object | None = None) -> str:
     if mode not in MODES:
         raise RenderError(f"mode: 未知视角 {mode!r}")
     problems = _structural_problems(descriptor)
@@ -1194,7 +1309,7 @@ def _render(descriptor: dict, values: dict | None, aggregates: dict | None,
                          aggregates=dict(aggregates or {}), mode=mode,
                          fields_by_key=fields, key_by_standard=key_by_standard,
                          status_words=status_words, seen_fields={}, uid_seq=0,
-                         lookup=lookup)
+                         lookup=lookup, records=records, request=request)
     token_state = _STATE.set(state)
     token_depth = _DEPTH.set(0)
     token_stack = _STACK.set(())
@@ -1222,7 +1337,9 @@ def render_interface(descriptor: dict, values: dict | None = None,
                      aggregates: dict[str, float] | None = None,
                      lookup: str = "",
                      include_unbound: bool = False,
-                     title_note: str = "") -> str:
+                     title_note: str = "",
+                     records: dict | None = None,
+                     request: object | None = None) -> str:
     """Department viewpoint: input modules render widgets, display modules real numbers.
 
     ``lookup`` is the already-rendered result block a lookup box should show on a
@@ -1231,7 +1348,8 @@ def render_interface(descriptor: dict, values: dict | None = None,
     the database and never decides what a query means.
     """
     return _render(descriptor, values, aggregates, mode="edit", lookup=lookup,
-                   include_unbound=include_unbound, title_note=title_note)
+                   include_unbound=include_unbound, title_note=title_note,
+                   records=records, request=request)
 
 
 def render_read_only(descriptor: dict, values: dict | None = None,
