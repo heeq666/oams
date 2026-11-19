@@ -123,3 +123,19 @@ create table oams.activity_votes (
 - 简道云这类外部同步——走平台连接器，不在本层。
 - 主持人独占（claim/heartbeat/接管）——本轮用「部门管理员 + host 角色」代替。
 - 手机专用外壳版式——先用现有外壳在 430 宽度下可用即可。
+
+## 8. 三屏数据的键（冻结，2026-11-19 后端定）
+
+要改名先改这份文档、再改代码，两边同时跟。断言与模板都按这里写。
+
+- `vote_screen(conn, activity_id, member_id)`：`activity / index / total / current / options / counts / rated / participants / my_value / my_note / can_vote / can_host / is_participant`
+- `host_screen(...)`：`activity / items / participants / current_item_id / can_host / options`
+- `items_screen(...)`：`activity / items / participants / options / show_details / can_host`
+
+三条会写错的地方：
+
+1. `vote_screen` 的 `counts`、`rated` 是**当前项**的（没有当前项时 `counts={}`、`rated=0`），不是全场的；全场逐项要看 `host_screen` / `items_screen` 的 `items`。
+2. `current` 与 `items` 每项：`item_id / position / title / subtitle / payload / counts / rated`；`activity` 是 `get_activity` 那套（`activity_id / title / status / org_unit_id / org_code / org_name / options / current_item_id / created_by / created_at / started_at / ended_at`）。
+3. `participants` 名字一样、形状不一样：`vote_screen` 是**人数（int）**，`host_screen` 是**人名单**（`member_id / display_name / role / joined_at`），`items_screen` 又是**人数**。断言别当同一种。
+
+`show_details` 只按 `status='ended'` 判，没有第二个开关；即便开了，放开的也只是聚合粒度（仍然只有 `counts` / `rated`），任何人的单条选值都不出现。
