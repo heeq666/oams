@@ -22,7 +22,7 @@ OAMS（Organizational App Management System，组织应用中台）：组织内 
 
 ## 做部门界面（descriptor）之前必读
 
-`skills/oams-department-interface/SKILL.md` + `docs/architecture/p0-interface-contract.md`。硬约束：容器只排版不做数据；字段必须映射标准字段（至少 `title` / `status` / `evidence`）；状态必须映射到 `planned / in_progress / blocked / done`；模块只能从 `app/oams/modules.py` 的 `MODULE_REGISTRY` 白名单（22 个 key）里选。
+`skills/oams-department-interface/SKILL.md` + `docs/architecture/p0-interface-contract.md`。硬约束：容器只排版不做数据；字段必须映射标准字段（至少 `title` / `status` / `evidence`）；状态必须映射到 `planned / in_progress / blocked / done`；模块只能从 `app/oams/modules.py` 的 `MODULE_REGISTRY` 白名单（23 个 key）里选。
 验收 descriptor / 页面能不能上手时，**要按第三方开发者视角跑**：只给它 `skills/` 里的说明书和一个真 AI，让它从一句话需求写出一页。拿仓库里自己写的样例和自己造的数据当验收不算数——自己出题自己考，验不出外人卡在哪。
 - **页内导航由开发者自己做，框架只负责把位置腾出来**：底栏与左下浮动「开始」面板只是外壳那一条，不侵占页内；要不要侧栏、哪些项进导航，只有开发者知道，我们不提供「原生侧栏组件」、也不替它定导航项。同理别把「页面」想成单页——它可能是个小系统，所以要给的是可组合的框架、模块与元素（`MODULE_REGISTRY` / 组件组），让开发者自己拼。
 - **接入方自报「已完成」不算证据**：外部 AI 只要没收到报错就当成功了——它报「已送审」，库里页面还是草稿（要人补提交才审得到）；也出现过它连错库、自己查不到数据却当成数据不存在。验收一律回页面 / 接口 / 库看实际状态，别把它的完成报告当结论；说明书里也要写明核验看页面与接口，不许直连数据库。

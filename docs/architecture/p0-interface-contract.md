@@ -66,6 +66,7 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `blocker_list` | input | `title: str = ""` | title, blocked_reason, needs_decision, status | blocked_reason, needs_decision | True |
 | `metric_input` | input | `unit: str`、`title: str = ""` | title, metric_value | metric_value | True |
 | `evidence_gallery` | input | `title: str = ""` | title, evidence_url, note | evidence_url | False |
+| `image_block` | input | `src: str = ""`、`caption: str = ""`、`fit: str = "cover"`（`cover` / `contain`） | image_url | — | False |
 | `metric_card` | display | `metric_key: str`、`span: int = 1` | — | — | None |
 | `metric_grid` | display | `metric_keys: list[str]`、`columns: int = 3` | — | — | None |
 | `flow_strip` | display | `metrics: list[str] = []`、`labels: list[str] = []`、`title: str = ""` | — | — | None |
@@ -80,6 +81,8 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 > **`page_nav`（页内导航，2026-11-18 加，注册表第 22 个键）**：左侧一条竖栏，右侧是页面上全部段落，点栏里的名字跳到那一段——**不是切换器，所有段落都在页面上**。导航项和内容都由作者给：`children` 只能是 `card`，卡片标题就是项名、卡片内容就是那一段（框架不猜哪些段落该进导航）。整页只能有一条、只能放在页面最外层、项数 2–8。它**不占嵌套层级**（`page_nav > card > rows` 仍是两层），否则「卡片里放一行」一上来就顶到三层上限。窄屏（≤1024）收掉竖栏，段落本来就在页面上，内容照样读得完。
 
 > **`lookup_box` 是唯一一个 `aggregatable=False` 的 display 模块**（2026-11-01 加，注册表第 21 个键）：它按 `key_field` 查**这一页整页口径**的条目（与列表、数字、状态统计同一口径 `PAGE_ENTRY_SCOPE_SQL`：记在更早那一版的条目，仍然是这一页的条目），只看本页、不跨页跨部门、不参与公司汇总；命中落在更早版本上时，结果卡注明「这条记在更早的那一版上」。只读视角整块剔除它。形态与三态文案见 `docs/design/lookup-box.md`。
+
+> **`image_block`（图片块，2026-11-19 加，注册表第 23 个键）**：一张图配一句说明——地址用 http/https 外链，或本页字段里那张图（`image_url`）。`fit` 取 `cover`（默认，裁切填满）/ `contain`（整图不出框）。只认 http/https（`javascript:` / `data:` 不出图）；取不到时降级成「图片暂时取不到」的占位，不印地址，框架不代理不缓存外链。与 `evidence_gallery` 一样 `aggregatable=False`，但只读视角照旧渲染。形态与硬规矩见 `docs/architecture/media-modules.md`。
 
 **参数写法（2026-10-30 补）**：声明过的参数可以写在 `params` 里，也可以平铺在节点上（`rows: 3` 与 `params: {rows: 3}` 等价；两处都写时以 `params` 为准）。两种写法都按声明校验：`table` 的 `rows` 只能是 1–5 的整数，越界或写错类型**明确报错**（`DATA_RULE_VIOLATION`），不再静默忽略。节点上出现既不是声明参数、也不在节点固定键（`key`/`type`/`order`/`params`/`module_version`/`children`/`source_fields`/`aggregatable`）里的键，同样报错。
 
@@ -353,12 +356,13 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 
 ### 6.2 只读视角剔除「不进公司汇总」的模块
 
-只读是**公司层看数**的视角，不是审核视角。规则：`aggregatable=False` 的模块在 `readonly` 下**整块不渲染**——不是「渲染出来但不给控件」。
+只读是**公司层看数**的视角，不是审核视角。规则：`aggregatable=False` 的模块在 `readonly` 下**整块不渲染**——不是「渲染出来但不给控件」；但证据类与图片块有豁免，见下。
 
-- **为什么**：只读的产物要进公司汇总，进不了汇总的模块留着只占地方；证据区的链接是部门私有的、不出楼，给公司层看既无汇总意义，又多一层外泄面。
-- **现在只有一个**：`evidence_gallery`，`MODULE_REGISTRY` 里唯一的 `aggregatable=False`（`app/oams/modules.py:249`）。
+- **为什么**：只读的产物要进公司汇总，进不了汇总的模块留着只占地方；`lookup_box` 是查询工具、不是这部门的数据，公司视图里留着没有意义。
+- **两个 `False` 不剔除**：`evidence_gallery` 与 `image_block` 都是 `aggregatable=False`，但两者**不**按本规则剔除——只读视角照旧渲染（`app/oams/render.py:1035` 的豁免，2026-11-10 定：看别的部门那一页时，一张图、一份凭证正是「这页做了什么」的证据）。
+- **真正被剔除的是 `lookup_box`**：`aggregatable=False` 且无豁免，只读下整块不渲染。
 - **审核要看证据，走 `preview`**：真实控件 `disabled`、证据区照常渲染。两个视角分工清楚，不冲突。
-- 代码：`render.py:18-20` 的 docstring 写明 "skipped entirely"、`:732` 的 `state.mode == "readonly" and _hidden_in_readonly(...)`、`:755` `_hidden_in_readonly`；测试 `tests/test_render_modules.py:327` 断言只读下不出现 `data-type="evidence_gallery"`。
+- 代码：`render.py:18-20` 的 docstring 写明 "skipped entirely"、`render.py:1002` 的 `state.mode == "readonly" and _hidden_in_readonly(...)`、`render.py:1025` 的 `_hidden_in_readonly`；测试 `tests/test_render_modules.py` 的 `test_readonly_renders_static_fields_only` 按 `INPUT_KEYS` 逐个断言只读没有字段控件，`test_the_lookup_box_is_the_one_display_module_that_takes_typing` 钉 `lookup_box` 只读整块不出现。
 
 ### 6.3 一条条目算不算数：部门一面、公司一面（2026-11-02 定）
 

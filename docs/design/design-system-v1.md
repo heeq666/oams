@@ -196,7 +196,7 @@ GROUP · 浮层（在 B2）： Tooltip、 Menu（面板 200 宽、圆角 18 —�
 
 协作室里已经**没有手画零件**（2026-10-26 ~ 10-27 全部收口）：补充组件 ` 协作室 · 群头`（变体=带返回 702 宽 / 无返回 1047 宽，高 52、内距 12/20、群名 14 Semibold + 群类型 Badge 中性 + 副标题 12、右侧 `chevrons-up-down` 到顶与 `x` 关闭两枚 Lucide 图标）与 ` 分组标题 · 协作室`（244 宽、高 25、上内距 8 + 左 4、11 Medium `text/muted`）；` 会话行` 的头像改 32×32、右侧时间/未读 HUG、`未读点` 换成 `未读数字` 16 圆；四张稿里 16 个手搓 `群行`、5 个 `分组标题`、6 个 `群头` 全部换成实例；`搜索框` = Search 244×40、`输入框` = Input 40 高、`发送` = Button 变体=主要 40×40。
 
-模块层（`BAND · B3 模块 Modules` → `GROUP · 模块` → `Grid · 模块`；注册表现在是 **22 个 key**（2026-11-18 加第 22 个 `page_nav` 页内导航，形态见契约 §1），画布 `Grid · 模块` 出的是其中前 **20** 件——14 个新组件 + 3 个复用 = 20/20 覆盖；第 21 件 `lookup_box` 与第 22 件 `page_nav` 都还没有画布件，两件的形态分别见 `lookup-box.md` 与契约 §1）：容器 8（columns / rows / grid 是排版结构，靠规范不建组件；card、tabs、divider、spacer、page_nav）、录入 6（progress_row、table、timeline、blocker_list、metric_input、evidence_gallery）、展示 7（metric_card、metric_grid、flow_strip 三者复用「数据展示」下的既有件；status_chart、`rank_list`（**在部门指标下暂不可用，见本节下条**）、activity_feed、note_block）。**第 21 个 key 是 `lookup_box`（查件框），2026-11-01 已实现**（契约 `49d2d88` → 模块 `4506cc7`，形态见 `lookup-box.md`）：**无指标（`aggregatable=False`）、不参与汇总**——它只在页内按单号查本页条目，是查询工具不是数据源；也是 display 层**唯一一个 `aggregatable=False`** 的件（另一处 `False` 是录入层的 `evidence_gallery`，不算）。
+模块层（`BAND · B3 模块 Modules` → `GROUP · 模块` → `Grid · 模块`；注册表现在是 **23 个 key**（2026-11-19 加第 23 个 `image_block` 图片块，形态见 `docs/architecture/media-modules.md`；2026-11-18 加第 22 个 `page_nav` 页内导航，形态见契约 §1），画布 `Grid · 模块` 出的是其中前 **20** 件——14 个新组件 + 3 个复用 = 20/20 覆盖；第 21 件 `lookup_box`、第 22 件 `page_nav` 与第 23 件 `image_block` 都还没有画布件，形态分别见 `lookup-box.md`、契约 §1 与 `media-modules.md`）：容器 8（columns / rows / grid 是排版结构，靠规范不建组件；card、tabs、divider、spacer、page_nav）、录入 7（progress_row、table、timeline、blocker_list、metric_input、evidence_gallery、image_block）、展示 7（metric_card、metric_grid、flow_strip 三者复用「数据展示」下的既有件；status_chart、`rank_list`（**在部门指标下暂不可用，见本节下条**）、activity_feed、note_block）。**第 21 个 key 是 `lookup_box`（查件框），2026-11-01 已实现**（契约 `49d2d88` → 模块 `4506cc7`，形态见 `lookup-box.md`）：**无指标（`aggregatable=False`）、不参与汇总**——它只在页内按单号查本页条目，是查询工具不是数据源；也是 display 层**唯一一个 `aggregatable=False`** 的件（录入层另有 `evidence_gallery` 与 `image_block` 两处 `False`，不算）。**第 23 个 key 是 `image_block`（图片块），2026-11-19 加**：一张图配一句说明——地址用 http/https 外链，或本页字段里那张图（`image_url`）；`fit` 取 `cover`（默认，裁切填满）/ `contain`（整图不出框）；只认 http/https，取不到时降级成「图片暂时取不到」占位、不印地址。它同样 `aggregatable=False`、不参与汇总，但只读视角照旧渲染（与证据区同一条豁免，`app/oams/render.py:1035`）。形态与硬规矩见 `docs/architecture/media-modules.md`。
 
 模块层的规格**以本节为准**（2026-10-29 重做，之前是没定规则时画的）：**内容宽 704（板 736 − 内距 16×2）**、**14 件都有两个变体（视图=填报 / 视图=只读）且宽度撑满容器**。**结论：板 736（两件并排的容器里各占一半）、变体各 736、内距 16、内容 704，1px 描边一律画在外侧**——内距保持 16，板 736 − 16×2 = 内容 704；**别用内侧描边 + 内距 15 去凑 704，15 是档外值，为一个数破一条更硬的规则不值**。28 个变体实测：内距 16、描边在外、子件 704、内容 704，后续新增模块照此办理。语义上放进列里就撑满，不再有 460 / 700 两套。**历史：老 700 宽板留下的 666、加宽后忘改的 702，全部收到 704。**块面圆角 18（`radius/control`——它套在 26 的卡里，同层嵌套不重复用 26）、`bg/surface` 底 + 1px `border/default`、内距 16、无阴影；**间距只用 4 / 8 / 12 / 16**（块面纵向 gap 12、子模块与行 gap 8、辅助行 → 正文 4）；**文字一律绑 13 个 text style 之一**（标题 Heading/H3、正文 Body/Small、辅助 Label/Metric、表头与标签 Label/Caption、行内数值 Body/Strong、大数字 Display/Metric），不再只写 family + size。组件本身即块面，不再有「组件 + 外壳」两层。每个组件的 description 里写了对应的 `wh-*` 类名与 FILL 语义，改代码时对着看。
 
@@ -327,7 +327,7 @@ GROUP · 浮层（在 B2）： Tooltip、 Menu（面板 200 宽、圆角 18 —�
 | --- | --- | --- |
 | 3 | `metric_input`、`metric_card` | 一个数、一块数，够放下单位和一位小数 |
 | 4 | `lookup_box` | 一个单号 + 一行结果 |
-| 6 | `blocker_list`、`progress_row`、`note_block`、`activity_feed`、`rank_list`、`timeline`、`status_chart`、`evidence_gallery` | 半行：两个并排正好；独处时也不会把一句话拉成一条长带 |
+| 6 | `blocker_list`、`progress_row`、`note_block`、`activity_feed`、`rank_list`、`timeline`、`status_chart`、`evidence_gallery`、`image_block` | 半行：两个并排正好；独处时也不会把一句话拉成一条长带 |
 | 12 | `table`、`columns`、`rows`、`grid`、`card`、`tabs`、`metric_grid`、`flow_strip`、`divider`、`spacer` | 自带列数的容器、列多的明细表、一排阶段、要横着断开的分隔线 |
 
 - **窄屏往并**：`@media (max-width: 1200px)` 中件与查件框改 12 列（半行装不下一个字段）；`@media (max-width: 760px)` 全部 12 列。
@@ -338,7 +338,7 @@ GROUP · 浮层（在 B2）： Tooltip、 Menu（面板 200 宽、圆角 18 —�
 
 **规则是活的**：换一种页面用途，改的是模块的 `--m-span` 或那一页的格子密度；不用给每个模块回去量像素。
 
-测试在 `tests/test_module_spans.py`（7 条）：格子是不是 12 列 grid、22 个类型是否都报了列数、表格类是否独占整行、小件是否还小、窄屏是否并成整行、有没有哪一页偷偷把正文收窄。
+测试在 `tests/test_module_spans.py`（7 条）：格子是不是 12 列 grid、22 个类型（`page_nav` 有自己的竖栏布局，不在这一条里）是否都报了列数、表格类是否独占整行、小件是否还小、窄屏是否并成整行、有没有哪一页偷偷把正文收窄。
 
 复核（ego，模块预览页，1728 屏）：正文 1601、卡内 1490、12 列各 113.16；`table` / `columns` / `tabs` / `divider` 1490 独占一行；`timeline` 与 `progress_row` 各 739 并排；`metric_input` 364、`lookup_box` 489；`progress_row` 里的输入框 347（改前 722）；页面 `scrollWidth === clientWidth`。截图 `/tmp/span-1728.png`。
 

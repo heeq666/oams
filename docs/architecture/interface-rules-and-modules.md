@@ -56,14 +56,14 @@ OAMS 不是一套固定表单，而是可进化的全公司协同底座。三层
 
 AI 拼部门界面时，只能从这些模块里选（可组合、可排序），自定义模块必须映射到底层模块。
 
-> 本节的表回答「能选哪些模块」；每个模块长什么样、三视图（填报 / 只读 / preview）× 三状态（空 / 数据不全 / 有数据）各该出现什么文案、对应哪个 Figma 节点，以 [模块状态矩阵](module-state-matrix.md) 为准。矩阵 §2 是代码里 `MODULE_REGISTRY` 的 22 个 key，本节是概念层的模块库，两者粒度不同。
+> 本节的表回答「能选哪些模块」；每个模块长什么样、三视图（填报 / 只读 / preview）× 三状态（空 / 数据不全 / 有数据）各该出现什么文案、对应哪个 Figma 节点，以 [模块状态矩阵](module-state-matrix.md) 为准。矩阵 §2 是代码里 `MODULE_REGISTRY` 的 23 个 key，本节是概念层的模块库，两者粒度不同。
 
 **三视图口径（渲染契约，测试锁死）**
 
 | 视角 | 入口 | 控件 | 要点 |
 | --- | --- | --- | --- |
 | `edit` 填报 | `render_interface()` | 可填，控件可操作 | 部门视角；展示件读 `aggregates`，不读描述符里的值 |
-| `readonly` 只读 | `render_read_only()` | **一个 `input` / `select` / `textarea` 都不许出现** | 六个填报模块（`blocker_list` / `evidence_gallery` / `metric_input` / `progress_row` / `table` / `timeline`）在只读里连控件壳子都没有——`tests/test_render_modules.py:282` 按 `INPUT_KEYS` 逐个模块断言；容器与展示件同样不许漏出 `wh-input`（同文件 `:293`）。另外 **`aggregatable=False` 的模块整块不渲染**（现只有 `evidence_gallery`，`app/oams/modules.py:249`）：只读是公司汇总视角，进不了汇总的模块留着没意义，证据只在 `preview` 里看（`render.py:732`、`tests/test_render_modules.py:327`） |
+| `readonly` 只读 | `render_read_only()` | **一个 `input` / `select` / `textarea` 都不许出现** | 七个录入模块（`blocker_list` / `evidence_gallery` / `image_block` / `metric_input` / `progress_row` / `table` / `timeline`）在只读里一个字段控件都没有——`tests/test_render_modules.py` 按 `INPUT_KEYS` 逐个模块断言；容器与展示件同样不许漏出 `wh-input`。另外 **`lookup_box` 整块不渲染**（`aggregatable=False` 且无豁免）：它是查询工具，不是这部门的数据，公司视图里不出现；`evidence_gallery` 与 `image_block` 虽也 `aggregatable=False`，但只读视角照旧渲染（`app/oams/render.py:1035` 的豁免） |
 | `preview` 审核 | `render_preview()` | 真实控件，但 `disabled` 且 `tabindex="-1"` | 假数据；看得见、点不动。审核看的是这页的**定义**——字段对不对、控件类型对不对、表列够不够，所以控件必须在场；`disabled` 不参与提交，安全性不降（`render.py:452-453`） |
 
 `mode` 是三个入口唯一的差别（`render.py:16`），三种视角共用同一份模板，所以任何模板都别按视角写两套结构。

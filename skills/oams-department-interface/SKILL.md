@@ -90,6 +90,8 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 - 卡点：`blocker_list`
 - 汇总：`metric_grid` 或 `status_chart`，加 `note_block` 写一句怎么填
 
+要放图就用 `image_block`（图片块）：一张图配一句说明。地址有两个来源——你写死的 `src`（只认 http/https 外链），或本页有字段映射到 `image_url` 时用那条记录自己的图；`fit` 取 `cover`（默认，裁切填满）或 `contain`（整图不出框）。取不到时页面显示「图片暂时取不到」的占位、不印地址。**别自己写 `<img>`，也别把图片地址塞进 `note_block`**。用法与硬规矩见 `docs/architecture/media-modules.md`。
+
 有参考页时：**直接照抄它的模块结构**，只换字段、状态、文案、指标前缀，别自己重新设计。
 
 两条死规矩：容器（`columns`/`rows`/`grid`/`card`/`tabs`/`divider`/`spacer`）只排版，**里头一个字都不能直接写**——要写话用 `note_block`；容器最多套两层（`columns` 里放 `card` 里再放叶子就是三层，会被拒）。
@@ -192,7 +194,7 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 | `METRIC_UNDEFINED` | 引了不存在的指标 | 本页 emit 一个 `dept.<CODE>.<名>`，或改成引用目录里有的平台指标 |
 | `CAPABILITY_ESCALATION` | 声明了词表外的能力 | 只用那七条 |
 | `CAPABILITY_NOT_IMPLEMENTED` | 写了当前版本还没实现的能力 | 删掉那个没实现的能力 |
-| `MODULE_NOT_WHITELISTED` | 模块名不在白名单 | 只用那 22 个（8 容器 / 6 录入 / 8 展示） |
+| `MODULE_NOT_WHITELISTED` | 模块名不在白名单 | 只用那 23 个（8 容器 / 7 录入 / 8 展示） |
 | `LAYOUT_TOO_DEEP` | 容器套太深 | 最多两层：容器里放容器，叶子在第二层 |
 | `DATA_RULE_VIOLATION` | 数据对不上 | 看它写的路径：部门码/岗位码不存在、字段重复、`display_only` 却 `aggregatable:true` |
 
