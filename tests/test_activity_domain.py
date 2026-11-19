@@ -402,3 +402,96 @@ def test_progress_counts_rated_people_per_item(env):
     assert progress["current"]["rated"] == 1
     assert progress["current"]["total"] == 2
     assert [row["rated"] for row in progress["items"]] == [1, 0]
+
+
+# --------------------------------------------------------------------------- #
+# 会期里增删参与人
+# --------------------------------------------------------------------------- #
+
+
+def test_removing_the_last_host_is_refused(env):
+    activity_id, _ = _make(env, participants=(env["voter"],), live=True)
+
+    with pytest.raises(activity.ActivityError, match="不能移出最后一位主持人"):
+        activity.leave_activity(env["conn"], activity_id, env["host"], actor_id=env["host"])
+
+    # 多一位主持人之后就能移了：不会出现「没人能切项」的局面。
+    activity.join_activity(env["conn"], activity_id, env["voter"], role="host", actor_id=env["host"])
+    removed = activity.leave_activity(env["conn"], activity_id, env["host"], actor_id=env["voter"])
+    assert removed["role"] == "host"
+    assert activity.can_host(env["conn"], env["voter"], activity_id) is True
+
+
+def test_a_removed_participant_keeps_their_votes_and_the_tally(env):
+    activity_id, items = _make(env, participants=(env["voter"],), live=True)
+    activity.cast_vote(env["conn"], activity_id, items[0]["item_id"], member_id=env["voter"], value="S")
+
+    removed = activity.leave_activity(env["conn"], activity_id, env["voter"], actor_id=env["host"])
+    assert removed["removed_with_votes"] is True
+    assert removed["votes"] == 1
+
+    summary = activity.vote_summary(env["conn"], activity_id, member_id=env["host"])
+    assert summary["items"][0]["counts"]["S"] == 1, "人被移出，他那一票仍然是这场会的记录"
+    assert summary["items"][0]["rated"] == 1
+
+    with pytest.raises(activity.ActivityError, match="仅本场参与人可以投票"):
+        activity.cast_vote(env["conn"], activity_id, items[0]["item_id"], member_id=env["voter"], value="A")
+
+
+def test_removing_a_participant_needs_host_rights(env):
+    activity_id, _ = _make(env, participants=(env["voter"],), live=True)
+
+    with pytest.raises(activity.ActivityError, match="只有该部门管理员或本场主持人"):
+        activity.leave_activity(env["conn"], activity_id, env["host"], actor_id=env["voter"])
+
+
+def test_leaving_someone_who_is_not_in_the_meeting_is_refused(env):
+    activity_id, _ = _make(env, participants=(env["voter"],), live=True)
+
+    with pytest.raises(activity.ActivityError, match="不在本场参与人里"):
+        activity.leave_activity(env["conn"], activity_id, env["outsider"], actor_id=env["host"])
+
+    activity.end_activity(env["conn"], activity_id, actor_id=env["host"])
+    with pytest.raises(activity.ActivityError, match="活动已结束，不能再调整参与人"):
+        activity.leave_activity(env["conn"], activity_id, env["voter"], actor_id=env["host"])
+
+
+# --------------------------------------------------------------------------- #
+# 结束可恢复
+# --------------------------------------------------------------------------- #
+
+
+def test_an_ended_activity_can_be_resumed(env):
+    activity_id, items = _make(env, participants=(env["voter"],), items=2, live=True)
+    activity.switch_current_item(env["conn"], activity_id, items[1]["item_id"], actor_id=env["host"])
+    activity.end_activity(env["conn"], activity_id, actor_id=env["host"])
+    assert activity.get_activity(env["conn"], activity_id, env["host"])["current_item_id"] is None
+
+    resumed = activity.resume_activity(env["conn"], activity_id, actor_id=env["host"])
+    assert resumed["status"] == "live"
+    assert resumed["ended_at"] is None
+    assert resumed["current_item_id"] == items[0]["item_id"], "恢复后当前项回到第 1 项"
+
+    kinds = [row["event_type"] for row in _events(env, activity_id)]
+    assert "activity.resume" in kinds
+    assert "恢复了活动" in next(row["reason"] for row in _events(env, activity_id)
+                                if row["event_type"] == "activity.resume")
+
+    # 接回来以后能继续投票、也能再结束一次。
+    activity.cast_vote(env["conn"], activity_id, items[0]["item_id"], member_id=env["voter"], value="B")
+    assert activity.items_screen(env["conn"], activity_id, env["voter"])["show_details"] is False
+
+
+def test_only_an_ended_activity_can_be_resumed(env):
+    activity_id, _ = _make(env, participants=(env["voter"],), live=True)
+
+    with pytest.raises(activity.ActivityError, match="只有已结束的活动可以恢复"):
+        activity.resume_activity(env["conn"], activity_id, actor_id=env["host"])
+
+
+def test_resuming_needs_host_rights(env):
+    activity_id, _ = _make(env, participants=(env["voter"],), live=True)
+    activity.end_activity(env["conn"], activity_id, actor_id=env["host"])
+
+    with pytest.raises(activity.ActivityError, match="只有该部门管理员或本场主持人"):
+        activity.resume_activity(env["conn"], activity_id, actor_id=env["voter"])

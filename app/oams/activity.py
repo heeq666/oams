@@ -48,6 +48,8 @@ __all__ = [
     "end_activity",
     "switch_current_item",
     "join_activity",
+    "leave_activity",
+    "resume_activity",
     "cast_vote",
     "vote_summary",
     "my_votes",
@@ -538,6 +540,38 @@ def end_activity(conn, activity_id: Any, *, actor_id: Any) -> dict[str, Any]:
     return get_activity(conn, activity_id, actor_id)
 
 
+def resume_activity(conn, activity_id: Any, *, actor_id: Any) -> dict[str, Any]:
+    """把误点「结束」的会接回来：ended → live。
+
+    现场点错结束是必然会发生的，一次性结束等于让人重来一场。恢复时
+    ``ended_at`` 置空、当前项回到第 1 项（结束会把指针清掉），已投的票原样保留。
+    """
+    row = _activity(conn, activity_id)
+    _require_host(conn, actor_id, row)
+    if row["status"] != STATUS_ENDED:
+        raise ActivityError("只有已结束的活动可以恢复。")
+    items = _items(conn, row["activity_id"])
+    if not items:
+        raise ActivityError("活动还没有项目，先加一项再恢复。")
+
+    current = row["current_item_id"] or items[0]["item_id"]
+    target = next((item for item in items if item["item_id"] == current), items[0])
+    conn.execute(
+        """UPDATE oams.activities
+              SET status = 'live', ended_at = NULL, current_item_id = %s
+            WHERE activity_id = %s""",
+        (target["item_id"], row["activity_id"]),
+    )
+    _audit(
+        conn, actor_id, "activity.resume", row["activity_id"],
+        f"恢复了活动「{row['title']}」，当前项回到第 {target['position']} 项「{target['title']}」。",
+        {"status": STATUS_LIVE, "current_item_id": str(target["item_id"]),
+         "position": target["position"]},
+        {"activity_id": str(row["activity_id"])},
+    )
+    return get_activity(conn, activity_id, actor_id)
+
+
 def switch_current_item(conn, activity_id: Any, item_id: Any, *, actor_id: Any) -> dict[str, Any]:
     """切当前项：只有进行中的活动能切，切完其他人的屏靠轮询跟上。"""
     row = _activity(conn, activity_id)
@@ -600,6 +634,50 @@ def join_activity(conn, activity_id: Any, member_id: Any, *, role: str = ROLE_VO
             WHERE activity_id = %s AND member_id = %s""",
         (row["activity_id"], member),
     ).fetchone()
+
+
+def leave_activity(conn, activity_id: Any, member_id: Any, *,
+                   actor_id: Any) -> dict[str, Any]:
+    """把一个人移出这一场（只有主持人／部门管理员能踢）。
+
+    已投的票**不删**：人走了，他那一票仍是这场会的记录，清单照常统计。
+    返回里的 ``removed_with_votes`` 说明这次移除带走了仍在用的票，
+    界面据此提示，别让人以为清空了他的选择。
+    """
+    row = _activity(conn, activity_id)
+    _require_host(conn, actor_id, row)
+    if row["status"] == STATUS_ENDED:
+        raise ActivityError("活动已结束，不能再调整参与人。")
+    member = _uuid(member_id)
+    role = _participant_role(conn, row["activity_id"], member)
+    if role is None:
+        raise ActivityError("这个人不在本场参与人里。")
+
+    if role == ROLE_HOST:
+        hosts = conn.execute(
+            """SELECT count(*) AS n FROM oams.activity_participants
+                WHERE activity_id = %s AND role = 'host'""",
+            (row["activity_id"],),
+        ).fetchone()["n"]
+        if hosts <= 1:
+            raise ActivityError("不能移出最后一位主持人，否则没人能切换项目。")
+
+    votes = conn.execute(
+        """SELECT count(*) AS n FROM oams.activity_votes
+            WHERE activity_id = %s AND member_id = %s""",
+        (row["activity_id"], member),
+    ).fetchone()["n"]
+    conn.execute(
+        "DELETE FROM oams.activity_participants WHERE activity_id = %s AND member_id = %s",
+        (row["activity_id"], member),
+    )
+    return {
+        "activity_id": row["activity_id"],
+        "member_id": member,
+        "role": role,
+        "removed_with_votes": votes > 0,
+        "votes": votes,
+    }
 
 
 def cast_vote(conn, activity_id: Any, item_id: Any, *, member_id: Any, value: Any,
