@@ -1,0 +1,96 @@
+/* 活动（一场会）三屏：投票屏 / 控制台 / 只读清单。
+   契约见 docs/architecture/activity-sessions.md §4。三屏共用这一份样式，
+   颜色、圆角、间距全部取外壳令牌（base.html :root），不写字面值。
+
+   两处刻意偏离「控件基准线 30」：
+   - 选值按钮 44 高：契约 §4.1 要求「逐个大按钮」，手机上要有可点的面积；
+     44 与登录卡（.auth-card button）在同一档，是外壳里已有的先例。
+   - 控制台行内的小按钮仍是 30（按钮默认档），它们不是一屏的主操作。 */
+
+/* ── 版心 ─────────────────────────────────────────────────────── */
+/* 投票屏手机优先，桌面也收成一列：一屏只做一件事，宽了反而不像一场会。
+   控制台与清单是多列内容，放宽到 980 才够一张表。 */
+.activity { max-width: 560px; margin: 0 auto; }
+.activity.wide { max-width: 980px; }
+
+/* ── 头部：活动名 + 状态小标签 ───────────────────────────────── */
+.activity-head { margin-bottom: 16px; }
+.activity-head h1 { margin: 0 0 8px; }
+.activity-meta { display: flex; flex-wrap: wrap; gap: 8px; }
+.activity-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 8px;
+  border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--card);
+  color: var(--muted); font-size: 12px; line-height: 18px; }
+.activity-step { color: var(--muted); font-size: 12px; line-height: 18px; }
+.activity-sub { margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 20px; }
+
+/* ── 当前项：标题、说明、字段逐行 ─────────────────────────────── */
+.activity-question { padding: 16px; margin-bottom: 16px; border: 1px solid var(--line);
+  border-radius: var(--r-card); background: var(--card); }
+.activity-question h2 { margin: 8px 0 0; font-size: 18px; line-height: 26px; }
+.activity-question > .activity-step + h2 { margin-top: 8px; }
+
+/* 字段只展示不解析，所以一律「名 → 值」两列；值长就换行，不截断。 */
+.activity-payload { margin: 12px 0 0; display: grid; gap: 8px; font-size: 13px; line-height: 20px; }
+.activity-payload-row { display: flex; gap: 12px; }
+.activity-payload-row .k { flex: none; min-width: 4em; color: var(--muted); }
+.activity-payload-row .v { color: var(--ink); word-break: break-word; }
+
+/* ── 选值：一列大按钮 ────────────────────────────────────────── */
+/* 已投的那个整块反色，并且靠底下的「已投」说明，不只靠颜色——
+   色弱和灰度屏上也要能看出来。 */
+.activity-options { display: grid; gap: 8px; margin-bottom: 16px; }
+.activity-option { height: 44px; width: 100%; padding: 0 16px; display: flex; align-items: center;
+  justify-content: space-between; background: var(--card); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--r-pill); font-size: 15px; cursor: pointer; }
+.activity-option:hover { background: var(--subtle); }
+.activity-option.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.activity-option.on:hover { background: var(--accent-hover); }
+.activity-option:disabled { cursor: default; opacity: .55; }
+.activity-option.on:disabled { opacity: 1; }
+
+/* ── 提示与切项 ──────────────────────────────────────────────── */
+.activity-note { margin: 0 0 12px; padding: 8px 12px; border-radius: var(--r-small);
+  background: var(--subtle); color: var(--ink-2); font-size: 13px; line-height: 20px; }
+.activity-note a { color: var(--accent); }
+
+/* 上一项 / 下一项：只有主持人看得到。两个按钮一左一右，中间留空。 */
+.activity-switch { display: flex; justify-content: space-between; gap: 8px; }
+
+.activity-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+.activity-toolbar form { margin: 0; }
+
+/* ── 表：项 × 各档计数 × 已评人数 ───────────────────────────── */
+.activity-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.activity-table th, .activity-table td { padding: 8px 12px; text-align: left;
+  border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+.activity-table th { color: var(--muted); font-weight: 500; }
+.activity-table td.num, .activity-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.activity-table tr.on td { background: var(--subtle); }
+.activity-table tr.on td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
+
+/* 行内动作：切项 / 上移 / 下移 / 删除，四个小按钮排一行，窄了自动折行。 */
+.activity-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.activity-row-actions form { margin: 0; }
+.activity-row-actions button { padding: 4px 12px; font-size: 12px; line-height: 18px; }
+
+/* 控制台那张卡里的加项表单，走外壳 .field 的 8 间距，这里只补上下留白。 */
+.activity .card { padding: 16px; margin-bottom: 16px; }
+.activity .card .field { margin-bottom: 8px; }
+.activity .card button[type="submit"] { margin-top: 8px; }
+
+/* ── 窄档：表格改成「一项一块」，标签从 data-label 取 ─────────── */
+/* 768 档一屏放不下「序 / 项 / 5 档 / 已评 / 操作」这几列，硬压会把字挤成省略号。
+   窄档换形态而不是换字号：表头藏掉，每行变一块，每格前面印自己的列名。 */
+@media (max-width: 900px) {
+  .activity-stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip: rect(0 0 0 0); white-space: nowrap; }
+  .activity-stack, .activity-stack tbody, .activity-stack tr, .activity-stack td { display: block; width: 100%; }
+  .activity-stack tr { padding: 12px 0; border-bottom: 1px solid var(--line-soft); }
+  .activity-stack tr.on { background: var(--subtle); }
+  .activity-stack tr.on td:first-child { box-shadow: none; }
+  .activity-stack td { border: 0; padding: 4px 12px; display: flex; gap: 12px; align-items: baseline; }
+  .activity-stack td.num { text-align: left; }
+  .activity-stack td::before { content: attr(data-label); flex: none; min-width: 3em;
+    color: var(--muted); font-size: 12px; }
+  .activity-stack td:first-child { padding-top: 0; }
+}
