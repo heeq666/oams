@@ -24,6 +24,7 @@ OAMS（Organizational App Management System，组织应用中台）：组织内 
 
 `skills/oams-department-interface/SKILL.md` + `docs/architecture/p0-interface-contract.md`。硬约束：容器只排版不做数据；字段必须映射标准字段（至少 `title` / `status` / `evidence`）；状态必须映射到 `planned / in_progress / blocked / done`；模块只能从 `app/oams/modules.py` 的 `MODULE_REGISTRY` 白名单（22 个 key）里选。
 验收 descriptor / 页面能不能上手时，**要按第三方开发者视角跑**：只给它 `skills/` 里的说明书和一个真 AI，让它从一句话需求写出一页。拿仓库里自己写的样例和自己造的数据当验收不算数——自己出题自己考，验不出外人卡在哪。
+- **页内导航由开发者自己做，框架只负责把位置腾出来**：底栏与左下浮动「开始」面板只是外壳那一条，不侵占页内；要不要侧栏、哪些项进导航，只有开发者知道，我们不提供「原生侧栏组件」、也不替它定导航项。同理别把「页面」想成单页——它可能是个小系统，所以要给的是可组合的框架、模块与元素（`MODULE_REGISTRY` / 组件组），让开发者自己拼。
 - **接入方自报「已完成」不算证据**：外部 AI 只要没收到报错就当成功了——它报「已送审」，库里页面还是草稿（要人补提交才审得到）；也出现过它连错库、自己查不到数据却当成数据不存在。验收一律回页面 / 接口 / 库看实际状态，别把它的完成报告当结论；说明书里也要写明核验看页面与接口，不许直连数据库。
 
 ## 运行
@@ -59,7 +60,7 @@ OAMS_DATABASE_URL=... .venv/bin/python -m pytest   # 不给库地址 = 整批 db
 - `app/oams/` —— 应用本体：`modules.py`（模块注册表）、`templates/`、`static/`、`mcp/`（12 个沙箱工具 + 12 个连真站点的工具：`oams_departments` / `oams_check_descriptor` / `oams_submit_page` / `oams_page_definition` / `oams_department_pages` / `oams_read_entries` / `oams_submit_entry` / `oams_record_action` / `oams_attach_evidence` / `oams_review_page` / `oams_my_work_items` / `oams_submit_progress`）、`files.py`（凭证文件存盘与类型判定）、`cli.py`
 - `docs/architecture/` —— 契约与方案（`plugin-host-concept.md` 是现行主线，`v1-ui-redesign-plan.md` 已作废）；`collab-room-implementation-plan.md` 是协作室的实现清单（设计稿见 `docs/design/design-system-v1.md` §7）
 - `docs/design/` —— 界面规范与令牌
-- `app/oams/schema.sql` —— **唯一一份**建表脚本：**23 张表 + 1 个视图**（`work_item_current_state`），`oams db init` 幂等执行。按 `information_schema.tables` 数会是 **24**（视图也占一行），别当成多建了一张表；老库可能还留着旧的迁移台账 `oams.schema_migrations`（`db init` 既不再建也不删），那样会数出 25。双角色时期的建库脚本已删除（2026-11-02）；现在只有单角色，建库建表见 `oams db init`
+- `app/oams/schema.sql` —— **唯一一份**建表脚本：**28 张表 + 1 个视图**（`work_item_current_state`），`oams db init` 幂等执行。按 `information_schema.tables` 数会是 **29**（视图也占一行），别当成多建了一张表；老库可能还留着旧的迁移台账 `oams.schema_migrations`（`db init` 既不再建也不删），那样会数出 30。双角色时期的建库脚本已删除（2026-11-02）；现在只有单角色，建库建表见 `oams db init`
 - `examples/` —— 能过校验的 descriptor 样本；`skills/` —— 给外部 AI 的 skill（三个：`oams-department-interface` 做部门界面、`oams-design-system` 做页面与组件、`oams-connect` 接入 OAMS 拿票；引用时写真实目录名，别指向不存在的路径）
 - `data/` —— 演示种子：主种子 `neutral-demo-departments.json` **别动**（现有数据与测试基线按它算），要加部门就另开一份（如 `it-department.json`），灌库走 `scripts/load_department_data.py <file> --apply`，这样下一个 clone 的人能复现演示站的前置。
 
