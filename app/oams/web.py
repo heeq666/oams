@@ -5809,11 +5809,12 @@ def _activity_uuid(raw: str) -> UUID:
         raise HTTPException(status_code=404, detail="没有这场活动")
 
 
-def _activity_exists(conn, activity_id: UUID) -> bool:
-    """这场活动在不在。不在给 404，别退成一句「回看板」。"""
-    row = conn.execute("select 1 from oams.activities where activity_id = %s",
-                       (activity_id,)).fetchone()
-    return row is not None
+def _activity_or_404(conn, activity_id: UUID) -> None:
+    """这场活动在不在。不在给 404，别退成一句「回看板」；判据问 activity，不在这里拼 SQL。"""
+    try:
+        _activity_module().get_activity(conn, activity_id)
+    except _activity_module().ActivityError:
+        raise HTTPException(status_code=404, detail="没有这场活动")
 
 
 def _activity_signed_in(request: Request):
@@ -5919,8 +5920,7 @@ def activity_vote_page(request: Request, activity_id: str):
     wanted = _activity_uuid(activity_id)
     try:
         with connection() as conn:
-            if not _activity_exists(conn, wanted):
-                raise HTTPException(status_code=404, detail="没有这场活动")
+            _activity_or_404(conn, wanted)
             context = _activity_vote_view(conn, wanted, member["member_id"])
     except _activity_module().ActivityError as exc:
         return _activity_error(request, exc)
@@ -5937,8 +5937,7 @@ def activity_vote_body(request: Request, activity_id: str):
     wanted = _activity_uuid(activity_id)
     try:
         with connection() as conn:
-            if not _activity_exists(conn, wanted):
-                raise HTTPException(status_code=404, detail="没有这场活动")
+            _activity_or_404(conn, wanted)
             context = _activity_vote_view(conn, wanted, member["member_id"])
     except _activity_module().ActivityError as exc:
         return _activity_error(request, exc)
@@ -5981,8 +5980,7 @@ def activity_host_page(request: Request, activity_id: str, error: str | None = N
     wanted = _activity_uuid(activity_id)
     try:
         with connection() as conn:
-            if not _activity_exists(conn, wanted):
-                raise HTTPException(status_code=404, detail="没有这场活动")
+            _activity_or_404(conn, wanted)
             context = _activity_host_rows(conn, wanted, member["member_id"])
     except _activity_module().ActivityError as exc:
         return _activity_error(request, exc)
@@ -5999,8 +5997,7 @@ def activity_host_body(request: Request, activity_id: str):
     wanted = _activity_uuid(activity_id)
     try:
         with connection() as conn:
-            if not _activity_exists(conn, wanted):
-                raise HTTPException(status_code=404, detail="没有这场活动")
+            _activity_or_404(conn, wanted)
             context = _activity_host_rows(conn, wanted, member["member_id"])
     except _activity_module().ActivityError as exc:
         return _activity_error(request, exc)
@@ -6153,8 +6150,7 @@ def activity_items_page(request: Request, activity_id: str, detail: int = Query(
     mod = _activity_module()
     try:
         with connection() as conn:
-            if not _activity_exists(conn, wanted):
-                raise HTTPException(status_code=404, detail="没有这场活动")
+            _activity_or_404(conn, wanted)
             screen = mod.items_screen(conn, wanted, member["member_id"])
     except mod.ActivityError as exc:
         return _activity_error(request, exc)
