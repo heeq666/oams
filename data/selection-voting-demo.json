@@ -1,0 +1,249 @@
+{
+  "activity": {
+    "title": "26C 秋选品会",
+    "options": [
+      "S",
+      "A",
+      "B+",
+      "B",
+      "C"
+    ]
+  },
+  "items": [
+    {
+      "position": 1,
+      "title": "NBMY26049 双排扣可拆卸毛领麻花开衫毛衣",
+      "subtitle": "毛衣 · 26C秋1-2波 · 郑国强",
+      "payload": {
+        "sku": "NBMY26049",
+        "name": "双排扣可拆卸毛领麻花开衫毛衣",
+        "category": "毛衣",
+        "wave": "26C秋1-2波",
+        "designer": "郑国强",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 2,
+      "title": "NBMY26088 波点毛衣",
+      "subtitle": "毛衣 · 26C秋1-2波 · 郑国强",
+      "payload": {
+        "sku": "NBMY26088",
+        "name": "波点毛衣",
+        "category": "毛衣",
+        "wave": "26C秋1-2波",
+        "designer": "郑国强",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 3,
+      "title": "NBJK26104 翻毛领波点羊羔毛外套",
+      "subtitle": "外套 · 26C秋3-4波 · 郑国强",
+      "payload": {
+        "sku": "NBJK26104",
+        "name": "翻毛领波点羊羔毛外套",
+        "category": "外套",
+        "wave": "26C秋3-4波",
+        "designer": "郑国强",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 4,
+      "title": "NBJK26084 双排扣翻领袖口拼接格纹中短款风衣",
+      "subtitle": "外套 · 26C秋3-4波 · 陈小霞",
+      "payload": {
+        "sku": "NBJK26084",
+        "name": "双排扣翻领袖口拼接格纹中短款风衣",
+        "category": "外套",
+        "wave": "26C秋3-4波",
+        "designer": "陈小霞",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 5,
+      "title": "NBCX26094 交叉领一字肩收腰长袖",
+      "subtitle": "长袖 · 26C夏秋过度 · 张颖-初级设计师",
+      "payload": {
+        "sku": "NBCX26094",
+        "name": "交叉领一字肩收腰长袖",
+        "category": "长袖",
+        "wave": "26C夏秋过度",
+        "designer": "张颖-初级设计师",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 6,
+      "title": "NBCX26167 深V领低胸扭结显瘦长袖",
+      "subtitle": "长袖 · 26C夏秋过度 · 李玲珑-设计师",
+      "payload": {
+        "sku": "NBCX26167",
+        "name": "深V领低胸扭结显瘦长袖",
+        "category": "长袖",
+        "wave": "26C夏秋过度",
+        "designer": "李玲珑-设计师",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 7,
+      "title": "NBCK26053 黑色原牛直筒版型牛仔长裤",
+      "subtitle": "长裤 · 26C秋1-2波 · 郑国强",
+      "payload": {
+        "sku": "NBCK26053",
+        "name": "黑色原牛直筒版型牛仔长裤",
+        "category": "长裤",
+        "wave": "26C秋1-2波",
+        "designer": "郑国强",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 8,
+      "title": "NBCK26067 羊毛空气层低腰休闲垂感卫裤",
+      "subtitle": "长裤 · 26C秋1-2波 · 张颖-初级设计师",
+      "payload": {
+        "sku": "NBCK26067",
+        "name": "羊毛空气层低腰休闲垂感卫裤",
+        "category": "长裤",
+        "wave": "26C秋1-2波",
+        "designer": "张颖-初级设计师",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 9,
+      "title": "NBWY26105 羊毛空气层套装卫衣",
+      "subtitle": "卫衣 · 26C秋1-2波 · 郑国强",
+      "payload": {
+        "sku": "NBWY26105",
+        "name": "羊毛空气层套装卫衣",
+        "category": "卫衣",
+        "wave": "26C秋1-2波",
+        "designer": "郑国强",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 10,
+      "title": "NBWY26103 波点串标插肩短款卫衣",
+      "subtitle": "卫衣 · 26C秋3-4波 · 张颖-初级设计师",
+      "payload": {
+        "sku": "NBWY26103",
+        "name": "波点串标插肩短款卫衣",
+        "category": "卫衣",
+        "wave": "26C秋3-4波",
+        "designer": "张颖-初级设计师",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 11,
+      "title": "NBCS26059 长袖v领波点衬衫",
+      "subtitle": "衬衫 · 26C夏秋过度 · 李玲珑-设计师",
+      "payload": {
+        "sku": "NBCS26059",
+        "name": "长袖v领波点衬衫",
+        "category": "衬衫",
+        "wave": "26C夏秋过度",
+        "designer": "李玲珑-设计师",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 12,
+      "title": "NBCS26048 设计感宽松收腰显瘦长袖衬衣",
+      "subtitle": "衬衫 · 26C夏秋过度 · 李玲珑-设计师",
+      "payload": {
+        "sku": "NBCS26048",
+        "name": "设计感宽松收腰显瘦长袖衬衣",
+        "category": "衬衫",
+        "wave": "26C夏秋过度",
+        "designer": "李玲珑-设计师",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 13,
+      "title": "NBQZ26020 高智感格子半身裙",
+      "subtitle": "裙子 · 26C秋1-2波 · 李玲珑-设计师",
+      "payload": {
+        "sku": "NBQZ26020",
+        "name": "高智感格子半身裙",
+        "category": "裙子",
+        "wave": "26C秋1-2波",
+        "designer": "李玲珑-设计师",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 14,
+      "title": "NBQZ26018 空气层套装基础短裙",
+      "subtitle": "裙子 · 26C秋1-2波 · 郑国强",
+      "payload": {
+        "sku": "NBQZ26018",
+        "name": "空气层套装基础短裙",
+        "category": "裙子",
+        "wave": "26C秋1-2波",
+        "designer": "郑国强",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 15,
+      "title": "NBYR26004 立领白鸭绒羽绒马甲冬季保暖背心外套",
+      "subtitle": "羽绒服 · 26C秋3-4波 · 陈小霞",
+      "payload": {
+        "sku": "NBYR26004",
+        "name": "立领白鸭绒羽绒马甲冬季保暖背心外套",
+        "category": "羽绒服",
+        "wave": "26C秋3-4波",
+        "designer": "陈小霞",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 16,
+      "title": "NBYR26001 无胆防绒倒绗线排骨羽绒服",
+      "subtitle": "羽绒服 · 26C秋3-4波 · 李玲珑-设计师",
+      "payload": {
+        "sku": "NBYR26001",
+        "name": "无胆防绒倒绗线排骨羽绒服",
+        "category": "羽绒服",
+        "wave": "26C秋3-4波",
+        "designer": "李玲珑-设计师",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 17,
+      "title": "NBBX26016 可调节肩带褶皱吊带罩衫两件套",
+      "subtitle": "背心 · 26C夏秋过度 · 欧雨欣-设计助理",
+      "payload": {
+        "sku": "NBBX26016",
+        "name": "可调节肩带褶皱吊带罩衫两件套",
+        "category": "背心",
+        "wave": "26C夏秋过度",
+        "designer": "欧雨欣-设计助理",
+        "brand": "NICEBAD"
+      }
+    },
+    {
+      "position": 18,
+      "title": "NBBX26023 天丝莱赛尔仿羊毛U领背心",
+      "subtitle": "背心 · 26C夏秋过度 · 郑国强",
+      "payload": {
+        "sku": "NBBX26023",
+        "name": "天丝莱赛尔仿羊毛U领背心",
+        "category": "背心",
+        "wave": "26C夏秋过度",
+        "designer": "郑国强",
+        "brand": "NICEBAD"
+      }
+    }
+  ],
+  "note": "取自真实工程 .runtime/design-catalog-cache.json 的 18 款（限 26C 波次、有设计师）；图片 URL 带签名已剔除，不入库。"
+}
