@@ -81,6 +81,23 @@ create table oams.activity_votes (
 
 拒绝口径：域函数一律抛 `activity.ActivityError`，`str(exc)` 就是可以直接显示给用户的中文句子——界面不再自己编拒绝文案。
 
+### 3.1 域函数入口（`app/oams/activity.py` 的 `__all__`）
+
+改会期只能走这些函数，别在 web 层自己写 SQL：
+
+| 函数 | 做什么 | 谁能做 |
+|---|---|---|
+| `create_activity(conn, *, actor_id, org_unit_id, title, options=None, participant_ids=())` | 建一场会（草稿态），可同时定参与人 | 部门管理员 |
+| `add_item` / `reorder_items` / `delete_item` | 加项、调顺序、删项 | 主持人 |
+| `start_activity` / `end_activity` | 开始（草稿→进行中）、结束（进行中→已结束，当前项指针清空） | 主持人 |
+| `switch_current_item` | 切当前项 | 主持人 |
+| `join_activity(conn, activity_id, member_id, *, role='voter', actor_id=None)` | 把人加进参与人名单（投票人／主持人） | 主持人 |
+| `leave_activity(conn, activity_id, member_id, *, actor_id)` | 把人移出参与人名单；**不许踢最后一位主持人**，live 能踢、ended 后拒；**票不删**，返回里给 `removed_with_votes` 与 `votes`，清单照常统计 | 主持人 |
+| `resume_activity(conn, activity_id, *, actor_id)` | 只能 ended→live：`ended_at` 置空、当前项回第 1 项、写 `activity.resume` 审计 | 主持人 |
+| `cast_vote(conn, activity_id, item_id, *, member_id, value, note=None)` | 投或改自己那一票（只能当前项、只能 live） | 参与人 |
+
+读侧：`get_activity` / `list_activities`（带 `item_count` / `participant_count` / `my_role` / `can_host`）/ `vote_summary` / `my_votes` / `participant_progress` / `can_host`，以及三屏 `vote_screen` / `host_screen` / `items_screen`（键冻结，见 §8）。
+
 ## 4. 三屏
 
 1. `/activities/{activity_id}` —— 参与人投票屏（手机优先）
@@ -102,8 +119,8 @@ create table oams.activity_votes (
 ## 5. 与既有模型的关系
 
 - **不进 descriptor**：descriptor 描述「无状态页面」；活动是「有状态的会」。descriptor 的 `actions` 是记录级状态流转，不是会期控制。
-- **审计**：开始、结束、切项、删项写 `workforce_audit_events`（`activity.start` / `activity.end` / `activity.switch_item` / `activity.item_delete`）；
-  **投票不写审计**（一次会几百条，噪声会淹掉真记录），投票结果本身就在 `activity_votes` 里。
+- **审计**：开始、结束、切项、删项、恢复写 `workforce_audit_events`（`activity.start` / `activity.end` / `activity.switch_item` / `activity.item_delete` / `activity.resume`）；
+  **投票与参与人增删不写审计**（一次会几百条，噪声会淹掉真记录），投票结果本身就在 `activity_votes` 里。
 - **导出**：清单页后续接 `export:dept`，本轮不做。
 - **MCP**：本轮不加工具；下一轮加「建活动 / 加项 / 看汇总」三个。
 
@@ -116,6 +133,8 @@ create table oams.activity_votes (
 4. 参与者接口返回里**不含**任何别人的 `member_id + value` 组合（用例断言，不是口头保证）。
 5. 结束后清单页出现全部 18 项与各档计数；结束前该入口不出现。
 6. 非参与人打开投票屏：能看当前项，点按钮被拒（403 或页面明确提示），不是静默无反应。
+7. 结束后能恢复：主持人点「恢复活动」→ 状态回进行中、当前项回到第 1 项、结束后才出现的那张清单收起；恢复后投票照常落库。
+8. 把人移出参与人名单：**他投过的票不删、清单计数不变**；最后一位主持人移不掉（被拒并给出中文原因）。
 
 ## 7. 不做的（本轮明确排除）
 
