@@ -169,7 +169,9 @@
 .wh-interface-body > .wh-m[data-type="metric_grid"],
 .wh-interface-body > .wh-m[data-type="flow_strip"],
 .wh-interface-body > .wh-m[data-type="divider"],
-.wh-interface-body > .wh-m[data-type="spacer"] { --m-span: 12; }
+.wh-interface-body > .wh-m[data-type="spacer"],
+.wh-interface-body > .wh-m[data-type="record_list"],
+.wh-interface-body > .wh-m[data-type="record_detail"] { --m-span: 12; }
 
 /* 1200 以下：半行只剩 400 出头、一个字段 170 宽，已经装不下；中件与查件框
    独占一行，小件仍然两两并排。 */
