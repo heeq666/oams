@@ -26,7 +26,7 @@ from test_descriptor_v02 import base as valid_descriptor
 from test_review_preview import (  # noqa: F401  (fixture 由 pytest 收集)
     METRIC_DESCRIPTOR,
     _a_live_page,
-    _fill_entry,
+    _seed_entry,
 )
 from test_review_stages import room  # noqa: F401
 
@@ -229,7 +229,7 @@ _TOKEN = re.compile(
 
 def _a_record(room) -> tuple:
     interface_id = _a_live_page(room, descriptor=METRIC_DESCRIPTOR)
-    _fill_entry(room, interface_id, {"title": "AW26-001 样衣", "state_word": "进行中",
+    _seed_entry(room, interface_id, {"title": "AW26-001 样衣", "state_word": "进行中",
                                      "done_count": "1", "evidence": "OA-2026-1119-01"})
     entry = room["conn"].execute(
         """SELECT entry_id FROM oams.interface_entries

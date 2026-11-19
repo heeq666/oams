@@ -51,8 +51,8 @@ from oams.config import settings
 from oams.db import connection
 from oams.descriptor import (action_applies, action_for, action_target_status,
                              entry_actions, recorded_approval_gaps, validate_descriptor)
-from oams.render import (RenderError, display_time, params_of, render_interface,
-                         render_preview, render_read_only,
+from oams.render import (RenderError, display_time, has_entry_modules, params_of,
+                         render_interface, render_preview, render_read_only,
                          STATUS_TEXT as render_status_text)
 from oams.schemas import (AppStatusUpdate, AssignmentCreate, GrantCreate, MemberCreate,
                             OrgUnitCreate, PositionCreate,
@@ -1030,9 +1030,9 @@ def _records_args(request: Request) -> dict[str, Any]:
         page_no = int(query.get("page") or 1)
     except (TypeError, ValueError):
         page_no = 1
-    sort = query.get("sort") or "reported_at_desc"
-    if sort not in RECORD_SORTS:
-        sort = "reported_at_desc"
+    # 三态同 show_mine：网址没提（None）时用模块参数里作者写的 sort，提了就听网址。
+    # 没照办时作者写 sort: "title_asc" 完全不生效、也不报错（2026-11-19 验收撞出）。
+    sort = str(query.get("sort") or "").strip() or None
     # 三态：网址没提（None）时由模块参数决定首屏口径，网址提了就听网址——
     # 否则「这页默认只看本人」这种写法会被网址的默认值悄悄吃掉，作者写的参数成死参数。
     wanted = str(query.get("show_mine") or "").strip().lower()
@@ -1092,6 +1092,16 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
     # 首屏口径：作者在模块参数里写了只看本人时就按他写的，网址显式给了就听网址。
     declared_mine = bool(list_params.get("show_mine"))
     show_mine = declared_mine if args["show_mine"] is None else bool(args["show_mine"])
+    # 排序同理：作者写 sort: "title_asc" 就是首屏按标题排；网址显式给了 sort 就听网址。
+    # 模块参数写错名字在 descriptor 校验阶段就报（sort 声明带 choices），这里只兜网址。
+    declared_sort = str(list_params.get("sort") or "reported_at_desc")
+    if declared_sort not in RECORD_SORTS:
+        # 校验阶段就该挡住（sort 的声明带 choices），这里只是不让旧数据把页面打 500。
+        declared_sort = "reported_at_desc"
+    sort = declared_sort if args["sort"] is None else args["sort"]
+    if sort not in RECORD_SORTS:
+        # 网址给的名字不认识：回这一页自己的默认排序，不是硬编码的那一个。
+        sort = declared_sort
 
     rows: list[dict[str, Any]] = []
     total = 0
@@ -1119,7 +1129,7 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
             "FROM oams.interface_entries e "
             "LEFT JOIN oams.workforce_members m ON m.member_id = e.reported_by "
             "WHERE " + " AND ".join(where)
-            + " ORDER BY " + RECORD_SORTS[args["sort"]]
+            + " ORDER BY " + RECORD_SORTS[sort]
             + " LIMIT %s OFFSET %s", params + [size, (page_no - 1) * size]).fetchall()
         rows = [_record_row(entry, list_fields, member_id) for entry in found]
 
@@ -1146,10 +1156,12 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
         "page": page_no,
         "pages": pages,
         "page_size": size,
-        "sort": args["sort"],
+        "sort": sort,
         "show_mine": show_mine,
         # 声明口径也交出去：模板拼「看全部 / 只看我提交的」时要知道省掉参数等于什么。
         "show_mine_default": declared_mine,
+        # 排序同一条道理：省掉 sort 时回到作者写的那个，链接要不要带 sort 由它比。
+        "sort_default": declared_sort,
         "detail": detail,
         # 模板拿不到字段表：列头（字段 key + 标签）与两块的小标题跟数据一起给。
         "columns": _record_columns(list_fields if list_node is not None else detail_fields),
@@ -1798,6 +1810,9 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         "unit": unit, "departments": departments, "pages": pages,
         # 只读共享：能看这一页、但填写由所属部门负责（模板据此收起表单，只留一行说明）。
         "can_fill": can_fill,
+        # 这一页有没有录入型模块：只有查看块（记录列表/详情）时没有可填的东西，
+        # 模板据此不画提交表单——画出来点下去只会被必填拦回来。
+        "has_entry_modules": has_entry_modules(page["descriptor"]),
         # 被共享进来的部门：能看开给的那几页，但不给建页入口（那边建页仍要
         # `can_access_org_unit`）。模板据这一个开关决定画不画「＋ 新页面」。
         "can_build": unit_owned,
@@ -3513,6 +3528,9 @@ def _interface_fill_page(request: Request, row: dict[str, Any], *, latest: dict[
                               back_href="/interfaces", back_label="返回界面列表")
     return TEMPLATES.TemplateResponse(request, "interface_fill.html", {
         "interface": row, "rendered": rendered, "latest": latest,
+        # 只有查看块的一页没有可填的东西：模板据此不画提交表单（画出来点下去
+        # 只会被必填拦回来，页面上根本没有那个输入框）。
+        "has_entry_modules": has_entry_modules(descriptor),
         "member": _member(request), "saved": saved, "error": error,
         "csrf": _form_token(request, "oams:interface-form:v1")}, status_code=status_code)
 

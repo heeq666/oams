@@ -428,7 +428,8 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 | `page` | int | 当前页，已收敛到 `1..pages` |
 | `pages` | int | 总页数，至少 1 |
 | `page_size` | int | 每页条数（5–50，默认 10） |
-| `sort` | str | 实际生效的排序 |
+| `sort` | str | 实际生效的排序（**生效值**：网址没说时按模块参数的声明） |
+| `sort_default` | str | 这一页声明的首屏排序：省掉 `sort` 等于什么，由模块参数 `sort` 决定；模板不读这个键，链接由 `record_href()` / `records_page_href()` 算 |
 | `show_mine` | bool | 这一屏是不是只看本人（**生效值**：网址没说时按模块参数的声明） |
 | `show_mine_default` | bool | 这一页声明的首屏口径：省掉 `show_mine` 等于什么，由模块参数 `show_mine` 决定；模板不读这个键，链接由 `records_mine_href()` 算 |
 | `detail` | dict 或 None | 详情那一条，形状同 `rows` 的一行 |
@@ -436,12 +437,16 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 | `detail_columns` | list | **详情用哪几列**，形状同上 |
 | `titles` | dict | `{list: str, detail: str}`：两块各自的标题（模块的 `title` 参数），空串表示不画 |
 
+**省掉 `sort` 同理**：省掉等于「按这一页模块参数里的 `sort`」，默认 `reported_at_desc`（最新在前）。
+想「这页默认按标题排」就写 `sort: title_asc`；临时换一种就在地址上显式写 `?sort=`。参数写了三个
+值以外的名字，在 descriptor 校验阶段就报错（`sort` 的声明带 `choices`），不会静默回落。
+
 **省掉 `show_mine` 是什么意思，必须让作者知道**：省掉等于「按这一页模块参数里的 `show_mine`」，
 默认 `false`（看全部）。所以想「这页默认只看我提交的」就写 `show_mine: true`；想临时看全部就在地址上
 显式写 `show_mine=0`——什么都不写不会被读成看全部。
 
 整页地址参数（普通 GET，没有脚本也能用）：`?page=<n>`（1 起，越界收敛到最后一页）、
-`?sort=`（三个值之一，不认识的回默认）、`?show_mine=1`（`1/true/on/yes` 为真，其余为假；
+`?sort=`（三个值之一，不认识的回这一页声明的默认排序）、`?show_mine=1`（`1/true/on/yes` 为真，其余为假；
 **网址显式给了就以网址为准**，没给才用模块参数的声明）、`?record=<entry_id>`（打开那一行的详情；
 不是 UUID 或不属于本页生效版时详情为空，不报错）。
 

@@ -29,6 +29,7 @@ import uuid
 import pytest
 
 import oams.api
+from oams import web
 from test_review_stages import (  # noqa: F401  (fixture 由 pytest 收集)
     DESIGN_AUTHOR,
     DESIGN_REVIEWER,
@@ -133,6 +134,39 @@ def _fill_entry(room, interface_id, values: dict[str, str]):
         data={"csrf": found.group(1), **values}, follow_redirects=False)
     assert sent.status_code == 303, sent.text
     return sent
+
+
+def _seed_entry(room, interface_id, values: dict[str, str], *, who: str | None = None):
+    """往这一版上直接写一条记录——只用来铺数据，不走页面表单。
+
+    一页只有查看块（比如只有一张指标卡）时不画表单，也就没有 csrf 可取：那一页本来
+    就没有可填的东西。需要「记录上那套动作 / 凭证」的用例，数据直接写成行；分列不
+    另造一套——用写入口自己的 `web._read_one_record`，标准列落列、其余落 extra，
+    这样汇总读到的位置与真人填出来的完全一样。人真正填写的那条路仍由 `_fill_entry`
+    的用例盯着，别把两件事混成一条。
+    """
+
+    member_id = room["people"][who or DESIGN_AUTHOR]
+    row = room["conn"].execute(
+        "SELECT descriptor FROM oams.interfaces WHERE interface_id = %s",
+        (interface_id,)).fetchone()
+    descriptor = row["descriptor"]
+    standard, extra, problem = web._read_one_record(
+        descriptor["fields"], descriptor.get("status_map") or {},
+        {key: [value] for key, value in values.items()})
+    assert problem is None, problem
+    made = room["conn"].execute(
+        """INSERT INTO oams.interface_entries
+                 (interface_id, title, status, extra, evidence, reported_by,
+                  submitted_via, entry_mode, reported_at, progress_value,
+                  blocked_reason, note)
+           VALUES (%s, %s, %s, %s, %s, %s, 'human', 'live', now(), %s, %s, %s)
+        RETURNING entry_id""",
+        (interface_id, standard.get("title") or "(未填)",
+         standard.get("status") or "in_progress", json.dumps(extra),
+         standard.get("evidence"), member_id, standard.get("progress_value"),
+         standard.get("blocked_reason"), standard.get("note"))).fetchone()
+    return made["entry_id"]
 
 
 # --------------------------------------------------------------------------- #

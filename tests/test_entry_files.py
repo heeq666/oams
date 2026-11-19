@@ -16,7 +16,7 @@ import oams.files
 from test_review_preview import (  # noqa: F401  (fixture 由 pytest 收集)
     METRIC_DESCRIPTOR,
     _a_live_page,
-    _fill_entry,
+    _seed_entry,
 )
 from test_review_stages import DESIGN_REVIEWER, room  # noqa: F401
 
@@ -43,10 +43,10 @@ def _dept_html(room, interface_id) -> str:
 def _a_record(room) -> tuple:
     """造一版上线页 + 一条记录，返回 (interface_id, entry_id)。"""
     interface_id = _a_live_page(room, descriptor=METRIC_DESCRIPTOR)
-    _fill_entry(room, interface_id, {"title": "王小明 事假",
-                                     "state_word": "进行中",
-                                     "done_count": "1",
-                                     "evidence": "OA-2026-1112-07"})
+    _seed_entry(room, interface_id, {"title": "王小明 事假",
+                                    "state_word": "进行中",
+                                    "done_count": "1",
+                                    "evidence": "OA-2026-1112-07"})
     entry = room["conn"].execute(
         """SELECT entry_id FROM oams.interface_entries
             WHERE interface_id = %s ORDER BY reported_at DESC LIMIT 1""",

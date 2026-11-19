@@ -19,7 +19,7 @@ import re
 
 import pytest
 
-from test_review_preview import METRIC_DESCRIPTOR, _a_live_page, _fill_entry
+from test_review_preview import METRIC_DESCRIPTOR, _a_live_page, _seed_entry
 from test_review_stages import DESIGN_AUTHOR, DESIGN_REVIEWER, _approve, room
 
 pytestmark = pytest.mark.db
@@ -63,7 +63,7 @@ def _republish(room, *, descriptor=None, fill=None) -> tuple:
     entry_id = None
     if fill is not None:
         room["as_"](DESIGN_AUTHOR)
-        _fill_entry(room, first, fill)
+        _seed_entry(room, first, fill)
         entry_id = room["conn"].execute(
             "SELECT entry_id FROM oams.interface_entries WHERE interface_id = %s",
             (first,)).fetchone()["entry_id"]
@@ -244,7 +244,7 @@ def test_the_old_versions_entry_still_shows_up_on_the_workbench(room):
               "done_count": "5", "evidence": "SY-2781"})
     room["as_"](DESIGN_AUTHOR)
     # 当前版本再记一条：汇总必须是两版之和，只算当前版本会得到 7，只算旧版本会得到 5。
-    _fill_entry(room, second, {"title": "AW26-782 新版这一条", "state_word": "进行中",
+    _seed_entry(room, second, {"title": "AW26-782 新版这一条", "state_word": "进行中",
                                "done_count": "7", "evidence": "SY-2782"})
 
     shown = room["client"]().get(f"/departments/{room['design']}/{second}")

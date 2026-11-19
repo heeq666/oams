@@ -24,7 +24,8 @@ import uuid
 
 import pytest
 
-from test_review_preview import _a_live_page, _fill_entry
+from test_record_modules import _descriptor as _module_descriptor, _entry
+from test_review_preview import _a_live_page
 from test_review_stages import (  # noqa: F401  (fixture 由 pytest 收集)
     DESIGN_AUTHOR,
     DESIGN_REVIEWER,
@@ -122,19 +123,21 @@ def _display_name(room, code: str) -> str:
 def records_world(room):
     """一版上线页 + 12 条记录：10 条设计师交的，2 条负责人交的。
 
-    交记录走填写页自己的表单（`/interfaces/{id}` 的 POST），不是往库里插行——
-    这一屏要验的是「人填进去的东西，列表上认不认得出是谁交的」。
+    记录直接写成行，不再走填写页的表单：这一页只有记录列表与详情两块（正是「只用来
+    查看」的那一页），表单已经不画了，也没有 csrf 可取。这一屏要验的是「列表上认不认
+    得出是谁交的」，上报人由插行时写死；「人填进去」的那条链路在别的用例里覆盖。
+    上报时刻自己给差（同一笔事务里 now() 是常量），否则谁在前由随机 uuid 决定。
     """
 
     page = _a_live_page(room, descriptor=_record_descriptor())
-    room["as_"](DESIGN_AUTHOR)
     for number in range(1, TOTAL - 1):
-        _fill_entry(room, page, {"title": f"记录{number:02d}", "state_word": "进行中",
-                                 "evidence": f"凭据{number:02d}"})
-    room["as_"](DESIGN_REVIEWER)
+        _entry(room, page, title=f"记录{number:02d}", who=DESIGN_AUTHOR,
+               word="进行中", evidence=f"凭据{number:02d}",
+               seconds_ago=(TOTAL - number) * 60)
     for number in (TOTAL - 1, TOTAL):
-        _fill_entry(room, page, {"title": f"记录{number:02d}", "state_word": "已完成",
-                                 "evidence": f"凭据{number:02d}"})
+        _entry(room, page, title=f"记录{number:02d}", who=DESIGN_REVIEWER,
+               word="已完成", evidence=f"凭据{number:02d}",
+               seconds_ago=(TOTAL - number) * 60)
 
     entries = room["conn"].execute(
         """SELECT entry_id, title, reported_by FROM oams.interface_entries
@@ -256,11 +259,60 @@ def test_an_empty_page_says_so_instead_of_drawing_an_empty_table(room):
     # 不是选择器写错导致看哪儿都没有。
     filled = _a_live_page(room, descriptor=_record_descriptor())
     room["as_"](DESIGN_AUTHOR)
-    _fill_entry(room, filled, {"title": "记录01", "state_word": "进行中", "evidence": "凭据01"})
+    _entry(room, filled, title="记录01", word="进行中", evidence="凭据01")
     seen = _open(room, filled)
     assert "wh-record-rows" in seen.text
     assert _rows(seen.text) == 1
     assert "这一页还没有记录。" not in seen.text
+
+
+# --------------------------------------------------------------------------- #
+# 5b：只有查看块的一页不画表单
+# --------------------------------------------------------------------------- #
+
+
+def test_a_view_only_page_draws_no_form_and_says_so(room):
+    """一页只有记录列表与详情时，没有可填的东西：不给表单、不给提交按钮，说一句。
+
+    这一条盯的是「点下去才被拒」的那种死胡同：表单画出来、人点「提交」、页面上
+    根本没有那个输入框，只能收到一句「…必填」。
+    """
+
+    page = _a_live_page(room, descriptor=_record_descriptor())
+    room["as_"](DESIGN_AUTHOR)
+    seen = _open(room, page)
+    assert seen.status_code == 200, seen.text[:400]
+    assert f'action="/interfaces/{page}"' not in seen.text
+    assert "提交这次汇报" not in seen.text
+    assert "本页仅用于查看" in seen.text
+
+    # 正向对照：同一个人打一页带录入块（进度行）的页面，表单与按钮都在——
+    # 否则上面那三条可能只是页面坏了、什么都没画。
+    filled = _a_live_page(room, descriptor=_module_descriptor(
+        {"key": "item", "type": "progress_row"}))
+    again = _open(room, filled)
+    assert again.status_code == 200, again.text[:400]
+    assert f'action="/interfaces/{filled}"' in again.text
+    assert "提交这次汇报" in again.text
+    assert "本页仅用于查看" not in again.text
+
+    # 部门工作台那一屏走的是另一条渲染路径（另一处 include_unbound），同样不许画表单：
+    # 少盯这一处，模板改回去就没人发现——它跟填写页是两个上下文键。
+    bench = room["client"]().get(f"/departments/{room['design']}/{page}")
+    assert bench.status_code == 200, bench.text[:400]
+    assert f'action="/departments/{room["design"]}/{page}"' not in bench.text
+    assert "提交汇报" not in bench.text
+    assert "本页仅用于查看" in bench.text
+
+    # 正控同一屏：带录入块的那页，工作台上的表单在。
+    worked = room["client"]().get(f"/departments/{room['design']}/{filled}")
+    assert worked.status_code == 200, worked.text[:400]
+    assert f'action="/departments/{room["design"]}/{filled}"' in worked.text
+    assert "提交汇报" in worked.text
+
+    # 后台那条 POST 还在（接入方与人手搓的请求走它），只是表单不再画：
+    # 没有可通过的入口，不是把路由删了。
+    assert _open(room, page).status_code == 200
 
 
 # --------------------------------------------------------------------------- #
@@ -284,8 +336,12 @@ def test_someone_from_another_department_cannot_open_this_page(records_world, ro
     assert "共 12 条" not in landed.text
 
     # 表单也进不来：POST 会停在原地说清为什么（GET 是绕去能看的屏，POST 不能假装成功）。
+    # 这一页已经没有表单可取 csrf，令牌从本部门另一页（带录入块）拿——令牌是会话级的，
+    # 跟具体页面无关，这样拒绝的原因只可能是部门范围，不会是「没带令牌子」。
     room["as_"](DESIGN_AUTHOR)
-    form = _open(room, page)
+    settling = _a_live_page(room, descriptor=_module_descriptor(
+        {"key": "item", "type": "progress_row"}))
+    form = _open(room, settling)
     token = re.search(r'name="csrf" value="([^"]+)"', form.text)
     assert token, form.text[:400]
     room["as_"](HR_AUTHOR)

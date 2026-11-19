@@ -307,6 +307,8 @@ class _RenderState:
     # 整页请求对象只给「上一页/下一页」「点一行看详情」这类链接用；预览与
     # 只读视角没有它，模板里必须容忍为空。
     request: object | None = None
+    # 这一页有没有录入型模块。没有就是「只用来查看」：不补输入框，页面自己说一句。
+    has_entry_modules: bool = False
 
 
 _STATE: contextvars.ContextVar = contextvars.ContextVar("oams_render_state", default=None)
@@ -948,8 +950,10 @@ def _records_href(**extra: Any) -> str:
         # 预览、只读视角没有整页请求：不给链接，模板画成纯文字即可。
         return ""
     query: dict[str, str] = {}
-    sort = records.get("sort") or "reported_at_desc"
-    if sort != "reported_at_desc":
+    # 跟这一页声明的默认排序比：省掉 sort 时回到作者写的那个，只有不一样才写进地址。
+    declared_sort = str(records.get("sort_default") or "reported_at_desc")
+    sort = records.get("sort") or declared_sort
+    if sort != declared_sort:
         query["sort"] = str(sort)
     # 「只看本人」：跟这一页声明的默认值比，只有不一样才写进地址——参数省掉时
     # 回到作者声明的口径，所以「看全部」在默认只看本人的页面上必须写成 0。
@@ -1248,17 +1252,66 @@ def _sorted_modules(descriptor: dict) -> list[dict]:
     return sorted(modules, key=lambda m: (m.get("order", 0) or 0))
 
 
+def entry_modules(descriptor: dict) -> list[dict]:
+    """本页所有「要人填一条」的模块：录入层且有产物的那些，容器里的也算。
+
+    `image_block` 是录入层但产物为空——它贴的是某条记录上的图，自己不产出一条
+    记录，所以不算；只有查看块（记录列表/详情、指标卡、说明块……）的页面一个都
+    不算。填报入口画不画、补位字段给不给输入框，都看这个答案：一页没有录入块时
+    画一张表单，人点「提交」只会被必填拦回来，页面上根本没有那个输入框。
+    """
+    found: list[dict] = []
+
+    def walk(nodes: Any) -> None:
+        if not isinstance(nodes, list):
+            return
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            spec = resolve_spec(node.get("type"))
+            if spec is not None and spec.layer == "input" and spec.produces:
+                found.append(node)
+            walk(node.get("children"))
+
+    if isinstance(descriptor, dict):
+        walk(descriptor.get("modules"))
+    return found
+
+
+def has_entry_modules(descriptor: dict) -> bool:
+    """这一页有没有录入型模块；没有就是「只用来查看」。"""
+    return bool(entry_modules(descriptor))
+
+
 def _unshown_fields_block(state: "_RenderState", mode: str) -> str:
-    """页面上没有任何模块画到的字段，补一处只读的值。
+    """页面上没有任何模块画到的字段，按当前视角补一处。
 
     模块只画自己 ``source_fields`` / ``columns`` 点到的字段。于是「descriptor 声明了工单号、
     值也存下来了（没有标准列的字段一律落在 ``extra[字段key]``），但整页一次都不出现」——
     2026-11-02 IT 报修页实测 0 次，只有查件框能从 extra 查回来。这里不猜字段用途，只按
-    descriptor 里人写的 ``label`` 把有值的那些补成一行；空值不占位。
+    descriptor 里人写的 ``label`` 补。
+
+    **填报态补成输入框**：作者声明了 6 个字段、录入块只画 3 列，另外 3 个字段页面上一个输入框
+    都没有，人看不出「这里该填个日期」，只能靠脚本 POST（2026-11-19 验收撞出）。所以填报态把
+    没被任何模块画到的字段补成能填的控件，作者不必把每个字段都塞进 columns 也能填全；空值也
+    照样画，否则人仍然看不出该填什么。
+
+    补输入框的前提是**本页真有录入型模块**：只有查看块（记录列表/详情）的页面不画输入框——
+    它本来就不收数据，补几个框出来只会让人以为这页能填。
+
+    查看态与只读态保持原来的口径：只补**有值**的那些，空值不占位。
     ``preview`` 视角不加：审核看的是这页的定义，不是某一版的真实数据。
     """
     if mode == "preview":
         return ""
+    if mode == "edit" and state.has_entry_modules:
+        widgets = [str(_input_html(field, state.values.get(key)))
+                   for key, field in state.fields_by_key.items()
+                   if key not in state.seen_fields]
+        if not widgets:
+            return ""
+        return ('<section class="wh-m wh-input wh-unshown-fields">'
+                '<div class="wh-card-body">%s</div></section>' % "".join(widgets))
     rows: list[str] = []
     for key, field in state.fields_by_key.items():
         if key in state.seen_fields:
@@ -1308,7 +1361,8 @@ def _render(descriptor: dict, values: dict | None, aggregates: dict | None,
                          aggregates=dict(aggregates or {}), mode=mode,
                          fields_by_key=fields, key_by_standard=key_by_standard,
                          status_words=status_words, seen_fields={}, uid_seq=0,
-                         lookup=lookup, records=records, request=request)
+                         lookup=lookup, records=records, request=request,
+                         has_entry_modules=has_entry_modules(descriptor))
     token_state = _STATE.set(state)
     token_depth = _DEPTH.set(0)
     token_stack = _STACK.set(())

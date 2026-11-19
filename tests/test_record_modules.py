@@ -242,6 +242,58 @@ def test_an_unknown_sort_falls_back_to_the_default_instead_of_failing(room):
     assert _records(room, page_row, descriptor, sort="whatever")["sort"] == "reported_at_desc"
 
 
+TITLE_SORTED = {"key": "list", "type": "record_list",
+                "params": {"fields": [], "page_size": 5, "sort": "title_asc"}}
+
+
+def test_a_declared_sort_decides_the_first_screen(room):
+    """作者写了 sort: title_asc，首屏就得按标题——它曾经是个只写在纸上的参数。
+
+    作者写这个参数的意思就是「这一页默认按标题编」，可归属代码只读网址：他写与不写
+    页面长得一模一样，也不报错，等到有人问「为什么不是按标题」才发现。
+    """
+
+    interface_id, descriptor, page_row = _live(room, TITLE_SORTED)
+    for title in ("BW26-002", "AW26-009", "CW26-001"):
+        _entry(room, interface_id, title=title)
+
+    records = _records(room, page_row, descriptor)
+
+    assert records["sort"] == "title_asc"
+    # 模板画「当前按什么排」要这个键，否则它不知道省掉 sort 参数等于按标题。
+    assert records["sort_default"] == "title_asc"
+    assert [row["values"]["title"] for row in records["rows"]] == [
+        "AW26-009", "BW26-002", "CW26-001"]
+
+
+def test_the_url_overrides_the_declared_sort(room):
+    """声明只决定「网址没说时」，人点了别的排序，网址说了算。"""
+
+    interface_id, descriptor, page_row = _live(room, TITLE_SORTED)
+    _entry(room, interface_id, title="BW26-002")
+    _entry(room, interface_id, title="AW26-009", seconds_ago=60)
+    _entry(room, interface_id, title="CW26-001", seconds_ago=120)
+
+    chosen = _records(room, page_row, descriptor, sort="reported_at_desc")
+
+    assert chosen["sort"] == "reported_at_desc"
+    assert chosen["sort_default"] == "title_asc"
+    assert [row["values"]["title"] for row in chosen["rows"]] == [
+        "BW26-002", "AW26-009", "CW26-001"]
+
+
+def test_a_sort_name_no_list_can_do_is_refused_when_the_page_is_saved():
+    """写错名字不给静默回落：保存那一刻就说清楚能写哪几个。"""
+
+    descriptor = _descriptor({"key": "list", "type": "record_list",
+                              "params": {"fields": [], "sort": "by_newest"}})
+
+    problems = _problems(descriptor)
+
+    assert any("sort" in text and "by_newest" in text and "title_asc" in text
+               for text in problems), problems
+
+
 def test_by_default_the_list_shows_everyone(room):
     interface_id, descriptor, page_row = _live(room)
     _entry(room, interface_id, title="我的")
@@ -379,6 +431,28 @@ def test_on_the_first_page_with_default_filters_the_link_is_the_bare_page():
     try:
         assert render.records_page_href(1) == "/departments/design/abc"
         assert render.record_href("abc") == "/departments/design/abc?record=abc"
+    finally:
+        render._STATE.reset(token)
+
+
+def test_links_leave_out_the_sort_the_page_declares_anyway():
+    """页面本来就按标题排时，地址里不必再写一遍 sort；切到别的排序才要显式写。"""
+
+    token = _with_state({"page": 1, "sort": "title_asc", "sort_default": "title_asc",
+                         "show_mine": False})
+    try:
+        assert render.records_page_href(2) == "/departments/design/abc?page=2"
+        assert render.record_href("abc") == "/departments/design/abc?record=abc"
+    finally:
+        render._STATE.reset(token)
+
+    token = _with_state({"page": 1, "sort": "reported_at_desc",
+                         "sort_default": "title_asc", "show_mine": False})
+    try:
+        assert render.records_page_href(2) == (
+            "/departments/design/abc?sort=reported_at_desc&page=2")
+        assert render.record_href("abc") == (
+            "/departments/design/abc?sort=reported_at_desc&record=abc")
     finally:
         render._STATE.reset(token)
 

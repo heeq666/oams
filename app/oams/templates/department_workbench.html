@@ -72,7 +72,7 @@
       </div>
       {% endif %}
 
-      {% if can_fill %}
+      {% if can_fill and has_entry_modules %}
       <form method="post" action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <div class="card">{{ page_visibility() }}{{ rendered | safe }}</div>
@@ -80,16 +80,20 @@
         <button type="submit">{{ '保存试填' if page.status != 'active' else '提交汇报' }}</button>
       </form>
       {% else %}
-      {# 别的部门共享过来的人：看得到这一页，但不能往里填。别把表单画出来再拒一次，
-         直接说清「你只能查看、找谁要编辑」——按钮点下去才被拒是更差的做法。 #}
+      {# 不画表单的两种情形：别的部门共享过来的人（只能看），以及这一页本来就没有
+         录入型模块、只有查看块（没有可填的东西，页面自己会说一句「本页仅用于查看」）。
+         两种情况都不该把表单画出来再拒一次或再被必填拦一次。 #}
       <div class="card">{{ page_visibility() }}{{ rendered | safe }}</div>
       {# 页头已经有「这是谁的页面、开给谁查看」那条时，这里不再叠第二条：两句说的是同一件事，
-         叠起来只是噪音。只有在拿不到那条说明（例如代管进来）时才用下面这句兜底。 #}
-      {% if not access_note %}
+         叠起来只是噪音。只有在拿不到那条说明（例如代管进来）时才用下面这句兜底。
+         这一页没有录入块时那句说明是另一件事（不是权限问题），不叠。 #}
+      {% if not can_fill and not access_note %}
       <p class="strip neutral" style="margin-top:12px">
         本页<strong>仅可查看</strong>：内容与条目均可见，不可编辑。
         需在本页提交数据时，请联系{{ unit.name }}——该页权限由其在「页面设置」中调整。
       </p>
+      {% elif not has_entry_modules %}
+      <p class="sub">本页仅用于查看：没有需要填写的项目，内容见页面上的记录列表与详情。</p>
       {% endif %}
       {% endif %}
 
