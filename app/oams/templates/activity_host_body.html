@@ -1,0 +1,66 @@
+{# 控制台的实时区：一列项、各档计数、已评人数，外加切项与排序动作。
+   3 秒轮询只换这一块。计数是汇总，不含任何人的单条选值。 #}
+{% if rows %}
+<div class="activity-table-wrap">
+<table class="activity-table">
+  <thead>
+    <tr>
+      <th class="num">序</th>
+      <th>项</th>
+      {% for opt in options %}<th class="num">{{ opt }}</th>{% endfor %}
+      <th class="num">已评</th>
+      <th>操作</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr{% if row.current %} class="on"{% endif %}>
+      <td class="num">{{ loop.index }}</td>
+      <td>
+        {{ row.item.title }}
+        {% if row.current %}<span class="activity-chip">当前项</span>{% endif %}
+        {% if row.item.subtitle %}<div class="activity-step">{{ row.item.subtitle }}</div>{% endif %}
+      </td>
+      {% for opt in options %}<td class="num">{{ row.counts.get(opt, 0) }}</td>{% endfor %}
+      <td class="num">{{ row.voted }}</td>
+      <td>
+        <div class="activity-row-actions">
+          {% if not row.current and activity.status == 'live' %}
+          <form method="post" action="/activities/{{ activity.activity_id }}/switch">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="item_id" value="{{ row.item.item_id }}">
+            <button type="submit" class="btn-ghost">切到这一项</button>
+          </form>
+          {% endif %}
+          {% if not row.first %}
+          <form method="post" action="/activities/{{ activity.activity_id }}/items/{{ row.item.item_id }}/move">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="dir" value="up">
+            <button type="submit" class="btn-ghost" aria-label="上移 {{ row.item.title }}">上移</button>
+          </form>
+          {% endif %}
+          {% if not row.last %}
+          <form method="post" action="/activities/{{ activity.activity_id }}/items/{{ row.item.item_id }}/move">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="dir" value="down">
+            <button type="submit" class="btn-ghost" aria-label="下移 {{ row.item.title }}">下移</button>
+          </form>
+          {% endif %}
+          <form method="post" action="/activities/{{ activity.activity_id }}/items/{{ row.item.item_id }}/delete"
+                onsubmit="return confirm('删除「{{ row.item.title }}」？已收到的评也会一起删掉。')">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit" class="btn-ghost activity-danger">删除</button>
+          </form>
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="activity-question">
+  <h2>还没有项</h2>
+  <p class="activity-sub">先在上面加第一项，然后开始活动。</p>
+</div>
+{% endif %}

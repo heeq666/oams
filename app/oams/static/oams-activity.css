@@ -78,19 +78,18 @@
 .activity .card .field { margin-bottom: 8px; }
 .activity .card button[type="submit"] { margin-top: 8px; }
 
-/* ── 窄档：表格改成「一项一块」，标签从 data-label 取 ─────────── */
-/* 768 档一屏放不下「序 / 项 / 5 档 / 已评 / 操作」这几列，硬压会把字挤成省略号。
-   窄档换形态而不是换字号：表头藏掉，每行变一块，每格前面印自己的列名。 */
+/* ── 窄档：表在它自己的框里横滚，页面本身不滚 ─────────────────── */
+/* 768 档一屏放不下「序 / 项 / 5 档 / 已评 / 操作」，硬压会把字挤成省略号；
+   把表压成一块一块又会读不出「哪一列是哪一档」。所以让表在框里横滚：
+   页面宽度不变，想看右边一列时用一根手指拨表。 */
+.activity-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.activity-table-wrap .activity-table { min-width: 520px; }
+
 @media (max-width: 900px) {
-  .activity-stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden;
-    clip: rect(0 0 0 0); white-space: nowrap; }
-  .activity-stack, .activity-stack tbody, .activity-stack tr, .activity-stack td { display: block; width: 100%; }
-  .activity-stack tr { padding: 12px 0; border-bottom: 1px solid var(--line-soft); }
-  .activity-stack tr.on { background: var(--subtle); }
-  .activity-stack tr.on td:first-child { box-shadow: none; }
-  .activity-stack td { border: 0; padding: 4px 12px; display: flex; gap: 12px; align-items: baseline; }
-  .activity-stack td.num { text-align: left; }
-  .activity-stack td::before { content: attr(data-label); flex: none; min-width: 3em;
-    color: var(--muted); font-size: 12px; }
-  .activity-stack td:first-child { padding-top: 0; }
+  .activity-table th, .activity-table td { padding: 8px; }
 }
+
+/* 行内动作走 ghost 一档：一屏里重复四次的东西不该是实心黑块。
+   删除用危险色，但仍然是一颗安静的按钮，不抢「切到这一项」的位置。 */
+.activity-danger { color: var(--blocked); }
+.activity-danger:hover { background: var(--danger-soft); }

@@ -1,0 +1,368 @@
+"""活动（一场会）三屏：投票、主持人控制台、只读清单。
+
+契约见 ``docs/architecture/activity-sessions.md`` §4。这一组用例只钉界面那层：
+页面拿什么、按什么形状给、被拒的时候看得见什么。数据表与写逻辑在
+``oams.activity``（后端的用例钉它），这里用真库、按种子里的三个人搭一场会。
+
+三件写死在用例里的事（合同里也是硬话）：
+
+1. **别人的单条选值永不进页面**——投票屏与控制台都只有计数，谁的票也不是。
+2. **现场跟着主持人走**：主持人切项后，参与人那屏的内容区要能换成新的一项，
+   而且是 3 秒轮询只换那一块，不整页刷。
+3. **拒得看得见**：不在参与人名单里的人打开投票屏，能看当前项，但按钮是禁用的、
+   页面上有一句明确的说明——不是点了没反应。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import re
+
+import psycopg
+import pytest
+from psycopg.rows import dict_row
+from starlette.testclient import TestClient
+
+import oams.api
+from oams import activity, web
+from oams.config import settings
+
+pytestmark = pytest.mark.db
+
+ADMIN = "ADMIN001"    # 系统管理员：公司本级，能建活动（建的人自动是主持人）
+VOTER = "MVP1002"     # 人事专员：本场参与人
+OUTSIDER = "MVP2001"  # 业务负责人：不在参与人名单里
+
+
+@contextlib.contextmanager
+def _one_transaction(conn):
+    yield conn
+
+
+def _member_row(conn, code: str):
+    return conn.execute(
+        "SELECT member_id, display_name FROM oams.workforce_members WHERE employee_code = %s",
+        (code,)).fetchone()
+
+
+@pytest.fixture()
+def meeting(seeded_database, monkeypatch):
+    """一笔事务里的种子库 + 一场进行中的会（两项）+ 一个能按身份切人的客户端。"""
+    conn = psycopg.connect(seeded_database.url, row_factory=dict_row)
+    monkeypatch.setattr(web, "connection", lambda: _one_transaction(conn))
+    monkeypatch.setattr(oams.api, "connection", lambda: _one_transaction(conn))
+
+    people = {code: _member_row(conn, code) for code in (ADMIN, VOTER, OUTSIDER)}
+    unit = conn.execute(
+        "SELECT org_unit_id FROM oams.org_units WHERE parent_org_unit_id IS NOT NULL "
+        "ORDER BY org_code LIMIT 1").fetchone()
+
+    made = activity.create_activity(
+        conn, actor_id=people[ADMIN]["member_id"], org_unit_id=unit["org_unit_id"],
+        title="26C 秋选品会", participant_ids=[people[VOTER]["member_id"]])
+    first = activity.add_item(conn, made["activity_id"], actor_id=people[ADMIN]["member_id"],
+                              title="26C-1001 宽松卫衣", subtitle="秋季主推",
+                              payload={"款号": "26C-1001", "品类": "卫衣", "设计师": "林"})
+    second = activity.add_item(conn, made["activity_id"], actor_id=people[ADMIN]["member_id"],
+                               title="26C-1002 直筒长裤", payload={"款号": "26C-1002"})
+    activity.start_activity(conn, made["activity_id"], actor_id=people[ADMIN]["member_id"])
+
+    state = {"me": VOTER}
+
+    def _principal(request):
+        if state["me"] is None:
+            return None
+        row = people[state["me"]]
+        return {"member_id": row["member_id"], "employee_code": state["me"],
+                "display_name": row["display_name"], "employment_status": "active"}
+
+    monkeypatch.setattr(oams.api, "principal_from_request", _principal)
+
+    def as_(code: str | None):
+        state["me"] = code
+
+    def page(path: str, **kwargs):
+        client = TestClient(oams.api.app)
+        client.cookies.set(settings.web_session_cookie, "activity-pages-test")
+        return client.get(path, follow_redirects=False, **kwargs)
+
+    def post(path: str, data: dict | None = None):
+        client = TestClient(oams.api.app)
+        client.cookies.set(settings.web_session_cookie, "activity-pages-test")
+        token = web._form_token(type("R", (), {
+            "cookies": {settings.web_session_cookie: "activity-pages-test"}})())
+        return client.post(path, data={"csrf": token, **(data or {})}, follow_redirects=False)
+
+    return {
+        "as": as_, "page": page, "post": post, "conn": conn,
+        "activity_id": str(made["activity_id"]),
+        "first": str(first["item_id"]), "second": str(second["item_id"]),
+        "people": people,
+    }
+
+
+def _vote_part(html: str) -> str:
+    """只要内容区那一段：外壳里还有导航和底栏，不属于这一页的话。"""
+    marker = 'id="activity-body"'
+    assert marker in html
+    return html.split(marker, 1)[1]
+
+
+def _page_part(html: str) -> str:
+    """整页只取这一页自己那一块，外壳上的名字与标题不算本页的话。"""
+    marker = 'id="activity-page"'
+    assert marker in html
+    return html.split(marker, 1)[1].split("</main>", 1)[0]
+
+
+# --------------------------------------------------------------------------- #
+# 投票屏
+# --------------------------------------------------------------------------- #
+
+
+def test_the_vote_screen_says_where_the_meeting_is(meeting):
+    """顶上三件事：活动名、第几项、这一项已评几个人。"""
+    meeting["as"](VOTER)
+    body = meeting["page"](f"/activities/{meeting['activity_id']}").text
+    assert "26C 秋选品会" in body
+    assert "第 1/2 项" in body
+    assert "已评 0/2 人" in body
+
+
+def test_the_vote_screen_shows_the_item_and_its_fields_line_by_line(meeting):
+    """当前项的标题、说明、领域字段逐行展示——字段值不解析，只摆出来。"""
+    meeting["as"](VOTER)
+    part = _vote_part(meeting["page"](f"/activities/{meeting['activity_id']}").text)
+    assert "26C-1001 宽松卫衣" in part
+    assert "秋季主推" in part
+    for value in ("26C-1001", "卫衣", "林"):
+        assert value in part
+
+
+def test_every_option_is_one_big_button(meeting):
+    """五个档各一颗大按钮：手机上要一指点得中。"""
+    meeting["as"](VOTER)
+    part = _vote_part(meeting["page"](f"/activities/{meeting['activity_id']}").text)
+    block = part.split('class="activity-options"', 1)[1].split("</div>", 1)[0]
+    for option in ("S", "A", "B+", "B", "C"):
+        assert f">{option}</button>" in block
+    # 参与人这一屏的选值区只有这五颗按钮。
+    assert block.count("</button>") == 5
+
+
+def test_voting_writes_one_row_and_voting_again_overwrites_it(meeting):
+    """同一个人的同一项：库里始终一条，值变了、时间跟着走。"""
+    meeting["as"](VOTER)
+    path = f"/activities/{meeting['activity_id']}/vote"
+    assert meeting["post"](path, {"item_id": meeting["first"], "value": "A"}).status_code == 200
+    rows = meeting["conn"].execute(
+        "SELECT value FROM oams.activity_votes WHERE activity_id = %s AND item_id = %s",
+        (meeting["activity_id"], meeting["first"])).fetchall()
+    assert [row["value"] for row in rows] == ["A"]
+
+    assert meeting["post"](path, {"item_id": meeting["first"], "value": "S"}).status_code == 200
+    rows = meeting["conn"].execute(
+        "SELECT value, created_at, updated_at FROM oams.activity_votes "
+        "WHERE activity_id = %s AND item_id = %s",
+        (meeting["activity_id"], meeting["first"])).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["value"] == "S"
+    assert rows[0]["updated_at"] >= rows[0]["created_at"]
+
+
+def test_my_own_pick_is_marked_on_my_screen(meeting):
+    """我投过哪个档，那一颗按钮就是实底的。"""
+    meeting["as"](VOTER)
+    meeting["post"](f"/activities/{meeting['activity_id']}/vote",
+                    {"item_id": meeting["first"], "value": "B+"})
+    part = _vote_part(meeting["page"](f"/activities/{meeting['activity_id']}").text)
+    assert 'class="activity-option on"' in part
+    hit = part.split('class="activity-option on"', 1)[1].split("</button>", 1)[0]
+    assert "B+" in hit
+
+
+def test_the_partial_route_returns_only_the_content_block(meeting):
+    """轮询取的是那一块，不是整页：回包里没有 <html>。"""
+    meeting["as"](VOTER)
+    body = meeting["page"](f"/activities/{meeting['activity_id']}/body")
+    assert body.status_code == 200
+    assert "<html" not in body.text.lower()
+    assert "26C-1001 宽松卫衣" in body.text
+
+
+def test_the_vote_screen_polls_the_content_block_every_three_seconds(meeting):
+    """主持人切项后，参与人的屏 2–3 秒自己换：轮询挂在内容区上，而不是整页。"""
+    meeting["as"](VOTER)
+    body = meeting["page"](f"/activities/{meeting['activity_id']}").text
+    assert 'hx-trigger="every 3s"' in body
+    region = body.split('id="activity-body"', 1)[1].split(">", 1)[0]
+    assert "hx-get" in region and "/body" in region
+
+
+def test_a_participant_has_no_switch_buttons(meeting):
+    """上一项/下一项只有主持人能点：参与人只读当前项。"""
+    meeting["as"](VOTER)
+    part = _vote_part(meeting["page"](f"/activities/{meeting['activity_id']}").text)
+    assert "上一项" not in part
+    assert "下一项" not in part
+
+
+def test_the_host_can_switch_and_the_next_poll_shows_the_new_item(meeting):
+    """主持人切到第二项，参与人再取一次内容区就是第二项。"""
+    meeting["as"](VOTER)
+    meeting["post"](f"/activities/{meeting['activity_id']}/switch",
+                    {"item_id": meeting["first"]})
+    assert "26C-1001 宽松卫衣" in meeting["page"](
+        f"/activities/{meeting['activity_id']}/body").text
+    meeting["as"](ADMIN)
+    meeting["post"](f"/activities/{meeting['activity_id']}/switch",
+                    {"item_id": meeting["second"]})
+    meeting["as"](VOTER)
+    body = meeting["page"](f"/activities/{meeting['activity_id']}/body").text
+    assert "26C-1002 直筒长裤" in body
+    assert "26C-1001 宽松卫衣" not in body
+
+
+def test_someone_outside_the_meeting_gets_no_vote_screen(meeting):
+    """非参与人不在这一场里：票屏不理他，回第一屏，不给他一张表假装能看。"""
+    meeting["as"](OUTSIDER)
+    answer = meeting["page"](f"/activities/{meeting['activity_id']}")
+    assert answer.status_code == 303
+    assert not answer.headers["location"].startswith("/activities/")
+
+
+def test_a_vote_from_someone_outside_the_meeting_is_refused_visibly(meeting):
+    """真投也拒，而且回包里有一句话——不是静默无反应。"""
+    meeting["as"](OUTSIDER)
+    answer = meeting["post"](f"/activities/{meeting['activity_id']}/vote",
+                             {"item_id": meeting["first"], "value": "S"})
+    assert answer.status_code == 403
+    assert "参与人" in answer.text
+    stored = meeting["conn"].execute(
+        "SELECT 1 FROM oams.activity_votes WHERE activity_id = %s",
+        (meeting["activity_id"],)).fetchall()
+    assert stored == []
+
+
+def test_the_vote_screen_never_shows_another_persons_pick(meeting):
+    """别人的单条选值永不进页面：投完之后那页上只有计数和我自己那一格。"""
+    meeting["as"](VOTER)
+    meeting["post"](f"/activities/{meeting['activity_id']}/vote",
+                    {"item_id": meeting["first"], "value": "A"})
+    meeting["as"](OUTSIDER)
+    body = meeting["page"](f"/activities/{meeting['activity_id']}").text
+    voter_name = meeting["people"][VOTER]["display_name"]
+    assert voter_name not in body
+
+
+# --------------------------------------------------------------------------- #
+# 主持人控制台
+# --------------------------------------------------------------------------- #
+
+
+def test_the_host_console_lists_items_with_counts(meeting):
+    meeting["as"](ADMIN)
+    body = meeting["page"](f"/activities/{meeting['activity_id']}/host").text
+    assert "26C-1001 宽松卫衣" in body
+    assert "26C-1002 直筒长裤" in body
+    assert "开始活动" not in body          # 已经在进行中
+    assert "结束活动" in body
+    for label in ("切到这一项", "上移", "下移", "删除"):
+        assert label in body
+
+
+def test_the_host_console_is_the_only_way_in(meeting):
+    """不是主持人打不开控制台——给的是那句拒绝，不是一张空表。"""
+    meeting["as"](VOTER)
+    answer = meeting["page"](f"/activities/{meeting['activity_id']}/host")
+    assert answer.status_code == 303
+    assert not answer.headers["location"].startswith("/activities/")
+
+
+def test_the_host_console_counts_follow_the_votes(meeting):
+    """实时汇总：投完一票，控制台那一行的 A 列就是 1、已评 1。"""
+    meeting["as"](VOTER)
+    meeting["post"](f"/activities/{meeting['activity_id']}/vote",
+                    {"item_id": meeting["first"], "value": "A"})
+    meeting["as"](ADMIN)
+    body = meeting["page"](f"/activities/{meeting['activity_id']}/host/body").text
+    row = body.split("26C-1001 宽松卫衣", 1)[1].split("</tr>", 1)[0]
+    # 项名之后是六个数：S、A、B+、B、C、已评。只有 A 那一档和已评是 1。
+    assert re.findall(r'<td class="num">(\d+)</td>', row) == ["0", "1", "0", "0", "0", "1"]
+
+
+def test_ending_the_meeting_clears_the_current_item(meeting):
+    meeting["as"](ADMIN)
+    meeting["post"](f"/activities/{meeting['activity_id']}/end")
+    meeting["as"](VOTER)
+    body = meeting["page"](f"/activities/{meeting['activity_id']}/body").text
+    assert "活动已结束" in body
+    assert "26C-1001 宽松卫衣" not in body
+
+
+def test_an_item_can_be_added_moved_and_deleted_from_the_console(meeting):
+    meeting["as"](ADMIN)
+    meeting["post"](f"/activities/{meeting['activity_id']}/items",
+                    {"title": "26C-1003 开衫", "subtitle": "",
+                     "payload": "款号：26C-1003\n品类：针织"})
+    titles = [row["title"] for row in meeting["conn"].execute(
+        "SELECT title FROM oams.activity_items WHERE activity_id = %s ORDER BY position",
+        (meeting["activity_id"],)).fetchall()]
+    assert titles[-1] == "26C-1003 开衫"
+    payload = meeting["conn"].execute(
+        "SELECT payload FROM oams.activity_items WHERE activity_id = %s AND title = %s",
+        (meeting["activity_id"], "26C-1003 开衫")).fetchone()["payload"]
+    assert payload["款号"] == "26C-1003"
+
+    meeting["post"](f"/activities/{meeting['activity_id']}/items/"
+                    f"{meeting['second']}/move", {"dir": "up"})
+    titles = [row["title"] for row in meeting["conn"].execute(
+        "SELECT title FROM oams.activity_items WHERE activity_id = %s ORDER BY position",
+        (meeting["activity_id"],)).fetchall()]
+    assert titles[0] == "26C-1002 直筒长裤"
+
+    meeting["post"](f"/activities/{meeting['activity_id']}/items/"
+                    f"{meeting['second']}/delete")
+    titles = [row["title"] for row in meeting["conn"].execute(
+        "SELECT title FROM oams.activity_items WHERE activity_id = %s ORDER BY position",
+        (meeting["activity_id"],)).fetchall()]
+    assert "26C-1002 直筒长裤" not in titles
+
+
+# --------------------------------------------------------------------------- #
+# 只读清单
+# --------------------------------------------------------------------------- #
+
+
+def test_the_list_is_read_only_and_without_a_detail_entry_while_live(meeting):
+    meeting["as"](VOTER)
+    part = _page_part(meeting["page"](f"/activities/{meeting['activity_id']}/items").text)
+    assert "26C-1001 宽松卫衣" in part
+    assert "逐项汇总" not in part
+    assert "删除" not in part
+
+
+def test_the_detail_entry_appears_only_after_the_meeting_ends(meeting):
+    meeting["as"](ADMIN)
+    meeting["post"](f"/activities/{meeting['activity_id']}/end")
+    meeting["as"](VOTER)
+    part = _page_part(meeting["page"](f"/activities/{meeting['activity_id']}/items").text)
+    assert "逐项汇总" in part
+    detail = _page_part(meeting["page"](
+        f"/activities/{meeting['activity_id']}/items?detail=1").text)
+    assert "第 1 项" in detail and "第 2 项" in detail
+    # 明细仍然只有计数，没有谁投了什么
+    assert meeting["people"][VOTER]["display_name"] not in detail
+
+
+def test_an_anonymous_visitor_is_sent_to_the_login_page(meeting):
+    meeting["as"](None)
+    answer = meeting["page"](f"/activities/{meeting['activity_id']}")
+    assert answer.status_code == 302
+    assert answer.headers["location"].startswith("/login")
+
+
+def test_a_missing_meeting_is_a_404(meeting):
+    meeting["as"](VOTER)
+    answer = meeting["page"]("/activities/00000000-0000-0000-0000-000000000000")
+    assert answer.status_code == 404

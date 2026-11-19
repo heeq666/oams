@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}{{ activity.title }} · OAMS{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('oams-activity.css') }}">{% endblock %}
+{% block content %}
+{# 投票屏：手机优先。一屏只做一件事——看清这一项、点一个等级。
+   主持人切项后，这一块在 3 秒内自己换掉（htmx 轮询），页面其余部分不动。 #}
+<div class="activity" id="activity-page">
+  <div class="activity-head">
+    <h1>{{ activity.title }}</h1>
+    <div class="activity-meta">
+      {% if total %}
+      <span class="activity-chip">第 {{ index }}/{{ total }} 项</span>
+      {% endif %}
+      <span class="activity-chip">已评 {{ voted }}/{{ participants }} 人</span>
+    </div>
+  </div>
+
+  <div id="activity-body"
+       {% if polling %}hx-get="/activities/{{ activity.activity_id }}/body"
+       hx-trigger="every 3s" hx-swap="innerHTML"{% endif %}>
+    {% include "activity_vote_body.html" %}
+  </div>
+</div>
+{% endblock %}

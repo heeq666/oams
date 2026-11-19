@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}{{ activity.title }} · 控制台 · OAMS{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('oams-activity.css') }}">{% endblock %}
+{% block content %}
+{# 主持人控制台（桌面）：先定会期，再排项、切项，右边一列实时计数。
+   计数每 3 秒自己换一次，只有这块换（htmx 轮询），项列表与按钮不动。 #}
+<div class="activity wide" id="activity-page">
+  <div class="activity-head">
+    <h1>{{ activity.title }}</h1>
+    <div class="activity-meta">
+      <span class="activity-chip">
+        {% if activity.status == 'draft' %}未开始{% elif activity.status == 'live' %}进行中{% else %}已结束{% endif %}
+      </span>
+      <span class="activity-chip">参与 {{ participants }} 人</span>
+      <span class="activity-chip">共 {{ rows | length }} 项</span>
+    </div>
+  </div>
+
+  {% if error %}<p class="activity-note" role="status">{{ error }}</p>{% endif %}
+  <div class="activity-toolbar">
+    {% if activity.status == 'draft' %}
+    <form method="post" action="/activities/{{ activity.activity_id }}/start">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit">开始活动</button>
+    </form>
+    {% elif activity.status == 'live' %}
+    <form method="post" action="/activities/{{ activity.activity_id }}/end"
+          onsubmit="return confirm('结束这场活动？结束后不能再改票。')">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="danger">结束活动</button>
+    </form>
+    {% endif %}
+    <a class="btn-ghost" href="/activities/{{ activity.activity_id }}/items">只读清单</a>
+  </div>
+
+  <form method="post" action="/activities/{{ activity.activity_id }}/items" class="card">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="field">
+      <label for="item-title">项名</label>
+      <input id="item-title" name="title" required maxlength="80" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="item-subtitle">说明</label>
+      <input id="item-subtitle" name="subtitle" maxlength="120" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="item-payload">字段</label>
+      <input id="item-payload" name="payload" autocomplete="off"
+             placeholder="每行一个「名称：值」，例如 款号：26C-1001">
+    </div>
+    <button type="submit">加一项</button>
+  </form>
+
+  <div id="activity-host-body"
+       hx-get="/activities/{{ activity.activity_id }}/host/body"
+       hx-trigger="every 3s" hx-swap="innerHTML">
+    {% include "activity_host_body.html" %}
+  </div>
+</div>
+{% endblock %}

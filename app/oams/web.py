@@ -5788,3 +5788,392 @@ def file_download(request: Request, file_id: UUID):
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "private, no-store",
         })
+
+
+# ── 活动（一场会）：三屏 ───────────────────────────────────────────────
+# 契约 docs/architecture/activity-sessions.md §4。表结构与读写都在 oams.activity，
+# 这里只把它的三个视图模型接到模板上，并给表单与轮询接路由。延迟 import：
+# activity 还没落盘时，站上其它页照常起，只有活动页报错。
+
+
+def _activity_module():
+    from . import activity as mod
+
+    return mod
+
+
+def _activity_uuid(raw: str) -> UUID:
+    try:
+        return UUID(raw)
+    except (ValueError, AttributeError):
+        raise HTTPException(status_code=404, detail="没有这场活动")
+
+
+def _activity_exists(conn, activity_id: UUID) -> bool:
+    """这场活动在不在。不在给 404，别退成一句「回看板」。"""
+    row = conn.execute("select 1 from oams.activities where activity_id = %s",
+                       (activity_id,)).fetchone()
+    return row is not None
+
+
+def _activity_signed_in(request: Request):
+    """返回 (member, 需要时给调用方的跳转)。"""
+    member = _member(request)
+    return member
+
+
+def _activity_redirect_to_login(activity_id: str) -> RedirectResponse:
+    return RedirectResponse(url=f"/login?next=/activities/{activity_id}", status_code=302)
+
+
+def _activity_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _activity_payload_rows(item: dict[str, Any] | None) -> list[dict[str, str]]:
+    if not item:
+        return []
+    payload = item.get("payload") or {}
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            payload = {}
+    if not isinstance(payload, dict):
+        return []
+    return [{"k": str(key), "v": _activity_text(value)} for key, value in payload.items()]
+
+
+def _activity_neighbours(conn, view: dict[str, Any], member_id: Any) -> tuple[dict | None, dict | None]:
+    """上一项 / 下一项：只有主持人看得见那两颗按钮，所以只给主持人算。"""
+    if not view.get("can_host") or view.get("current") is None:
+        return None, None
+    items = _activity_module().host_screen(conn, view["activity"]["activity_id"], member_id)["items"]
+    for index, item in enumerate(items):
+        if item["item_id"] == view["current"]["item_id"]:
+            prev_item = items[index - 1] if index > 0 else None
+            next_item = items[index + 1] if index + 1 < len(items) else None
+            return prev_item, next_item
+    return None, None
+
+
+def _activity_vote_view(conn, activity_id: UUID, member_id: Any) -> dict[str, Any]:
+    """投票屏的模板上下文：把 activity.vote_screen 的键摊成模板直接读的那几个。"""
+    view = _activity_module().vote_screen(conn, activity_id, member_id)
+    current = view["current"]
+    prev_item, next_item = _activity_neighbours(conn, view, member_id)
+    return {
+        "activity": view["activity"],
+        "item": current,
+        "index": view["index"],
+        "total": view["total"],
+        "options": view["options"],
+        "counts": view["counts"],
+        "my_value": view["my_value"],
+        "voted": view["rated"],
+        "participants": view["participants"],
+        "can_vote": view["can_vote"],
+        "can_host": view["can_host"],
+        "is_participant": view["is_participant"],
+        "payload_rows": _activity_payload_rows(current),
+        "prev": prev_item,
+        "next": next_item,
+        "polling": view["activity"]["status"] == "live" and current is not None,
+    }
+
+
+def _activity_host_rows(conn, activity_id: UUID, member_id: Any) -> dict[str, Any]:
+    screen = _activity_module().host_screen(conn, activity_id, member_id)
+    items = screen["items"]
+    rows = []
+    for index, item in enumerate(items):
+        rows.append({
+            "item": item,
+            "counts": item["counts"],
+            "voted": item["rated"],
+            "current": item["item_id"] == screen["current_item_id"],
+            "first": index == 0,
+            "last": index == len(items) - 1,
+        })
+    return {
+        "activity": screen["activity"],
+        "options": screen["options"],
+        "rows": rows,
+        "participants": len(screen["participants"]),
+    }
+
+
+def _activity_error(request: Request, exc: Exception):
+    """活动自己的拒绝（不在参与人名单、当前不在这一项…）要看得见，不能静默。"""
+    return _denied(request, str(exc))
+
+
+@router.get("/activities/{activity_id}", response_class=HTMLResponse)
+def activity_vote_page(request: Request, activity_id: str):
+    """参与人投票屏：手机优先，一屏一项，点一个档就投出去。"""
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    wanted = _activity_uuid(activity_id)
+    try:
+        with connection() as conn:
+            if not _activity_exists(conn, wanted):
+                raise HTTPException(status_code=404, detail="没有这场活动")
+            context = _activity_vote_view(conn, wanted, member["member_id"])
+    except _activity_module().ActivityError as exc:
+        return _activity_error(request, exc)
+    return TEMPLATES.TemplateResponse(request, "activity_vote.html",
+                                      {"member": member, "csrf": _form_token(request), **context})
+
+
+@router.get("/activities/{activity_id}/body", response_class=HTMLResponse)
+def activity_vote_body(request: Request, activity_id: str):
+    """轮询只换这一块：主持人切项后，别人的屏 3 秒内跟着换。"""
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    wanted = _activity_uuid(activity_id)
+    try:
+        with connection() as conn:
+            if not _activity_exists(conn, wanted):
+                raise HTTPException(status_code=404, detail="没有这场活动")
+            context = _activity_vote_view(conn, wanted, member["member_id"])
+    except _activity_module().ActivityError as exc:
+        return _activity_error(request, exc)
+    return TEMPLATES.TemplateResponse(request, "activity_vote_body.html",
+                                      {"csrf": _form_token(request), **context})
+
+
+@router.post("/activities/{activity_id}/vote")
+def activity_cast_vote(request: Request, activity_id: str, csrf: str = Form(""),
+                       item_id: str = Form(...), value: str = Form(...)):
+    """点一个档就提交：重复投覆盖自己那一票，库里仍是一条。"""
+    _check_form_token(request, csrf, "oams:form:v1")
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    wanted = _activity_uuid(activity_id)
+    mod = _activity_module()
+    error = None
+    try:
+        with connection() as conn:
+            mod.cast_vote(conn, wanted, item_id, member_id=member["member_id"], value=value)
+            context = _activity_vote_view(conn, wanted, member["member_id"])
+    except mod.ActivityError as exc:
+        error = str(exc)
+        try:
+            with connection() as conn:
+                context = _activity_vote_view(conn, wanted, member["member_id"])
+        except mod.ActivityError:
+            return _denied(request, error)
+    return TEMPLATES.TemplateResponse(request, "activity_vote_body.html",
+                                      {"csrf": _form_token(request), "error": error, **context})
+
+
+@router.get("/activities/{activity_id}/host", response_class=HTMLResponse)
+def activity_host_page(request: Request, activity_id: str, error: str | None = None):
+    """主持人控制台（桌面）：排项、切项、开始结束，一列实时计数。"""
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    wanted = _activity_uuid(activity_id)
+    try:
+        with connection() as conn:
+            if not _activity_exists(conn, wanted):
+                raise HTTPException(status_code=404, detail="没有这场活动")
+            context = _activity_host_rows(conn, wanted, member["member_id"])
+    except _activity_module().ActivityError as exc:
+        return _activity_error(request, exc)
+    return TEMPLATES.TemplateResponse(request, "activity_host.html",
+                                      {"member": member, "csrf": _form_token(request),
+                                       "error": error, **context})
+
+
+@router.get("/activities/{activity_id}/host/body", response_class=HTMLResponse)
+def activity_host_body(request: Request, activity_id: str):
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    wanted = _activity_uuid(activity_id)
+    try:
+        with connection() as conn:
+            if not _activity_exists(conn, wanted):
+                raise HTTPException(status_code=404, detail="没有这场活动")
+            context = _activity_host_rows(conn, wanted, member["member_id"])
+    except _activity_module().ActivityError as exc:
+        return _activity_error(request, exc)
+    return TEMPLATES.TemplateResponse(request, "activity_host_body.html",
+                                      {"csrf": _form_token(request), **context})
+
+
+def _activity_back(request: Request, fallback: str, error: str | None = None) -> RedirectResponse:
+    """表单提交后回原处：从投票屏点的回投票屏，从控制台点的回控制台。"""
+    referer = request.headers.get("referer") or ""
+    path = urllib.parse.urlsplit(referer).path or ""
+    target = path if path.startswith("/activities/") else fallback
+    if error:
+        sep = "&" if "?" in target else "?"
+        target = f"{target}{sep}error={urllib.parse.quote(error)}"
+    return RedirectResponse(url=target, status_code=303)
+
+
+@router.post("/activities/{activity_id}/start")
+def activity_start(request: Request, activity_id: str, csrf: str = Form("")):
+    _check_form_token(request, csrf, "oams:form:v1")
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    mod = _activity_module()
+    try:
+        with connection() as conn:
+            mod.start_activity(conn, _activity_uuid(activity_id), actor_id=member["member_id"])
+    except mod.ActivityError as exc:
+        return _activity_back(request, f"/activities/{activity_id}/host", str(exc))
+    return _activity_back(request, f"/activities/{activity_id}/host")
+
+
+@router.post("/activities/{activity_id}/end")
+def activity_end(request: Request, activity_id: str, csrf: str = Form("")):
+    _check_form_token(request, csrf, "oams:form:v1")
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    mod = _activity_module()
+    try:
+        with connection() as conn:
+            mod.end_activity(conn, _activity_uuid(activity_id), actor_id=member["member_id"])
+    except mod.ActivityError as exc:
+        return _activity_back(request, f"/activities/{activity_id}/host", str(exc))
+    return _activity_back(request, f"/activities/{activity_id}/host")
+
+
+@router.post("/activities/{activity_id}/switch")
+def activity_switch(request: Request, activity_id: str, csrf: str = Form(""),
+                    item_id: str = Form("")):
+    _check_form_token(request, csrf, "oams:form:v1")
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    if not item_id:
+        return _activity_back(request, f"/activities/{activity_id}/host", "没有指明要切到哪一项")
+    mod = _activity_module()
+    try:
+        with connection() as conn:
+            mod.switch_current_item(conn, _activity_uuid(activity_id), item_id,
+                                    actor_id=member["member_id"])
+    except mod.ActivityError as exc:
+        return _activity_back(request, f"/activities/{activity_id}/host", str(exc))
+    return _activity_back(request, f"/activities/{activity_id}/host")
+
+
+@router.post("/activities/{activity_id}/items")
+def activity_add_item(request: Request, activity_id: str, csrf: str = Form(""),
+                      title: str = Form(""), subtitle: str = Form(""),
+                      payload: str = Form("")):
+    """加一项。字段那一栏按「名称：值」一行一个——只展示，不解析语义。"""
+    _check_form_token(request, csrf, "oams:form:v1")
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    mod = _activity_module()
+    fields: dict[str, str] = {}
+    for line in (payload or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        head, sep, tail = line.partition("：")
+        if not sep:
+            head, sep, tail = line.partition(":")
+        if not sep:
+            return _activity_back(request, f"/activities/{activity_id}/host",
+                                  "字段写成「名称：值」，一行一个")
+        fields[head.strip()] = tail.strip()
+    try:
+        with connection() as conn:
+            mod.add_item(conn, _activity_uuid(activity_id), actor_id=member["member_id"],
+                         title=title, subtitle=subtitle or None, payload=fields)
+    except mod.ActivityError as exc:
+        return _activity_back(request, f"/activities/{activity_id}/host", str(exc))
+    return _activity_back(request, f"/activities/{activity_id}/host")
+
+
+@router.post("/activities/{activity_id}/items/{item_id}/move")
+def activity_move_item(request: Request, activity_id: str, item_id: str,
+                       csrf: str = Form(""), dir: str = Form("up")):
+    """上移/下移一项：重排要整份顺序，所以先读一遍现状再换相邻两项。"""
+    _check_form_token(request, csrf, "oams:form:v1")
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    mod = _activity_module()
+    wanted = _activity_uuid(activity_id)
+    try:
+        with connection() as conn:
+            items = mod.host_screen(conn, wanted, member["member_id"])["items"]
+            order = [item["item_id"] for item in items]
+            if UUID(item_id) in order:
+                at = order.index(UUID(item_id))
+                step = -1 if dir == "up" else 1
+                other = at + step
+                if 0 <= other < len(order):
+                    order[at], order[other] = order[other], order[at]
+                    mod.reorder_items(conn, wanted, actor_id=member["member_id"],
+                                      item_ids=order)
+    except mod.ActivityError as exc:
+        return _activity_back(request, f"/activities/{activity_id}/host", str(exc))
+    return _activity_back(request, f"/activities/{activity_id}/host")
+
+
+@router.post("/activities/{activity_id}/items/{item_id}/delete")
+def activity_delete_item(request: Request, activity_id: str, item_id: str,
+                         csrf: str = Form("")):
+    _check_form_token(request, csrf, "oams:form:v1")
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    mod = _activity_module()
+    try:
+        with connection() as conn:
+            mod.delete_item(conn, _activity_uuid(activity_id), item_id,
+                            actor_id=member["member_id"])
+    except mod.ActivityError as exc:
+        return _activity_back(request, f"/activities/{activity_id}/host", str(exc))
+    return _activity_back(request, f"/activities/{activity_id}/host")
+
+
+@router.get("/activities/{activity_id}/items", response_class=HTMLResponse)
+def activity_items_page(request: Request, activity_id: str, detail: int = Query(0)):
+    """只读清单：全部项 × 各档计数 × 已评人数；结束后才给逐条汇总入口。"""
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    wanted = _activity_uuid(activity_id)
+    mod = _activity_module()
+    try:
+        with connection() as conn:
+            if not _activity_exists(conn, wanted):
+                raise HTTPException(status_code=404, detail="没有这场活动")
+            screen = mod.items_screen(conn, wanted, member["member_id"])
+    except mod.ActivityError as exc:
+        return _activity_error(request, exc)
+    rows = []
+    for index, item in enumerate(screen["items"]):
+        rows.append({
+            "item": item,
+            "counts": item["counts"],
+            "voted": item["rated"],
+            "first": index == 0,
+            "last": index == len(screen["items"]) - 1,
+        })
+    return TEMPLATES.TemplateResponse(request, "activity_items.html", {
+        "member": member,
+        "csrf": _form_token(request),
+        "activity": screen["activity"],
+        "options": screen["options"],
+        "rows": rows,
+        "participants": screen["participants"],
+        "show_details": screen["show_details"],
+        "detail": bool(detail and screen["show_details"]),
+    })
