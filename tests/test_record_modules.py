@@ -119,6 +119,20 @@ def test_a_draft_page_lists_what_the_live_version_holds(room):
     assert records["rows"][0]["values"]["title"] == "上线时记的一条"
 
 
+def test_a_draft_that_was_never_published_has_no_records(room):
+    """草稿还没上线过（没有 active 版）时没有记录可列：返回 None，不抛异常。
+
+    模板那一侧要画「这页还没有上线版本」，那是界面的活；这里钉住不炸。
+    """
+    made = room["create"](room["design"], descriptor=_descriptor(LIST),
+                          name="还没上线", slug="never-live")
+    drafted = room["conn"].execute(
+        "SELECT * FROM oams.interfaces WHERE interface_id = %s", (made,)).fetchone()
+
+    assert drafted["status"] != "active"
+    assert _records(room, drafted, drafted["descriptor"]) is None
+
+
 def test_a_page_without_record_modules_gets_no_records(room):
     descriptor = _descriptor(LIST)
     descriptor["modules"] = [{"key": "note", "type": "note_block",
@@ -251,6 +265,42 @@ def test_show_mine_keeps_only_my_own_and_narrows_the_total(room):
     assert [row["values"]["title"] for row in records["rows"]] == ["我的"]
 
 
+def test_a_declared_default_narrows_the_first_screen(room):
+    """作者在模块参数里写了「这页只看我提交的」，首屏就该只出本人。
+
+    网址不带 show_mine 时读模块参数；参数要是死的，作者写的默认口径就没人生效。
+    """
+    interface_id, descriptor, page_row = _live(
+        room, {"key": "list", "type": "record_list",
+               "params": {"fields": [], "page_size": 5, "show_mine": True}})
+    _entry(room, interface_id, title="我的")
+    _entry(room, interface_id, title="同事的", who=DESIGN_REVIEWER)
+
+    records = _records(room, page_row, descriptor)
+
+    assert records["show_mine"] is True
+    assert records["show_mine_default"] is True
+    assert records["total"] == 1
+    assert [row["values"]["title"] for row in records["rows"]] == ["我的"]
+
+
+def test_the_url_beats_the_declared_default_both_ways(room):
+    """开关要能来回切：网址写 0 就回到全部，写 1 再收回本人。"""
+    interface_id, descriptor, page_row = _live(
+        room, {"key": "list", "type": "record_list",
+               "params": {"fields": [], "page_size": 5, "show_mine": True}})
+    _entry(room, interface_id, title="我的")
+    _entry(room, interface_id, title="同事的", who=DESIGN_REVIEWER)
+
+    everyone = _records(room, page_row, descriptor, show_mine=0)
+    again = _records(room, page_row, descriptor, show_mine=1)
+
+    assert everyone["show_mine"] is False
+    assert everyone["total"] == 2
+    assert again["show_mine"] is True
+    assert again["total"] == 1
+
+
 # --------------------------------------------------------------------------- #
 # 点一行看详情
 # --------------------------------------------------------------------------- #
@@ -329,6 +379,24 @@ def test_on_the_first_page_with_default_filters_the_link_is_the_bare_page():
     try:
         assert render.records_page_href(1) == "/departments/design/abc"
         assert render.record_href("abc") == "/departments/design/abc?record=abc"
+    finally:
+        render._STATE.reset(token)
+
+
+def test_the_switch_link_flips_the_declared_default_too():
+    """默认只看本人的页面上，「看全部」这条链接必须明写 0——省掉参数就回到本人。"""
+    token = _with_state({"page": 1, "sort": "reported_at_desc",
+                         "show_mine": True, "show_mine_default": True})
+    try:
+        assert render.records_mine_href() == "/departments/design/abc?show_mine=0"
+    finally:
+        render._STATE.reset(token)
+
+    # 反过来切回「只看我提交的」时，参数省掉就是默认口径，地址不必多写一个 1。
+    token = _with_state({"page": 1, "sort": "reported_at_desc",
+                         "show_mine": False, "show_mine_default": True})
+    try:
+        assert render.records_mine_href() == "/departments/design/abc"
     finally:
         render._STATE.reset(token)
 

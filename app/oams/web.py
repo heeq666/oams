@@ -992,6 +992,10 @@ RECORD_SORTS = {
     "title_asc": "e.title ASC NULLS LAST, e.entry_id DESC",
 }
 RECORD_PAGE_SIZE = 10
+# 记录列表/详情只取回填要用的列：整行取出来万一哪天有人加了内部列，dict_row 一序列化就出站。
+# 人员表那边只取显示名，所以这条查询也要在 tests/test_sensitive_fields.py 里留一条理由。
+RECORD_COLUMNS = ("e.entry_id, e.reported_by, e.reported_at, e.title, e.status, "
+                  "e.blocked_reason, e.progress_value, e.note, e.evidence, e.extra")
 
 
 def _record_nodes(descriptor: dict) -> dict[str, dict | None]:
@@ -1029,11 +1033,13 @@ def _records_args(request: Request) -> dict[str, Any]:
     sort = query.get("sort") or "reported_at_desc"
     if sort not in RECORD_SORTS:
         sort = "reported_at_desc"
+    # 三态：网址没提（None）时由模块参数决定首屏口径，网址提了就听网址——
+    # 否则「这页默认只看本人」这种写法会被网址的默认值悄悄吃掉，作者写的参数成死参数。
+    wanted = str(query.get("show_mine") or "").strip().lower()
     return {
         "page": max(1, page_no),
         "sort": sort,
-        # 默认看全部：「只看本人」是收窄，不是默认口径——一页记录是给部门看的。
-        "show_mine": str(query.get("show_mine") or "").lower() in ("1", "true", "on", "yes"),
+        "show_mine": None if not wanted else wanted in ("1", "true", "on", "yes"),
         "record": (query.get("record") or "").strip() or None,
     }
 
@@ -1083,6 +1089,9 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
     args = _records_args(request)
     list_params = params_of(list_node) if list_node is not None else {}
     detail_params = params_of(detail_node) if detail_node is not None else {}
+    # 首屏口径：作者在模块参数里写了只看本人时就按他写的，网址显式给了就听网址。
+    declared_mine = bool(list_params.get("show_mine"))
+    show_mine = declared_mine if args["show_mine"] is None else bool(args["show_mine"])
 
     rows: list[dict[str, Any]] = []
     total = 0
@@ -1097,7 +1106,7 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
             size = RECORD_PAGE_SIZE
         where = ["e.interface_id = %s", "e.status_entry = 'active'", "e.entry_mode = 'live'"]
         params: list[Any] = [str(active_id)]
-        if args["show_mine"] and member_id is not None:
+        if show_mine and member_id is not None:
             where.append("e.reported_by = %s")
             params.append(member_id)
         total = int(conn.execute(
@@ -1106,7 +1115,8 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
         pages = max(1, (total + size - 1) // size)
         page_no = min(args["page"], pages)
         found = conn.execute(
-            "SELECT e.*, m.display_name AS reporter_name FROM oams.interface_entries e "
+            "SELECT " + RECORD_COLUMNS + ", m.display_name AS reporter_name "
+            "FROM oams.interface_entries e "
             "LEFT JOIN oams.workforce_members m ON m.member_id = e.reported_by "
             "WHERE " + " AND ".join(where)
             + " ORDER BY " + RECORD_SORTS[args["sort"]]
@@ -1122,7 +1132,8 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
             wanted = None
         if wanted is not None:
             entry = conn.execute(
-                "SELECT e.*, m.display_name AS reporter_name FROM oams.interface_entries e "
+                "SELECT " + RECORD_COLUMNS + ", m.display_name AS reporter_name "
+                "FROM oams.interface_entries e "
                 "LEFT JOIN oams.workforce_members m ON m.member_id = e.reported_by "
                 "WHERE e.entry_id = %s AND e.interface_id = %s AND e.status_entry = 'active'",
                 (wanted, str(active_id))).fetchone()
@@ -1136,7 +1147,9 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
         "pages": pages,
         "page_size": size,
         "sort": args["sort"],
-        "show_mine": args["show_mine"],
+        "show_mine": show_mine,
+        # 声明口径也交出去：模板拼「看全部 / 只看我提交的」时要知道省掉参数等于什么。
+        "show_mine_default": declared_mine,
         "detail": detail,
         # 模板拿不到字段表：列头（字段 key + 标签）与两块的小标题跟数据一起给。
         "columns": _record_columns(list_fields if list_node is not None else detail_fields),

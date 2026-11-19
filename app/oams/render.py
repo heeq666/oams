@@ -951,8 +951,15 @@ def _records_href(**extra: Any) -> str:
     sort = records.get("sort") or "reported_at_desc"
     if sort != "reported_at_desc":
         query["sort"] = str(sort)
-    if records.get("show_mine"):
-        query["show_mine"] = "1"
+    # 「只看本人」：跟这一页声明的默认值比，只有不一样才写进地址——参数省掉时
+    # 回到作者声明的口径，所以「看全部」在默认只看本人的页面上必须写成 0。
+    declared = bool(records.get("show_mine_default"))
+    mine = bool(records.get("show_mine"))
+    named_mine = extra.pop("show_mine", None)
+    if named_mine is not None:
+        mine = bool(named_mine)
+    if mine != declared:
+        query["show_mine"] = "1" if mine else "0"
     # 页码：调用方点名就跟它走（翻到第 1 页要把 page 去掉），没点名就留在当前页。
     wanted = extra.pop("page", None)
     page = int(records.get("page") or 1) if wanted is None else int(wanted)
@@ -988,17 +995,9 @@ def records_mine_href() -> str:
     """
     state = _STATE.get()
     records = state.records if state is not None else None
-    request = state.request if state is not None else None
-    path = getattr(getattr(request, "url", None), "path", "") or ""
-    if not records or not path:
+    if not records:
         return ""
-    query: dict[str, str] = {}
-    sort = records.get("sort") or "reported_at_desc"
-    if sort != "reported_at_desc":
-        query["sort"] = str(sort)
-    if not records.get("show_mine"):
-        query["show_mine"] = "1"
-    return f"{path}?{urlencode(query)}" if query else path
+    return _records_href(show_mine=not records.get("show_mine"), page=1)
 
 
 def private_note(module: Any, spec: Any = None) -> Markup:
