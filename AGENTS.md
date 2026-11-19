@@ -45,6 +45,13 @@ OAMS_DATABASE_URL=... .venv/bin/python -m pytest   # 不给库地址 = 整批 db
 # skip 数怎么读见 README「想跑测试」：主仓刚建库 4、灌了种子 0
 ```
 
+## 数据库角色：应用与建库不是同一个
+
+- **建表、迁移、灌种子**用 `OAMS_DATABASE_URL`（表属主/超级用户）；**网页与接口**用 `OAMS_RUNTIME_DATABASE_URL`（降权角色）。没配后者时两者同一条，行为和以前一样。
+- 理由不是「好看」，是策略能不能生效：**PostgreSQL 的行级安全策略对超级用户与 `BYPASSRLS` 角色一律无效**。应用拿超级用户连库时，策略写得再对也等于没写（2026-11-19 在真库上验过：同一张表、同一条策略，超级用户照旧读全部行，降权角色只读自己那行）。
+- 建角色：`OAMS_RUNTIME_PASSWORD='<口令>' oams db runtime-role --role oams_app`。口令只走环境变量，不许写进命令行（会留在 shell 历史与进程列表里）。命令会拒绝把「建表那个角色」当运行时角色用，并对角色属性自检（不可是超级用户、不可带 `BYPASSRLS`）。
+- 新增表不用手工补授权：命令里带 `ALTER DEFAULT PRIVILEGES`，以后在 `oams` schema 里建的表/序列自动带上读写权。
+
 ## 浏览器自动化
 
 需要浏览器自动化的地方（三档截图、栅格检查、断网重发验收）**一律用 ego 浏览器**，不再新写自研 CDP / Playwright 脚本。

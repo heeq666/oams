@@ -643,8 +643,12 @@ def point_settings_at(url: str) -> str:
 
     previous = config_module.settings.database_url
     config_module.settings.database_url = url
+    # 运行时连接串一起指过来：测试库里没有拆角色，两条连接必须落同一个库，
+    # 否则本机 .env 里配了 OAMS_RUNTIME_DATABASE_URL 的话，请求会打到另一个库上。
+    config_module.settings.runtime_database_url = url
     if hasattr(db_module, "settings"):  # oams.db imports the same object
         db_module.settings.database_url = url
+        db_module.settings.runtime_database_url = url
     os.environ["OAMS_DATABASE_URL"] = url
     return previous
 

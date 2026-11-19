@@ -10,7 +10,7 @@ import uvicorn
 from psycopg.types.json import Jsonb
 
 from oams.config import settings
-from oams.db import connection
+from oams.db import admin_connection, connection
 from oams.security import issue_session
 from oams.sensitive_fields import seed_registry
 
@@ -23,7 +23,7 @@ def db_init():
         raise SystemExit(f"找不到建库脚本：{SCHEMA_FILE}")
     sql = SCHEMA_FILE.read_text(encoding="utf-8")
     try:
-        with connection() as conn:
+        with admin_connection() as conn:
             conn.execute(sql)
             # 建表之后紧接着写种子：让别人「建完表就有一张能用的登记表」，
             # 而不是建完表、等到第一次要判敏感字段时才发现表是空的。
@@ -36,6 +36,70 @@ def db_init():
         )
     print(f"建表完成：{SCHEMA_FILE.name}（幂等，可重复执行）")
     print(f"敏感字段登记表：新增 {inserted} 条（已登记的不覆盖）")
+
+
+def runtime_role(args):
+    """建一个「只能读写数据」的运行时角色，并把 OAMS_RUNTIME_DATABASE_URL 需要的权限授好。
+
+    角色口令从环境变量 OAMS_RUNTIME_PASSWORD 读，不走命令行参数——参数会留在
+    shell 历史与进程列表里。重复执行安全：已存在就只改属性与口令。
+    """
+
+    from psycopg import sql
+
+    role = (args.role or "").strip()
+    password = os.environ.get("OAMS_RUNTIME_PASSWORD", "")
+    if not role:
+        raise SystemExit("缺少角色名：oams db runtime-role --role <名字>")
+    if not password:
+        raise SystemExit(
+            "缺少口令：先设环境变量 OAMS_RUNTIME_PASSWORD 再跑（不要写进命令行，会留 shell 历史）"
+        )
+    with admin_connection() as conn:
+        current = conn.execute("SELECT current_user AS name").fetchone()["name"]
+        if role == current:
+            raise SystemExit(
+                f"角色 {role} 正是当前建表用的角色：运行时角色必须另开一个，"
+                "否则它照样拥有建表权限、照样是超级用户，行级策略对它不生效。"
+            )
+        exists = conn.execute("SELECT 1 AS ok FROM pg_roles WHERE rolname = %s", (role,)).fetchone()
+        if exists:
+            conn.execute(
+                sql.SQL("ALTER ROLE {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS LOGIN PASSWORD {}").format(
+                    sql.Identifier(role), sql.Literal(password)
+                )
+            )
+        else:
+            conn.execute(
+                sql.SQL("CREATE ROLE {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS LOGIN PASSWORD {}").format(
+                    sql.Identifier(role), sql.Literal(password)
+                )
+            )
+        dbname = conn.execute("SELECT current_database() AS name").fetchone()["name"]
+        conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+            sql.Identifier(dbname), sql.Identifier(role)))
+        conn.execute(sql.SQL("GRANT USAGE ON SCHEMA oams TO {}").format(sql.Identifier(role)))
+        conn.execute(sql.SQL(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA oams TO {}").format(
+            sql.Identifier(role)))
+        conn.execute(sql.SQL("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA oams TO {}").format(
+            sql.Identifier(role)))
+        # 以后新建的表/序列也自动给它——否则每加一张表就得回来手工补一次授权，
+        # 那种「记得补」的约定迟早会漏，表现是线上某个页面突然 500。
+        conn.execute(sql.SQL(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA oams GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {}").format(
+            sql.Identifier(role)))
+        conn.execute(sql.SQL(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA oams GRANT USAGE, SELECT ON SEQUENCES TO {}").format(
+            sql.Identifier(role)))
+        check = conn.execute(
+            "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = %s", (role,)
+        ).fetchone()
+    if check["rolsuper"] or check["rolbypassrls"]:
+        raise SystemExit(f"角色 {role} 仍是超级用户或带 BYPASSRLS，行级策略不会生效，已中止")
+    print(f"运行时角色就绪：{role}（非超级用户、无 BYPASSRLS、只有 oams schema 的读写权）")
+    print("起服务时把它填进连接串：OAMS_RUNTIME_DATABASE_URL=postgresql://"
+          f"{role}:<口令>@<主机>:<端口>/{dbname}")
 
 
 def bootstrap_admin(args):
@@ -187,6 +251,12 @@ def main():
     db_commands.add_parser(
         "init", help="建表：按 app/oams/schema.sql 建出全套对象（首次建库与重复执行都安全）"
     ).set_defaults(func=lambda _: db_init())
+    runtime = db_commands.add_parser(
+        "runtime-role",
+        help="建一个只能读写数据的运行时角色（口令读 OAMS_RUNTIME_PASSWORD），供 OAMS_RUNTIME_DATABASE_URL 使用",
+    )
+    runtime.add_argument("--role", required=True, help="角色名，例如 oams_app")
+    runtime.set_defaults(func=runtime_role)
     bootstrap = commands.add_parser("bootstrap-admin", help="create the first administrator; run once from a trusted operator shell")
     bootstrap.add_argument("--name", required=True)
     bootstrap.add_argument("--employee-code", required=True)
