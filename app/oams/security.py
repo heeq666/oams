@@ -685,6 +685,18 @@ def administered_org_unit_ids(conn, member_id: Any) -> set[Any]:
     return accessible_org_unit_ids(conn, member_id)
 
 
+def can_administer_org_unit(conn, member_id: Any, org_unit_id: Any) -> bool:
+    """这个人是不是这个部门的管理员。
+
+    公司级（`has_company_scope`）管全部部门；其余人只有「管着至少一件事」并且这个
+    部门落在他的范围里，才算这个部门的管理员。活动的主持权、部门设置页这类
+    「按部门给权」的入口用这一个判据，别各自再抄一遍 `administered_org_unit_ids`。
+    """
+    if has_company_scope(conn, member_id):
+        return True
+    return org_unit_id in administered_org_unit_ids(conn, member_id)
+
+
 def can_access_org_unit(conn, member_id: Any, org_unit_id: Any) -> bool:
     if has_company_scope(conn, member_id):
         return True

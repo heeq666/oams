@@ -80,6 +80,70 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: activities; Type: TABLE; Schema: oams; Owner: -
+--
+
+-- 一场活动（选品会、评分、报名）：会期 + 可选值 + 当前评到哪一项。
+-- 活动是有状态的「会」，不是 descriptor 描述的无状态页面；这三张从属表跟着它走。
+CREATE TABLE IF NOT EXISTS oams.activities (
+    activity_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    org_unit_id uuid NOT NULL,
+    title text NOT NULL,
+    options jsonb DEFAULT '["S","A","B+","B","C"]'::jsonb NOT NULL,
+    status text DEFAULT 'draft'::text NOT NULL,
+    current_item_id uuid,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    started_at timestamp with time zone,
+    ended_at timestamp with time zone,
+    CONSTRAINT activities_ended_check CHECK (((status <> 'ended'::text) OR (ended_at IS NOT NULL))),
+    CONSTRAINT activities_options_check CHECK ((jsonb_typeof(options) = 'array'::text)),
+    CONSTRAINT activities_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'live'::text, 'ended'::text]))),
+    CONSTRAINT activities_title_check CHECK ((btrim(title) <> ''::text))
+);
+
+--
+-- Name: activity_items; Type: TABLE; Schema: oams; Owner: -
+--
+
+CREATE TABLE IF NOT EXISTS oams.activity_items (
+    item_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    activity_id uuid NOT NULL,
+    position integer NOT NULL,
+    title text NOT NULL,
+    subtitle text,
+    payload jsonb DEFAULT '{}'::jsonb NOT NULL,
+    CONSTRAINT activity_items_position_check CHECK ((position <> 0)),
+    CONSTRAINT activity_items_title_check CHECK ((btrim(title) <> ''::text))
+);
+
+--
+-- Name: activity_participants; Type: TABLE; Schema: oams; Owner: -
+--
+
+CREATE TABLE IF NOT EXISTS oams.activity_participants (
+    activity_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    role text DEFAULT 'voter'::text NOT NULL,
+    joined_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT activity_participants_role_check CHECK ((role = ANY (ARRAY['voter'::text, 'host'::text])))
+);
+
+--
+-- Name: activity_votes; Type: TABLE; Schema: oams; Owner: -
+--
+
+CREATE TABLE IF NOT EXISTS oams.activity_votes (
+    activity_id uuid NOT NULL,
+    item_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    value text NOT NULL,
+    note text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: approval_records; Type: TABLE; Schema: oams; Owner: -
 --
 
@@ -655,6 +719,80 @@ CREATE TABLE IF NOT EXISTS oams.app_authorizations (
 );
 
 --
+-- Name: activities activities_pkey; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activities
+        ADD CONSTRAINT activities_pkey PRIMARY KEY (activity_id);
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_items activity_items_pkey; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_items
+        ADD CONSTRAINT activity_items_pkey PRIMARY KEY (item_id);
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+-- 复合外键要有这个唯一键才指得到：投票行的 (activity_id, item_id) 必须落在同一场活动里。
+--
+-- Name: activity_items activity_items_activity_id_item_id_key; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_items
+        ADD CONSTRAINT activity_items_activity_id_item_id_key UNIQUE (activity_id, item_id);
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_items activity_items_activity_id_position_key; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_items
+        ADD CONSTRAINT activity_items_activity_id_position_key UNIQUE (activity_id, position);
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_participants activity_participants_pkey; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_participants
+        ADD CONSTRAINT activity_participants_pkey PRIMARY KEY (activity_id, member_id);
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_votes activity_votes_pkey; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+-- 主键即「每人每项一条」：重复投票只能走 on conflict do update，插不出第二行。
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_votes
+        ADD CONSTRAINT activity_votes_pkey PRIMARY KEY (activity_id, item_id, member_id);
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
 -- Name: approval_records approval_records_pkey; Type: CONSTRAINT; Schema: oams; Owner: -
 --
 
@@ -1066,6 +1204,12 @@ BEGIN
 EXCEPTION
         WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
 END $$;
+
+--
+-- Name: activities_org_unit_idx; Type: INDEX; Schema: oams; Owner: -
+--
+
+CREATE INDEX IF NOT EXISTS activities_org_unit_idx ON oams.activities USING btree (org_unit_id, created_at DESC);
 
 --
 -- Name: approval_records_subject_idx; Type: INDEX; Schema: oams; Owner: -
@@ -1953,6 +2097,91 @@ DO $$
 BEGIN
     ALTER TABLE ONLY oams.app_authorizations
         ADD CONSTRAINT app_authorizations_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES oams.workforce_members(member_id) ON DELETE RESTRICT;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_votes activity_votes_activity_id_item_id_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+-- 复合外键指向 activity_items 的 (activity_id, item_id) 唯一键：票只能投给本场的项。
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_votes
+        ADD CONSTRAINT activity_votes_activity_id_item_id_fkey FOREIGN KEY (activity_id, item_id) REFERENCES oams.activity_items(activity_id, item_id) ON DELETE CASCADE;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_votes activity_votes_member_id_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_votes
+        ADD CONSTRAINT activity_votes_member_id_fkey FOREIGN KEY (member_id) REFERENCES oams.workforce_members(member_id) ON DELETE CASCADE;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activities activities_org_unit_id_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activities
+        ADD CONSTRAINT activities_org_unit_id_fkey FOREIGN KEY (org_unit_id) REFERENCES oams.org_units(org_unit_id) ON DELETE CASCADE;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activities activities_created_by_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activities
+        ADD CONSTRAINT activities_created_by_fkey FOREIGN KEY (created_by) REFERENCES oams.workforce_members(member_id) ON DELETE RESTRICT;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_items activity_items_activity_id_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_items
+        ADD CONSTRAINT activity_items_activity_id_fkey FOREIGN KEY (activity_id) REFERENCES oams.activities(activity_id) ON DELETE CASCADE;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_participants activity_participants_activity_id_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_participants
+        ADD CONSTRAINT activity_participants_activity_id_fkey FOREIGN KEY (activity_id) REFERENCES oams.activities(activity_id) ON DELETE CASCADE;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_participants activity_participants_member_id_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_participants
+        ADD CONSTRAINT activity_participants_member_id_fkey FOREIGN KEY (member_id) REFERENCES oams.workforce_members(member_id) ON DELETE CASCADE;
 EXCEPTION
         WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
 END $$;

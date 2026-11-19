@@ -457,6 +457,9 @@ PERSONNEL_ACCESS_POINTS: dict[str, tuple[int, str]] = {
     "collab.py::list_messages": (1, "联表取 display_name AS author_name"),
     "collab.py::post_message": (1, "只取 display_name 记消息作者名"),
     "plugin_cli.py::active_employee_codes": (1, "只取在职员工编号，做插件身份的候选"),
+    # ---- 活动（会期）：只取姓名做展示，选值永远按人分开 ----
+    "activity.py::create_activity": (1, "参与人名单只做存在性校验（SELECT 1），不返回任何列"),
+    "activity.py::host_screen": (1, "控制台参与人列表联表取 display_name 做展示，不返回任何内部字段"),
     # ---- 身份与会话：token_version 只用来比对，不出现在任何响应里 ----
     "security.py::issue_session": (1, "读在职状态与 token_version 校验并发会话，值只写进会话表"),
     "security.py::principal_for_token": (1, "票校验，token_version 只做比对"),
