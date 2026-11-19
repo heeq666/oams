@@ -60,7 +60,7 @@
           <span class="wh-record-meta">
             {% if row.get('mine') %}<span class="wh-record-flag">我提交的</span>{% endif %}
             <span class="wh-record-who">{{ row.get('reporter') or '' }}</span>
-            <span class="wh-record-when">{{ ((row.get('reported_at') or '') | string)[:16] }}</span>
+            <span class="wh-record-when">{{ display_time(row.get('reported_at')) }}</span>
           </span>
         </span>
       </{{ 'a' if href else 'div' }}>

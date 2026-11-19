@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
@@ -197,3 +198,23 @@ def test_the_two_blocks_share_one_payload_on_the_same_page():
                             request=_Request())
     assert "wh-record-item" in html and "wh-record-facts" in html
     assert "AW26-001" in html
+
+
+def test_both_times_on_one_screen_read_in_shanghai_time():
+    """web.py 给的是 UTC datetime；两处都走 display_time，不能一处 +0、一处 +8。"""
+    stamp = datetime(2026, 11, 19, 7, 59, tzinfo=timezone.utc)
+
+    def payload_with(value):
+        return records(rows=[{"entry_id": "e1", "mine": True, "reported_at": value,
+                              "reporter": "张设计",
+                              "values": {"title": "AW26-001", "status": "打样中"}}],
+                       detail=detail(reported_at=value))
+
+    modules = ({"type": "record_list", "key": "list"},
+               {"type": "record_detail", "key": "one"})
+    html = render_interface(descriptor(*modules), records=payload_with(stamp),
+                            request=_Request())
+
+    assert "11-19 15:59" in html            # 上海
+    assert "07:59" not in html              # UTC 不许漏出来
+    assert html.count("11-19 15:59") == 2   # 列表一处、详情一处，写法一致

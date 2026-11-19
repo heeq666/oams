@@ -21,7 +21,7 @@
     <span class="wh-record-title">{{ values.get(head_key) or '未填写' }}</span>
     <span class="wh-record-meta">
       <span class="wh-record-who">{{ detail.get('reporter') or '' }}</span>
-      <span class="wh-record-when">{{ ((detail.get('reported_at') or '') | string)[:16] }}</span>
+      <span class="wh-record-when">{{ display_time(detail.get('reported_at')) }}</span>
     </span>
   </div>
   <dl class="wh-record-facts">
