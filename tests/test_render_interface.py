@@ -124,6 +124,24 @@ def test_renders_existing_values():
     assert 'value="12"' in html
 
 
+def test_a_status_nobody_draws_is_named_in_words_not_in_code():
+    """模块没画到的状态字段会补一行只读值：那一格不能再印 planned。
+
+    库里存的是标准态（planned），部门词只有填报时选了才留一份；由 AI 或接口
+    记下的条目没有那个词，回填就直接是标准态。界面可见文字不印代码符号，
+    所以这一格要落到「未开始」。
+    """
+    descriptor = base(modules=[
+        {"key": "root", "type": "rows", "order": 1, "children": [
+            {"key": "note_in", "type": "note_block", "order": 1, "params": {"text": "本周打样"}},
+        ]},
+    ])
+    html = render_interface(descriptor, values={"title": "AW24-001", "status": "planned"},
+                            include_unbound=True)
+    assert "<dd>未开始</dd>" in html
+    assert "<dd>planned</dd>" not in html
+
+
 def test_rejects_invalid_descriptor():
     invalid = base()
     del invalid["name"]

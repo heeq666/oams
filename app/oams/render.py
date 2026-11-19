@@ -317,6 +317,14 @@ def _text(value: Any) -> str:
     return html.escape("" if value is None else str(value))
 
 
+# 标准态在界面上的显示名。只读的值（页面上补出来的那一行）用它把库里存的
+# planned / in_progress 翻成人话——界面上不印代码符号。web.py 的 STATUS_LABELS
+# 直接引用这一份，不另写一套：同一条记录在一屏上被叫两个名字，读的人会以为
+# 状态被改过（`_entry_status_word` 上方那段说明是同一件事）。
+STATUS_TEXT = {"planned": "未开始", "in_progress": "进行中", "blocked": "阻塞",
+               "done": "已完成", "cancelled": "已取消"}
+
+
 # ---------------------------------------------------------------------------
 # Small template-facing helpers
 # ---------------------------------------------------------------------------
@@ -1145,6 +1153,10 @@ def _unshown_fields_block(state: "_RenderState", mode: str) -> str:
         value = state.values.get(key)
         if value is None or not str(value).strip():
             continue
+        # 状态这一格存的是标准态（planned）；部门自己的词若留着会先被取到，
+        # 取不到就用标准态的显示名，绝不把 planned 原样印到页面上。
+        if field.get("map_to") == "status" and isinstance(value, str):
+            value = STATUS_TEXT.get(value, value)
         rows.append(
             '<div class="wh-lookup-line"><dt>%s</dt><dd>%s</dd></div>'
             % (_text(field.get("label") or key), _text(value)))

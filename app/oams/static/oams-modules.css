@@ -28,6 +28,9 @@
      （派生值，不另立档），再高就会把一列挤成一条缝。 */
   --oams-image-h: 260px;
   --oams-image-h-tall: calc(var(--oams-image-h) * 1.6);
+  /* 骨架扫光那一道高光。它是一层浮在浅底上的白，不是前景色，所以单独一个令牌，
+     不去借 --oams-bg（白色盖白色看不出动静）。 */
+  --oams-skeleton-shine: rgba(255, 255, 255, 0.62);
   --oams-line: #E5E5E5;
   --oams-line-strong: #D4D4D4;
   --oams-bg: #ffffff;
@@ -188,24 +191,61 @@
   .wh-interface-body > .wh-m { --m-span: 12; }
 }
 
-/* 图片块（2026-11-20）：外链优先，画不出来就退成占位。地址在 render.image_state 那层
-   已经分好三档（有图 / 没图 / 取不到），所以这里只管两件事：图怎么裁、占位长什么样。
-   fit 两档——cover 填满裁切（列表、缩略），contain 完整留白（设计稿、样衣照）；
-   两档之外描述符校验就挡掉了。占位只说这一块的事，不印地址、不解释原因。 */
+/* 图片块（2026-11-20，改三态）：骨架 → 图 → 占位图，先有位置再换内容。
+   地址在 render.image_state 那层已分好三档（有图 / 没图 / 取不到），这里只管
+   三态怎么画。fit 两档——cover 填满裁切（列表、缩略），contain 完整留白
+   （设计稿、样衣照）；两档之外描述符校验就挡掉了。占位只说这一块的事，
+   不印地址、不解释原因。 */
 .wh-image-block { margin: 0; }
+/* 图先占住位置再显形（visibility 不重排），否则图一加载完整个版面往下跳一行。
+   还没加载完时它没有内在尺寸，所以给槽留一档最小高，骨架才有同样的高度。 */
+.wh-image-block-slot { position: relative; min-height: var(--oams-image-h); }
 .wh-image-block-pic {
   display: block; width: 100%;
   border-radius: var(--oams-radius-sm);
-  background: var(--oams-bg-muted);
+  visibility: hidden;
 }
 .wh-image-block-pic.wh-fit-cover { height: var(--oams-image-h); object-fit: cover; }
 .wh-image-block-pic.wh-fit-contain {
   height: auto; max-height: var(--oams-image-h-tall); object-fit: contain;
 }
-/* 图真取不到时 onerror 把 <img> 拿掉、给这一块加 -missing：占位那句原先藏着，
-   加上才显出来。这样「地址画不出来」和「网断了」是同一句话，不必分两种说法。 */
-.wh-image-block-note { display: none; }
-.wh-image-block-missing .wh-image-block-note { display: block; }
+.wh-image-block-ready .wh-image-block-pic { visibility: visible; }
+.wh-image-block-failed .wh-image-block-pic { display: none; }
+
+/* 骨架与占位图叠在同一个位置上，谁显谁藏由这一块的两个状态类决定。 */
+.wh-image-block-skeleton,
+.wh-image-block-broken {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; gap: 8px;
+  align-items: center; justify-content: center;
+  border-radius: var(--oams-radius-sm);
+  background: var(--oams-bg-muted);
+  color: var(--oams-muted);
+}
+.wh-image-block-ready .wh-image-block-skeleton,
+.wh-image-block-ready .wh-image-block-broken { display: none; }
+.wh-image-block-broken { display: none; }
+.wh-image-block-failed .wh-image-block-broken { display: flex; }
+.wh-image-block-failed .wh-image-block-skeleton { display: none; }
+.wh-image-block-skeleton { overflow: hidden; }
+.wh-image-block-skeleton::after {
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg,
+    transparent 0%, var(--oams-skeleton-shine) 50%, transparent 100%);
+  animation: wh-image-skeleton-sweep 1.6s ease-in-out infinite;
+}
+@keyframes wh-image-skeleton-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+/* 扫光在「减少动态效果」下停掉：留一块静态灰底，仍然说明这里在等图。 */
+@media (prefers-reduced-motion: reduce) {
+  .wh-image-block-skeleton::after { animation: none; background: none; }
+}
+.wh-image-block-broken-icon { width: 24px; height: 24px; flex: none; }
+.wh-image-block-broken-text { font-size: 13px; }
 .wh-image-block figcaption { margin: 8px 0 0; }
 
 /* --- modules: one shared surface, then per-type refinements --- */

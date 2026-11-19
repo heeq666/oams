@@ -51,7 +51,8 @@ from oams.config import settings
 from oams.db import connection
 from oams.descriptor import (action_applies, action_for, action_target_status,
                              entry_actions, recorded_approval_gaps, validate_descriptor)
-from oams.render import RenderError, render_interface, render_preview, render_read_only
+from oams.render import (RenderError, render_interface, render_preview, render_read_only,
+                         STATUS_TEXT as render_status_text)
 from oams.schemas import (AppStatusUpdate, AssignmentCreate, GrantCreate, MemberCreate,
                             OrgUnitCreate, PositionCreate,
                             ReportCreate, WorkItemCreate)
@@ -153,8 +154,8 @@ def static_url(relative: str) -> str:
 TEMPLATES.env.globals["static_url"] = static_url
 
 
-STATUS_LABELS = {"planned": "未开始", "in_progress": "进行中", "blocked": "阻塞",
-                 "done": "已完成", "cancelled": "已取消"}
+# 显示名只有一份，在 render.STATUS_TEXT 里；这里取同一个对象，免得两处各写一套。
+STATUS_LABELS = dict(render_status_text)
 KIND_LABELS = {"project": "项目", "routine": "常规", "adhoc": "临时"}
 CHANNEL_LABELS = {"human": "人工", "agent": "AI 代笔"}
 

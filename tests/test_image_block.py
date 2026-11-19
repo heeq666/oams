@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import pathlib
 import re
 
 import pytest
@@ -131,16 +132,32 @@ def test_the_three_states_are_distinguished_by_the_renderer():
     assert render.safe_image_url("images/abc") == ""
 
 
-def test_a_broken_picture_falls_back_to_the_same_placeholder():
-    """图取不到时不留一个空框：模板里那份 onerror 把这块切成占位。
+def test_a_picture_has_three_states_and_never_waits_forever():
+    """加载中／成功／取不到：三态都写在模板里，且静默拦住时有 8 秒兜底。
 
-    真去断网没法在单测里做，所以这里钉的是「降级这件事写在模板里」——占位那句
-    默认藏着、`wh-image-block-missing` 时才显出来，靠的就是 onerror 加上那个类。
+    「地址画不出来」和「域名被拦住」在浏览器里表现不同（后者往往既不报错也不加载完），
+    所以除了 onerror 还要一个超时；只靠 onerror 会一直转骨架或留一块空白。
     """
     template = (render.MODULE_TEMPLATE_DIR / "image_block.html").read_text(encoding="utf-8")
+    assert "wh-image-block-skeleton" in template       # 加载中：骨架
+    assert "wh-image-block-broken" in template         # 取不到：占位图（图标 + 一句）
+    assert "wh-image-block-ready" in template          # 成功：onload 之后才显形
+    assert "onload" in template
     assert "onerror" in template
-    assert "wh-image-block-missing" in template
+    assert "8000" in template                          # 静默拦住时的兜底秒数
     assert "图片暂时取不到。" in template
+
+
+def test_the_skeleton_is_a_shimmer_and_stands_still_for_reduced_motion():
+    """骨架是一道来回扫的高光；减少动态效果时扫光停掉，只剩静态灰块。"""
+    css = pathlib.Path(render.__file__).parent.joinpath("static/oams-modules.css").read_text(
+        encoding="utf-8")
+    assert "wh-image-skeleton-sweep" in css
+    assert "--oams-skeleton-shine" in css
+    assert "prefers-reduced-motion: reduce" in css
+    # 扫光那一段不能写死颜色：颜色只认令牌。
+    sweep = css.split("@keyframes wh-image-skeleton-sweep", 1)[0].rsplit(".wh-image-block-skeleton::after", 1)[1]
+    assert "var(--oams-skeleton-shine)" in sweep
 
 
 # --------------------------------------------------------------------------- #
@@ -381,3 +398,15 @@ def test_a_refused_upload_says_why_in_the_same_answer(room, monkeypatch, tmp_pat
         "SELECT count(*) AS n FROM oams.entry_files WHERE entry_id = %s",
         (entry_id,)).fetchone()["n"]
     assert count == 0
+
+def test_the_gate_accepts_this_site_s_pictures_and_refuses_the_lookalikes():
+    """`/images/<id>` 是本站取图口（打开时还判一次权限），描述符这一层也要认；
+    `//host/x.jpg` 看着像本站、其实是别人的域名，必须拒。"""
+    from oams.descriptor import validate_descriptor
+
+    assert validate_descriptor(_with_image_block(src="/images/abc")) == []
+    assert validate_descriptor(_with_image_block(src="/files/abc")) == []
+    problems = validate_descriptor(_with_image_block(src="//cdn.example.com/a.jpg"))
+    assert any(".params.src" in p for p in problems)
+    problems = validate_descriptor(_with_image_block(src="javascript:alert(1)"))
+    assert any(".params.src" in p for p in problems)
