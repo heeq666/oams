@@ -540,9 +540,19 @@ def _fill_values_from_form(fields, form) -> dict[str, Any]:
     values: dict[str, Any] = {}
     for field in fields:
         key = field.get("key")
-        if not key or key not in form:
+        if not key:
             continue
-        values[key] = form.get(key)
+        typed = form.get(key) if key in form else None
+        if not typed:
+            # 表格那一行交上来的键带行号（`item_name@0`）。回填只填一份草稿，
+            # 取第一行有字的那个值：退回来时至少不会让整张表看着像没填过。
+            for name, value in form.multi_items():
+                base, at, index = name.rpartition("@")
+                if base == key and at and index.isdigit() and str(value).strip():
+                    typed = value
+                    break
+        if typed:
+            values[key] = typed
     return values
 
 
@@ -569,8 +579,28 @@ def _row_has_content(values) -> bool:
     return any(value.strip() for group in values.values() for value in group)
 
 
+def _records_from_rows(fields, status_map, rows):
+    """按行把提交上来的格子读成一条条记录：同一条路，工作台与填写页都走它。
+
+    返回 `(行号, 标准列, 部门自己的列, 给人看的那句话)`；空行直接跳过——空行不
+    落库，也不该因为另一行没填就把整次提交拦回来。
+    """
+    out = []
+    for index, values in rows.items():
+        if not _row_has_content(values):
+            continue
+        standard, extra, problem = _read_one_record(fields, status_map, values)
+        out.append((index, standard, extra, problem))
+    return out
+
+
 def _read_entry_form(fields, status_map, form):
-    """Turn posted keys into standard columns plus the department's own extras."""
+    """JSON 接口那一份提交 → 标准列 + 部门自己的列（HTML 表单不走这里）。
+
+    网页表单一次能交多条（表格每行一条），取值统一走 `_entry_rows` +
+    `_records_from_rows`；这里只服务 `POST /v1/interfaces/{id}/entries`，那边
+    一个请求就是一条记录。
+    """
     values: dict[str, list[str]] = {}
     for key, value in form.multi_items():
         values.setdefault(key, []).append(value)
@@ -1886,12 +1916,10 @@ async def department_page_submit(request: Request, org_unit_id: UUID, interface_
         form = await request.form()
         # 每一行各存一条：带行号的键按行分组，空行跳过（空行不报必填，也不落库）。
         rows = _entry_rows(form, {f["key"] for f in fields})
-        solid = [(index, values) for index, values in rows.items() if _row_has_content(values)]
+        solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows)
         mode = _entry_mode_for(page["status"])
         created = []
-        for index, values in solid:
-            standard, extra, problem = _read_one_record(
-                fields, descriptor.get("status_map", {}), values)
+        for index, standard, extra, problem in solid:
             if problem is not None:
                 return _workbench_page(request, principal, org_unit_id, interface_id,
                                        error=problem, status_code=400)
@@ -3559,32 +3587,50 @@ async def interface_submit(request: Request, interface_id: UUID, csrf: str = For
         descriptor = row["descriptor"]
         fields = [f for f in descriptor.get("fields", []) if isinstance(f, dict) and f.get("key")]
         form = await request.form()
-        standard, extra, problem = _read_entry_form(fields, descriptor.get("status_map", {}), form)
-        if problem is not None:
-            # Say what is missing *on the filled-in form*: the browser's required
-            # check is not there to help a hand-made POST, and a redirect would have
-            # thrown away everything the person typed before we told them.
-            mode = _entry_mode_for(row["status"])
+        # 与部门工作台同一条取值路径：表格的每一行（`item_name@0`）各存一条，
+        # 没有行号的单条页面落一条。填写页以前按裸名取值，表格页从页面上永远
+        # 交不进去（控件名带行号，裸名找不到那个键），只能靠脚本绕过去。
+        rows = _entry_rows(form, {f["key"] for f in fields})
+        solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows)
+        mode = _entry_mode_for(row["status"])
+        created = []
+        for index, standard, extra, problem in solid:
+            if problem is not None:
+                # Say what is missing *on the filled-in form*: the browser's required
+                # check is not there to help a hand-made POST, and a redirect would have
+                # thrown away everything the person typed before we told them.
+                latest = conn.execute(
+                    """SELECT * FROM oams.interface_entries
+                       WHERE interface_id = %s AND status_entry = 'active' AND entry_mode = %s
+                       ORDER BY reported_at DESC, entry_id DESC LIMIT 1""", (interface_id, mode)).fetchone()
+                return _interface_fill_page(request, row, latest=latest, error=problem,
+                                            values=_fill_values_from_form(fields, form),
+                                            status_code=400)
+            columns = dict(standard)
+            columns["extra"] = Jsonb(extra)
+            columns["reported_by"] = principal["member_id"]
+            columns["entry_mode"] = mode
+            keys = ", ".join(columns)
+            placeholders = ", ".join(["%s"] * len(columns))
+            entry = conn.execute(
+                "INSERT INTO oams.interface_entries (interface_id, " + keys + ") VALUES (%s, " + placeholders + ")"
+                + " RETURNING entry_id, title, status, progress_value, evidence, reported_at",
+                (interface_id, *columns.values())).fetchone()
+            created.append(entry)
+            api.audit(conn, principal["member_id"], "interface_entry.created", "interface_entry",
+                      entry["entry_id"], f"在页面填报页填了一条「{entry['title']}」", entry)
+        if not created:
             latest = conn.execute(
                 """SELECT * FROM oams.interface_entries
                    WHERE interface_id = %s AND status_entry = 'active' AND entry_mode = %s
                    ORDER BY reported_at DESC, entry_id DESC LIMIT 1""", (interface_id, mode)).fetchone()
-            return _interface_fill_page(request, row, latest=latest, error=problem,
+            return _interface_fill_page(request, row, latest=latest,
+                                        error="一格都没填：填一条再提交。",
                                         values=_fill_values_from_form(fields, form),
                                         status_code=400)
-        columns = dict(standard)
-        columns["extra"] = Jsonb(extra)
-        columns["reported_by"] = principal["member_id"]
-        columns["entry_mode"] = _entry_mode_for(row["status"])
-        keys = ", ".join(columns)
-        placeholders = ", ".join(["%s"] * len(columns))
-        entry = conn.execute(
-            "INSERT INTO oams.interface_entries (interface_id, " + keys + ") VALUES (%s, " + placeholders + ")"
-            + " RETURNING entry_id, title, status, progress_value, evidence, reported_at",
-            (interface_id, *columns.values())).fetchone()
-        api.audit(conn, principal["member_id"], "interface_entry.created", "interface_entry",
-                  entry["entry_id"], f"在页面填报页填了一条「{entry['title']}」", entry)
-    return RedirectResponse(url="/interfaces/" + str(interface_id) + "?saved=1", status_code=303)
+    return RedirectResponse(url="/interfaces/" + str(interface_id)
+                            + ("?saved=%d" % len(created) if len(created) > 1 else "?saved=1"),
+                            status_code=303)
 
 
 @router.get("/setup/interfaces", response_class=HTMLResponse)
