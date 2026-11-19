@@ -15,7 +15,7 @@ import re
 import pytest
 
 import oams.api  # noqa: F401 - 先把 api 立起来：它反过来 import web，先立 web 会成环
-from oams import web
+from oams import activity, web
 
 from test_review_stages import (  # noqa: F401 - `room` is the fixture
     DESIGN_AUTHOR,
@@ -27,6 +27,14 @@ from test_review_stages import (  # noqa: F401 - `room` is the fixture
 )
 
 pytestmark = pytest.mark.db
+
+ACTIVITY = "活动"
+
+
+def _without_activity(items: list[dict]) -> list[dict]:
+    """底栏末项「活动」不是部门页面那一批，比页面顺序时先摘掉它。"""
+    return [item for item in items if item["label"] != ACTIVITY]
+
 
 # 底栏那排出项的标记：`base.html` 里 `#statusbar-tabs` 内的 `.statusbar-tab`。
 _TABS = re.compile(r'<div class="statusbar-tabs" id="statusbar-tabs"[^>]*>(?P<body>.*?)</div>',
@@ -74,10 +82,11 @@ def test_the_departments_pages_become_the_third_level_in_the_same_order(room):
 
     items = _rail3(room, f"/departments/{room['design']}/{travel}")
     listed = web._department_pages(room["conn"], room["design"])
-    assert [item["label"] for item in items] == [row["name"] for row in listed]
-    assert [item["href"] for item in items] == [f"/pages/DESIGN/{row['slug']}"
+    pages = _without_activity(items)
+    assert [item["label"] for item in pages] == [row["name"] for row in listed]
+    assert [item["href"] for item in pages] == [f"/pages/DESIGN/{row['slug']}"
                                                 for row in listed]
-    assert {"差旅报销", "办公采购"} <= {item["label"] for item in items}
+    assert {"差旅报销", "办公采购"} <= {item["label"] for item in pages}
 
 
 def test_only_the_page_being_read_is_marked(room):
@@ -137,7 +146,7 @@ def test_a_page_shared_with_a_department_is_the_only_one_listed_there(room):
            VALUES (%s, %s, %s, true, %s)""",
         (room["design"], _slug(room, shared), room["hr"], room["people"][PLATFORM]))
 
-    items = _rail3(room, f"/departments/{room['design']}", code=HR_AUTHOR)
+    items = _without_activity(_rail3(room, f"/departments/{room['design']}", code=HR_AUTHOR))
     assert [item["href"] for item in items] == [f"/pages/DESIGN/{_slug(room, shared)}"]
     assert items[0]["label"] == "被共享的一页"
 
@@ -157,3 +166,45 @@ def test_the_bottom_bar_on_the_page_itself_carries_them(room):
             for m in _TAB.finditer(found.group("body"))]
     assert tabs == [(item["href"], item["label"], item["on"]) for item in expected]
     assert ("/pages/DESIGN/rail3-render-travel", "差旅报销", True) in tabs
+
+
+# --------------------------------------------------------------------------- #
+# 末项「活动」：本部门有活动、或本人能在这里建活动时才出
+# --------------------------------------------------------------------------- #
+
+
+def _meeting(room, *, title="26C 秋选品会", org=None):
+    """在设计部开一场会：由系统管理员建（公司本级管全部部门），建的人自动是主持人。"""
+    return activity.create_activity(
+        room["conn"], actor_id=room["people"][PLATFORM],
+        org_unit_id=org or room["design"], title=title)
+
+
+def test_an_existing_meeting_rides_along_after_the_department_pages(room):
+    """部门页面之后跟一项「活动」，地址带上部门代码——不是一个没有范围的入口。"""
+    _meeting(room)
+    items = _rail3(room, f"/departments/{room['design']}")
+    assert items[-1] == {"label": ACTIVITY, "href": "/activities?org=DESIGN", "on": False}
+    assert sum(1 for item in items if item["label"] == ACTIVITY) == 1
+
+
+def test_the_entry_is_there_for_whoever_may_start_one(room):
+    """本部门还没有活动，但本人能建：入口照样出（否则他连开第一场的门都没有）。"""
+    assert activity.list_activities(room["conn"], room["people"][PLATFORM],
+                                    room["design"]) == []
+    items = _rail3(room, f"/departments/{room['design']}", code=PLATFORM)
+    assert items[-1] == {"label": ACTIVITY, "href": "/activities?org=DESIGN", "on": False}
+
+
+def test_no_meeting_and_no_right_to_start_one_means_no_entry(room):
+    """既没有活动、也建不了：这一项不出，别留一个点进去空空的链接。"""
+    items = _rail3(room, f"/departments/{room['design']}", code=HR_AUTHOR)
+    assert items == []
+
+
+def test_the_activity_screens_carry_the_entry_and_it_is_marked(room):
+    """/activities 这一支自己就是三级页：底栏只有它，且是当前项。"""
+    made = _meeting(room)
+    for path in ("/activities", f"/activities/{made['activity_id']}",
+                 f"/activities/{made['activity_id']}/host"):
+        assert _rail3(room, path) == [{"label": ACTIVITY, "href": "/activities", "on": True}]

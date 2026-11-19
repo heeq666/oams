@@ -2162,7 +2162,9 @@ async def attach_browser_principal(request, call_next):
             request.state.rail = _shell_rail(request.url.path, nav, request.state.dept_rail,
                                              request.state.dept_active, caps)
             # 底栏那一排三级页：只在整页 GET 上算，片段不画外壳。
-            if request.method == "GET" and request.url.path.startswith(("/departments/", "/pages/")):
+            # 活动三屏自己也带底栏那一项，所以 /activities 一起算。
+            if request.method == "GET" and request.url.path.startswith(
+                    ("/departments/", "/pages/", "/activities")):
                 request.state.rail3 = web_ui.rail_three(conn, request.state.member,
                                                         request.url.path)
             # 徽章只在整页出现。片段响应（/collab 里那几条）不画外壳，跳过这次查询。

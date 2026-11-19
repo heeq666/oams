@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}活动 · OAMS{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('oams-activity.css') }}">{% endblock %}
+{% block content %}
+{# 活动列表：本部门的活动，一行一场。
+   点进去参与者到投票屏，主持人多一个「控制台」；能建的人在这里直接建一场，
+   建完跳控制台加项——不在中间再挡一页空白。 #}
+<div class="activity wide" id="activity-page">
+  <div class="activity-head">
+    <h1>活动</h1>
+    <div class="activity-meta">
+      {% if org_label %}<span class="activity-chip">{{ org_label }}</span>{% endif %}
+      <span class="activity-chip">共 {{ rows | length }} 场</span>
+    </div>
+  </div>
+
+  {% if error %}<p class="activity-note" role="status">{{ error }}</p>{% endif %}
+
+  {% if can_create %}
+  <form method="post" action="/activities" class="card">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if units | length > 1 %}
+    <div class="field">
+      <label for="activity-org">部门</label>
+      <select id="activity-org" name="org_unit_id">
+        {% for unit in units %}
+        <option value="{{ unit.org_unit_id }}"{% if unit.on %} selected{% endif %}>{{ unit.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% else %}
+    <input type="hidden" name="org_unit_id" value="{{ units[0].org_unit_id }}">
+    {% endif %}
+    <div class="field">
+      <label for="activity-title">活动名</label>
+      <input id="activity-title" name="title" required maxlength="80" autocomplete="off"
+             placeholder="例如：26C 秋选品会">
+    </div>
+    <button type="submit">新建</button>
+  </form>
+  {% endif %}
+
+  {% if rows %}
+  <div class="activity-table-wrap activity-list-wrap">
+  <table class="activity-table activity-list">
+    <thead>
+      <tr>
+        <th>名称</th>
+        <th>状态</th>
+        <th class="num">当前项</th>
+        <th class="num">参与人数</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>
+          {{ row.title }}
+          {% if row.org_name and not org_label %}<div class="activity-step">{{ row.org_name }}</div>{% endif %}
+        </td>
+        <td data-label="状态">{{ row.status_text }}</td>
+        <td class="num" data-label="当前项">
+          {% if row.current_index %}第 {{ row.current_index }}/{{ row.item_count }} 项{% else %}—{% endif %}
+        </td>
+        <td class="num" data-label="参与人数">{{ row.participant_count }}</td>
+        <td>
+          <div class="activity-row-actions">
+            <a class="btn-ghost" href="/activities/{{ row.activity_id }}">进入</a>
+            {% if row.can_host %}
+            <a class="btn-ghost" href="/activities/{{ row.activity_id }}/host">控制台</a>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div class="activity-question">
+    <h2>还没有活动</h2>
+    {% if can_create %}<p class="activity-sub">在上面新建一场，建完先加项，再开始。</p>{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

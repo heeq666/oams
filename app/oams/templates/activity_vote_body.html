@@ -3,6 +3,13 @@
 {% if error %}
 <p class="activity-note" role="status">{{ error }}</p>
 {% endif %}
+{# 状态行跟着内容一起换：投票或主持人切项后，「已评 x/y 人」当场就是新的，不用整页刷新。 #}
+<div class="activity-meta">
+  {% if total %}
+  <span class="activity-chip">第 {{ index }}/{{ total }} 项</span>
+  {% endif %}
+  <span class="activity-chip">已评 {{ voted }}/{{ participants }} 人</span>
+</div>
 {% if activity.status == 'draft' %}
 <div class="activity-question">
   <h2>活动尚未开始</h2>
@@ -19,17 +26,10 @@
   {% endif %}
 </div>
 {% else %}
+{# payload 是机器字段（排序/筛选用），不上屏：要给人看的写进项名或说明。 #}
 <div class="activity-question">
-  <span class="activity-step">第 {{ index }}/{{ total }} 项</span>
   <h2>{{ item.title }}</h2>
   {% if item.subtitle %}<p class="activity-sub">{{ item.subtitle }}</p>{% endif %}
-  {% if payload_rows %}
-  <div class="activity-payload">
-    {% for row in payload_rows %}
-    <div class="activity-payload-row"><span class="k">{{ row.k }}</span><span class="v">{{ row.v }}</span></div>
-    {% endfor %}
-  </div>
-  {% endif %}
 </div>
 
 <div class="activity-options">

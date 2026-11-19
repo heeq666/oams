@@ -129,14 +129,17 @@ def test_the_vote_screen_says_where_the_meeting_is(meeting):
     assert "已评 0/2 人" in body
 
 
-def test_the_vote_screen_shows_the_item_and_its_fields_line_by_line(meeting):
-    """当前项的标题、说明、领域字段逐行展示——字段值不解析，只摆出来。"""
+def test_the_vote_screen_shows_the_item_but_not_the_machine_fields(meeting):
+    """当前项只印项名与说明；payload 是机器字段（排序/筛选/同步），一个键都不上屏。"""
     meeting["as"](VOTER)
     part = _vote_part(meeting["page"](f"/activities/{meeting['activity_id']}").text)
     assert "26C-1001 宽松卫衣" in part
     assert "秋季主推" in part
-    for value in ("26C-1001", "卫衣", "林"):
-        assert value in part
+    # 种子给这一项塞了 payload={"款号": ..., "品类": ..., "设计师": ...}：
+    # 键名印出来就是「界面可见文字里出现代码符号」，靠这几条钉住。
+    for key in ("款号", "品类", "设计师"):
+        assert key not in part
+    assert "activity-payload" not in part
 
 
 def test_every_option_is_one_big_button(meeting):
@@ -303,16 +306,18 @@ def test_ending_the_meeting_clears_the_current_item(meeting):
 def test_an_item_can_be_added_moved_and_deleted_from_the_console(meeting):
     meeting["as"](ADMIN)
     meeting["post"](f"/activities/{meeting['activity_id']}/items",
-                    {"title": "26C-1003 开衫", "subtitle": "",
-                     "payload": "款号：26C-1003\n品类：针织"})
+                    {"title": "26C-1003 开衫", "subtitle": "针织开衫，加一版样衣"})
     titles = [row["title"] for row in meeting["conn"].execute(
         "SELECT title FROM oams.activity_items WHERE activity_id = %s ORDER BY position",
         (meeting["activity_id"],)).fetchall()]
     assert titles[-1] == "26C-1003 开衫"
-    payload = meeting["conn"].execute(
-        "SELECT payload FROM oams.activity_items WHERE activity_id = %s AND title = %s",
-        (meeting["activity_id"], "26C-1003 开衫")).fetchone()["payload"]
-    assert payload["款号"] == "26C-1003"
+    # 表单里没有「字段」这一栏了：不给看不见的东西留输入口。
+    added = meeting["conn"].execute(
+        "SELECT subtitle, payload FROM oams.activity_items "
+        "WHERE activity_id = %s AND title = %s",
+        (meeting["activity_id"], "26C-1003 开衫")).fetchone()
+    assert added["subtitle"] == "针织开衫，加一版样衣"
+    assert added["payload"] == {}
 
     meeting["post"](f"/activities/{meeting['activity_id']}/items/"
                     f"{meeting['second']}/move", {"dir": "up"})
@@ -366,3 +371,105 @@ def test_a_missing_meeting_is_a_404(meeting):
     meeting["as"](VOTER)
     answer = meeting["page"]("/activities/00000000-0000-0000-0000-000000000000")
     assert answer.status_code == 404
+
+
+# --------------------------------------------------------------------------- #
+# 页头状态行：跟着内容一起换
+# --------------------------------------------------------------------------- #
+
+
+def test_the_state_line_lives_inside_the_block_the_poll_replaces(meeting):
+    """「第几项」「已评几人」必须在 #activity-body 里面——投票与轮询只换那一块。"""
+    meeting["as"](VOTER)
+    body = meeting["page"](f"/activities/{meeting['activity_id']}").text
+    head = body.split('id="activity-body"', 1)[0]
+    assert "已评" not in head
+    assert "第 1/2 项" not in head
+    part = _vote_part(body)
+    assert "第 1/2 项" in part
+    assert "已评 0/2 人" in part
+
+
+def test_voting_updates_the_people_count_in_the_same_answer(meeting):
+    """投完这一票，回包的页头就是新的数——不用整页刷新才看见 1/2。"""
+    meeting["as"](VOTER)
+    answer = meeting["post"](f"/activities/{meeting['activity_id']}/vote",
+                             {"item_id": meeting["first"], "value": "A"})
+    assert answer.status_code == 200
+    assert "已评 1/2 人" in answer.text
+
+
+def test_the_item_counter_is_printed_once(meeting):
+    """「第 1/2 项」只出现一次：顶上小标签与卡片里那句重复过，留一处。"""
+    meeting["as"](VOTER)
+    body = meeting["page"](f"/activities/{meeting['activity_id']}").text
+    assert body.count("第 1/2 项") == 1
+
+
+# --------------------------------------------------------------------------- #
+# 活动列表：本部门的活动，一行一场
+# --------------------------------------------------------------------------- #
+
+
+def test_the_activity_list_has_one_row_per_meeting(meeting):
+    """列表一行要回答：叫什么、到哪一步、第几项、几个人、能点哪里。"""
+    meeting["as"](ADMIN)
+    part = _page_part(meeting["page"]("/activities").text)
+    assert "26C 秋选品会" in part
+    assert "进行中" in part
+    assert "第 1/2 项" in part
+    assert "参与人数" in part
+    assert f"/activities/{meeting['activity_id']}" in part
+    assert f"/activities/{meeting['activity_id']}/host" in part
+
+
+def test_the_list_only_shows_meetings_this_person_may_open(meeting):
+    """别的部门、也不是参与人：列表里没有这一场，就没有点进去被拒的链接。"""
+    meeting["as"](OUTSIDER)
+    part = _page_part(meeting["page"]("/activities").text)
+    assert "26C 秋选品会" not in part
+    assert "还没有活动" in part
+
+
+def test_a_participant_sees_the_meeting_but_no_console(meeting):
+    """参与人点得进投票屏；控制台只有主持人有入口。"""
+    meeting["as"](VOTER)
+    part = _page_part(meeting["page"]("/activities").text)
+    assert "26C 秋选品会" in part
+    assert f"/activities/{meeting['activity_id']}/host" not in part
+
+
+def test_only_whoever_may_start_one_gets_the_new_form(meeting):
+    """能建的人才有「新建」；参与人只看到列表，不给一个点了被拒的表单。"""
+    meeting["as"](VOTER)
+    assert 'action="/activities"' not in _page_part(meeting["page"]("/activities").text)
+    meeting["as"](ADMIN)
+    assert 'action="/activities"' in _page_part(meeting["page"]("/activities").text)
+
+
+def test_a_new_meeting_lands_on_its_console_with_the_department_in(meeting):
+    """新建＝建完直接进控制台加项；本部门在职的人当场就是这一场的参与人。"""
+    meeting["as"](ADMIN)
+    org_unit_id = meeting["conn"].execute(
+        "SELECT org_unit_id FROM oams.activities WHERE activity_id = %s",
+        (meeting["activity_id"],)).fetchone()["org_unit_id"]
+    answer = meeting["post"]("/activities",
+                             {"title": "26D 春选品会", "org_unit_id": str(org_unit_id)})
+    assert answer.status_code == 303
+    made = meeting["conn"].execute(
+        "SELECT activity_id, status FROM oams.activities WHERE title = %s",
+        ("26D 春选品会",)).fetchone()
+    assert made is not None and made["status"] == "draft"
+    assert answer.headers["location"] == f"/activities/{made['activity_id']}/host"
+
+    wanted = {row["member_id"] for row in meeting["conn"].execute(
+        """SELECT m.member_id FROM oams.workforce_members m
+             JOIN oams.position_assignments a USING (member_id)
+             JOIN oams.positions p USING (position_id)
+            WHERE p.org_unit_id = %s AND m.employment_status = 'active'""",
+        (org_unit_id,)).fetchall()}
+    got = {row["member_id"] for row in meeting["conn"].execute(
+        "SELECT member_id FROM oams.activity_participants WHERE activity_id = %s",
+        (made["activity_id"],)).fetchall()}
+    # 建的人自己也算一位（主持人），他挂在公司本级岗位、不在部门名单里。
+    assert got == wanted | {meeting["people"][ADMIN]["member_id"]}

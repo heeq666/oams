@@ -29,11 +29,7 @@
 .activity-question h2 { margin: 8px 0 0; font-size: 18px; line-height: 26px; }
 .activity-question > .activity-step + h2 { margin-top: 8px; }
 
-/* 字段只展示不解析，所以一律「名 → 值」两列；值长就换行，不截断。 */
-.activity-payload { margin: 12px 0 0; display: grid; gap: 8px; font-size: 13px; line-height: 20px; }
-.activity-payload-row { display: flex; gap: 12px; }
-.activity-payload-row .k { flex: none; min-width: 4em; color: var(--muted); }
-.activity-payload-row .v { color: var(--ink); word-break: break-word; }
+/* 活动项只有项名与说明两行：payload 是机器字段（排序、筛选、外部同步），不上屏。 */
 
 /* ── 选值：一列大按钮 ────────────────────────────────────────── */
 /* 已投的那个整块反色，并且靠底下的「已投」说明，不只靠颜色——
@@ -72,6 +68,10 @@
 .activity-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .activity-row-actions form { margin: 0; }
 .activity-row-actions button { padding: 4px 12px; font-size: 12px; line-height: 18px; }
+/* 表里的「进入 / 控制台」是链接不是 button，外壳那套 30 高只挂在 button 上，
+   只听 .btn-ghost 会掉成一行裸字、连内距都没有——这里补上控件基准线。 */
+.activity-row-actions a { display: inline-flex; align-items: center; height: 30px; padding: 0 12px;
+  font-size: 13px; }
 
 /* 控制台那张卡里的加项表单，走外壳 .field 的 8 间距，这里只补上下留白。 */
 .activity .card { padding: 16px; margin-bottom: 16px; }
@@ -93,3 +93,31 @@
    删除用危险色，但仍然是一颗安静的按钮，不抢「切到这一项」的位置。 */
 .activity-danger { color: var(--blocked); }
 .activity-danger:hover { background: var(--danger-soft); }
+
+/* ── 窄档：列表一条一场，不再是一张要拨着看的表 ───────────────── */
+/* 430 上表是 520 宽、只在框里横滚，「操作」那整列被推出屏幕——
+   手机上要的是「一场一行，点得进去」。所以这一档把行竖起来：
+   名称、状态、动作各占一行，列名改由 data-label 带在值前面。 */
+/* 只给列表那张表（.activity-list）：控制台与清单是多列计数表，
+   压成一条一条会把「哪一列是哪一档」丢掉——那两张仍旧在框里横滚。 */
+@media (max-width: 760px) {
+  .activity-list-wrap { overflow-x: visible; }
+  .activity-list-wrap .activity-list { min-width: 0; display: block; }
+  .activity-list thead { display: none; }
+  .activity-list tbody { display: block; }
+  .activity-list tr { display: block; padding: 12px 0; border-bottom: 1px solid var(--line-soft); }
+  .activity-list tbody tr:first-child { border-top: 1px solid var(--line-soft); }
+  .activity-list td { display: block; padding: 0; border: 0; text-align: left; }
+  .activity-list td[data-label] { display: inline-block; margin: 8px 12px 0 0; color: var(--muted); }
+  .activity-list td[data-label]::before { content: attr(data-label) "："; }
+  .activity-list td.num { text-align: left; }
+  .activity-list td:last-child { margin-top: 12px; }
+}
+
+/* ── 窄档底部：给常驻底栏与被它压住的按钮留位置 ─────────────────── */
+/* 手机上「上一项/下一项」原来贴着底栏，右下角那颗开发模式浮标压掉半个。
+   浮标只在开发模式有，底栏是常驻的，所以按底栏高度再留一段呼吸；
+   定这个数是为了让最后一颗按钮完整露出来，不是新的一档间距。 */
+@media (max-width: 760px) {
+  .activity { padding-bottom: calc(var(--statusbar-h) + 61px); }
+}

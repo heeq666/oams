@@ -7,12 +7,6 @@
 <div class="activity" id="activity-page">
   <div class="activity-head">
     <h1>{{ activity.title }}</h1>
-    <div class="activity-meta">
-      {% if total %}
-      <span class="activity-chip">第 {{ index }}/{{ total }} 项</span>
-      {% endif %}
-      <span class="activity-chip">已评 {{ voted }}/{{ participants }} 人</span>
-    </div>
   </div>
 
   <div id="activity-body"

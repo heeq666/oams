@@ -675,9 +675,16 @@ def rail_three(conn, principal, path: str) -> list[dict[str, Any]]:
     的只列开给他的那几页；顺序是 active 在前、再按页面名）。这里另写一份判据，
     迟早会出现「部门页有、底栏没有」或者反过来——那正是底栏最容易骗人的地方。
 
+    部门那一支后面还跟一项「活动」：本部门有活动、或本人能在这里建活动时才出，
+    两种情况都没有就不出——空链接比缺一项更坏。它不在「部门页面」那一批里，
+    所以排在末尾而不是混进页面的顺序。
+
     取不到范围的地址返回空列表，不猜：底栏给一个点进去被拒的链接，比不给还坏。
     """
     parts = [part for part in path.split("/") if part]
+    if parts and parts[0] == "activities":
+        # 活动三屏自己就是三级页：底栏只有这一项，不给别人配一堆点不动的页。
+        return [{"label": "活动", "href": "/activities", "on": True}]
     if len(parts) < 2:
         return []
     unit = None
@@ -713,12 +720,29 @@ def rail_three(conn, principal, path: str) -> list[dict[str, Any]]:
     else:
         return []
     pages = _pages_for_reader(conn, principal, unit["org_unit_id"])
-    return [
+    items = [
         {"label": row["name"],
          "href": f"/pages/{unit['org_code']}/{row['slug']}",
          "on": current_slug is not None and row["slug"] == current_slug}
         for row in pages
     ]
+    if _activity_entry_visible(conn, principal, unit["org_unit_id"]):
+        items.append({"label": "活动",
+                      "href": f"/activities?org={unit['org_code']}",
+                      "on": False})
+    return items
+
+
+def _activity_entry_visible(conn, principal, org_unit_id) -> bool:
+    """底栏给不给「活动」这一项：能在这里建，或者这里已经有他看得见的活动。
+
+    判据用的是列表页同一条路（`activity.list_activities` + `security.can_administer_org_unit`），
+    不在导航里另写一套「他算不算参与人」——导航给了一个点进去空空的链接，
+    跟不给一样坏。
+    """
+    if security.can_administer_org_unit(conn, principal["member_id"], org_unit_id):
+        return True
+    return bool(_activity_module().list_activities(conn, principal["member_id"], org_unit_id))
 
 
 def _department_pages(conn, org_unit_id):
@@ -5827,26 +5851,6 @@ def _activity_redirect_to_login(activity_id: str) -> RedirectResponse:
     return RedirectResponse(url=f"/login?next=/activities/{activity_id}", status_code=302)
 
 
-def _activity_text(value: Any) -> str:
-    if isinstance(value, str):
-        return value
-    return json.dumps(value, ensure_ascii=False, default=str)
-
-
-def _activity_payload_rows(item: dict[str, Any] | None) -> list[dict[str, str]]:
-    if not item:
-        return []
-    payload = item.get("payload") or {}
-    if isinstance(payload, str):
-        try:
-            payload = json.loads(payload)
-        except ValueError:
-            payload = {}
-    if not isinstance(payload, dict):
-        return []
-    return [{"k": str(key), "v": _activity_text(value)} for key, value in payload.items()]
-
-
 def _activity_neighbours(conn, view: dict[str, Any], member_id: Any) -> tuple[dict | None, dict | None]:
     """上一项 / 下一项：只有主持人看得见那两颗按钮，所以只给主持人算。"""
     if not view.get("can_host") or view.get("current") is None:
@@ -5878,7 +5882,6 @@ def _activity_vote_view(conn, activity_id: UUID, member_id: Any) -> dict[str, An
         "can_vote": view["can_vote"],
         "can_host": view["can_host"],
         "is_participant": view["is_participant"],
-        "payload_rows": _activity_payload_rows(current),
         "prev": prev_item,
         "next": next_item,
         "polling": view["activity"]["status"] == "live" and current is not None,
@@ -5909,6 +5912,131 @@ def _activity_host_rows(conn, activity_id: UUID, member_id: Any) -> dict[str, An
 def _activity_error(request: Request, exc: Exception):
     """活动自己的拒绝（不在参与人名单、当前不在这一项…）要看得见，不能静默。"""
     return _denied(request, str(exc))
+
+
+# ── 活动列表：本部门的活动，一行一场 ─────────────────────────────────
+_ACTIVITY_STATUS_TEXT = {"draft": "未开始", "live": "进行中", "ended": "已结束"}
+
+
+def _activity_department_members(conn, org_unit_id: Any) -> list[Any]:
+    """本部门在职的人：新建一场时，他们就是这一场的参与人。
+
+    契约 §2「本轮＝本组织成员」，所以建的人不用再挑名单；名单以后要放宽也改这里。
+    """
+    rows = conn.execute(
+        """SELECT DISTINCT m.member_id
+             FROM oams.workforce_members m
+             JOIN oams.position_assignments a USING (member_id)
+             JOIN oams.positions p USING (position_id)
+             JOIN oams.org_units o USING (org_unit_id)
+            WHERE o.org_unit_id = %s AND m.employment_status = 'active'""",
+        (org_unit_id,)).fetchall()
+    return [row["member_id"] for row in rows]
+
+
+def _activity_create_units(conn, member_id: Any) -> list[dict[str, Any]]:
+    """能在这里建活动的部门（本人是这些部门的管理员）。空列表＝不给「新建」。
+
+    公司本级的人管全部部门，但他的岗位挂在公司那一级，`administered_org_unit_ids`
+    只会给出那一个——所以这一档单独摊成全部在用部门，别让管理员反倒建不了。
+    """
+    if security.has_company_scope(conn, member_id):
+        unit_ids = {row["org_unit_id"] for row in conn.execute(
+            "SELECT org_unit_id FROM oams.org_units WHERE status = 'active'").fetchall()}
+    else:
+        unit_ids = security.administered_org_unit_ids(conn, member_id)
+    if not unit_ids:
+        return []
+    rows = conn.execute(
+        """SELECT org_unit_id, org_code, name FROM oams.org_units
+            WHERE org_unit_id = ANY(%s::uuid[]) AND status = 'active'
+              AND unit_type <> 'company'
+            ORDER BY name""", (list(unit_ids),)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _activity_list_view(conn, member, org_code: str | None) -> dict[str, Any]:
+    """列表页的模板上下文。
+
+    一行一场：「当前第几项」从活动自己的项里数，不在这儿再拼一遍 SQL；「参与人数」
+    是后端算好的。看得见哪些场与 `activity.list_activities` 同一套判据，
+    所以点进去不会被拒。
+    """
+    mod = _activity_module()
+    unit = None
+    if org_code:
+        unit = conn.execute(
+            """SELECT org_unit_id, org_code, name FROM oams.org_units
+                WHERE org_code = %s AND status = 'active'""", (org_code,)).fetchone()
+        if unit is None:
+            raise HTTPException(status_code=404, detail="没有这个部门")
+        if not can_access_org_unit(conn, member["member_id"], unit["org_unit_id"]):
+            raise HTTPException(status_code=403, detail="该部门不在授权范围内：本人岗位与被授权部门均不含该部门。")
+    rows = []
+    for raw in mod.list_activities(conn, member["member_id"],
+                                   unit["org_unit_id"] if unit is not None else None):
+        item = dict(raw)
+        item["status_text"] = _ACTIVITY_STATUS_TEXT.get(item["status"], item["status"])
+        item["current_index"] = None
+        if item.get("current_item_id"):
+            screen = mod.items_screen(conn, item["activity_id"], member["member_id"])
+            item["item_count"] = len(screen["items"])
+            for index, entry in enumerate(screen["items"]):
+                if entry["item_id"] == item["current_item_id"]:
+                    item["current_index"] = index + 1
+                    break
+        rows.append(item)
+    units = _activity_create_units(conn, member["member_id"])
+    for option in units:
+        option["on"] = unit is not None and option["org_unit_id"] == unit["org_unit_id"]
+    if units and not any(option["on"] for option in units):
+        units[0]["on"] = True
+    return {
+        "rows": rows,
+        "units": units,
+        "org_label": unit["name"] if unit is not None else None,
+        "org_code": unit["org_code"] if unit is not None else None,
+        "can_create": bool(units),
+    }
+
+
+@router.get("/activities", response_class=HTMLResponse)
+def activity_list_page(request: Request, org: str | None = None, error: str | None = None):
+    """活动列表：参与者从这里进投票屏，主持人多一个「控制台」入口。"""
+    member = _member(request)
+    if member is None:
+        return RedirectResponse(url="/login?next=/activities", status_code=302)
+    with connection() as conn:
+        context = _activity_list_view(conn, member, org)
+    return TEMPLATES.TemplateResponse(request, "activity_list.html",
+                                      {"member": member, "csrf": _form_token(request),
+                                       "error": error, **context})
+
+
+@router.post("/activities")
+def activity_create(request: Request, csrf: str = Form(""), title: str = Form(""),
+                    org_unit_id: str = Form("")):
+    """新建一场：建完直接跳控制台加项，中间不多一步空白页。"""
+    _check_form_token(request, csrf, "oams:form:v1")
+    member = _member(request)
+    if member is None:
+        return RedirectResponse(url="/login?next=/activities", status_code=302)
+    mod = _activity_module()
+    try:
+        unit_id = UUID(org_unit_id)
+    except (ValueError, AttributeError, TypeError):
+        return RedirectResponse(
+            url="/activities?error=" + urllib.parse.quote("该部门编号无效。"), status_code=303)
+    try:
+        with connection() as conn:
+            participants = _activity_department_members(conn, unit_id)
+            made = mod.create_activity(conn, actor_id=member["member_id"],
+                                       org_unit_id=unit_id, title=title,
+                                       participant_ids=participants)
+    except mod.ActivityError as exc:
+        return RedirectResponse(
+            url="/activities?error=" + urllib.parse.quote(str(exc)), status_code=303)
+    return RedirectResponse(url=f"/activities/{made['activity_id']}/host", status_code=303)
 
 
 @router.get("/activities/{activity_id}", response_class=HTMLResponse)
@@ -6067,30 +6195,21 @@ def activity_switch(request: Request, activity_id: str, csrf: str = Form(""),
 
 @router.post("/activities/{activity_id}/items")
 def activity_add_item(request: Request, activity_id: str, csrf: str = Form(""),
-                      title: str = Form(""), subtitle: str = Form(""),
-                      payload: str = Form("")):
-    """加一项。字段那一栏按「名称：值」一行一个——只展示，不解析语义。"""
+                      title: str = Form(""), subtitle: str = Form("")):
+    """加一项。给人看的信息全在标题与副标题里——活动项不再有「字段」那栏输入。
+
+    `payload` 是机器字段（排序、筛选、以后的外部同步用），由外部写入，不上屏、
+    也不让人手填：填了看不见，等于白填一场。
+    """
     _check_form_token(request, csrf, "oams:form:v1")
     member = _member(request)
     if member is None:
         return _activity_redirect_to_login(activity_id)
     mod = _activity_module()
-    fields: dict[str, str] = {}
-    for line in (payload or "").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        head, sep, tail = line.partition("：")
-        if not sep:
-            head, sep, tail = line.partition(":")
-        if not sep:
-            return _activity_back(request, f"/activities/{activity_id}/host",
-                                  "字段写成「名称：值」，一行一个")
-        fields[head.strip()] = tail.strip()
     try:
         with connection() as conn:
             mod.add_item(conn, _activity_uuid(activity_id), actor_id=member["member_id"],
-                         title=title, subtitle=subtitle or None, payload=fields)
+                         title=title, subtitle=subtitle or None)
     except mod.ActivityError as exc:
         return _activity_back(request, f"/activities/{activity_id}/host", str(exc))
     return _activity_back(request, f"/activities/{activity_id}/host")
