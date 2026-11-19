@@ -5969,7 +5969,7 @@ def _activity_list_view(conn, member, org_code: str | None) -> dict[str, Any]:
             """SELECT org_unit_id, org_code, name FROM oams.org_units
                 WHERE org_code = %s AND status = 'active'""", (org_code,)).fetchone()
         if unit is None:
-            raise HTTPException(status_code=404, detail="没有这个部门")
+            raise HTTPException(status_code=404, detail="该部门不存在。")
         if not can_access_org_unit(conn, member["member_id"], unit["org_unit_id"]):
             raise HTTPException(status_code=403, detail="该部门不在授权范围内：本人岗位与被授权部门均不含该部门。")
     rows = []
