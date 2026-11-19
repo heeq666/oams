@@ -479,7 +479,7 @@ PERSONNEL_ACCESS_POINTS: dict[str, tuple[int, str]] = {
     "web.py::admin_audit": (1, "审计页联表取 actor_name"),
     "web.py::settings_home": (1, "设置页最近动态，联表取 actor_name"),
     "web.py::_connected_app_rows": (1, "已连接应用清单联表取 owner 的 display_name（「接入人」一列），不取任何内部字段"),
-    "web.py::_activity_department_members": (1, "建活动时取本部门在职成员的编号做参与者名单，姓名与联系方式一项都不取"),
+    "web.py::_activity_department_members": (1, "建活动时取本部门在职成员的编号做参与者名单；控制台那张参与人名单用同一份查询取 display_name 认人，联系方式一项都不取"),
 }
 
 

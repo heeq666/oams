@@ -5909,6 +5909,50 @@ def _activity_host_rows(conn, activity_id: UUID, member_id: Any) -> dict[str, An
     }
 
 
+def _activity_people_view(conn, activity_id: UUID, member_id: Any, *,
+                          note: str | None = None, error: str | None = None) -> dict[str, Any]:
+    """控制台「参与 N 人」点开的名单：本部门在岗的人＋已经进来的人，各自加还是移。
+
+    先走 host_screen 做主人校验：不是主持人连名单都拿不到。
+    这里只回答「这场里是谁、他投了几项」，不返回任何人的单条选值。
+    """
+    screen = _activity_module().host_screen(conn, activity_id, member_id)
+    activity = screen["activity"]
+    joined = {row["member_id"]: row for row in screen["participants"]}
+    votes = {row["member_id"]: row["votes"] for row in conn.execute(
+        """SELECT member_id, count(*) AS votes FROM oams.activity_votes
+            WHERE activity_id = %s GROUP BY member_id""",
+        (activity_id,)).fetchall()}
+    people = []
+    for row in _activity_department_members(conn, activity["org_unit_id"]):
+        inside = joined.get(row["member_id"])
+        people.append({
+            "member_id": row["member_id"],
+            "name": row["display_name"],
+            "joined": inside is not None,
+            "host": bool(inside is not None and inside["role"] == "host"),
+            "votes": votes.get(row["member_id"], 0),
+        })
+    listed = {person["member_id"] for person in people}
+    for pid, inside in joined.items():
+        if pid in listed:
+            continue
+        people.append({
+            "member_id": pid,
+            "name": inside["display_name"],
+            "joined": True,
+            "host": inside["role"] == "host",
+            "votes": votes.get(pid, 0),
+        })
+    return {
+        "activity": activity,
+        "people": people,
+        "joined_count": len(joined),
+        "note": note,
+        "error": error,
+    }
+
+
 def _activity_error(request: Request, exc: Exception):
     """活动自己的拒绝（不在参与人名单、当前不在这一项…）要看得见，不能静默。"""
     return _denied(request, str(exc))
@@ -5919,19 +5963,20 @@ _ACTIVITY_STATUS_TEXT = {"draft": "未开始", "live": "进行中", "ended": "�
 
 
 def _activity_department_members(conn, org_unit_id: Any) -> list[Any]:
-    """本部门在职的人：新建一场时，他们就是这一场的参与人。
+    """本部门在岗的人（编号＋姓名）：新建一场时他们就是参与人，控制台的名单也用这份。
 
     契约 §2「本轮＝本组织成员」，所以建的人不用再挑名单；名单以后要放宽也改这里。
+    姓名一并取回来是因为控制台那张名单要认人——只取编号就只能显示一串号。
     """
-    rows = conn.execute(
-        """SELECT DISTINCT m.member_id
+    return conn.execute(
+        """SELECT DISTINCT m.member_id, m.display_name
              FROM oams.workforce_members m
              JOIN oams.position_assignments a USING (member_id)
              JOIN oams.positions p USING (position_id)
              JOIN oams.org_units o USING (org_unit_id)
-            WHERE o.org_unit_id = %s AND m.employment_status = 'active'""",
+            WHERE o.org_unit_id = %s AND m.employment_status = 'active'
+            ORDER BY m.display_name""",
         (org_unit_id,)).fetchall()
-    return [row["member_id"] for row in rows]
 
 
 def _activity_create_units(conn, member_id: Any) -> list[dict[str, Any]]:
@@ -6029,7 +6074,8 @@ def activity_create(request: Request, csrf: str = Form(""), title: str = Form(""
             url="/activities?error=" + urllib.parse.quote("该部门编号无效。"), status_code=303)
     try:
         with connection() as conn:
-            participants = _activity_department_members(conn, unit_id)
+            participants = [row["member_id"]
+                            for row in _activity_department_members(conn, unit_id)]
             made = mod.create_activity(conn, actor_id=member["member_id"],
                                        org_unit_id=unit_id, title=title,
                                        participant_ids=participants)
@@ -6144,6 +6190,78 @@ def _activity_back(request: Request, fallback: str, error: str | None = None) ->
     return RedirectResponse(url=target, status_code=303)
 
 
+@router.get("/activities/{activity_id}/people", response_class=HTMLResponse)
+def activity_people_panel(request: Request, activity_id: str):
+    """「参与 N 人」点开的那张名单：本部门在岗的人，勾着的就是本场参与人。"""
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    wanted = _activity_uuid(activity_id)
+    mod = _activity_module()
+    try:
+        with connection() as conn:
+            _activity_or_404(conn, wanted)
+            context = _activity_people_view(conn, wanted, member["member_id"])
+    except mod.ActivityError as exc:
+        return _activity_error(request, exc)
+    return TEMPLATES.TemplateResponse(request, "activity_people.html",
+                                      {**context, "csrf": _form_token(request),
+                                       "oob": False})
+
+
+@router.post("/activities/{activity_id}/people")
+def activity_people_change(request: Request, activity_id: str, csrf: str = Form(""),
+                           member_id: str = Form(""), action: str = Form("")):
+    """加入或移出一位参与人：只换名单这一块，页头那颗人数顺手换掉。
+
+    移出的人投过的票留着——他不是没投过，只是不再参与这一场。
+    """
+    _check_form_token(request, csrf, "oams:form:v1")
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    wanted = _activity_uuid(activity_id)
+    mod = _activity_module()
+    note = None
+    error = None
+    try:
+        with connection() as conn:
+            _activity_or_404(conn, wanted)
+            before = _activity_people_view(conn, wanted, member["member_id"])
+            if not member_id:
+                raise mod.ActivityError("没有指明是哪一位。")
+            target = next((person for person in before["people"]
+                           if str(person["member_id"]) == member_id), None)
+            if target is None:
+                raise mod.ActivityError("名单里没有这个人。")
+            if action == "remove":
+                left = mod.leave_activity(conn, wanted, target["member_id"],
+                                          actor_id=member["member_id"])
+                if left.get("removed_with_votes"):
+                    note = (f"已移出「{target['name']}」；"
+                            f"他有 {left['votes']} 项投票，票会留着。")
+                else:
+                    note = f"已移出「{target['name']}」。"
+            elif action == "add":
+                mod.join_activity(conn, wanted, target["member_id"],
+                                  actor_id=member["member_id"])
+                note = f"已加入「{target['name']}」。"
+            else:
+                raise mod.ActivityError("没有指明要加入还是移出。")
+    except mod.ActivityError as exc:
+        error = str(exc)
+    try:
+        with connection() as conn:
+            context = _activity_people_view(conn, wanted, member["member_id"])
+    except mod.ActivityError as exc:
+        return _activity_error(request, exc)
+    # note / error 放在 **context 之后：context 里也有这两个键（默认 None），
+    # 反过来写会被它们盖成空，面板就一声不响了。
+    return TEMPLATES.TemplateResponse(request, "activity_people.html",
+                                      {**context, "csrf": _form_token(request),
+                                       "oob": True, "note": note, "error": error})
+
+
 @router.post("/activities/{activity_id}/start")
 def activity_start(request: Request, activity_id: str, csrf: str = Form("")):
     _check_form_token(request, csrf, "oams:form:v1")
@@ -6169,6 +6287,23 @@ def activity_end(request: Request, activity_id: str, csrf: str = Form("")):
     try:
         with connection() as conn:
             mod.end_activity(conn, _activity_uuid(activity_id), actor_id=member["member_id"])
+    except mod.ActivityError as exc:
+        return _activity_back(request, f"/activities/{activity_id}/host", str(exc))
+    return _activity_back(request, f"/activities/{activity_id}/host")
+
+
+@router.post("/activities/{activity_id}/resume")
+def activity_resume(request: Request, activity_id: str, csrf: str = Form("")):
+    """把结束的活动恢复成进行中：当前项回到第 1 项，已投的票都留着。"""
+    _check_form_token(request, csrf, "oams:form:v1")
+    member = _member(request)
+    if member is None:
+        return _activity_redirect_to_login(activity_id)
+    mod = _activity_module()
+    try:
+        with connection() as conn:
+            mod.resume_activity(conn, _activity_uuid(activity_id),
+                                actor_id=member["member_id"])
     except mod.ActivityError as exc:
         return _activity_back(request, f"/activities/{activity_id}/host", str(exc))
     return _activity_back(request, f"/activities/{activity_id}/host")

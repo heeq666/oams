@@ -473,3 +473,105 @@ def test_a_new_meeting_lands_on_its_console_with_the_department_in(meeting):
         (made["activity_id"],)).fetchall()}
     # 建的人自己也算一位（主持人），他挂在公司本级岗位、不在部门名单里。
     assert got == wanted | {meeting["people"][ADMIN]["member_id"]}
+
+
+# --------------------------------------------------------------------------- #
+# 控制台：参与人可增删、结束可恢复
+# --------------------------------------------------------------------------- #
+
+
+def _department_rows(meeting):
+    """本部门在岗的人（编号＋姓名），与页面用的是同一份判据。"""
+    return meeting["conn"].execute(
+        """SELECT DISTINCT m.member_id, m.display_name
+             FROM oams.workforce_members m
+             JOIN oams.position_assignments a USING (member_id)
+             JOIN oams.positions p USING (position_id)
+             JOIN oams.org_units o USING (org_unit_id)
+            WHERE o.org_unit_id = (SELECT org_unit_id FROM oams.activities
+                                    WHERE activity_id = %s)
+              AND m.employment_status = 'active'
+            ORDER BY m.display_name""",
+        (meeting["activity_id"],)).fetchall()
+
+
+def _joined_ids(meeting):
+    return {row["member_id"] for row in meeting["conn"].execute(
+        "SELECT member_id FROM oams.activity_participants WHERE activity_id = %s",
+        (meeting["activity_id"],)).fetchall()}
+
+
+def test_the_console_opens_a_roll_call_of_the_department(meeting):
+    """「参与 N 人」点开是本部门在岗的人，已经在场的人排在名单里、标着状态。"""
+    meeting["as"](ADMIN)
+    answer = meeting["page"](f"/activities/{meeting['activity_id']}/people")
+    assert answer.status_code == 200
+    part = answer.text
+    for row in _department_rows(meeting):
+        assert row["display_name"] in part
+    assert meeting["people"][VOTER]["display_name"] in part
+
+
+def test_adding_someone_swaps_the_panel_and_the_head_count(meeting):
+    """加人只换名单那一块，页头那颗人数靠 hx-swap-oob 顺手换掉。"""
+    meeting["as"](ADMIN)
+    joined = _joined_ids(meeting)
+    spare = next(row for row in _department_rows(meeting) if row["member_id"] not in joined)
+    before = len(joined)
+    answer = meeting["post"](f"/activities/{meeting['activity_id']}/people",
+                             {"member_id": str(spare["member_id"]), "action": "add"})
+    assert answer.status_code == 200
+    assert f"已加入「{spare['display_name']}」" in answer.text
+    assert 'hx-swap-oob="true"' in answer.text
+    assert f'id="activity-people-count" hx-swap-oob="true">{before + 1}<' in answer.text
+    assert spare["member_id"] in _joined_ids(meeting)
+
+
+def test_removing_someone_with_votes_keeps_them_and_says_so(meeting):
+    """移出投过票的人：票留着，页面上要把这句说出来，别让人以为票没了。"""
+    meeting["as"](VOTER)
+    meeting["post"](f"/activities/{meeting['activity_id']}/vote",
+                    {"item_id": meeting["first"], "value": "A"})
+    mine = meeting["people"][VOTER]["member_id"]
+    assert meeting["conn"].execute(
+        "SELECT count(*) AS n FROM oams.activity_votes WHERE activity_id = %s AND member_id = %s",
+        (meeting["activity_id"], mine)).fetchone()["n"] == 1
+
+    meeting["as"](ADMIN)
+    answer = meeting["post"](f"/activities/{meeting['activity_id']}/people",
+                             {"member_id": str(mine), "action": "remove"})
+    assert answer.status_code == 200
+    assert "票会留着" in answer.text
+    assert mine not in _joined_ids(meeting)
+    assert meeting["conn"].execute(
+        "SELECT count(*) AS n FROM oams.activity_votes WHERE activity_id = %s AND member_id = %s",
+        (meeting["activity_id"], mine)).fetchone()["n"] == 1
+
+
+def test_only_the_host_gets_the_roll_call(meeting):
+    """参与人打不开名单：会改名单的入口只给主持人（按外壳的规矩送回他能读的那屏）。"""
+    meeting["as"](VOTER)
+    answer = meeting["page"](f"/activities/{meeting['activity_id']}/people")
+    assert answer.status_code == 303
+    assert "activity-people-list" not in answer.text
+
+
+def test_a_finished_meeting_can_be_resumed_and_starts_over_at_the_first_item(meeting):
+    """结束后可恢复：状态回到进行中，当前项回到第 1 项，票不动。"""
+    admin = meeting["people"][ADMIN]["member_id"]
+    activity.switch_current_item(meeting["conn"], meeting["activity_id"],
+                                 meeting["second"], actor_id=admin)
+    activity.end_activity(meeting["conn"], meeting["activity_id"], actor_id=admin)
+
+    meeting["as"](ADMIN)
+    part = _page_part(meeting["page"](f"/activities/{meeting['activity_id']}/host").text)
+    assert "恢复活动" in part
+
+    answer = meeting["post"](f"/activities/{meeting['activity_id']}/resume")
+    assert answer.status_code == 303
+    row = meeting["conn"].execute(
+        "SELECT status, current_item_id, ended_at FROM oams.activities WHERE activity_id = %s",
+        (meeting["activity_id"],)).fetchone()
+    assert row["status"] == "live"
+    assert row["ended_at"] is None
+    assert str(row["current_item_id"]) == meeting["first"]

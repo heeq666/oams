@@ -1,0 +1,35 @@
+{# 控制台「参与 N 人」点开的那张名单：本部门在岗的人，进来的人排前面并标着。
+   就地加人、移出（htmx 只换这一块）；页头那颗人数由 hx-swap-oob 顺手换掉。
+   移出的人投过的票留着，所以按钮上会先问一句——别让人以为票会跟着消失。 #}
+{% if oob %}<span id="activity-people-count" hx-swap-oob="true">{{ joined_count }}</span>{% endif %}
+{% if note %}<p class="activity-people-note" role="status">{{ note }}</p>{% endif %}
+{% if error %}<p class="activity-people-note activity-danger" role="alert">{{ error }}</p>{% endif %}
+{% if activity.status == 'ended' %}
+<p class="activity-people-note">活动已结束；要调整参与人，先恢复活动。</p>
+{% endif %}
+<ul class="activity-people-list">
+  {% for person in people %}
+  <li class="activity-person{% if person.joined %} on{% endif %}">
+    <span class="activity-person-name">{{ person.name }}</span>
+    {% if person.host %}<span class="activity-chip">主持人</span>
+    {% elif person.joined and person.votes %}<span class="activity-person-note">已投 {{ person.votes }} 项</span>
+    {% elif not person.joined %}<span class="activity-person-note">不参与</span>{% endif %}
+    {% if activity.status != 'ended' %}
+    <form method="post" action="/activities/{{ activity.activity_id }}/people"
+          hx-post="/activities/{{ activity.activity_id }}/people"
+          hx-target="#activity-people-panel" hx-swap="innerHTML"{% if person.joined and person.votes %}
+          onsubmit="return confirm('移出「{{ person.name }}」？他已有 {{ person.votes }} 项投票，票会留着。')"{% endif %}>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="member_id" value="{{ person.member_id }}">
+      {% if person.joined %}
+      <input type="hidden" name="action" value="remove">
+      <button type="submit" class="btn-ghost activity-danger">移出</button>
+      {% else %}
+      <input type="hidden" name="action" value="add">
+      <button type="submit" class="btn-ghost">加入</button>
+      {% endif %}
+    </form>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
