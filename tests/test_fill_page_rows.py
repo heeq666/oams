@@ -54,12 +54,26 @@ DESCRIPTOR = {
 }
 
 
+# 表格之外还有一个「这一页共用」的字段（领用日期）：补位块给它画一个不带行号的
+# 输入框。它属于整页，不该自成一条记录。
+MIXED = {**DESCRIPTOR, "interface_id": "fill-mixed-sample", "fields": DESCRIPTOR["fields"] + [
+    {"key": "taken_on", "label": "领用日期", "type": "date", "required": False,
+     "map_to": "display_only", "aggregatable": False, "example": "2026-11-19"},
+]}
+
+
 def _page_names(room, interface_id) -> tuple[str, list[str]]:
     """打开填写页，取它的表单令牌与**页面自己发出的**控件名（按屏幕顺序）。"""
 
-    page = room["client"]().get(f"/interfaces/{interface_id}")
+    return _form_on(room, f"/interfaces/{interface_id}", f"/interfaces/{interface_id}")
+
+
+def _form_on(room, path: str, action: str) -> tuple[str, list[str]]:
+    """打开这一屏，取那个 action 的表单令牌与控件名。"""
+
+    page = room["client"]().get(path)
     assert page.status_code == 200, page.text[:400]
-    start = page.text.find(f'action="/interfaces/{interface_id}"')
+    start = page.text.find(f'action="{action}"')
     assert start >= 0, page.text[:600]
     form = page.text[start:page.text.find("</form>", start)]
     token = re.search(r'name="csrf" value="([^"]+)"', form)
@@ -159,4 +173,68 @@ def test_an_empty_table_is_refused_with_a_plain_sentence(room):
     sent = _submit(room, page, token, names, {})
     assert sent.status_code == 400, sent.text[:400]
     assert "一格都没填" in sent.text
+    assert _entries(room, page) == []
+
+
+def test_the_page_level_field_joins_every_row_instead_of_being_a_record(room):
+    """表格外那个共用字段（领用日期）并进这一行，不自成一条。
+
+    现场的模样：表格块画 `title@0`、补位块画裸名 `taken_on`。裸名如果被当成单独的
+    一条记录，它就缺表格列（必填）→ 页面报「物品名称」必填，而人明明填好了那一行。
+    """
+
+    page = _a_live_page(room, descriptor=MIXED)
+    room["as_"](DESIGN_AUTHOR)
+    token, names = _page_names(room, page)
+
+    assert "taken_on" in names, names          # 补位块画的是裸名
+    assert "title@0" in names, names           # 表格画的是行号名
+
+    sent = _submit(room, page, token, names, {
+        "taken_on": "2026-11-19", "title@0": "签字笔", "state_word@0": "待取",
+        "parcel_no@0": "SF0001"})
+    assert sent.status_code == 303, sent.text[:600]
+
+    saved = _entries(room, page)
+    assert len(saved) == 1, saved
+    assert saved[0]["title"] == "签字笔"
+    assert (saved[0]["extra"] or {})["taken_on"] == "2026-11-19"
+
+
+def test_a_bad_row_leaves_nothing_behind(room):
+    """一行必然报错（状态词没映射）：整次不落库，别出现「页面说没交、库里多一条」。"""
+
+    page = _a_live_page(room, descriptor=DESCRIPTOR)
+    room["as_"](DESIGN_AUTHOR)
+    token, names = _page_names(room, page)
+
+    sent = _submit(room, page, token, names, {
+        "title@0": "签字笔", "state_word@0": "待取", "parcel_no@0": "SF0001",
+        "title@1": "订书机", "state_word@1": "没有这个词", "parcel_no@1": "SF0002",
+    })
+    assert sent.status_code == 400, sent.text[:400]
+    assert "未映射" in sent.text
+    assert _entries(room, page) == []
+
+
+def test_the_workbench_also_leaves_nothing_behind_when_a_row_is_bad(room):
+    """部门工作台同一条路：一行报错就整次不落库（这条以前也漏过）。"""
+
+    page = _a_live_page(room, descriptor=DESCRIPTOR)
+    org = room["conn"].execute(
+        "SELECT org_unit_id FROM oams.interfaces WHERE interface_id = %s", (page,)
+    ).fetchone()["org_unit_id"]
+    room["as_"](DESIGN_AUTHOR)
+    path = f"/departments/{org}/{page}"
+    token, names = _form_on(room, path, path)
+
+    data = {"csrf": token}
+    for name in names:
+        if name != "csrf":
+            data[name] = ""
+    data.update({"title@0": "签字笔", "state_word@0": "待取", "parcel_no@0": "SF0001",
+                 "title@1": "订书机", "state_word@1": "没有这个词",
+                 "parcel_no@1": "SF0002"})
+    sent = room["client"]().post(path, data=data, follow_redirects=False)
+    assert sent.status_code == 400, sent.text[:400]
     assert _entries(room, page) == []

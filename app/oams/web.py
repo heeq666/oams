@@ -584,11 +584,22 @@ def _records_from_rows(fields, status_map, rows):
 
     返回 `(行号, 标准列, 部门自己的列, 给人看的那句话)`；空行直接跳过——空行不
     落库，也不该因为另一行没填就把整次提交拦回来。
+
+    不带行号的键（`taken_on`、`ticket_no` 这类在表格外画出来的输入框）是**这一页
+    共用的字段**，不是单独的一条记录：表格有内容行时并进每一行，别让它自成一条
+    ——自成一条的那个记录缺表格列（必填），人填完成功的表格行，却被一句「物品名称
+    必填」拦回来，而页面上根本没有那个输入框。
     """
+    shared = rows.get(None) or {}
+    numbered = [(index, values) for index, values in rows.items() if index is not None]
+    solid = [(index, values) for index, values in numbered if _row_has_content(values)]
+    if solid:
+        solid = [(index, {**shared, **values}) for index, values in solid]
+    elif not numbered and _row_has_content(shared):
+        # 单条页面：整页就一组不带行号的格子，照旧落一条。
+        solid = [(None, shared)]
     out = []
-    for index, values in rows.items():
-        if not _row_has_content(values):
-            continue
+    for index, values in solid:
         standard, extra, problem = _read_one_record(fields, status_map, values)
         out.append((index, standard, extra, problem))
     return out
@@ -1918,11 +1929,16 @@ async def department_page_submit(request: Request, org_unit_id: UUID, interface_
         rows = _entry_rows(form, {f["key"] for f in fields})
         solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows)
         mode = _entry_mode_for(page["status"])
-        created = []
+        # 先判完再写：一行有问题就整次不落库（以前边写边判，前面几行已经落库、
+        # 后面一行报 400，页面说没交上，库里却多了一条）。
+        planned = []
         for index, standard, extra, problem in solid:
             if problem is not None:
                 return _workbench_page(request, principal, org_unit_id, interface_id,
                                        error=problem, status_code=400)
+            planned.append((standard, extra))
+        created = []
+        for standard, extra in planned:
             columns = dict(standard)
             columns["extra"] = Jsonb(extra)
             columns["reported_by"] = principal["member_id"]
@@ -3593,19 +3609,29 @@ async def interface_submit(request: Request, interface_id: UUID, csrf: str = For
         rows = _entry_rows(form, {f["key"] for f in fields})
         solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows)
         mode = _entry_mode_for(row["status"])
-        created = []
+
+        def _refuse(problem: str):
+            """把填过的东西原样退回去：浏览器那边的 required 挡不住手搓的 POST，
+            重定向又会把人敲了几分钟的字丢掉。"""
+            latest = conn.execute(
+                """SELECT * FROM oams.interface_entries
+                   WHERE interface_id = %s AND status_entry = 'active' AND entry_mode = %s
+                   ORDER BY reported_at DESC, entry_id DESC LIMIT 1""", (interface_id, mode)).fetchone()
+            return _interface_fill_page(request, row, latest=latest, error=problem,
+                                        values=_fill_values_from_form(fields, form),
+                                        status_code=400)
+
+        # 先把每一行都判完，再动手写：一行有问题就整次不落库。以前是边写边判，
+        # 前几行已经落库、后一行报 400，页面上说「没交上」，库里却多了一条。
+        planned = []
         for index, standard, extra, problem in solid:
             if problem is not None:
-                # Say what is missing *on the filled-in form*: the browser's required
-                # check is not there to help a hand-made POST, and a redirect would have
-                # thrown away everything the person typed before we told them.
-                latest = conn.execute(
-                    """SELECT * FROM oams.interface_entries
-                       WHERE interface_id = %s AND status_entry = 'active' AND entry_mode = %s
-                       ORDER BY reported_at DESC, entry_id DESC LIMIT 1""", (interface_id, mode)).fetchone()
-                return _interface_fill_page(request, row, latest=latest, error=problem,
-                                            values=_fill_values_from_form(fields, form),
-                                            status_code=400)
+                return _refuse(problem)
+            planned.append((standard, extra))
+        if not planned:
+            return _refuse("一格都没填：填一条再提交。")
+        created = []
+        for standard, extra in planned:
             columns = dict(standard)
             columns["extra"] = Jsonb(extra)
             columns["reported_by"] = principal["member_id"]
@@ -3619,15 +3645,6 @@ async def interface_submit(request: Request, interface_id: UUID, csrf: str = For
             created.append(entry)
             api.audit(conn, principal["member_id"], "interface_entry.created", "interface_entry",
                       entry["entry_id"], f"在页面填报页填了一条「{entry['title']}」", entry)
-        if not created:
-            latest = conn.execute(
-                """SELECT * FROM oams.interface_entries
-                   WHERE interface_id = %s AND status_entry = 'active' AND entry_mode = %s
-                   ORDER BY reported_at DESC, entry_id DESC LIMIT 1""", (interface_id, mode)).fetchone()
-            return _interface_fill_page(request, row, latest=latest,
-                                        error="一格都没填：填一条再提交。",
-                                        values=_fill_values_from_form(fields, form),
-                                        status_code=400)
     return RedirectResponse(url="/interfaces/" + str(interface_id)
                             + ("?saved=%d" % len(created) if len(created) > 1 else "?saved=1"),
                             status_code=303)
