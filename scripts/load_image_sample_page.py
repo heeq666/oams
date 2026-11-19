@@ -19,12 +19,14 @@ import sys
 from oams import descriptor as descriptor_rules
 from oams.db import connection
 
+# 图注只写「示例图片（一）」。照片来自公开图床，把它标成某个款号等于说这张照片就是
+# 那款货——第一次看的人会当真。款号留在业务自己的页面里，样例页一个字都不印。
 PICTURES = [
-    ("NBMY26049 双排扣可拆卸毛领麻花开衫毛衣",
+    ("示例图片（一）",
      "https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=1200&q=80"),
-    ("NBMY26088 波点毛衣",
+    ("示例图片（二）",
      "https://images.unsplash.com/photo-1489987707025-afc232f7ea0f?w=1200&q=80"),
-    ("NBBX26001 基础吊带背心",
+    ("示例图片（三）",
      "https://images.unsplash.com/photo-1434389677669-e08b4cac3105?w=1200&q=80"),
 ]
 SLUG = "ops-selection-images"
@@ -46,19 +48,18 @@ def build_descriptor(org_code: str, position_code: str) -> dict:
                   "blocked_reason_required_when_blocked": True},
         "fields": [
             {"key": "style", "type": "text", "label": "这一款", "map_to": "title",
-             "example": "NBMY26049 双排扣可拆卸毛领麻花开衫毛衣",
-             "required": True, "aggregatable": True},
+             "example": "秋季第一批送选的款", "required": True, "aggregatable": True},
             {"key": "state_word", "type": "enum", "label": "状态", "map_to": "status",
              "example": "进行中", "options": ["计划中", "进行中", "被卡住", "已完成"],
              "required": True, "aggregatable": True},
             {"key": "evidence_ref", "type": "text", "label": "依据（款号）",
-             "map_to": "evidence", "example": "NBMY26049",
+             "map_to": "evidence", "example": "评审单号或文件名",
              "required": True, "aggregatable": True},
         ],
         "modules": [
             {"key": "layout", "type": "rows", "order": 1, "children": [
                 {"key": "said", "type": "note_block", "order": 1,
-                 "params": {"text": "这三张是示意图片；正式款图换成本部门自己的图片地址即可。"}},
+                 "params": {"text": "正式款图填本部门自己的图片地址。"}},
                 {"key": "pics", "type": "columns", "order": 2, "params": {"columns": 3},
                  "children": [
                      {"key": f"pic_{index}", "type": "image_block", "order": index,
