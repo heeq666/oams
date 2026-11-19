@@ -34,6 +34,9 @@ TYPE_LABELS = {
 }
 ALLOWED_TYPES = tuple(TYPE_LABELS)
 
+#: 图片块只收这三种：PDF 是凭证，不是一张能画的图。
+IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp")
+
 #: 扩展名只用来给人看（下载时带上原名），不参与判类型。
 _SAFE_NAME = re.compile(r"[^\w.\-（）()【】\u4e00-\u9fff ]+", re.UNICODE)
 
@@ -88,6 +91,30 @@ def check(data: bytes) -> str:
     if content_type is None:
         raise FileRefused("只收图片（PNG/JPG/WebP）和 PDF：这份文件的格式认不出来。")
     return content_type
+
+
+def check_image(data: bytes) -> str:
+    """Picture-only check: by header, PNG/JPG/WebP only; returns the sniffed type.
+
+    与 check() 只差一条：PDF 在凭证那边合法，在图片块这边画不出来——收进来只会让
+    传的人以为「传成功了」，页面上仍旧是个占位，所以在这里就说清该怎么传。
+    """
+
+    content_type = check(data)
+    if content_type not in IMAGE_TYPES:
+        raise FileRefused("这张图要用 PNG、JPG 或 WebP；PDF 请挂到凭证区，这里画不出来。")
+    return content_type
+
+
+def image_url(file_id: uuid.UUID | str) -> str:
+    """图片块该用的地址：本站的取图口，不是盘上的那份路径。
+
+    `/images/<id>` 与 `/files/<id>` 一样在打开时问「你能不能读这一页的条目」，所以它可以
+    直接写进记录、被 <img> 去取；存盘的目录与文件名永远不出站点，也就没有「知道路径
+    就能绕过权限」这条路。
+    """
+
+    return f"/images/{file_id}"
 
 
 def path_for(file_id: uuid.UUID | str) -> Path:

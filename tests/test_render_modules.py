@@ -37,6 +37,7 @@ TEMPLATE_DIR = Path(render.__file__).resolve().parent / "templates" / "modules"
 CONTAINER_KEYS = {"columns", "rows", "grid", "card", "tabs", "divider", "spacer", "page_nav"}
 INPUT_KEYS = {
     "progress_row", "table", "timeline", "blocker_list", "metric_input", "evidence_gallery",
+    "image_block",
 }
 DISPLAY_KEYS = {
     "metric_card", "metric_grid", "flow_strip", "status_chart", "rank_list",
@@ -66,6 +67,8 @@ FIELDS = [
     # `[DATA_RULE_VIOLATION] ... key_field 'order_no' 没有任何字段映射到它`。
     {"key": "f_order", "label": "单号", "type": "text", "map_to": "order_no",
      "example": "AW26-0007"},
+    {"key": "f_image", "label": "样衣图", "type": "link", "map_to": "image_url",
+     "example": "https://example.com/style-aw26-001.jpg"},
 ]
 
 STATUS_MAP = {"待打样": "planned", "打样中": "in_progress", "等面料": "blocked", "已完成": "done"}
@@ -149,6 +152,9 @@ MODULES: dict[str, dict] = {
     "activity_feed": {"type": "activity_feed", "params": {"limit": 1}},
     "note_block": {"type": "note_block", "params": {"text": "这一页说明打样口径。"}},
     "lookup_box": {"type": "lookup_box", "params": {"key_field": "order_no"}},
+    "image_block": {"type": "image_block",
+                    "params": {"src": "https://example.com/style-aw26-001.jpg",
+                               "caption": "样衣照"}},
 }
 
 
@@ -182,7 +188,7 @@ BY_LAYER = [(key, get_module(key).layer) for key in ALL_KEYS]
 
 
 def test_registry_is_the_frozen_table():
-    assert len(MODULE_REGISTRY) == 22
+    assert len(MODULE_REGISTRY) == 23
     assert set(MODULE_REGISTRY) == CONTAINER_KEYS | INPUT_KEYS | DISPLAY_KEYS
     assert set(known_module_keys()) == set(MODULE_REGISTRY)
 
@@ -335,7 +341,11 @@ def test_readonly_renders_static_fields_only(key):
     assert not widgets(html), key
 
 
-@pytest.mark.parametrize("key", sorted(set(ALL_KEYS) - {"evidence_gallery"}))
+# evidence_gallery 与 image_block 都是「填报面」上的静态证据块：它们落在 input 层
+# （不参与公司汇总、只在填/看这一页时出现），但自己不带字段控件，壳子上照旧挂着
+# wh-input。只读视角里它们要看得见，所以这一条把这两块排除在外，另由各自的用例
+# 单独钉「只读时一个控件都没有」。
+@pytest.mark.parametrize("key", sorted(set(ALL_KEYS) - {"evidence_gallery", "image_block"}))
 def test_readonly_never_shows_a_wh_input_anywhere(key):
     """「只读下一个字段控件都没有」对每个可见模块单独出证。
 

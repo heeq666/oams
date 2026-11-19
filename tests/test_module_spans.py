@@ -26,9 +26,9 @@ COMMENT = re.compile(r"/\*.*?\*/", re.S)
 #: 每个模块类型都要报列数；漏一个就落进兜底的 span 12，页面上多出一张通栏空卡。
 ALL_TYPES = (
     "activity_feed", "blocker_list", "card", "columns", "divider", "evidence_gallery",
-    "flow_strip", "grid", "lookup_box", "metric_card", "metric_grid", "metric_input",
-    "note_block", "progress_row", "rank_list", "rows", "spacer", "status_chart",
-    "table", "tabs", "timeline",
+    "flow_strip", "grid", "image_block", "lookup_box", "metric_card", "metric_grid",
+    "metric_input", "note_block", "progress_row", "rank_list", "rows", "spacer",
+    "status_chart", "table", "tabs", "timeline",
 )
 #: 自带列数的容器与整行件：明细表列多、容器拼自己、流程条是一排阶段、分隔线要断开。
 WHOLE_ROW = ("table", "columns", "rows", "grid", "card", "tabs",

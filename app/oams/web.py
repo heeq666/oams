@@ -5814,6 +5814,164 @@ def file_download(request: Request, file_id: UUID):
         })
 
 
+@router.post("/departments/{org_unit_id}/{interface_id}/entries/{entry_id}/image")
+async def entry_attach_image(request: Request, org_unit_id: UUID, interface_id: UUID,
+                             entry_id: UUID, csrf: str = Form(...),
+                             file: UploadFile = File(...)):
+    """人自己把一张图传上去，拿回来的地址就能填进图片块。
+
+    门与凭证那条完全一致（同一个部门、同一页、同一条记录、同一个写权），差别只有
+    类型：这里只收 PNG/JPG/WebP。传完 303 回页面并带 `?saved=image`，地址在页面上
+    显示成 `/images/<id>`——那是本站的取图口，打开时还要再判一次权限。
+    """
+    try:
+        principal = _require(request, "workforce.reports", "read")
+        _require(request, "workforce.reports", "submit")
+    except _NotSignedIn:
+        return RedirectResponse(url="/login?next=/departments", status_code=302)
+    except _NotPermitted:
+        return _denied(request, "传图需要 workforce.reports/read 与 submit 权限。")
+    api.require_app_scope(principal, "entries:write")
+    _check_form_token(request, csrf, ENTRY_FILE_PURPOSE)
+    base = f"/departments/{org_unit_id}/{interface_id}"
+    try:
+        data = await file.read()
+    except Exception:  # noqa: BLE001 - 读上传流出错只可能来自客户端断线
+        return RedirectResponse(url=base + "?error=" + urllib.parse.quote(
+            "这张图没读上来，再传一次。"), status_code=303)
+    with connection() as conn:
+        unit = _resolve_department(conn, principal, org_unit_id)
+        if unit is None:
+            return _denied(request, "不在该部门范围内。")
+        page = _page_version(conn, org_unit_id, interface_id)
+        if page is None:
+            return _denied(request, "该页面不存在或不属于该部门。")
+        can_view, can_fill = _page_access(conn, principal, page)
+        if not can_view:
+            return _denied(request, "不在该部门范围内。")
+        if not can_fill:
+            return _denied(request, "该页面仅可查看，不可传图：归所属部门管理。")
+        if page["status"] == "archived":
+            return _archived_writer_response(org_unit_id, page, conn)
+        entry = conn.execute(
+            """SELECT e.entry_id, e.title FROM oams.interface_entries e
+                WHERE e.entry_id = %s AND e.interface_id IN (
+                    SELECT v.interface_id FROM oams.interfaces v
+                     WHERE v.org_unit_id = %s AND v.slug = %s)""",
+            (entry_id, org_unit_id, page["slug"])).fetchone()
+        if entry is None:
+            return _denied(request, "找不到这条记录。")
+        try:
+            evidence_files.check_image(data)
+        except evidence_files.FileRefused as refused:
+            return RedirectResponse(url=base + "?error=" + urllib.parse.quote(str(refused)),
+                                    status_code=303)
+        try:
+            stored = evidence_files.save(
+                conn, entry_id=entry_id, interface_id=interface_id,
+                org_unit_id=page["org_unit_id"], member_id=principal["member_id"],
+                filename=file.filename or "", data=data, uploaded_via="human")
+        except evidence_files.FileRefused as refused:
+            return RedirectResponse(url=base + "?error=" + urllib.parse.quote(str(refused)),
+                                    status_code=303)
+        api.audit(conn, principal["member_id"], "interface_entry.image_added", "interface_entry",
+                  entry_id,
+                  f"给「{entry['title']}」传了一张图「{stored['filename']}」",
+                  dict(stored, via="human",
+                       url=evidence_files.image_url(stored["file_id"])))
+    return RedirectResponse(url=base + "?saved=image", status_code=303)
+
+
+@router.post("/v1/interfaces/{interface_id}/entries/{entry_id}/image", status_code=201)
+async def api_attach_image(request: Request, interface_id: UUID, entry_id: UUID):
+    """接入方给一条记录传一张图（PNG/JPG/WebP），返回 `/images/<id>`。
+
+    票要 `entries:write`，判范围的口径与挂凭证同一条；不接 PDF——PDF 走
+    `/files`，图片块画不出来。返回的 `url` 是本站取图口，可以直接写进记录或图片块：
+    它对着人给，人登录了、能读这一页才打得开，**不要**当外链贴到别处。
+    """
+    principal = _api_principal(request)
+    try:
+        filename, data = await _uploaded_bytes(request)
+    except evidence_files.FileRefused as refused:
+        return _json_error(str(refused))
+    try:
+        evidence_files.check_image(data)
+    except evidence_files.FileRefused as refused:
+        return _json_error(str(refused))
+    with connection() as conn:
+        if not (has_permission(conn, principal["member_id"], "workforce.reports", "read")
+                and has_permission(conn, principal["member_id"], "workforce.reports", "submit")):
+            raise HTTPException(status_code=403, detail="传图需要 workforce.reports 读写权限")
+        api.require_app_scope(principal, "entries:write")
+        page = _page_for_app(conn, principal, interface_id)
+        if page["status"] == "archived":
+            return _json_error("该版本已归档，不可传图：请先打开该页面当前版本。", 409)
+        if not can_access_org_unit(conn, principal["member_id"], page["org_unit_id"]):
+            if not security.can_fill_interface(conn, principal["member_id"],
+                                              page["org_unit_id"], page["slug"]):
+                raise HTTPException(status_code=403,
+                                    detail="该页面对本部门只读：可查看，不可传图。")
+        entry = conn.execute(
+            """SELECT entry_id, title FROM oams.interface_entries
+                WHERE entry_id = %s AND interface_id = %s AND status_entry = 'active'""",
+            (entry_id, interface_id)).fetchone()
+        if entry is None:
+            return _json_error("这条记录不在这里：条目编号要来自这一版的条目清单", 404)
+        try:
+            stored = evidence_files.save(
+                conn, entry_id=entry_id, interface_id=interface_id,
+                org_unit_id=page["org_unit_id"], member_id=principal["member_id"],
+                filename=filename, data=data,
+                uploaded_via="agent" if api.app_id_of(principal) else "human")
+        except evidence_files.FileRefused as refused:
+            return _json_error(str(refused))
+        url = evidence_files.image_url(stored["file_id"])
+        app_name = _app_name_for(conn, principal) or "接入方"
+        api.audit(conn, principal["member_id"], "interface_entry.image_added", "interface_entry",
+                  entry_id,
+                  f"通过 {app_name} 给「{entry['title']}」传了一张图「{stored['filename']}」",
+                  dict(stored, url=url), metadata={"app_id": api.app_id_of(principal)})
+    return JSONResponse({
+        "file_id": str(stored["file_id"]),
+        "entry_id": str(entry_id),
+        "interface_id": str(interface_id),
+        "filename": stored["filename"],
+        "content_type": stored["content_type"],
+        "byte_size": stored["byte_size"],
+        "url": url,
+    }, status_code=201)
+
+
+@router.get("/images/{file_id}")
+def image_download(request: Request, file_id: UUID):
+    """取一张图：与凭证同一个门，只多一条「它得真是图」。
+
+    进 <img src> 的地址带浏览器会话，权限按「能不能读这一页的条目」判；把 PDF 的
+    id 拼到 /images 上不会蒙混过去——这一层再看一次类型，不是图就 404，不让浏览器
+    在一个叫「图片」的地址上执行别的东西。
+    """
+    principal = _api_principal(request)
+    _require_any_app_scope(principal, "entries:read:dept", "entries:write")
+    with connection() as conn:
+        stored = evidence_files.one(conn, file_id)
+        if stored is None or stored["content_type"] not in evidence_files.IMAGE_TYPES:
+            raise HTTPException(status_code=404, detail="没有这张图，或者它不是图片")
+        _page_for_app(conn, principal, stored["interface_id"])
+        target = evidence_files.path_for(file_id)
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="这张图的记录还在，文件却不在盘上——"
+                                                    "请站点维护的人看一眼备份")
+    return FileResponse(
+        target, media_type=stored["content_type"],
+        headers={
+            "Content-Disposition": "inline; filename*=UTF-8''"
+                                   + urllib.parse.quote(stored["filename"]),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        })
+
+
 # ── 活动（一场会）：三屏 ───────────────────────────────────────────────
 # 契约 docs/architecture/activity-sessions.md §4。表结构与读写都在 oams.activity，
 # 这里只把它的三个视图模型接到模板上，并给表单与轮询接路由。延迟 import：

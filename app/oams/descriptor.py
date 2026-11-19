@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from typing import Any
+from urllib.parse import urlsplit
 
 from oams.metrics import (
     DEPARTMENT_METRIC_PREFIX,
@@ -646,6 +647,20 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
                 problems.add("DATA_RULE_VIOLATION", f"{path}.params.key_field",
                              f"key_field {named!r} 没有任何字段映射到它；查件框只能查这一页"
                              f"记下来的标准字段（本页已映射：{sorted(mapped_fields)}）")
+
+        # 图片块（image_block）：地址只认 http/https 外链。`javascript:` / `data:`
+        # 这类地址在渲染时也会被丢掉（render.image_src 兜一层），但作者不该靠兜底
+        # 才知道自己写错了——在这里就说清，代价是不出图，而不是让一页悄悄变样。
+        # 条目数据里的地址（image_url 字段）校验不到，那一层的兜底在渲染器里。
+        if spec.key == "image_block":
+            raw_src = params.get("src")
+            named = raw_src.strip() if isinstance(raw_src, str) else ""
+            if named:
+                scheme = urlsplit(named).scheme.lower()
+                if scheme not in ("http", "https"):
+                    problems.add("DATA_RULE_VIOLATION", f"{path}.params.src",
+                                 "图片地址只能用 http/https 外链；这里写的是 "
+                                 f"{named[:40]!r}，留空并改用本页映射到 image_url 的字段也行")
 
         # source_fields must name fields this interface declares. A container
         # carrying source_fields was already refused by the structural gate; do not

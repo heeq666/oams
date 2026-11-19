@@ -1,0 +1,23 @@
+{#- 图片块：一张图配一句说明。地址只有两个来源——作者写的 http/https 外链，或本页字段
+    映射到 image_url 的那张图（选品会走后者）。地址不合法（javascript:、data:）在
+    render.image_state 那层就判成「取不到」，这里连 <img> 都不出：危险的地址换一张碎图
+    也算「画出来了」，那不算数。图真取不到时（断网、上游挂了）由 onerror 把这块切成
+    占位，同样不印地址、不解释原因——读者只需要知道「这里本该有张图」。
+    填报与预览视角多一格地址输入（和证据区一样：能贴地址、能试填，不保存）。 -#}
+{% set p = params_of(module) %}
+{% set state = image_state(module) %}
+{% set caption = p.get('caption') or '' %}
+<section class="wh-m wh-input wh-image-block" data-type="image_block">
+  {% if inline_widgets() %}{{ input_for('image_url') }}{% endif %}
+  {% if state == 'ok' %}
+  <img class="wh-image-block-pic wh-fit-{{ p.get('fit') or 'cover' }}"
+       src="{{ image_src(module) }}" alt="{{ caption }}" loading="lazy"
+       onerror="var b=this.closest('.wh-image-block');this.remove();b.classList.add('wh-image-block-missing');">
+  <p class="wh-empty wh-image-block-note">图片暂时取不到。</p>
+  {% elif state == 'unavailable' %}
+  <p class="wh-empty">图片暂时取不到。</p>
+  {% else %}
+  <p class="wh-empty">还没有图片。</p>
+  {% endif %}
+  {% if caption %}<p class="wh-meta">{{ caption }}</p>{% endif %}
+</section>

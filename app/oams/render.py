@@ -432,6 +432,59 @@ def safe_url(value: Any) -> str:
     return raw
 
 
+#: An `<img src>` may only be one of these two schemes, or a same-site path.
+IMAGE_URL_SCHEMES = ("http", "https")
+
+
+def safe_image_url(value: Any) -> str:
+    """The only addresses an image block may draw; anything else becomes ''.
+
+    Stricter than `safe_url` on purpose: a link may be `mailto:`, an image cannot.
+    A relative address is accepted (that is how an uploaded picture is served —
+    `/images/<id>` / `/files/<id>`, both permission-checked on read), but not a
+    protocol-relative `//host/path`, which quietly points at somebody else's server.
+    """
+    raw = safe_url(value)
+    if not raw:
+        return ""
+    parts = urlsplit(raw)
+    scheme = parts.scheme.lower()
+    if scheme in IMAGE_URL_SCHEMES:
+        return raw
+    if not scheme and raw.startswith("/") and not raw.startswith("//"):
+        return raw
+    return ""
+
+
+def image_src(module: Any) -> str:
+    """Which picture this image block draws: the author's `src`, else the record's field.
+
+    两个来源，先作者写死的 `src`，再本页映射到 `image_url` 的那一格（选品会走这条）。
+    两个都过 `safe_image_url`：`javascript:` / `data:` 回空，模板就退成占位，
+    不画 <img>——把危险地址换成一张碎图也算「画出来了」，那不算数。
+    """
+    for candidate in (params_of(module).get("src"), value_of("image_url")):
+        src = safe_image_url(candidate)
+        if src:
+            return src
+    return ""
+
+
+def image_state(module: Any) -> str:
+    """`ok` / `empty` / `unavailable`：图片块该画图、还是该说哪句话。
+
+    三档分开是为了说准话：页面本来就没图说「还没有图片」，写了地址却画不出来
+    （`javascript:`、`data:`、指着别人家的 `//host/x`）说「图片暂时取不到」。
+    两句话都只说这一块的事，不印地址、不解释为什么——读者要的是「这里本该有张图」。
+    """
+    if image_src(module):
+        return "ok"
+    for candidate in (params_of(module).get("src"), value_of("image_url")):
+        if isinstance(candidate, str) and candidate.strip():
+            return "unavailable"
+    return "empty"
+
+
 # --- status -----------------------------------------------------------------
 
 def status_options() -> tuple:
@@ -876,6 +929,9 @@ _ENV.globals.update({
     "value_of": value_of,
     "text_of": text_of,
     "safe_url": safe_url,
+    "safe_image_url": safe_image_url,
+    "image_src": image_src,
+    "image_state": image_state,
     "input_for": input_for,
     "input_for_key": input_for_key,
     "static_for": static_for,
@@ -974,7 +1030,9 @@ def _hidden_in_readonly(module: dict, spec: Any = None) -> bool:
     以为这页没有凭证（老大 2026-11-10 定）。
     """
     spec = spec or resolve_spec(module.get("type"))
-    if str(module.get("type")) == "evidence_gallery":
+    # 证据区与图片块都不进汇总，但只读视角照旧要看得见：看别人部门那一页时，
+    # 一张图、一份凭证正是「这一页到底做了什么」的证据，藏掉只会让人以为这页没图。
+    if str(module.get("type")) in ("evidence_gallery", "image_block"):
         return False
     if spec is not None and getattr(spec, "layer", "") == "container":
         children = [c for c in _as_list(module.get("children")) if isinstance(c, dict)]

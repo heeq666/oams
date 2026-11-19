@@ -57,7 +57,7 @@ STANDARD_FIELD_VOCAB: tuple[str, ...] = (
     # can say sample_status", not "a department can map a field to sample_status".
     "status", "sample_status", "approval_status",
     # E. text and evidence
-    "title", "note", "evidence", "evidence_url", "file",
+    "title", "note", "evidence", "evidence_url", "image_url", "file",
     # F. relations
     "work_item_id", "parent_ref",
     # G. 汇报过程字段 (concept line 80: the process columns a report needs)
@@ -137,17 +137,22 @@ def _param(
     required: bool = False,
     minimum: int | None = None,
     maximum: int | None = None,
+    choices: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """One param declaration. `minimum` / `maximum` are emitted only for ranged ints.
 
     The range is part of the declaration, not just of the renderer's clamp: an
     author who writes `rows: 9` must be told, not silently given five rows.
+    `choices` plays the same role for a closed set of words (`fit`): the allowed
+    values are published to the author and refused here, never quietly mapped.
     """
     declaration: dict[str, Any] = {"type": type_name, "required": required, "default": default}
     if minimum is not None:
         declaration["minimum"] = minimum
     if maximum is not None:
         declaration["maximum"] = maximum
+    if choices is not None:
+        declaration["choices"] = list(choices)
     return declaration
 
 
@@ -177,7 +182,7 @@ def _spec(
 
 
 # --------------------------------------------------------------------------- #
-# The registry (20 modules, keys frozen by contract §1)
+# The registry (23 modules, keys frozen by contract §1)
 # --------------------------------------------------------------------------- #
 
 MODULE_REGISTRY: dict[str, ModuleSpec] = {}
@@ -292,6 +297,21 @@ _register(
         {"title": _param("str", default="")},
         consumes=("title", "evidence_url", "note"),
         produces=("evidence_url",),
+        aggregatable=False,
+    ),
+    # 图片块（2026-11-20 加，注册表第 23 个键）：一张图配一句说明。
+    # 地址只有两个来源——作者写死的 http/https 外链，或本页某个字段映射到 image_url
+    # （选品会走这条：图是实时去上游取的，写死不了）。它不取数、不联网、不代理：
+    # 框架只把地址画进 <img>，取不到就退成占位。aggregatable=False 与证据区同一档：
+    # 一张图不进公司汇总，但只读视角照旧要看得见。
+    _spec(
+        "image_block", "图片块", "input",
+        "一张图配一句说明：地址用 http/https 外链，或本页字段里那张图。",
+        {"src": _param("str", default=""),
+         "caption": _param("str", default=""),
+         "fit": _param("str", default="cover", choices=("cover", "contain"))},
+        consumes=("image_url",),
+        produces=(),
         aggregatable=False,
     ),
 )
@@ -488,6 +508,10 @@ def param_problem(spec: ModuleSpec, name: str, value: Any) -> str | None:
     if type_name == "str":
         if not isinstance(value, str):
             return f"{where} 要写一行文字，你写的是 {_written_value(value)}"
+        choices = declaration.get("choices")
+        if isinstance(choices, (list, tuple)) and choices and value not in choices:
+            named = "、".join(f"「{choice}」" for choice in choices)
+            return f"{where} 只能写 {named} 其中一个，你写的是 {value!r}"
         return None
 
     if type_name == "list[str]":
