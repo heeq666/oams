@@ -25,7 +25,7 @@ import uuid
 import pytest
 
 from test_record_modules import _descriptor as _module_descriptor, _entry
-from test_review_preview import _a_live_page
+from test_review_preview import _a_live_page, _fill_entry
 from test_review_stages import (  # noqa: F401  (fixture 由 pytest 收集)
     DESIGN_AUTHOR,
     DESIGN_REVIEWER,
@@ -267,6 +267,42 @@ def test_an_empty_page_says_so_instead_of_drawing_an_empty_table(room):
 
 
 # --------------------------------------------------------------------------- #
+# 5c：真人填写那条路还在
+# --------------------------------------------------------------------------- #
+
+
+def test_a_person_can_still_hand_in_through_the_form(room):
+    """铺数据的用例改成直接写行之后，这一条专盯「人自己填」那条路还在。
+
+    记录那几屏的样张现在都不画表单（这是对的：它们只有查看块），所以上面那些用例
+    的数据是写进去的。要是哪天填写链路自己断了，上面全绿也发现不了——这一条从页面
+    取令牌、按表单字段交一条，再回列表看它在不在、认不认得出是谁交的。
+    """
+
+    descriptor = _record_descriptor()
+    descriptor["modules"].insert(0, {"key": "item", "type": "progress_row"})
+    page = _a_live_page(room, descriptor=descriptor)
+    room["as_"](DESIGN_AUTHOR)
+
+    _fill_entry(room, page, {"title": "AW26-777 本人交的", "state_word": "进行中",
+                             "evidence": "SY-0777"})
+
+    seen = _open(room, page)
+    assert seen.status_code == 200, seen.text[:400]
+    assert "共 1 条" in seen.text
+    assert _titles_on(seen.text) == ["AW26-777 本人交的"]
+    listed = _section(seen.text, 'class="wh-m wh-display wh-record-list"')
+    assert 'class="wh-record-flag"' in listed
+    assert records_owner_name(room) in listed
+
+
+def records_owner_name(room) -> str:
+    return room["conn"].execute(
+        "SELECT display_name FROM oams.workforce_members WHERE member_id = %s",
+        (room["people"][DESIGN_AUTHOR],)).fetchone()["display_name"]
+
+
+# --------------------------------------------------------------------------- #
 # 5b：只有查看块的一页不画表单
 # --------------------------------------------------------------------------- #
 
@@ -284,7 +320,7 @@ def test_a_view_only_page_draws_no_form_and_says_so(room):
     assert seen.status_code == 200, seen.text[:400]
     assert f'action="/interfaces/{page}"' not in seen.text
     assert "提交这次汇报" not in seen.text
-    assert "本页仅用于查看" in seen.text
+    assert "本页只用于查看，没有需要填写的内容。" in seen.text
 
     # 正向对照：同一个人打一页带录入块（进度行）的页面，表单与按钮都在——
     # 否则上面那三条可能只是页面坏了、什么都没画。
@@ -294,7 +330,7 @@ def test_a_view_only_page_draws_no_form_and_says_so(room):
     assert again.status_code == 200, again.text[:400]
     assert f'action="/interfaces/{filled}"' in again.text
     assert "提交这次汇报" in again.text
-    assert "本页仅用于查看" not in again.text
+    assert "本页只用于查看" not in again.text
 
     # 部门工作台那一屏走的是另一条渲染路径（另一处 include_unbound），同样不许画表单：
     # 少盯这一处，模板改回去就没人发现——它跟填写页是两个上下文键。
@@ -302,7 +338,7 @@ def test_a_view_only_page_draws_no_form_and_says_so(room):
     assert bench.status_code == 200, bench.text[:400]
     assert f'action="/departments/{room["design"]}/{page}"' not in bench.text
     assert "提交汇报" not in bench.text
-    assert "本页仅用于查看" in bench.text
+    assert "本页只用于查看，没有需要填写的内容。" in bench.text
 
     # 正控同一屏：带录入块的那页，工作台上的表单在。
     worked = room["client"]().get(f"/departments/{room['design']}/{filled}")
