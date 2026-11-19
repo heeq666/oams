@@ -430,11 +430,15 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 | `page_size` | int | 每页条数（5–50，默认 10） |
 | `sort` | str | 实际生效的排序 |
 | `show_mine` | bool | 这一屏是不是只看本人（**生效值**：网址没说时按模块参数的声明） |
-| `show_mine_default` | bool | 这一页声明的首屏口径；地址里省掉 `show_mine` 时回到它 |
+| `show_mine_default` | bool | 这一页声明的首屏口径：省掉 `show_mine` 等于什么，由模块参数 `show_mine` 决定；模板不读这个键，链接由 `records_mine_href()` 算 |
 | `detail` | dict 或 None | 详情那一条，形状同 `rows` 的一行 |
 | `columns` | list | **列表用哪几列**：`[{key, label}]`，作者点名的顺序；没点名就是本页字段顺序。`label` 取字段的 `label`，没写就用 `key` |
 | `detail_columns` | list | **详情用哪几列**，形状同上 |
 | `titles` | dict | `{list: str, detail: str}`：两块各自的标题（模块的 `title` 参数），空串表示不画 |
+
+**省掉 `show_mine` 是什么意思，必须让作者知道**：省掉等于「按这一页模块参数里的 `show_mine`」，
+默认 `false`（看全部）。所以想「这页默认只看我提交的」就写 `show_mine: true`；想临时看全部就在地址上
+显式写 `show_mine=0`——什么都不写不会被读成看全部。
 
 整页地址参数（普通 GET，没有脚本也能用）：`?page=<n>`（1 起，越界收敛到最后一页）、
 `?sort=`（三个值之一，不认识的回默认）、`?show_mine=1`（`1/true/on/yes` 为真，其余为假；
