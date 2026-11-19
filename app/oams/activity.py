@@ -208,12 +208,14 @@ def _items(conn, activity_id: Any) -> list[dict[str, Any]]:
 
 
 def _counts_by_item(conn, activity_id: Any) -> dict[Any, dict[str, int]]:
-    """每项的每档计数。只有计数，没有谁投了什么。"""
+    """每项的每档计数。只有计数，没有谁投了什么。
+
+    走 `oams.activity_vote_counts()` 而不是直接 group by：投票人的连接受行级安全
+    策略约束，只看得见自己那一行，自己聚合数出来就只有自己那一票；函数以表属主
+    身份读全量、只吐计数（见 schema.sql）。
+    """
     rows = conn.execute(
-        """SELECT item_id, value, count(*) AS n
-             FROM oams.activity_votes
-            WHERE activity_id = %s
-            GROUP BY item_id, value""",
+        "SELECT item_id, value, n FROM oams.activity_vote_counts(%s)",
         (activity_id,),
     ).fetchall()
     out: dict[Any, dict[str, int]] = {}
@@ -223,11 +225,9 @@ def _counts_by_item(conn, activity_id: Any) -> dict[Any, dict[str, int]]:
 
 
 def _rated_by_item(conn, activity_id: Any) -> dict[Any, int]:
+    """每项已评人数；同样走 SECURITY DEFINER 函数，理由见 `_counts_by_item`。"""
     rows = conn.execute(
-        """SELECT item_id, count(*) AS n
-             FROM oams.activity_votes
-            WHERE activity_id = %s
-            GROUP BY item_id""",
+        "SELECT item_id, n FROM oams.activity_rated_counts(%s)",
         (activity_id,),
     ).fetchall()
     return {row["item_id"]: row["n"] for row in rows}
@@ -662,9 +662,10 @@ def leave_activity(conn, activity_id: Any, member_id: Any, *,
         if hosts <= 1:
             raise ActivityError("不能移出最后一位主持人，否则没人能切换项目。")
 
+    # 走 SECURITY DEFINER：部门管理员不是主持人，行级策略只让他看见自己那一票，
+    # 直接 count 会把「他投过票」算成 0，返回给前端的就是错的提醒。
     votes = conn.execute(
-        """SELECT count(*) AS n FROM oams.activity_votes
-            WHERE activity_id = %s AND member_id = %s""",
+        "SELECT oams.activity_votes_of(%s, %s) AS n",
         (row["activity_id"], member),
     ).fetchone()["n"]
     conn.execute(

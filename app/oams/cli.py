@@ -84,6 +84,11 @@ def runtime_role(args):
             sql.Identifier(role)))
         conn.execute(sql.SQL("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA oams TO {}").format(
             sql.Identifier(role)))
+        # 函数也要授：行级策略本身要调 current_member_id()/activity_is_host()，
+        # 汇总走 activity_vote_counts()——它们都从 PUBLIC 收回了执行权，
+        # 不授给运行时角色就会在查票时直接报权限不足。
+        conn.execute(sql.SQL("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA oams TO {}").format(
+            sql.Identifier(role)))
         # 以后新建的表/序列也自动给它——否则每加一张表就得回来手工补一次授权，
         # 那种「记得补」的约定迟早会漏，表现是线上某个页面突然 500。
         conn.execute(sql.SQL(
@@ -91,6 +96,9 @@ def runtime_role(args):
             sql.Identifier(role)))
         conn.execute(sql.SQL(
             "ALTER DEFAULT PRIVILEGES IN SCHEMA oams GRANT USAGE, SELECT ON SEQUENCES TO {}").format(
+            sql.Identifier(role)))
+        conn.execute(sql.SQL(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA oams GRANT EXECUTE ON FUNCTIONS TO {}").format(
             sql.Identifier(role)))
         check = conn.execute(
             "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = %s", (role,)

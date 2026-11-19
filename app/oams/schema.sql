@@ -2198,3 +2198,91 @@ CREATE UNIQUE INDEX IF NOT EXISTS app_authorizations_live
 -- PostgreSQL database dump complete
 --
 
+
+--
+-- Name: 行级安全：活动投票；Type: POLICY/FUNCTION; Schema: oams; Owner: -
+--
+
+-- 当前请求「我是谁」。应用在每条连接上设 oams.member_id（见 db.connection），
+-- 没设就是 NULL——策略一律当成「谁也不是」，不会因为漏设而放开。
+CREATE OR REPLACE FUNCTION oams.current_member_id() RETURNS uuid
+    LANGUAGE sql STABLE
+    AS $$
+    SELECT nullif(current_setting('oams.member_id', true), '')::uuid
+$$;
+
+-- 主持人判定走 SECURITY DEFINER：策略里再查 activity_participants 会把那张表自己的
+-- 策略也拉进来、绕成递归；函数以属主身份读，绕开递归。
+CREATE OR REPLACE FUNCTION oams.activity_is_host(p_activity_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = oams, pg_temp
+    AS $$
+    SELECT EXISTS (
+        SELECT 1
+          FROM oams.activity_participants p
+         WHERE p.activity_id = p_activity_id
+           AND p.member_id = oams.current_member_id()
+           AND p.role = 'host')
+$$;
+
+-- 计数必须能算全量：投票人自己 SELECT 只看得见自己那一行，group by 出来就是他自己的票。
+-- 汇总走 SECURITY DEFINER 函数——只吐计数，不吐任何人投了什么。
+CREATE OR REPLACE FUNCTION oams.activity_vote_counts(p_activity_id uuid)
+    RETURNS TABLE (item_id uuid, value text, n bigint)
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = oams, pg_temp
+    AS $$
+    SELECT v.item_id, v.value, count(*)::bigint
+      FROM oams.activity_votes v
+     WHERE v.activity_id = p_activity_id
+     GROUP BY v.item_id, v.value
+$$;
+
+CREATE OR REPLACE FUNCTION oams.activity_rated_counts(p_activity_id uuid)
+    RETURNS TABLE (item_id uuid, n bigint)
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = oams, pg_temp
+    AS $$
+    SELECT v.item_id, count(*)::bigint
+      FROM oams.activity_votes v
+     WHERE v.activity_id = p_activity_id
+     GROUP BY v.item_id
+$$;
+
+-- 某个人在这场投了几票。移出参与人时要用它算 `removed_with_votes`；
+-- 部门管理员不是主持人、行级策略只让他看见自己那一票，直接 count 会算成 0。
+CREATE OR REPLACE FUNCTION oams.activity_votes_of(p_activity_id uuid, p_member_id uuid)
+    RETURNS bigint
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = oams, pg_temp
+    AS $$
+    SELECT count(*)::bigint
+      FROM oams.activity_votes v
+     WHERE v.activity_id = p_activity_id
+       AND v.member_id = p_member_id
+$$;
+
+REVOKE ALL ON FUNCTION oams.current_member_id() FROM PUBLIC;
+REVOKE ALL ON FUNCTION oams.activity_is_host(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION oams.activity_vote_counts(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION oams.activity_votes_of(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION oams.activity_rated_counts(uuid) FROM PUBLIC;
+
+ALTER TABLE oams.activity_votes ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS activity_votes_select_own_or_host ON oams.activity_votes;
+CREATE POLICY activity_votes_select_own_or_host ON oams.activity_votes
+    FOR SELECT
+    USING (member_id = oams.current_member_id() OR oams.activity_is_host(activity_id));
+
+DROP POLICY IF EXISTS activity_votes_insert_own ON oams.activity_votes;
+CREATE POLICY activity_votes_insert_own ON oams.activity_votes
+    FOR INSERT
+    WITH CHECK (member_id = oams.current_member_id());
+
+DROP POLICY IF EXISTS activity_votes_update_own ON oams.activity_votes;
+CREATE POLICY activity_votes_update_own ON oams.activity_votes
+    FOR UPDATE
+    USING (member_id = oams.current_member_id())
+    WITH CHECK (member_id = oams.current_member_id());
+
+DROP POLICY IF EXISTS activity_votes_delete_own ON oams.activity_votes;
+CREATE POLICY activity_votes_delete_own ON oams.activity_votes
+    FOR DELETE
+    USING (member_id = oams.current_member_id());

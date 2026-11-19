@@ -15,7 +15,7 @@ import json
 
 from oams import admin_labels
 from oams.config import settings
-from oams.db import connection
+from oams.db import acting_as, connection
 from oams.schemas import (APP_SCOPES, AppCodeCreate, AppRevokeRequest, AppStatusUpdate, AppTokenRequest,
                              AssignmentCreate, CollabMessageIn, CollabSendIn, GrantCreate,
                              MemberCreate, MemberStatusUpdate, OrgUnitCreate,
@@ -2100,77 +2100,80 @@ def _shell_rail(path, nav, departments, dept_active, caps):
 
 @app.middleware("http")
 async def attach_browser_principal(request, call_next):
+    # 这条请求以谁的身份连库：行级安全策略据此判定（见 schema.sql 的 current_member_id）。
+    # 没有登录身份时传 None——策略会当成「谁也不是」，不会因为漏设而放开。
     # Cheap when absent: API callers send no cookie, so no lookup happens at all.
     request.state.member = principal_from_request(request)
-    # The navigation is built from what this person can actually do, so nobody is
-    # shown a door they cannot open -- and nobody has to guess why it is missing.
-    request.state.nav = {"departments": False, "progress": False, "review": False, "admin": False}
-    request.state.dept_rail = []
-    request.state.rail = []
-    request.state.dept_active = None
-    # 底栏那一排三级页（`web.rail_three` 现算，这一版只有部门这一支）。
-    request.state.rail3 = []
-    # 协作室入口按钮上的未读数。只在整页渲染时算：htmx 片段不画外壳，算了就是白查。
-    request.state.collab_unread = 0
-    # Highlight the department the URL is inside, so the sidebar shows where you are.
-    parts = [p for p in request.url.path.split("/") if p]
-    if len(parts) >= 2 and parts[0] == "departments":
-        try:
-            request.state.dept_active = UUID(parts[1])
-        except (ValueError, TypeError):
-            request.state.dept_active = None
-    if request.state.member is not None:
-        member_id = request.state.member["member_id"]
-        with connection() as conn:
-            # 进度中心 and 汇报中心 are open to everybody; the pages themselves
-            # decide how much detail each level gets. 页面审核 and 设置 stay behind
-            # their own grants.
-            nav = {
-                "departments": has_permission(conn, member_id, "workforce.reports", "read"),
-                "progress": has_permission(conn, member_id, "workforce.work_items", "read"),
-                "review": has_permission(conn, member_id, "workforce.interfaces", "review"),
-                "admin": has_company_scope(conn, member_id),
-            }
-            request.state.nav = nav
-            # The departments this person may enter, for the progress column.
-            if nav["departments"]:
-                if has_company_scope(conn, member_id):
-                    request.state.dept_rail = conn.execute(
-                        """SELECT org_unit_id, org_code, name, icon_key FROM oams.org_units
-                           WHERE status = 'active' AND unit_type <> 'company' ORDER BY name""").fetchall()
-                else:
-                    # 自己的部门 + 有页面开给我的部门。第二类只在被勾了「查看/编辑」
-                    # 之后才出现，这样「页面设置里给行政部开了查看」在行政部的左栏
-                    # 里真的看得见、进得去，不用背网址。
-                    scoped = set(active_org_unit_ids(conn, member_id))
-                    scoped |= shared_org_unit_ids(conn, member_id)
-                    if scoped:
+    with acting_as(request.state.member["member_id"] if request.state.member else None):
+        # The navigation is built from what this person can actually do, so nobody is
+        # shown a door they cannot open -- and nobody has to guess why it is missing.
+        request.state.nav = {"departments": False, "progress": False, "review": False, "admin": False}
+        request.state.dept_rail = []
+        request.state.rail = []
+        request.state.dept_active = None
+        # 底栏那一排三级页（`web.rail_three` 现算，这一版只有部门这一支）。
+        request.state.rail3 = []
+        # 协作室入口按钮上的未读数。只在整页渲染时算：htmx 片段不画外壳，算了就是白查。
+        request.state.collab_unread = 0
+        # Highlight the department the URL is inside, so the sidebar shows where you are.
+        parts = [p for p in request.url.path.split("/") if p]
+        if len(parts) >= 2 and parts[0] == "departments":
+            try:
+                request.state.dept_active = UUID(parts[1])
+            except (ValueError, TypeError):
+                request.state.dept_active = None
+        if request.state.member is not None:
+            member_id = request.state.member["member_id"]
+            with connection() as conn:
+                # 进度中心 and 汇报中心 are open to everybody; the pages themselves
+                # decide how much detail each level gets. 页面审核 and 设置 stay behind
+                # their own grants.
+                nav = {
+                    "departments": has_permission(conn, member_id, "workforce.reports", "read"),
+                    "progress": has_permission(conn, member_id, "workforce.work_items", "read"),
+                    "review": has_permission(conn, member_id, "workforce.interfaces", "review"),
+                    "admin": has_company_scope(conn, member_id),
+                }
+                request.state.nav = nav
+                # The departments this person may enter, for the progress column.
+                if nav["departments"]:
+                    if has_company_scope(conn, member_id):
                         request.state.dept_rail = conn.execute(
                             """SELECT org_unit_id, org_code, name, icon_key FROM oams.org_units
-                               WHERE status = 'active' AND org_unit_id = ANY(%s) ORDER BY name""",
-                            (list(scoped),)).fetchall()
-            caps = {
-                "settings": has_permission(conn, member_id, "workforce.grants", "manage"),
-                "audit": has_permission(conn, member_id, "workforce.audit", "read"),
-                "setup": all(has_permission(conn, member_id, resource, "manage")
-                             for resource in ("workforce.grants", "workforce.members",
-                                              "workforce.positions", "workforce.assignments")),
-                "interfaces": has_permission(conn, member_id, "workforce.interfaces", "manage"),
-                "work_items": has_permission(conn, member_id, "workforce.work_items", "read"),
-                "positions": has_permission(conn, member_id, "workforce.positions", "read"),
-            }
-            request.state.rail = _shell_rail(request.url.path, nav, request.state.dept_rail,
-                                             request.state.dept_active, caps)
-            # 底栏那一排三级页：只在整页 GET 上算，片段不画外壳。
-            # 活动三屏自己也带底栏那一项，所以 /activities 一起算。
-            if request.method == "GET" and request.url.path.startswith(
-                    ("/departments/", "/pages/", "/activities")):
-                request.state.rail3 = web_ui.rail_three(conn, request.state.member,
-                                                        request.url.path)
-            # 徽章只在整页出现。片段响应（/collab 里那几条）不画外壳，跳过这次查询。
-            if request.method == "GET" and not request.url.path.startswith("/collab"):
-                request.state.collab_unread = collab.unread_total(conn, member_id)
-    return await call_next(request)
+                               WHERE status = 'active' AND unit_type <> 'company' ORDER BY name""").fetchall()
+                    else:
+                        # 自己的部门 + 有页面开给我的部门。第二类只在被勾了「查看/编辑」
+                        # 之后才出现，这样「页面设置里给行政部开了查看」在行政部的左栏
+                        # 里真的看得见、进得去，不用背网址。
+                        scoped = set(active_org_unit_ids(conn, member_id))
+                        scoped |= shared_org_unit_ids(conn, member_id)
+                        if scoped:
+                            request.state.dept_rail = conn.execute(
+                                """SELECT org_unit_id, org_code, name, icon_key FROM oams.org_units
+                                   WHERE status = 'active' AND org_unit_id = ANY(%s) ORDER BY name""",
+                                (list(scoped),)).fetchall()
+                caps = {
+                    "settings": has_permission(conn, member_id, "workforce.grants", "manage"),
+                    "audit": has_permission(conn, member_id, "workforce.audit", "read"),
+                    "setup": all(has_permission(conn, member_id, resource, "manage")
+                                 for resource in ("workforce.grants", "workforce.members",
+                                                  "workforce.positions", "workforce.assignments")),
+                    "interfaces": has_permission(conn, member_id, "workforce.interfaces", "manage"),
+                    "work_items": has_permission(conn, member_id, "workforce.work_items", "read"),
+                    "positions": has_permission(conn, member_id, "workforce.positions", "read"),
+                }
+                request.state.rail = _shell_rail(request.url.path, nav, request.state.dept_rail,
+                                                 request.state.dept_active, caps)
+                # 底栏那一排三级页：只在整页 GET 上算，片段不画外壳。
+                # 活动三屏自己也带底栏那一项，所以 /activities 一起算。
+                if request.method == "GET" and request.url.path.startswith(
+                        ("/departments/", "/pages/", "/activities")):
+                    request.state.rail3 = web_ui.rail_three(conn, request.state.member,
+                                                            request.url.path)
+                # 徽章只在整页出现。片段响应（/collab 里那几条）不画外壳，跳过这次查询。
+                if request.method == "GET" and not request.url.path.startswith("/collab"):
+                    request.state.collab_unread = collab.unread_total(conn, member_id)
+        return await call_next(request)
 
 
 # ---------------------------------------------------------------------------
