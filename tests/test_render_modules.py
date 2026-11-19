@@ -921,6 +921,12 @@ def test_the_stylesheet_exists_and_is_namespaced():
     css = CSS_PATH.read_text(encoding="utf-8")
     assert ".wh-interface" in css
     body = re.sub(r"/\*.*?\*/", "", css, flags=re.S)      # comments are not selectors
+    # @keyframes 里的 from / to / 50% 是动画步进，不是选择器；整块剥掉再判选择器
+    # 命名，否则第一次加动画就会把 `to` 当野选择器判红（2026-11-20 图片块骨架
+    # 动画就是这样红的）。动画名的前缀另判一条，命名空间要求不因此放宽。
+    for name in re.findall(r"@keyframes\s+([A-Za-z0-9_-]+)", body):
+        assert name.startswith("wh-"), name
+    body = re.sub(r"@keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}", "", body, flags=re.S)
     selectors = [part.strip() for part in re.findall(r"(?:^|\})\s*([^{}@]+)\{", body)]
     classes = [sel for chunk in selectors for sel in chunk.split(",") if sel.strip()]
     assert classes, "no selectors parsed"
