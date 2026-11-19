@@ -1,0 +1,81 @@
+{#- 记录列表：这一页已经交上来的记录，一行一条，点整行看详情。
+
+    数据不是模板自己查的：page_records() 由 web.py 按整页口径查好（分页、排序、
+    「只看我提交的」都在那边算），渲染层只负责把已经拍平的行画出来。三种链接
+    （进详情、翻页、开关）全是普通 <a>，没有脚本也能用——这一屏在手机上打开也
+    只是滑，不是等脚本。
+
+    列：作者在 params.fields 里点名就用那几列；没点名就按这条记录自带的字段顺序
+    （web.py 拍平时就是本页字段的先后），标题那列排在最前当行的抬头。- #}
+{% set p = params_of(module) %}
+{% set data = page_records() or {} %}
+{% set rows = data.get('rows') or [] %}
+{% set named = as_list(p.get('fields')) %}
+{% set status_field = field_of('status') %}
+{% set status_key = status_field.key if status_field else '' %}
+{% set mine_on = data.get('show_mine') %}
+{% set shown = data.get('page') or 1 %}
+{% set pages = data.get('pages') or 1 %}
+{% set prev_link = records_page_href(shown - 1) %}
+{% set next_link = records_page_href(shown + 1) %}
+{% set mine_link = records_mine_href() if records_mine_href is defined else '' %}
+<section class="wh-m wh-display wh-record-list" data-type="record_list">
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
+  {% if data %}
+  <div class="wh-record-head">
+    <span class="wh-record-count">共 {{ data.get('total') or 0 }} 条</span>
+    {% if mine_link %}
+    <a class="wh-record-toggle{% if mine_on %} is-on{% endif %}" href="{{ mine_link }}"
+       role="switch" aria-checked="{{ 'true' if mine_on else 'false' }}"
+       title="关掉就是看全部"><span class="wh-record-toggle-dot" aria-hidden="true"></span>只看我提交的</a>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if rows %}
+  <ul class="wh-record-rows">
+    {% for row in rows %}
+    {% set values = row.get('values') or {} %}
+    {% set keys = named if named else (values.keys() | list) %}
+    {% set title_key = namespace(key='') %}
+    {% for key in keys %}
+      {% if not title_key.key and field_of(key) and field_of(key).map_to == 'title' %}{% set title_key.key = key %}{% endif %}
+    {% endfor %}
+    {% set head_key = title_key.key or (keys[0] if keys else '') %}
+    {% set href = record_href(row.get('entry_id')) %}
+    <li class="wh-record-item">
+      <{{ 'a' if href else 'div' }} class="wh-record-row"{% if href %} href="{{ href }}"{% endif %}>
+        <span class="wh-record-main">
+          <span class="wh-record-title">{{ values.get(head_key) or '未填写' }}</span>
+          <span class="wh-record-fields">
+            {# 行是摘要：没填的字段不占位，别让一排「—」把真内容挤到看不见。 #}
+            {% for key in keys %}
+              {% if key != head_key and key != status_key and values.get(key) %}
+              <span class="wh-record-field"><span class="wh-record-label">{{ (field_of(key) or {}).get('label') or key }}</span><span class="wh-record-value">{{ values.get(key) }}</span></span>
+              {% endif %}
+            {% endfor %}
+          </span>
+        </span>
+        <span class="wh-record-side">
+          {% if status_key and values.get(status_key) %}<span class="wh-badge wh-badge-{{ status_tone(values.get(status_key)) }}">{{ values.get(status_key) }}</span>{% endif %}
+          <span class="wh-record-meta">
+            {% if row.get('mine') %}<span class="wh-record-flag">我提交的</span>{% endif %}
+            <span class="wh-record-who">{{ row.get('reporter') or '' }}</span>
+            <span class="wh-record-when">{{ ((row.get('reported_at') or '') | string)[:16] }}</span>
+          </span>
+        </span>
+      </{{ 'a' if href else 'div' }}>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if pages > 1 %}
+  <nav class="wh-record-pager" aria-label="翻页">
+    {% if shown > 1 and prev_link %}<a class="wh-btn-sm" href="{{ prev_link }}">上一页</a>{% else %}<span class="wh-btn-sm is-off" aria-disabled="true">上一页</span>{% endif %}
+    <span class="wh-record-pos">第 {{ shown }} / {{ pages }} 页</span>
+    {% if shown < pages and next_link %}<a class="wh-btn-sm" href="{{ next_link }}">下一页</a>{% else %}<span class="wh-btn-sm is-off" aria-disabled="true">下一页</span>{% endif %}
+  </nav>
+  {% endif %}
+  {% else %}
+  <p class="wh-empty">{% if mine_on %}这一页还没有我提交的记录。{% else %}这一页还没有记录。{% endif %}</p>
+  {% endif %}
+  {{ private_note(module, spec) }}
+</section>

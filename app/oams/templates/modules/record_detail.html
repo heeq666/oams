@@ -1,0 +1,39 @@
+{#- 记录详情：从列表点进来的那一条，只读。
+
+    数据同样由 web.py 查好（page_records().detail）；这里一个按钮都不放——这张
+    页面是给人看那一条写的是什么、谁在什么时候交的，改与删是部门自己的事，
+    不在这块里。没有挑中记录时给一句话，不摆空表格。- #}
+{% set p = params_of(module) %}
+{% set data = page_records() or {} %}
+{% set detail = data.get('detail') or {} %}
+{% set values = detail.get('values') or {} %}
+{% set named = as_list(p.get('fields')) %}
+{% set keys = named if named else (values.keys() | list) %}
+{% set title_key = namespace(key='') %}
+{% for key in keys %}
+  {% if not title_key.key and field_of(key) and field_of(key).map_to == 'title' %}{% set title_key.key = key %}{% endif %}
+{% endfor %}
+{% set head_key = title_key.key or (keys[0] if keys else '') %}
+<section class="wh-m wh-display wh-record-detail" data-type="record_detail">
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
+  {% if detail %}
+  <div class="wh-record-detail-head">
+    <span class="wh-record-title">{{ values.get(head_key) or '未填写' }}</span>
+    <span class="wh-record-meta">
+      <span class="wh-record-who">{{ detail.get('reporter') or '' }}</span>
+      <span class="wh-record-when">{{ ((detail.get('reported_at') or '') | string)[:16] }}</span>
+    </span>
+  </div>
+  <dl class="wh-record-facts">
+    {% for key in keys %}
+    <div class="wh-record-fact">
+      <dt>{{ (field_of(key) or {}).get('label') or key }}</dt>
+      <dd>{{ values.get(key) or '—' }}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% else %}
+  <p class="wh-empty">从列表点一条记录，它的内容显示在这里。</p>
+  {% endif %}
+  {{ private_note(module, spec) }}
+</section>
