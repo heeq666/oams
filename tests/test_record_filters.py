@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import re
 import types
 import urllib.parse
 
@@ -21,7 +22,7 @@ import pytest
 import oams.api  # noqa: F401  (先导 api：web 与 api 互相 import，单独 import web 会成环)
 from oams import render, web
 from oams.config import settings
-from oams.descriptor import validate_descriptor
+from oams.descriptor import entry_actions, validate_descriptor
 from test_entry_actions import _ACTION_TOKEN
 from test_record_modules import _descriptor, _entry, _live, _records
 from test_review_preview import _a_live_page, _seed_entry
@@ -353,6 +354,34 @@ def test_the_rows_carry_a_token_the_transition_route_accepts(room):
     assert refused.status_code in (400, 403), refused.text
 
 
+def test_the_shell_and_the_record_list_agree_on_which_actions_apply(room):
+    """同一条记录，外壳的按钮和清单里的按钮必须是同一套：
+
+    - 记录里留着部门自己的状态词（`处理中`）、标准态是 `in_progress`；
+    - 页面的动作声明写的是部门词（`from: 处理中`）。
+    外壳若去反查标准态的显示名（`进行中`），这一条就一个按钮都不给——同一张单在
+    两处显示不同按钮，用户会以为「系统说不让点」。
+    """
+    descriptor = _descriptor({"key": "fill", "type": "progress_row"})
+    descriptor = json.loads(json.dumps(descriptor))
+    descriptor["status_map"].update({"处理中": "in_progress", "已完成": "done"})
+    descriptor["actions"] = [{"key": "accept", "label": "接单", "from": ["处理中"], "to": "已完成"}]
+    interface_id = _a_live_page(room, descriptor=descriptor)
+    entry_id = _entry(room, interface_id, title="等接的单", word="处理中")
+
+    html = room["client"]().get(
+        f"/departments/{room['design']}/{interface_id}").text
+    shell_keys = re.findall(r'name="action" value="([a-z_]+)"', html)
+
+    entry = room["conn"].execute(
+        "SELECT * FROM oams.interface_entries WHERE entry_id = %s", (entry_id,)).fetchone()
+    module_keys = [action["key"] for action in
+                   web._row_actions(descriptor, entry, entry_actions(descriptor))]
+
+    assert module_keys == ["accept"]
+    assert shell_keys == module_keys
+
+
 # --------------------------------------------------------------------------- #
 # 外壳那一块记录区：这一页自己画了清单就不重复
 # --------------------------------------------------------------------------- #
@@ -374,6 +403,16 @@ def test_a_page_with_its_own_record_list_does_not_also_get_the_shell_list(room):
     html = room["client"]().get(f"/departments/{room['design']}/{interface_id}").text
 
     assert "处理这条" not in html
+
+
+def test_a_page_with_only_a_record_detail_keeps_the_shell_list(room):
+    """详情块单独一页时，外壳那份记录区不能收：那是用户挑一条看详情的唯一入口。"""
+    interface_id = _seeded_actions_page(
+        room, [{"key": "detail", "type": "record_detail", "params": {}}])
+
+    html = room["client"]().get(f"/departments/{room['design']}/{interface_id}").text
+
+    assert "最近汇报记录" in html
 
 
 def test_a_page_without_a_record_list_keeps_the_shell_list_and_comes_back_here(room):

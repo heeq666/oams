@@ -1904,8 +1904,11 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         # 每条记录带上「现在能点哪几个动作」：动作是页面自己声明的（通过／驳回），
         # 起止词都是部门自己的话；能点什么由记录当前的状态词决定，不由按钮决定。
         for item in recent:
+            # 判据与记录模块那一套同一个函数：同一条记录在「外壳这几个按钮」和清单里
+            # 不能给出不同的答案——两边都按记录自己的状态词判，部门词优先。
+            word = _entry_status_word(descriptor, item)
             item["actions"] = [action for action in entry_actions(descriptor)
-                               if action_applies(action, item.get("status_word") or "")]
+                               if action_applies(action, word)]
         # 每条记录挂着的凭证（图片/PDF）：一次查完，模板在「依据」下面画成一排小签。
         files_by_entry = evidence_files.for_entries(
             conn, [item.get("entry_id") for item in recent])

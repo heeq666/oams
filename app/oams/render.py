@@ -1438,7 +1438,12 @@ def nodes_of(descriptor: Any) -> list:
 
 
 def listed_record_modules(descriptor: Any, tab: str = "") -> list[dict]:
-    """当前子页里画记录清单/详情的模块（`record_list`、`record_detail`）。"""
+    """当前子页里画**记录清单**的模块。
+
+    只认 `record_list`：`record_detail` 单独放一页时，那条详情要有人点进来才看得
+    到，入口就是外壳那份「最近汇报记录」；把它也算进来会让这一页连入口都没有。
+    两个都在一页时 `record_list` 已经触发收起，行为不变。
+    """
     found: list[dict] = []
 
     def walk(nodes: Any) -> None:
@@ -1447,7 +1452,7 @@ def listed_record_modules(descriptor: Any, tab: str = "") -> list[dict]:
         for node in nodes:
             if not isinstance(node, dict):
                 continue
-            if node.get("type") in ("record_list", "record_detail"):
+            if node.get("type") == "record_list":
                 found.append(node)
             walk(node.get("children"))
 
