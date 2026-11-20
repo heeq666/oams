@@ -51,8 +51,8 @@ from oams.config import settings
 from oams.db import connection
 from oams.descriptor import (action_applies, action_for, action_target_status,
                              entry_actions, recorded_approval_gaps, validate_descriptor)
-from oams.render import (RenderError, display_time, has_entry_modules, params_of,
-                         render_interface, render_preview, render_read_only,
+from oams.render import (RenderError, display_time, has_entry_modules, has_record_modules,
+                         params_of, render_interface, render_preview, render_read_only,
                          STATUS_TEXT as render_status_text)
 from oams.schemas import (AppStatusUpdate, AssignmentCreate, GrantCreate, MemberCreate,
                             OrgUnitCreate, PositionCreate,
@@ -1981,6 +1981,13 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         # 模板据此不画提交表单——画出来点下去只会被必填拦回来。
         "has_entry_modules": has_entry_modules(page["descriptor"],
                                                str(request.query_params.get("tab") or "")),
+        # 这一页自己画了记录清单时，外壳不再列一遍（否则同一屏两套动作按钮）。
+        "has_record_modules": has_record_modules(page["descriptor"],
+                                                 str(request.query_params.get("tab") or "")),
+        # 外壳那套动作按钮也带上「回原地」：与记录模块同一条规则，别只给模块做。
+        "action_next": urllib.parse.quote(
+            str(request.url.path) + (f"?{request.url.query}" if request.url.query else ""),
+            safe=""),
         # 被共享进来的部门：能看开给的那几页，但不给建页入口（那边建页仍要
         # `can_access_org_unit`）。模板据这一个开关决定画不画「＋ 新页面」。
         "can_build": unit_owned,

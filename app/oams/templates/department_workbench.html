@@ -97,7 +97,9 @@
       {% endif %}
       {% endif %}
 
-      {% if recent %}
+      {% if recent and not has_record_modules %}
+      {# 这一页自己放了记录清单（record_list）时不在这里再列一遍：同一屏两套动作
+         按钮，人不知道点哪一套；清单那一套的按钮还会把当前筛选带回来。 #}
       <h2>最近{{ '试填' if page.status != 'active' else '汇报' }}记录</h2>
       {# Every entry says whether it feeds the company number, and why if it does not. #}
       <ul class="items">
@@ -201,7 +203,7 @@
             <span style="color:var(--muted);font-size:13px">处理这条：</span>
             {% for action in e.actions %}
             <form method="post"
-                  action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}/entries/{{ e.entry_id }}/transition"
+                  action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}/entries/{{ e.entry_id }}/transition?next={{ action_next }}"
                   class="row1" style="gap:8px;align-items:center">
               <input type="hidden" name="csrf" value="{{ action_csrf }}">
               <input type="hidden" name="action" value="{{ action.key }}">

@@ -41,7 +41,8 @@ ACTIONS = [
 
 
 def _actions_descriptor() -> dict:
-    wanted = _descriptor(FILTERED)
+    # 一页「有动作、但自己没有记录清单」：外壳那块记录区还在，动作按钮也在那儿。
+    wanted = _descriptor({"key": "fill", "type": "progress_row"})
     wanted["status_map"]["被驳回"] = "blocked"
     wanted["fields"][1]["options"] = ["进行中", "已完成", "被驳回"]
     wanted["actions"] = json.loads(json.dumps(ACTIONS))
@@ -316,9 +317,11 @@ def test_a_next_that_leads_away_from_the_departments_pages_is_ignored(room, outs
     assert "saved=transitioned" in location
 
 
-def test_the_rows_carry_the_same_token_the_action_form_is_checked_against(room):
-    """记录数据里的令牌必须就是 transition 那边认的那一个：绑错用途字符串就点不动。"""
+def test_the_rows_carry_a_token_the_transition_route_accepts(room):
+    """记录数据里的令牌必须是 transition 认的那一张：绑错用途字符串就点不动。"""
     descriptor = _actions_descriptor()
+    descriptor["modules"] = [json.loads(json.dumps({**FILTERED, "params": {
+        **FILTERED["params"], "action": True}}))]
     interface_id = _a_live_page(room, descriptor=descriptor)
     page_row = room["conn"].execute(
         "SELECT * FROM oams.interfaces WHERE interface_id = %s", (interface_id,)).fetchone()
@@ -326,21 +329,60 @@ def test_the_rows_carry_the_same_token_the_action_form_is_checked_against(room):
 
     client = room["client"]()
     url = f"/departments/{room['design']}/{interface_id}"
-    from_page = _ACTION_TOKEN.search(client.get(url).text)
-    assert from_page, "页面上没有动作表单"
-
     session = client.cookies[settings.web_session_cookie]
     request = types.SimpleNamespace(query_params={},
                                     cookies={settings.web_session_cookie: session})
     records = web._records_context(
         room["conn"], request=request, page=page_row, descriptor=descriptor,
         member_id=room["people"][DESIGN_AUTHOR])
+    token = records["action_csrf"]
+    assert token
 
-    assert records["action_csrf"] == from_page.group(1)
-    # 拿它真按一次：对得上才会 303 到「已改」，对不上就是 400「令牌失效」。
-    pressed = room["client"]().post(
-        f"{url}/entries/{entry_id}/transition",
-        data={"csrf": records["action_csrf"], "action": "approve", "note": ""},
-        follow_redirects=False)
+    # 真按一次：对得上才会 303 到「已改」。
+    pressed = client.post(f"{url}/entries/{entry_id}/transition",
+                          data={"csrf": token, "action": "approve", "note": ""},
+                          follow_redirects=False)
     assert pressed.status_code == 303, pressed.text
     assert "saved=transitioned" in pressed.headers["location"]
+
+    # 换一张别的用途的令牌（同一会话签出来的）必须被拒：绑错用途就等于没绑。
+    wrong = web._form_token(request, web.ENTRY_FILE_PURPOSE)
+    refused = client.post(f"{url}/entries/{entry_id}/transition",
+                          data={"csrf": wrong, "action": "approve", "note": ""},
+                          follow_redirects=False)
+    assert refused.status_code in (400, 403), refused.text
+
+
+# --------------------------------------------------------------------------- #
+# 外壳那一块记录区：这一页自己画了清单就不重复
+# --------------------------------------------------------------------------- #
+
+
+def _seeded_actions_page(room, modules: list[dict]):
+    descriptor = _actions_descriptor()
+    descriptor["modules"] = json.loads(json.dumps(modules))
+    interface_id = _a_live_page(room, descriptor=descriptor)
+    _seed_entry(room, interface_id, {"title": "王小明 事假", "state_word": "进行中",
+                                     "done_count": "1", "evidence": "OA-2026-1112-07"})
+    return interface_id
+
+
+def test_a_page_with_its_own_record_list_does_not_also_get_the_shell_list(room):
+    """同一屏两套动作按钮，人不知道点哪一套：有清单就不画外壳那块记录区。"""
+    interface_id = _seeded_actions_page(room, [FILTERED])
+
+    html = room["client"]().get(f"/departments/{room['design']}/{interface_id}").text
+
+    assert "处理这条" not in html
+
+
+def test_a_page_without_a_record_list_keeps_the_shell_list_and_comes_back_here(room):
+    interface_id = _seeded_actions_page(room, [{"key": "fill", "type": "progress_row"}])
+    here = f"/departments/{room['design']}/{interface_id}?page=3"
+
+    html = room["client"]().get(here).text
+
+    assert "处理这条" in html
+    # 外壳那套按钮也带 next=：做完回原地，别只给记录模块做。
+    assert "transition?next=" in html
+    assert urllib.parse.quote(here, safe="") in html

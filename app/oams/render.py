@@ -1437,6 +1437,29 @@ def nodes_of(descriptor: Any) -> list:
     return _as_list(descriptor)
 
 
+def listed_record_modules(descriptor: Any, tab: str = "") -> list[dict]:
+    """当前子页里画记录清单/详情的模块（`record_list`、`record_detail`）。"""
+    found: list[dict] = []
+
+    def walk(nodes: Any) -> None:
+        if not isinstance(nodes, list):
+            return
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            if node.get("type") in ("record_list", "record_detail"):
+                found.append(node)
+            walk(node.get("children"))
+
+    walk(visible_modules(descriptor, tab))
+    return found
+
+
+def has_record_modules(descriptor: Any, tab: str = "") -> bool:
+    """这一页自己画了记录清单吗：画了就别让外壳再列一遍（同一屏两套动作按钮）。"""
+    return bool(listed_record_modules(descriptor, tab))
+
+
 def visible_modules(descriptor: Any, wanted: str = "") -> list:
     """当前子页那一棵子树：顶层第一个 `tabs` 的第 N 个 child；没有 tabs 就是整页。
 

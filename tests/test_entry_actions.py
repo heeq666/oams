@@ -30,8 +30,10 @@ DESCRIPTOR["actions"] = [
 ]
 
 #: 动作表单的令牌：只能从页面里取，不能手搓——取错了就说明模板发错了令牌。
+#: 动作表单的令牌：只能从页面里取，不能手搓。地址上现在带着 `?next=`（做完回原地），
+#: 所以 transition 后面允许跟一段 query。
 _ACTION_TOKEN = re.compile(
-    r'action="/departments/[^"]+/entries/[0-9a-f-]+/transition"[^>]*>.*?'
+    r'action="/departments/[^"]+/entries/[0-9a-f-]+/transition[^"]*"[^>]*>.*?'
     r'name="csrf" value="([0-9a-f]+)"', re.S)
 
 
