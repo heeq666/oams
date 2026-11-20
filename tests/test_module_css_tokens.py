@@ -831,10 +831,10 @@ def test_the_board_column_width_is_a_token():
     assert declaration(_token_rule(), "--oams-board-col-w") == "280px"
 
 
-def test_board_columns_are_one_wrapping_row_of_even_columns():
+def test_board_columns_are_one_row_of_fixed_width_columns():
     cols = only_rule(".wh-board-cols")
     assert declaration(cols, "display") == "flex"
-    assert declaration(cols, "flex-wrap") == "wrap"
+    assert declaration(cols, "flex-wrap") == "nowrap"
     assert declaration(cols, "gap") == "var(--oams-gap)"
     assert declaration(cols, "align-items") == "flex-start"
 
@@ -865,11 +865,15 @@ def test_a_long_board_title_shortens_instead_of_widening_the_card():
     assert declaration(title, "white-space") == "nowrap"
 
 
-def test_narrow_screens_scroll_the_board_sideways_without_a_visible_bar():
-    cols = only_rule_in("max-width: 760px", ".wh-board-cols")
+def test_the_board_scrolls_sideways_instead_of_wrapping_to_a_second_row():
+    """任何宽度都不换行：五列在 1440 上放不下时横滚，别让最后一列掉到第二行。
+    3 列放得下就不滚；滚条一律不露。"""
+    cols = only_rule(".wh-board-cols")
     assert declaration(cols, "flex-wrap") == "nowrap"
     assert declaration(cols, "overflow-x") == "auto"
     assert declaration(cols, "scrollbar-width") == "none"
 
-    col = only_rule_in("max-width: 760px", ".wh-board-col")
-    assert declaration(col, "flex") == "0 0 var(--oams-board-col-w)"
+    # 滚条隐藏那条也得在（Safari/Chrome 走伪元素，不认 scrollbar-width）
+    bars = [r for r in TOP_LEVEL if ".wh-board-cols::-webkit-scrollbar" in r.selectors]
+    assert len(bars) == 1
+    assert declaration(bars[0], "display") == "none"

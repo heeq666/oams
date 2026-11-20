@@ -1782,13 +1782,19 @@
    （不换行、不露滚动条）。卡片里没有表单：点整张卡就是打开那条记录。
    列容器 18、卡片 9（同心：18 - 8 = 10，取 9 那一档）。
    ===================================================================== */
+/* 列不换行：宽屏放不下就横着滚（不露滚动条）。换行会让最后一列掉到下一行最左边，
+   看着像错位——五列 1440 上正是这样。3 列放得下时不会滚，样子不变。 */
 .wh-board-cols {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: flex-start;
   gap: var(--oams-gap);
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
+.wh-board-cols::-webkit-scrollbar { display: none; }
 .wh-board-col {
   /* 列宽就是令牌那一档，不跟着页面伸——两列时也还是一列一张卡那么宽，
      否则 1440 上两列会各自摊到 596，卡片里的字离得很远。 */
@@ -1894,16 +1900,4 @@
   font-size: 12px;
   line-height: 16px;
   color: var(--oams-muted);
-}
-
-@media (max-width: 760px) {
-  /* 窄屏不换行：几列排成一条横滚带，列宽固定，卡片不跟着缩、也不横向撑破。 */
-  .wh-board-cols {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
-  }
-  .wh-board-cols::-webkit-scrollbar { display: none; }
-  .wh-board-col { flex: 0 0 var(--oams-board-col-w); }
 }
