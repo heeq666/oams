@@ -31,6 +31,52 @@ Figma 是唯一真源：页面 `0:1`（`02 · 组件库`），主库 frame `140:
 8. 指标数值 `Display/Metric`，单位小一号且 `text/muted`，金额与数量右对齐。
 9. 导航分级不越级：顶部胶囊是一级，左侧栏是二级。左栏只放「点开就直接看到的那几屏」，每屏一条自己的路由；从某屏上的按钮点进去的动作页是下一级，**不许占左栏**，停在它上面时加亮父项。判据：这一屏是从别处点进来的吗？是，它就不该在左栏里。
 
+## 页内组件：抽屉、轻提示、文件上传区、空状态、步骤条（模板层）
+
+这五件已经做好，在 `app/oams/templates/modules/partials/components.html` 里，**是 Jinja 宏，写模板时 import 后调**——别把宏里的 HTML 抄进自己的模板（抄一份以后规范一改就两头不一致），也别自己再画一遍。
+
+```jinja
+{% import "partials/components.html" as ui %}
+```
+
+| 组件 | 什么时候用 | 调法 |
+|---|---|---|
+| 抽屉 | 一条详情不想跳页，就在当前页从右侧滑出来 | `drawer_button` 开、`drawer` 装内容（`{% call %}`） |
+| 轻提示 | 保存/提交之后说一句结果 | `toast(text, tone="ok")`，失败加 `tone="bad"` |
+| 文件上传区 | 让人挑文件（这轮只做「选文件」，不做上传交互） | `file_upload(label=, hint=, files=, accept=, multiple=, name=)` |
+| 空状态 | 这一屏没有内容：一句话 + 一颗可选按钮 | `empty_state(text, action_label=, action_href=)` |
+| 步骤条 | 一条流程走到哪一步 | `steps([{label, state}])`，`state` 取 `done` / `current` / `todo` |
+
+照抄下面这两段（与 `partials/components.html` 里的用法逐字一致）：
+
+```jinja
+{% import "partials/components.html" as ui %}
+{{ ui.drawer_button("leave", "看这条请假") }}
+{% call ui.drawer("leave", "请假详情") %}
+  <p>这里放内容，随便什么块。</p>
+{% endcall %}
+{{ ui.toast("已经保存。") }}
+{{ ui.toast("没保存上：这一页停用了。", tone="bad") }}
+```
+
+```jinja
+{{ ui.file_upload(hint="支持 PDF 与图片，一次一个。",
+                  files=[{"name": "请假单.pdf", "size": "1.2 MB"}]) }}
+{{ ui.empty_state("这个月还没有汇报。", action_label="写第一条", action_href="/interfaces") }}
+{{ ui.steps([{"label": "提交", "state": "done"},
+             {"label": "初审", "state": "current"},
+             {"label": "复核", "state": "todo"},
+             {"label": "归档", "state": "todo"}]) }}
+```
+
+硬规矩：
+
+- **都从 `partials/components.html` 来**：缺件就加到那个文件里，别在模块模板里散着写；类名以文件里的为准（`wh-drawer` / `wh-toast` / `wh-upload` / `wh-empty-block` / `wh-steps` 这一套），不要另起名字。
+- **模块层不写行内样式、不写字面颜色**：颜色、圆角、间距一律走 `--oams-*` 令牌（同本文件第 1 条硬规矩）。
+- **脚本不用你加**：抽屉与轻提示的脚本由宏自己带（`components_script()`），重复引入只跑一次；轻提示到点自己消失（`--oams-toast-life`），别自己写定时器。
+- **没有脚本也能用**：抽屉内容始终在页面里（收着时由浏览器藏），轻提示就是一段普通文字；别为它们再写一套降级。
+- **抽屉用原生 `<dialog>`**：Esc 关、焦点回收交给浏览器，按钮带 `commandfor`；别自己实现遮罩与焦点陷阱。
+
 ## 工作流程
 
 1. **先找现成的**：38 个组件组 + 14 个模块组件（模块层 `148:5948`，与 `MODULE_REGISTRY` 的 23 个 key 一一对应）里有的，直接复用 Figma 实例 / 对应模板片段，不要重画。

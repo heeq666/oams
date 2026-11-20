@@ -548,6 +548,36 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 没有整页请求时（预览、只读视角）两条 helper 给空地址，模板画成纯文字即可。一个子页都没挂的
 `tabs` 连切换条都不画（B1：一排点进去是空的按钮比什么都没有更糟）。
 
+### 6.7 页内组件：抽屉、轻提示、文件上传区、空状态、步骤条（2026-11-20）
+
+渲染器这边已经有五件**模板层**的宏，在 `app/oams/templates/modules/partials/components.html`，写模块模板时 `{% import "partials/components.html" as ui %}` 之后调：
+
+| 宏 | 什么时候用 | 签名 |
+|---|---|---|
+| `drawer_button` + `drawer` | 一条详情不跳页，从右侧滑出 | `drawer_button(id, label, variant="wh-btn-sm")` 开；`{% call ui.drawer(id, title) %}…{% endcall %}` 装内容 |
+| `toast` | 保存/提交后说一句结果，到点自己消失 | `toast(text, tone="ok")`，失败传 `tone="bad"` |
+| `file_upload` | 让人挑文件（只做「选文件」，不做上传交互） | `file_upload(label="选择文件", hint="", files=None, accept="", multiple=False, name="file")` |
+| `empty_state` | 这一屏没有内容：一句话 + 一颗可选按钮 | `empty_state(text, action_label="", action_href="")` |
+| `steps` | 一条流程走到哪一步 | `steps(items)`，`items` 是 `[{label, state}]`，`state` ∈ `done` / `current` / `todo` |
+
+照抄（与 `partials/components.html` 里的用法逐字一致）：
+
+```jinja
+{% import "partials/components.html" as ui %}
+{{ ui.drawer_button("leave", "看这条请假") }}
+{% call ui.drawer("leave", "请假详情") %}
+  <p>这里放内容，随便什么块。</p>
+{% endcall %}
+{{ ui.toast("已经保存。") }}
+{{ ui.toast("没保存上：这一页停用了。", tone="bad") }}
+```
+
+上传区、空状态、步骤条三段照抄见 `skills/oams-design-system/SKILL.md` 的「页内组件」一节（同一份原文）。
+
+- **`descriptor` 里没有 HTML 通道**：`custom` 类型在 schema 0.2 已废弃（见 §3 那张表；`modules.py` 遇到 `custom` 直接报 `MODULE_NOT_WHITELISTED`）。所以这五件只对写模板的人生效——页面作者要用新视觉件，走注册表加模块，或在 `partials/components.html` 里补宏，别指望在页面 JSON 里贴 HTML。
+- **不写行内样式、不写字面颜色**：类名以 `components.html` 为准（`wh-drawer` / `wh-toast` / `wh-upload` / `wh-empty-block` / `wh-steps` 这一套），颜色、圆角、间距走 `--oams-*` 令牌。
+- **脚本由宏自带**（`components_script()`，重复引入只跑一次）；无脚本时抽屉内容仍在页面里、轻提示退化成普通文字——渲染器不用另写降级。
+
 ---
 
 ## 7. 指标计算契约
