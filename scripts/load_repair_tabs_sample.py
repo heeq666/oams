@@ -85,11 +85,12 @@ def build(modules: list) -> list:
     """
     tabs = _find(modules, type="tabs", key=TABS_KEY)
     if tabs is not None:
-        first, main, proof = tabs.get("children") or []
-    else:  # 还没排过：从原页面的三块起步
+        kids = tabs.get("children") or []
+        first = kids[0] if kids else None
+        main = kids[1] if len(kids) > 1 else None
+    else:  # 还没排过：从原页面的顶层模块起步
         first = _node(modules, "columns")
         main = _node(modules, "columns")
-        proof = _node(modules, "card")
     missing = [name for name, node in (("第一页", first), ("双列块", main)) if node is None]
     if missing:
         raise SystemExit(f"这一页缺少 {'、'.join(missing)}，先跑 load_repair_list_sample.py")
@@ -122,12 +123,13 @@ def build(modules: list) -> list:
     intake.setdefault("key", "intake")
     rhythm.setdefault("key", "rhythm")
 
-    # 证据区挂回「工单登记」卡里：贴凭证跟填单是一件事，而且它不计层。
+    # 证据区单独一块进「工单登记」页：贴凭证跟填单是同一件事，而它不计层
+    # （录入层不是容器），可以直接当分栏的子项。
     _detach(modules, evidence)
-    if evidence not in (intake.get("children") or []):
-        intake.setdefault("children", []).append(evidence)
-        evidence["order"] = max((c.get("order") or 0) for c in intake["children"]) + 1
     _detach(modules, feed)
+    # 页面上已经有外壳那张整表单，录入块再各自把同一个字段（故障事项）画一遍，
+    # 一页会出现三份同样的「故障事项」。证据区只留它自己独有的那两项。
+    evidence["source_fields"] = ["shot_url", "note"]
 
     first_page = {
         "key": "list_page",
@@ -136,12 +138,13 @@ def build(modules: list) -> list:
         "params": {"gap": "md", "columns": 1},
         "children": [kpi, listed, detail, feed],
     }
+    evidence["order"] = 1
     second_page = {
         "key": "new_page",
         "type": "columns",
         "order": 2,
         "params": {"gap": "md", "columns": 2},
-        "children": [intake, rhythm],
+        "children": [evidence, rhythm],
     }
     return [{
         "key": TABS_KEY,
