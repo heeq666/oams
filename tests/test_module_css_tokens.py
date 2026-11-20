@@ -457,6 +457,55 @@ def test_container_padding_is_16():
         assert side_px(rule, "padding", "left") == 16, f"{rule.where} 内距不对"
 
 
+def test_record_toolbar_is_one_wrapping_row_at_the_control_baseline():
+    """清单上方的筛选与搜索（2026-11-20）：一行、控件基准线 30、元素间距 12；
+
+    窄了换行、不横滚。骨架先立在 CSS 里，等后端的 records 四个键与两条 helper
+    落地后再接模板——所以这里只锁排版，不锁任何数据。
+    """
+    bar = only_rule(".wh-record-toolbar")
+    assert declaration(bar, "display") == "flex"
+    assert declaration(bar, "flex-wrap") == "wrap"
+    assert declaration(bar, "align-items") == "flex-end"
+    assert px(bar, "gap") == 12
+    assert side_px(bar, "margin", "bottom") == 16  # 与下面清单之间按「块与块 16」
+
+    group = only_rule(".wh-record-filter")
+    assert declaration(group, "flex-direction") == "column"
+    assert px(group, "gap") == 8  # 标签↔控件 8
+    assert declaration(group, "flex") == "0 1 auto"
+
+    # 下拉与搜索框都落在 30 的控件基准线上，不各写一套 28/32。
+    control = only_rule(".wh-record-toolbar .wh-input")
+    assert px(control, "height") == 30
+
+    # 搜索框吃掉剩余宽度，但允许缩到 0：窄屏靠换行，不靠横滚。
+    search = only_rule(".wh-record-search")
+    assert declaration(search, "flex") == "1 1 auto"
+    assert px(search, "min-width") == 0
+
+
+def test_record_row_actions_sit_at_the_row_end():
+    """行内动作（2026-11-20）：贴行尾、垂直居中，与行内容留 12，不挤进字段里。
+
+    每颗按钮一个自己的 POST 表单（整页提交、不带脚本），表单本身不占位。
+    """
+    acts = only_rule(".wh-record-acts")
+    assert declaration(acts, "display") == "flex"
+    assert declaration(acts, "align-items") == "center"
+    assert declaration(acts, "justify-content") == "flex-end"
+    assert px(acts, "gap") == 12
+    assert declaration(acts, "margin-left") == "auto"
+    assert declaration(acts, "flex") == "none"
+
+    form = only_rule(".wh-record-acts form")
+    assert declaration(form, "display") == "inline-flex"
+    assert px(form, "margin") == 0
+
+    button = only_rule(".wh-record-acts .wh-btn-sm")
+    assert px(button, "height") == 30
+
+
 @pytest.mark.parametrize(
     "selector",
     [
@@ -471,6 +520,8 @@ def test_container_padding_is_16():
         ".wh-link",
         ".wh-note-text",
         ".wh-container",
+        ".wh-record-toolbar",
+        ".wh-record-acts",
     ],
 )
 def test_locked_rules_use_tokens_not_literal_colour_or_radius(selector):

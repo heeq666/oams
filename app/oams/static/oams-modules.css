@@ -1299,6 +1299,69 @@
    一行一片：整行是链接，所以悬停给浅底、圆角走 9；行与行靠 hairline，与表格
    密度同规格。窄屏把右侧那组（状态、谁提交、什么时候）落到第二行——这一屏在
    手机上只是滑，不横滚。 */
+/* 清单上方的筛选与搜索（2026-11-20 负责定形状，后端落数据前先立骨架）：
+   一行，控件基准线 30、元素间距 12；放不下就换行，永不横滚。
+   整页 GET 提交，不接脚本，所以这里只有排版，没有状态。 */
+.wh-record-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin: 0 0 16px;
+  min-width: 0;
+}
+
+.wh-record-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.wh-record-filter-label {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--oams-muted);
+}
+
+/* 下拉与搜索框都是 30 高的单行控件：走模块层 `.wh-input` 那一档，
+   这里只把基准线钉死，不另起一套内距与描边。 */
+.wh-record-toolbar .wh-input {
+  height: 30px;
+  font-size: 13px;
+  color: var(--oams-ink);
+}
+
+.wh-record-search {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 行内动作：贴在行尾、垂直居中，与行内容留 12，不挤进字段里。 */
+.wh-record-acts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  flex: none;
+  margin-left: auto;
+}
+
+.wh-record-acts form {
+  display: inline-flex;
+  margin: 0;
+}
+
+.wh-record-acts .wh-btn-sm {
+  height: 30px;
+}
+
+/* 筛选表单若带一颗提交按钮，也走同一条 30 的基准线，别和下拉差 2。 */
+.wh-record-toolbar .wh-btn-sm {
+  height: 30px;
+}
+
 .wh-record-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: 12px; margin-bottom: 12px;
@@ -1322,11 +1385,23 @@
 }
 .wh-record-toggle.is-on .wh-record-toggle-dot { background: var(--oams-accent); }
 .wh-record-rows { list-style: none; margin: 0; padding: 0; }
-.wh-record-item { border-bottom: 1px solid var(--oams-line); }
+.wh-record-item {
+  /* 行尾可能有自己的动作表单：`<a>` 里不能放 `<form>`（点了会整页跳走），
+     所以可在的那一整行与动作并排，动作不进链接里。 */
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--oams-line);
+}
 .wh-record-item:last-child { border-bottom: 0; }
 .wh-record-row {
-  display: flex; align-items: flex-start; justify-content: space-between;
-  gap: 12px; padding: 12px 8px;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 8px;
   border-radius: var(--oams-radius-sm);
   color: inherit; text-decoration: none;
 }
@@ -1365,6 +1440,10 @@
 .wh-record-fact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 
 @media (max-width: 760px) {
+  /* 窄屏一行放不下行尾的动作按钮：让它们换到行下面，占满一整行靠右，
+     不把标题挤成一条缝（行与动作之间的间距由 li 的 gap 给）。 */
+  .wh-record-item { flex-wrap: wrap; }
+  .wh-record-acts { width: 100%; }
   .wh-record-row { flex-direction: column; gap: 8px; }
   .wh-record-side { align-items: flex-start; flex-wrap: wrap; gap: 8px; }
   .wh-record-meta { white-space: normal; flex-wrap: wrap; }
