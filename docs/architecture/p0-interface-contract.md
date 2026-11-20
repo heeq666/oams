@@ -98,7 +98,7 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 
 > **嵌入的安全面（三条一起做，缺一条就有洞）**：① **本站自己的页面不许这样嵌**——同源 iframe 加上 `allow-same-origin` + `allow-scripts` 能爬到外层页面改 DOM、读会话。渲染期判 `scheme+host+port` 是否与本服务一致，判中就不画 iframe，只给一句「本站页面不能这样嵌入，请直接打开」（「单独打开」链接留着，人自己在新标签里打开是安全的）；发布期不判（那时没有请求上下文，不知道本站是哪个域）。② iframe 的 `sandbox` 只给 `allow-scripts allow-forms allow-same-origin allow-popups allow-downloads`，**不给** `allow-top-navigation`（能把整页导航走）、`allow-modals`、`allow-pointer-lock`；另带 `referrerpolicy="no-referrer"`。③ 反过来我们也禁止被外面嵌：所有响应带 `X-Frame-Options: SAMEORIGIN`（`api.py` 那条中间件，注册得最晚所以在最外层，403/404 也带得上）。**不做域名白名单**（2026-11-20 定）：地址随页面走审核——谁审这页谁看得到地址，改地址就是新版本、要重审。
 
-> **嵌入的加载兜底**：先画骨架（与内容区同高、一道扫光），iframe 的 `load` 到了就撤掉；**8 秒没有 `load`** 就换成一句「这个地址没能加载，可以单独打开查看」+ 一颗「单独打开」。跨域拿不到真实失败原因，所以文案写「没能加载」而不是「加载失败」；也**不写「试试」这类口语**（`docs/design/ui-copy.md` 的规矩，`tests/test_ui_copy.py` 会判红）。
+> **嵌入的加载兜底**：先画骨架（与内容区同高、一道扫光），iframe 的 `load` 到了就撤掉；**8 秒没有 `load`** 就换成一句「这个地址没能加载，可以单独打开查看」+ 一颗「单独打开」。跨域拿不到真实失败原因，所以文案写「没能加载」而不是「加载失败」；也**不写「试试」这类口语**（`docs/design/ui-copy.md` 的规矩，`tests/test_ui_copy.py` 会判红）。**注意浏览器自己画错误页也算 `load`**：DNS 解析不了、证书不对、目标站点回错时，浏览器会在框里画它自己的错误页并触发 `load`，于是骨架照常撤掉、我们那句兜底不出现——框里「无法访问此网站」是浏览器给的，不是这一块没做对；只有 `load` 迟迟不来（连得上但不应答，或解析被代理挂住）才落到 8 秒兜底。所以**兜底出不出现取决于浏览器与网络环境，别按「一定有兜底」写用例，也别把它当 bug 修**（2026-11-20 定，直连 DNS 失败实测不出现、挂住的地址实测出现）。
 
 **参数写法（2026-10-30 补）**：声明过的参数可以写在 `params` 里，也可以平铺在节点上（`rows: 3` 与 `params: {rows: 3}` 等价；两处都写时以 `params` 为准）。两种写法都按声明校验：`table` 的 `rows` 只能是 1–5 的整数，越界或写错类型**明确报错**（`DATA_RULE_VIOLATION`），不再静默忽略。节点上出现既不是声明参数、也不在节点固定键（`key`/`type`/`order`/`params`/`module_version`/`children`/`source_fields`/`aggregatable`）里的键，同样报错。
 
