@@ -51,6 +51,14 @@ def _flatten(modules: list) -> list:
     return modules
 
 
+# 页面自己声明的动作：行上按当前状态出按钮（待接单只出「接单」）。
+# 只声明不落在 blocked 两态上的动作——落 blocked 要填原因，这一版还没有备注框。
+SAMPLE_ACTIONS = [
+    {"key": "accept", "label": "接单", "from": ["待接单"], "to": "处理中"},
+    {"key": "finish", "label": "完成", "from": ["处理中"], "to": "已完成"},
+]
+
+
 def _find(nodes: list, **match) -> dict | None:
     """深度优先找一个节点：按 type / key 命中。"""
     for node in nodes:
@@ -98,7 +106,6 @@ def build(modules: list) -> list:
     kpi = _find([first], type="metric_grid")
     listed = _find([first], type="record_list")
     detail = _find([first], type="record_detail")
-    intake = _find([main], type="card", key="intake")
     rhythm = _find([main], type="card", key="rhythm")
     evidence = _find(modules, type="evidence_gallery")
     feed = _find(modules, type="activity_feed")
@@ -106,7 +113,7 @@ def build(modules: list) -> list:
         name
         for name, node in (
             ("指标卡", kpi), ("记录列表", listed), ("记录详情", detail),
-            ("工单登记卡", intake), ("流转卡", rhythm),
+            ("流转卡", rhythm),
             ("凭据区", evidence), ("动态流", feed),
         )
         if node is None
@@ -120,7 +127,6 @@ def build(modules: list) -> list:
     # 叶子、没写 key，重排到子页里要补上。
     listed.setdefault("key", "ticket_list")
     detail.setdefault("key", "ticket_detail")
-    intake.setdefault("key", "intake")
     rhythm.setdefault("key", "rhythm")
 
     # 证据区单独一块进「工单登记」页：贴凭证跟填单是同一件事，而它不计层
@@ -177,12 +183,13 @@ def main() -> int:
 
         descriptor = page["descriptor"]
         descriptor["modules"] = build(descriptor.get("modules") or [])
+        descriptor["actions"] = SAMPLE_ACTIONS
         conn.execute(
             "UPDATE oams.interfaces SET descriptor = %s WHERE interface_id = %s",
             (json.dumps(descriptor, ensure_ascii=False), page["interface_id"]),
         )
         conn.commit()
-    print(f"已排成两页：{' / '.join(LABELS)}")
+    print(f"已排成两页：{' / '.join(LABELS)}；动作 {len(SAMPLE_ACTIONS)} 个")
     return 0
 
 
