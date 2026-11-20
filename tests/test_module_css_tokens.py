@@ -829,6 +829,7 @@ def test_the_embed_fallback_centres_one_line_and_one_outline_button():
 
 def test_the_board_column_width_is_a_token():
     assert declaration(_token_rule(), "--oams-board-col-w") == "280px"
+    assert declaration(_token_rule(), "--oams-board-col-min") == "220px"
 
 
 def test_board_columns_are_one_row_of_fixed_width_columns():
@@ -839,8 +840,8 @@ def test_board_columns_are_one_row_of_fixed_width_columns():
     assert declaration(cols, "align-items") == "flex-start"
 
     col = only_rule(".wh-board-col")
-    assert declaration(col, "flex") == "0 0 var(--oams-board-col-w)"
-    assert declaration(col, "min-width") == "0"
+    assert declaration(col, "flex") == "0 1 var(--oams-board-col-w)"
+    assert declaration(col, "min-width") == "var(--oams-board-col-min)"
     assert px(col, "padding") == 12
     assert declaration(col, "border-radius") == "var(--oams-radius)"
     assert declaration(col, "border") == "1px solid var(--oams-line)"
