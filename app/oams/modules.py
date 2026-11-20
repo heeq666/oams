@@ -188,7 +188,7 @@ def _spec(
 
 
 # --------------------------------------------------------------------------- #
-# The registry (25 modules, keys frozen by contract §1)
+# The registry (26 modules, keys frozen by contract §1)
 # --------------------------------------------------------------------------- #
 
 MODULE_REGISTRY: dict[str, ModuleSpec] = {}
@@ -382,6 +382,15 @@ _register(
         "note_block", "说明块", "display",
         "纯文字说明，文字由参数给出。",
         {"text": _param("str", required=True)},
+    ),
+    # 步骤条（2026-11-20 加，第 26 个键）：把「这一页的流程」写成一行字，不读记录
+    # 数据。display 层 + aggregatable 默认的 None——不进公司汇总，也不因为「不进
+    # 汇总」被只读视角剔除（看这一页的人本来就该看见流程）。第一版不跟记录状态自动
+    # 走：那要渲染层去查「哪条记录走到哪一步」，口径另有归属。
+    _spec(
+        "steps", "步骤条", "display",
+        "把流程画成一行：2–6 步，说明走到哪一步；纯声明，不读记录数据。",
+        {"steps": _param("list[str]", required=True), "current": _param("int", default=1)},
     ),
 )
 

@@ -907,6 +907,29 @@ def rank_rows(metric_key: Any) -> list[dict]:
     return [dict(row, display=format_number(row["value"], unit)) for row in rows]
 
 
+def steps_items(labels: Any, current: Any) -> list[dict]:
+    """Steps bar items: one `{label, state}` per declared step.
+
+    `current` is 1-based; anything that is not a whole number falls back to the
+    first step, and a number outside the bar is clamped into it. A wrong value is
+    caught at publish time (`descriptor._check_steps`), so this clamp only keeps
+    a descriptor that slipped through from failing the whole page.
+    """
+    if not isinstance(labels, (list, tuple)):
+        return []
+    labels = [str(label) for label in labels]
+    total = len(labels)
+    if not total:
+        return []
+    position = current if isinstance(current, int) and not isinstance(current, bool) else 1
+    position = max(1, min(position, total))
+    items = []
+    for index, label in enumerate(labels, start=1):
+        state = "done" if index < position else ("current" if index == position else "todo")
+        items.append({"label": label, "state": state})
+    return items
+
+
 def activity_items(limit: Any) -> list[dict]:
     """Recent activity rows when the caller supplies them under aggregates['activity']."""
     raw = _state().aggregates.get("activity")
@@ -1332,6 +1355,7 @@ _ENV.globals.update({
     "status_options": status_options,
     "status_word": status_word,
     "status_badge": status_badge,
+    "steps_items": steps_items,
     "progress_percent": progress_percent,
     "progress_text": progress_text,
     "tabs_uid": tabs_uid,

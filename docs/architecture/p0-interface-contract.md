@@ -77,6 +77,7 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `lookup_box` | display | `key_field: str = "order_no"`、`label: str = ""`、`title: str = ""` | — | — | False |
 | `record_list` | display | `fields: list[str] = []`、`sort: str = "reported_at_desc"`（`reported_at_desc` / `reported_at_asc` / `title_asc`）、`page_size: int = 10`（5–50）、`show_mine: bool = false`、`filter: list[str] = []`（允许筛选的字段 key，空＝不显示筛选条）、`search: bool = false`、`action: bool = false`、`title: str = ""` | — | — | None |
 | `record_detail` | display | `fields: list[str] = []`、`title: str = ""` | — | — | None |
+| `steps` | display | `steps: list[str]`（2–6 项）、`current: int = 1` | — | — | None |
 
 > **每块积木可以给自己起名字（2026-11-12 加）**：`progress_row`、`table`、`timeline`、`blocker_list`、`metric_input`、`evidence_gallery`、`flow_strip`、`status_chart`、`rank_list`、`activity_feed`、`lookup_box` 都接受可选的 `title`，写了就画在块头（`.wh-module-title`），不写就与从前一样不画。名字是给读的人看的，不改变任何取值、不参与汇总。`rank_list` 写了 `title` 就不再拼「〈指标名〉排行」。同一个理由让 `flow_strip` 的 `metrics`、`labels` 都变成可选：阶段已经定了、数字还没接的页面也要能存下来（只写 `labels` 时值显示「—」）。
 
@@ -89,6 +90,8 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 > **`record_list` / `record_detail`（记录列表 / 记录详情，2026-11-19 加，注册表第 24、25 个键）**：把这一页**生效版**已经提交的记录列出来——选哪几列、怎么排序、一页几条、首屏是不是只看本人；点一行，详情块里显示那一条的全部字段。两块都是 display，`aggregatable` 是默认的 `None`：既不进公司汇总，也不因为「不进汇总」被只读视角整块剔除（看这一页的人本来就该看见这些记录）。数据由 `web.py` 算好再交给模板，模板不查库、不拼地址，见 §6.5。
 
 > **`image_block`（图片块，2026-11-19 加，注册表第 23 个键）**：一张图配一句说明——地址用 http/https 外链，或本页字段里那张图（`image_url`）。`fit` 取 `cover`（默认，裁切填满）/ `contain`（整图不出框）。只认 http/https（`javascript:` / `data:` 不出图）；取不到时降级成「图片暂时取不到」的占位，不印地址，框架不代理不缓存外链。与 `evidence_gallery` 一样 `aggregatable=False`，但只读视角照旧渲染。形态与硬规矩见 `docs/architecture/media-modules.md`。
+
+> **`steps`（步骤条，2026-11-20 加，注册表第 26 个键）**：把这一页的流程画成一行——「提交 → 初审 → 发布」，2–6 步，`current` 指出走到第几步（1 起算，不写就是第 1 步）。已过的是实心点，当前这一步描边且名字加粗，未到的浅色；窄屏折行，不横滚。它是 **display 层、`aggregatable` 默认的 `None`**：既不进公司汇总，也不因为「不进汇总」被只读视角整块剔除。**纯声明，不读记录数据**——第一版不跟某条记录的状态自动走（那要渲染层去查「哪条记录走到哪一步」，口径另有归属）。步数不在 2–6 之间、某一步是空字符串，发布期报 `DATA_RULE_VIOLATION`；`current` 不是整数按参数声明报错。为了让页面作者写 JSON 就能用，它被注册成模块而不是只留组件层的 Jinja 宏——宏只有改框架模板的人 import 得到。
 
 **参数写法（2026-10-30 补）**：声明过的参数可以写在 `params` 里，也可以平铺在节点上（`rows: 3` 与 `params: {rows: 3}` 等价；两处都写时以 `params` 为准）。两种写法都按声明校验：`table` 的 `rows` 只能是 1–5 的整数，越界或写错类型**明确报错**（`DATA_RULE_VIOLATION`），不再静默忽略。节点上出现既不是声明参数、也不在节点固定键（`key`/`type`/`order`/`params`/`module_version`/`children`/`source_fields`/`aggregatable`）里的键，同样报错。
 
@@ -580,7 +583,7 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 
 上传区、空状态、步骤条三段照抄见 `skills/oams-design-system/SKILL.md` 的「页内组件」一节（同一份原文）。
 
-- **`descriptor` 里没有 HTML 通道**：`custom` 类型在 schema 0.2 已废弃（见 §3 那张表；`modules.py` 遇到 `custom` 直接报 `MODULE_NOT_WHITELISTED`）。所以这五件只对写模板的人生效——**页面作者要用新视觉件，只能走注册表加模块**（`steps` 步骤条正在按这个路子注册成模块）；往 `partials/components.html` 里补宏只解决模板层，不是给页面作者开能力，也别指望在页面 JSON 里贴 HTML。
+- **`descriptor` 里没有 HTML 通道**：`custom` 类型在 schema 0.2 已废弃（见 §3 那张表；`modules.py` 遇到 `custom` 直接报 `MODULE_NOT_WHITELISTED`）。所以这五件只对写模板的人生效——**页面作者要用新视觉件，只能走注册表加模块**（`steps` 步骤条就是按这个路子注册成模块的，2026-11-20）；往 `partials/components.html` 里补宏只解决模板层，不是给页面作者开能力，也别指望在页面 JSON 里贴 HTML。
 - **不写行内样式、不写字面颜色**：类名以 `components.html` 为准（`wh-drawer` / `wh-toast` / `wh-upload` / `wh-empty-block` / `wh-steps` 这一套），颜色、圆角、间距走 `--oams-*` 令牌。
 - **脚本由宏自带**（`components_script()`，重复引入只跑一次）；无脚本时抽屉内容仍在页面里、轻提示退化成普通文字——渲染器不用另写降级。
 

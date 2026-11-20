@@ -717,6 +717,34 @@ def _check_record_modules(problems: _Problems, modules: Any, field_keys: set[str
                      f"一个页面只能有一条记录详情，现在有 {details} 条")
 
 
+#: 步骤条：2–6 步（少于两步不成流程，多于六步一条横条读不完）。
+STEPS_MIN, STEPS_MAX = 2, 6
+
+
+def _check_steps(problems: _Problems, modules: Any) -> None:
+    """步骤条（`steps`）的形态：2–6 步，一步一个名字。
+
+    这个区间不是审美偏好：少于两步不成流程，多于六步一条横条在窄屏折行后很难对上
+    号。写错了在页面上只表现为一条怪条子（少一步、或多一截），所以在这里说清是
+    `params.steps` 的第几项。`current` 的类型由参数声明负责（`int`，中文报错）。
+    """
+    if not isinstance(modules, list):
+        return
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "steps":
+            continue
+        listed = _module_params(node).get("steps")
+        if not isinstance(listed, list):
+            continue  # 必填与类型由参数声明校验负责，这里不重复报
+        if not STEPS_MIN <= len(listed) <= STEPS_MAX:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.steps",
+                         f"步骤条要有 {STEPS_MIN}–{STEPS_MAX} 步，现在写了 {len(listed)} 步")
+        for index, item in enumerate(listed):
+            if isinstance(item, str) and not item.strip():
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.steps[{index}]",
+                             "每一步都要有个名字：空的那一步在页面上只剩一个圆点")
+
+
 def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
                        field_keys: set[str], mapped_fields: set[str],
                        produced: set[str], strict_v02: bool,
@@ -728,6 +756,7 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
     _check_page_nav(problems, modules)
     _check_tabs(problems, modules)
     _check_record_modules(problems, modules, field_keys)
+    _check_steps(problems, modules)
 
     if not isinstance(modules, list):
         return
