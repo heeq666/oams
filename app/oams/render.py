@@ -1070,6 +1070,13 @@ def _records_href(**extra: Any) -> str:
         mine = bool(named_mine)
     if mine != declared:
         query["show_mine"] = "1" if mine else "0"
+    # 搜索词与筛选跟着走：筛着「已取」翻页、点详情时不能把条件丢掉，
+    # 否则翻过去看到的是一整批，读的人会以为筛选没生效。
+    text = str(records.get("q") or "")
+    if text:
+        query["q"] = text
+    for name, value in (records.get("filters") or {}).items():
+        query[f"f_{name}"] = str(value)
     # 页码：调用方点名就跟它走（翻到第 1 页要把 page 去掉），没点名就留在当前页。
     wanted = extra.pop("page", None)
     page = int(records.get("page") or 1) if wanted is None else int(wanted)
@@ -1108,6 +1115,40 @@ def records_mine_href() -> str:
     if not records:
         return ""
     return _records_href(show_mine=not records.get("show_mine"), page=1)
+
+
+def records_form_action() -> str:
+    """搜索框与筛选条提交到哪：当前 path + ``?tab=``（没有 tab 就裸 path）。
+
+    表单只带自己的参数（``q``、``f_<字段>``）——页码回到第 1 页由服务端算；tab 必须
+    跟着走，否则在第 2 个子页上搜一下会退回第 1 页。
+    """
+    state = _STATE.get()
+    request = state.request if state is not None else None
+    path = getattr(getattr(request, "url", None), "path", "") or ""
+    if not path:
+        return ""
+    tab = tab_of(request)
+    return f"{path}?{urlencode({'tab': tab})}" if tab else path
+
+
+def record_action_href(entry_id: Any) -> str:
+    """行上动作按钮提交到哪：transition 地址 + ``next=`` 当前整页地址（含筛选与页码）。
+
+    前缀由 web.py 算好（``records["action_base"]``），这里只补「我原来在哪」：
+    动作做完成功失败都回原地，不会把 tab、页码、筛选丢掉。
+    """
+    state = _STATE.get()
+    records = state.records if state is not None else None
+    request = state.request if state is not None else None
+    url = getattr(request, "url", None)
+    if not records or url is None or entry_id is None or str(entry_id) == "":
+        return ""
+    base = str(records.get("action_base") or "")
+    if not base:
+        return ""
+    here = url.path + (f"?{url.query}" if url.query else "")
+    return f"{base}/entries/{entry_id}/transition?{urlencode({'next': here})}"
 
 
 def private_note(module: Any, spec: Any = None) -> Markup:
@@ -1172,6 +1213,8 @@ _ENV.globals.update({
     "record_href": record_href,
     "records_page_href": records_page_href,
     "records_mine_href": records_mine_href,
+    "records_form_action": records_form_action,
+    "record_action_href": record_action_href,
     "inline_widgets": inline_widgets,
     "aggregate": aggregate,
     "aggregate_raw": aggregate_raw,

@@ -1037,6 +1037,34 @@ RECORD_PAGE_SIZE = 10
 # 人员表那边只取显示名，所以这条查询也要在 tests/test_sensitive_fields.py 里留一条理由。
 RECORD_COLUMNS = ("e.entry_id, e.reported_by, e.reported_at, e.title, e.status, "
                   "e.blocked_reason, e.progress_value, e.note, e.evidence, e.extra")
+#: 筛选与搜索能取值的列：名字写死在这张表里，绝不把请求里的字段名拼进 SQL 文本。
+RECORD_VALUE_COLUMNS = {"title": "title", "status": "status", "blocked_reason": "blocked_reason",
+                        "progress_value": "progress_value", "note": "note", "evidence": "evidence"}
+#: 筛选下拉最多给这么多选项：别的值照样筛得到（地址里带上就行），只是不铺满一屏。
+RECORD_FILTER_LIMIT = 20
+RECORD_SEARCH_MAX = 200
+
+
+def _record_value_sql(field: dict[str, Any]) -> tuple[str, list[Any]]:
+    """这个字段的值在 SQL 里怎么取，与 `_interface_values` 的回填同一套口径。
+
+    返回「表达式 + 它自己的参数」：列名只从 RECORD_VALUE_COLUMNS 取，字段 key 走
+    参数传给 `extra->>`——请求里来的东西一个字符都不进 SQL 文本。
+    """
+    key = str(field.get("key") or "")
+    map_to = str(field.get("map_to") or "")
+    if map_to == "status":
+        # 部门词优先（状态列存标准态，extra 里留着人填的原词），跟回填同一条优先级。
+        return "COALESCE(NULLIF(e.extra->>%s, ''), e.status)", [key]
+    column = RECORD_VALUE_COLUMNS.get(map_to)
+    if column is not None:
+        return f"e.{column}", []
+    return "e.extra->>%s", [key]
+
+
+def _like_escape(text: str) -> str:
+    """搜索词里的通配符当普通字符：搜「100%」不该变成「匹配一切」。"""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _record_nodes(descriptor: dict) -> dict[str, dict | None]:
@@ -1082,10 +1110,36 @@ def _records_args(request: Request) -> dict[str, Any]:
         "sort": sort,
         "show_mine": None if not wanted else wanted in ("1", "true", "on", "yes"),
         "record": (query.get("record") or "").strip() or None,
+        # 搜索词只对标题生效（见 _records_context），这里只负责收干净、限长。
+        "q": (str(query.get("q") or "").strip()[:RECORD_SEARCH_MAX] or None),
     }
 
 
-def _record_row(entry: dict, fields: list[dict], member_id: Any) -> dict[str, Any]:
+def _records_filters(request: Request, allowed: list[str]) -> dict[str, str]:
+    """`?f_<字段 key>=<值>`：只收这一页声明过、且模块 filter 里点名的字段。
+
+    名字不认识的参数当没写——页面照常出来，也不会把它拼进 SQL（白名单取列名）。
+    """
+    picked: dict[str, str] = {}
+    for name in allowed:
+        value = str(request.query_params.get("f_" + name) or "").strip()
+        if value:
+            picked[name] = value
+    return picked
+
+
+def _row_actions(descriptor: dict | None, entry: dict, declared: list[dict]) -> list[dict[str, Any]]:
+    """这一条记录现在能按哪几个动作：按它自己的状态词判，与按钮那条判据同一份。"""
+    if not declared or not isinstance(descriptor, dict):
+        return []
+    word = _entry_status_word(descriptor, entry)
+    return [{"key": str(action["key"]), "label": str(action.get("label") or action["key"])}
+            for action in declared if action_applies(action, word)]
+
+
+def _record_row(entry: dict, fields: list[dict], member_id: Any, *,
+                descriptor: dict | None = None,
+                actions: list[dict] | None = None) -> dict[str, Any]:
     """一条记录压成模板要的形状：值一律是字符串，空值给空串。"""
     values = _interface_values(fields, entry)
     return {
@@ -1094,6 +1148,8 @@ def _record_row(entry: dict, fields: list[dict], member_id: Any) -> dict[str, An
         "reported_at": entry["reported_at"],
         "reporter": entry.get("reporter_name") or "",
         "values": {key: "" if value is None else str(value) for key, value in values.items()},
+        # 行上的动作：只列按这条记录现在的状态真能执行的（页面没开 action 时是空列表）。
+        "actions": _row_actions(descriptor, entry, actions or []),
     }
 
 
@@ -1101,6 +1157,48 @@ def _record_columns(fields: list[dict]) -> list[dict[str, str]]:
     """列头：模板拿不到字段表，所以标签跟着数据一起给。"""
     return [{"key": field["key"], "label": str(field.get("label") or field["key"])}
             for field in fields]
+
+
+def _record_filter_fields(conn, active_id: Any, fields: list[dict],
+                          declared: list[str], picked: dict[str, str]) -> list[dict[str, Any]]:
+    """筛选条要画哪几栏、每栏有哪些值：值取库里这个字段真出现过的，最多 20 个、按值排序。
+
+    选项与当前值一起给：模板拿不到库，也认不出字段 key 对应的列在哪。
+    """
+    by_key = {field["key"]: field for field in fields}
+    out: list[dict[str, Any]] = []
+    for name in declared:
+        field = by_key[name]
+        expression, expression_params = _record_value_sql(field)
+        # 值只在子查询里算一次：同一个表达式出现四遍时参数也要配四遍，
+        # 少一遍就是运行时的占位符错配（这条查询真踩过）。
+        found = conn.execute(
+            "SELECT DISTINCT v FROM (SELECT " + expression + " AS v "
+            "FROM oams.interface_entries e "
+            "WHERE e.interface_id = %s AND e.status_entry = 'active' AND e.entry_mode = 'live'"
+            ") t WHERE t.v IS NOT NULL AND btrim(t.v) <> '' "
+            "ORDER BY v LIMIT " + str(RECORD_FILTER_LIMIT),
+            expression_params + [str(active_id)]).fetchall()
+        current = picked.get(name, "")
+        out.append({
+            "key": name,
+            "label": str(field.get("label") or name),
+            "value": current,
+            "options": [{"value": str(row["v"]), "label": str(row["v"]),
+                         "selected": str(row["v"]) == current} for row in found],
+        })
+    return out
+
+
+def _record_action_token(request: Any) -> str:
+    """行上动作那张表单的令牌：只有整页请求上才有，预览/只读的假请求给空串。
+
+    模块模板拿不到外壳的 `action_csrf`，而 transition 那边一定要令牌；令牌绑在会话
+    上、模板自己造不出来，所以按 `action_base` 同一路，随记录数据一起给。
+    """
+    if getattr(request, "cookies", None) is None:
+        return ""
+    return _form_token(request, ENTRY_ACTION_PURPOSE)
 
 
 def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
@@ -1144,6 +1242,15 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
         # 网址给的名字不认识：回这一页自己的默认排序，不是硬编码的那一个。
         sort = declared_sort
 
+    # 搜索与筛选：字段 key 只认这一页声明过、且模块 filter 里点名的（白名单取列名，
+    # 不拼串）。名字不认识的参数当没写——页面照常出来，不因为它报 500。
+    fields_by_key = {field["key"]: field for field in fields}
+    declared_filters = [str(key) for key in (list_params.get("filter") or [])
+                        if isinstance(key, str) and key in fields_by_key]
+    wanted_filters = _records_filters(request, declared_filters)
+    q = args["q"] if list_params.get("search") else None
+    declared_actions = entry_actions(descriptor) if list_params.get("action") else []
+
     rows: list[dict[str, Any]] = []
     total = 0
     pages = 1
@@ -1160,6 +1267,14 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
         if show_mine and member_id is not None:
             where.append("e.reported_by = %s")
             params.append(member_id)
+        if q:
+            where.append("e.title ILIKE %s")
+            params.append("%" + _like_escape(q) + "%")
+        for name, value in wanted_filters.items():
+            expression, expression_params = _record_value_sql(fields_by_key[name])
+            where.append(f"{expression} = %s")
+            params.extend(expression_params)
+            params.append(value)
         total = int(conn.execute(
             "SELECT count(*) AS n FROM oams.interface_entries e WHERE "
             + " AND ".join(where), params).fetchone()["n"])
@@ -1172,7 +1287,9 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
             "WHERE " + " AND ".join(where)
             + " ORDER BY " + RECORD_SORTS[sort]
             + " LIMIT %s OFFSET %s", params + [size, (page_no - 1) * size]).fetchall()
-        rows = [_record_row(entry, list_fields, member_id) for entry in found]
+        rows = [_record_row(entry, list_fields, member_id,
+                            descriptor=descriptor, actions=declared_actions)
+                for entry in found]
 
     detail = None
     detail_fields = _record_fields(fields, detail_params.get("fields"))
@@ -1209,6 +1326,15 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
         "detail_columns": _record_columns(detail_fields),
         "titles": {"list": str(list_params.get("title") or ""),
                    "detail": str(detail_params.get("title") or "")},
+        # 搜索词与当前生效的筛选（{字段 key: 值}）；模板拿它们回填搜索框与下拉。
+        "q": q or "",
+        "filters": wanted_filters,
+        "filter_fields": _record_filter_fields(conn, active_id, fields, declared_filters,
+                                               wanted_filters),
+        # 行上动作用的地址前缀（transition 那一跳要它，模板自己拼不出来）。
+        "action_base": f"/departments/{page['org_unit_id']}/{active_id}",
+        # 动作表单的令牌：绑在会话上，模块模板自己造不出来，所以随数据给。
+        "action_csrf": _record_action_token(request),
     }
 
 
@@ -2160,6 +2286,29 @@ def _apply_entry_action(conn, principal, page, entry, action: str, note: str) ->
             "to_word": target_word, "status": target_status, "note": reason or None}
 
 
+def _return_to(raw: Any, fallback: str) -> str:
+    """动作做完回哪：`?next=` 只收本站 `/departments/` 开头的相对地址，别的一律回这一页。
+
+    页面上那颗按钮会带上「我原来停在哪」（子页、页码、搜索词），成功与失败都回原地；
+    但回来的地址是请求给的，只接受本站这一段的相对路径——不能拿它当跳板。
+    """
+    text = str(raw or "").strip()
+    if not text.startswith("/departments/"):
+        return fallback
+    if text.startswith("//") or "://" in text or "\\" in text or any(
+            ch in text for ch in ("\n", "\r", "\t")):
+        return fallback
+    return text
+
+
+def _with_query(url: str, **values: Any) -> str:
+    """在一条相对地址上补上几个参数，其余照旧（子页、页码、搜索词都留着）。"""
+    parts = urllib.parse.urlsplit(url)
+    query = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+    query.update({key: str(value) for key, value in values.items()})
+    return urllib.parse.urlunsplit(("", "", parts.path, urllib.parse.urlencode(query), ""))
+
+
 @router.post("/departments/{org_unit_id}/{interface_id}/entries/{entry_id}/transition")
 def entry_transition(request: Request, org_unit_id: UUID, interface_id: UUID, entry_id: UUID,
                      csrf: str = Form(...), action: str = Form(...), note: str = Form("")):
@@ -2185,6 +2334,9 @@ def entry_transition(request: Request, org_unit_id: UUID, interface_id: UUID, en
     api.require_app_scope(principal, "entries:write")
     _check_form_token(request, csrf, ENTRY_ACTION_PURPOSE)
     base = f"/departments/{org_unit_id}/{interface_id}"
+    # 从记录列表的行上按下来时会带 ?next=（当前地址，含子页/页码/搜索词）：
+    # 成功与失败都回原地，不把人甩回列表第一页。
+    target = _return_to(request.query_params.get("next"), base)
     with connection() as conn:
         unit = _resolve_department(conn, principal, org_unit_id)
         if unit is None:
@@ -2212,9 +2364,9 @@ def entry_transition(request: Request, org_unit_id: UUID, interface_id: UUID, en
         try:
             _apply_entry_action(conn, principal, page, entry, action, note)
         except _EntryActionRefused as refused:
-            return RedirectResponse(url=base + "?error=" + urllib.parse.quote(str(refused)),
+            return RedirectResponse(url=_with_query(target, error=str(refused)),
                                     status_code=303)
-    return RedirectResponse(url=base + "?saved=transitioned", status_code=303)
+    return RedirectResponse(url=_with_query(target, saved="transitioned"), status_code=303)
 
 
 @router.post("/departments/{org_unit_id}/{interface_id}/entries/{entry_id}/files")

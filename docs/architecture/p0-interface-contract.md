@@ -75,7 +75,7 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `activity_feed` | display | `limit: int = 10`、`title: str = ""` | — | — | None |
 | `note_block` | display | `text: str` | — | — | None |
 | `lookup_box` | display | `key_field: str = "order_no"`、`label: str = ""`、`title: str = ""` | — | — | False |
-| `record_list` | display | `fields: list[str] = []`、`sort: str = "reported_at_desc"`（`reported_at_desc` / `reported_at_asc` / `title_asc`）、`page_size: int = 10`（5–50）、`show_mine: bool = false`、`title: str = ""` | — | — | None |
+| `record_list` | display | `fields: list[str] = []`、`sort: str = "reported_at_desc"`（`reported_at_desc` / `reported_at_asc` / `title_asc`）、`page_size: int = 10`（5–50）、`show_mine: bool = false`、`filter: list[str] = []`（允许筛选的字段 key，空＝不显示筛选条）、`search: bool = false`、`action: bool = false`、`title: str = ""` | — | — | None |
 | `record_detail` | display | `fields: list[str] = []`、`title: str = ""` | — | — | None |
 
 > **每块积木可以给自己起名字（2026-11-12 加）**：`progress_row`、`table`、`timeline`、`blocker_list`、`metric_input`、`evidence_gallery`、`flow_strip`、`status_chart`、`rank_list`、`activity_feed`、`lookup_box` 都接受可选的 `title`，写了就画在块头（`.wh-module-title`），不写就与从前一样不画。名字是给读的人看的，不改变任何取值、不参与汇总。`rank_list` 写了 `title` 就不再拼「〈指标名〉排行」。同一个理由让 `flow_strip` 的 `metrics`、`labels` 都变成可选：阶段已经定了、数字还没接的页面也要能存下来（只写 `labels` 时值显示「—」）。
@@ -438,6 +438,14 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 | `columns` | list | **列表用哪几列**：`[{key, label}]`，作者点名的顺序；没点名就是本页字段顺序。`label` 取字段的 `label`，没写就用 `key` |
 | `detail_columns` | list | **详情用哪几列**，形状同上 |
 | `titles` | dict | `{list: str, detail: str}`：两块各自的标题（模块的 `title` 参数），空串表示不画 |
+| `q` | str | 当前生效的搜索词（`?q=`）；这一页没写 `search: true` 时永远是空串 |
+| `filters` | dict | 当前生效的筛选：`{字段 key: 值}`；只有模块 `filter` 里点名的字段会进来 |
+| `filter_fields` | list | 筛选条要画哪几栏：`[{key, label, value, options: [{value, label, selected}]}]`；`options` 是库里这个字段真出现过的值（最多 20 个、按值排序），`value` 是当前选中的那一个 |
+| `action_base` | str | 行上动作的地址前缀（`/departments/<部门>/<页面>`）；模板不自己拼，用 `record_action_href()` |
+| `action_csrf` | str | 行上动作表单要的令牌：绑在会话上，模板自己造不出来，画 `<input type="hidden" name="csrf" value="{{ records.action_csrf }}">`；预览/只读视角是空串 |
+
+`rows` 的每一行另外带 `actions`：`[{key, label}]`，**只列这条记录按它现在的状态真能执行的动作**
+（页面 `actions` 里 `from` 与它当前状态词相符的那几个）；页面没写 `action: true` 时是空列表。
 
 **省掉 `sort` 同理**：省掉等于「按这一页模块参数里的 `sort`」，默认 `reported_at_desc`（最新在前）。
 想「这页默认按标题排」就写 `sort: title_asc`；临时换一种就在地址上显式写 `?sort=`。参数写了三个
@@ -449,8 +457,11 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 
 整页地址参数（普通 GET，没有脚本也能用）：`?page=<n>`（1 起，越界收敛到最后一页）、
 `?sort=`（三个值之一，不认识的回这一页声明的默认排序）、`?show_mine=1`（`1/true/on/yes` 为真，其余为假；
-**网址显式给了就以网址为准**，没给才用模块参数的声明）、`?record=<entry_id>`（打开那一行的详情；
-不是 UUID 或不属于本页生效版时详情为空，不报错）。
+**网址显式给了就以网址为准**，没给才用模块参数的声明）、`?q=<搜索词>`（只搜标题；这一页没写
+`search: true` 时忽略）、`?f_<字段 key>=<值>`（按该字段筛选，精确匹配；字段只认这一页声明过、
+且模块 `filter` 里点名的那几个，别的当没写）、`?record=<entry_id>`（打开那一行的详情；
+不是 UUID 或不属于本页生效版时详情为空，不报错）。搜索与筛选都从第 1 页算起，并且会跟着
+`record_href()` / `records_page_href()` 的链接走——翻页、点详情时条件不丢。
 
 **模板可用的 helper（jinja globals，和 `static_for` 同一路）**
 
@@ -460,9 +471,17 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 | `record_href(entry_id)` | str | 点一行看详情的整页地址，带着当前页码、排序与「只看本人」 |
 | `records_page_href(page)` | str | 翻页地址：页码换掉，排序与「只看本人」照旧；第 1 页会把 `page` 去掉 |
 | `records_mine_href()` | str | 「只看我提交的」开关的地址：同页把开关取反、页码回第 1 页。声明默认只看本人的页面上，这条链接会显式写 `show_mine=0` |
+| `records_form_action()` | str | 搜索框与筛选条**提交到哪**：当前地址的 path + `?tab=`（没有 tab 就裸 path）。表单只带 `q` 与 `f_<字段>`；页码与排序由服务端回到第 1 页 |
+| `record_action_href(entry_id)` | str | 行上动作按钮提交到哪：`/departments/<部门>/<页面>/entries/<id>/transition?next=<当前整页地址>`（含子页、页码、搜索词与筛选）。动作做完**成功失败都回原地** |
 
-三条带地址的 helper 都有一条兜底：没有整页请求（预览、只读视角）或参数不合法时返回空串，模板画成
-纯文字即可。另外两个排版助手：`display_time(value, fmt="%m-%d %H:%M")` 与模板过滤器 `| dt`，UTC 转
+带地址的 helper（`record_href` / `records_page_href` / `records_mine_href` / `records_form_action` /
+`record_action_href`）都有一条兜底：没有整页请求（预览、只读视角）或参数不合法时返回空串，模板画成
+纯文字即可。
+
+**`next` 只回本站这一段**：动作页回来的地址是请求给的，所以只接受以 `/departments/` 开头的相对
+路径；绝对地址、`//host/…`、反斜杠、换行/制表、以及别的站内路径（如 `/board`）一律忽略，回到这一页
+的裸地址——否则这颗按钮就成了一个开放跳转。成功补 `saved=transitioned`、被拒补 `error=<原因>`，
+两个参数都盖在原地址的参数上（`tab`、`page`、`q`、`f_*` 照旧留着）。另外两个排版助手：`display_time(value, fmt="%m-%d %H:%M")` 与模板过滤器 `| dt`，UTC 转
 上海时区，`None` 给 `—`。
 
 ### 6.6 多页容器：地址记着当前在第几页（2026-11-20 定）

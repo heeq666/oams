@@ -359,12 +359,18 @@ _register(
     ),
     _spec(
         "record_list", "记录列表", "display",
-        "把这一页已经提交的记录列出来：选字段、排序、分页，点一行看详情。",
+        "把这一页已经提交的记录列出来：选字段、排序、分页、搜索、按字段筛选，点一行看详情。",
         {"fields": _param("list[str]", default=[]),
          "sort": _param("str", default="reported_at_desc",
                         choices=("reported_at_desc", "reported_at_asc", "title_asc")),
          "page_size": _param("int", default=10, minimum=5, maximum=50),
          "show_mine": _param("bool", default=False),
+         # 允许筛选的字段 key：空列表＝不显示筛选条。只认这一页声明过的字段，
+         # 写错一个在保存时就报 FIELD_UNKNOWN（否则那一栏永远是空的、也不报错）。
+         "filter": _param("list[str]", default=[]),
+         "search": _param("bool", default=False),
+         # 行上出动作按钮：列的是这一条记录现在的状态真能执行的动作（页面 actions 声明）。
+         "action": _param("bool", default=False),
          "title": _param("str", default="")},
     ),
     _spec(

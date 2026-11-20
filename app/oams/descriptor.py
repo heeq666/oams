@@ -585,6 +585,30 @@ def _check_tabs(problems: _Problems, modules: Any) -> None:
             seen.add(key)
 
 
+def _check_record_filter(problems: _Problems, wanted: Any, field_keys: set[str],
+                         path: str) -> None:
+    """筛选条能用的字段必须是这一页声明过的：写错一个就是一条永远空着的下拉框。"""
+    if wanted is None:
+        return
+    if not isinstance(wanted, list):
+        problems.add("DATA_RULE_VIOLATION", f"{path}.params.filter",
+                     "filter 要写成字段 key 的列表，例如 [\"status\"]；空列表＝不显示筛选条")
+        return
+    seen: set[str] = set()
+    for index, key in enumerate(wanted):
+        if not isinstance(key, str) or not key.strip():
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.filter[{index}]",
+                         "filter 里每一项都要是这一页的字段 key")
+        elif key not in field_keys:
+            problems.add("FIELD_UNKNOWN", f"{path}.params.filter[{index}]",
+                         f"这一页没有字段 {key!r}，筛选条上这一栏会永远是空的")
+        elif key in seen:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.filter[{index}]",
+                         f"字段 {key!r} 在 filter 里写了两次")
+        else:
+            seen.add(key)
+
+
 def _check_record_modules(problems: _Problems, modules: Any, field_keys: set[str]) -> None:
     """只读列表与详情的形态：字段名得是这一页真的有的，详情整页最多一条。
 
@@ -601,7 +625,9 @@ def _check_record_modules(problems: _Problems, modules: Any, field_keys: set[str
             continue
         if kind == "record_detail":
             details += 1
-        listed = (node.get("params") or {}).get("fields")
+        params = node.get("params") or {}
+        _check_record_filter(problems, params.get("filter"), field_keys, path)
+        listed = params.get("fields")
         if listed is None:
             continue
         if not isinstance(listed, list):
