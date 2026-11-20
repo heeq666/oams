@@ -56,7 +56,7 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `rows` | container | `gap: str = "md"` | — | — | — |
 | `grid` | container | `columns: int = 3`、`gap: str = "md"` | — | — | — |
 | `card` | container | `title: str` | — | — | — |
-| `tabs` | container | `labels: list[str]` | — | — | — |
+| `tabs` | container | `labels: list[str]`、`keys: list[str] = []` | — | — | — |
 | `divider` | container | `label: str = ""` | — | — | — |
 | `spacer` | container | `size: str = "md"` | — | — | — |
 | `page_nav` | container | — | — | — | — |
@@ -462,6 +462,33 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 三条带地址的 helper 都有一条兜底：没有整页请求（预览、只读视角）或参数不合法时返回空串，模板画成
 纯文字即可。另外两个排版助手：`display_time(value, fmt="%m-%d %H:%M")` 与模板过滤器 `| dt`，UTC 转
 上海时区，`None` 给 `—`。
+
+### 6.6 多页容器：地址记着当前在第几页（2026-11-20 定）
+
+`tabs` 是一个页面里的几个子页（比如「清单」「登记」）：**一个标签一页，一页装自己的块**，
+切换是整页 GET，刷新、收藏、前进后退都还在那一页上。
+
+- **哪个子页**由整页地址的 `?tab=<key>` 决定。`keys` 是每页在地址里的名字（`list`、`fill`…），
+  与 `labels` 一一对应；作者不写 `keys` 就用序号 `1`、`2`…（旧描述符一行都不用改）。
+- **没写或写错**都回第 1 页；序号与 key 都认（`?tab=2` 与 `?tab=fill` 等价）。
+- **只渲染当前那一页**：别的子页的模块不出现在 HTML 里——它们的输入框不会被算成本页画到的
+  字段，也不会被只会看这一页的人看到。
+- **`labels` 必须与子页一一对应**：多写一个标签等于多一个点进去是空的按钮，保存时就报错。
+- **外壳按当前子页算**：这一页有没有录入型模块（`has_entry_modules`）只看当前子页那一棵子树。
+  所以「清单」页顶上不画录入表单，「登记」页才有；补位输入框同理。
+
+模板可用的两条 helper（走 jinja globals，模板上下文仍是 §6 那五个键）：
+
+| helper | 返回 | 说明 |
+|---|---|---|
+| `tabs_state()` | `{tabs: [{key, title, href, active}], current}` | 切换条的数据；`current` 是当前子页的 key。模板不用把 `module` 传进来 |
+| `tab_panes()` | `[{index, key, label, active, html}]` | 每页一条，**只有当前那页的 `html` 非空**；模板画 `selectattr('html')` 那一条即可 |
+
+`tabs_state()` 给的 `href` **只带 `?tab=<key>`**：换子页就回到那一页的干净开头，不带上一个
+子页的页码、筛选与详情。反过来，记录列表的 `record_href()` / `records_page_href()` /
+`records_mine_href()` 会把当前的 `tab` 原样带上——清单在第 2 个子页里翻页，翻完仍停在第 2 个。
+没有整页请求时（预览、只读视角）两条 helper 给空地址，模板画成纯文字即可。一个子页都没挂的
+`tabs` 连切换条都不画（B1：一排点进去是空的按钮比什么都没有更糟）。
 
 ---
 

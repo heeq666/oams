@@ -1853,7 +1853,8 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         "can_fill": can_fill,
         # 这一页有没有录入型模块：只有查看块（记录列表/详情）时没有可填的东西，
         # 模板据此不画提交表单——画出来点下去只会被必填拦回来。
-        "has_entry_modules": has_entry_modules(page["descriptor"]),
+        "has_entry_modules": has_entry_modules(page["descriptor"],
+                                               str(request.query_params.get("tab") or "")),
         # 被共享进来的部门：能看开给的那几页，但不给建页入口（那边建页仍要
         # `can_access_org_unit`）。模板据这一个开关决定画不画「＋ 新页面」。
         "can_build": unit_owned,
@@ -3574,7 +3575,8 @@ def _interface_fill_page(request: Request, row: dict[str, Any], *, latest: dict[
         "interface": row, "rendered": rendered, "latest": latest,
         # 只有查看块的一页没有可填的东西：模板据此不画提交表单（画出来点下去
         # 只会被必填拦回来，页面上根本没有那个输入框）。
-        "has_entry_modules": has_entry_modules(descriptor),
+        "has_entry_modules": has_entry_modules(descriptor,
+                                               str(request.query_params.get("tab") or "")),
         "member": _member(request), "saved": saved, "error": error,
         "csrf": _form_token(request, "oams:interface-form:v1")}, status_code=status_code)
 

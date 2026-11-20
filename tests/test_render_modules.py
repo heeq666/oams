@@ -818,11 +818,17 @@ def test_metric_key_is_escaped_inside_the_data_attribute():
     assert "<script>" not in html
 
 
-def test_tabs_render_one_panel_per_child():
-    html = render_interface(one("tabs"), VALUES, AGGREGATES)
-    assert html.count('class="wh-tabpanel"') == 2
-    assert html.count('class="wh-tab') >= 2
-    assert "<script" not in html          # no JavaScript for the tabs
+def test_tabs_render_only_the_current_page():
+    """多页容器只画当前那一页：别页的块连 HTML 都不出现（切换是整页 GET）。"""
+    tree = {"key": "pages", "type": "tabs", "params": {"labels": ["概览", "明细"]},
+            "children": [{"key": "a", "type": "note_block", "params": {"text": "概览里的字"}},
+                         {"key": "b", "type": "note_block", "params": {"text": "明细里的字"}}]}
+    html = render_interface(page(tree), VALUES, AGGREGATES)
+    assert "概览里的字" in html
+    assert "明细里的字" not in html
+    assert html.count('class="wh-tabpanel"') == 1
+    assert html.count('class="wh-tab') >= 2       # 切换条上两页都列着
+    assert "<script" not in html                  # no JavaScript for the tabs
 
 
 def test_table_rows_are_numbered_so_each_becomes_one_record():
@@ -1028,13 +1034,15 @@ def test_an_interior_spacer_still_draws():
     assert "wh-spacer" in html
 
 
-def test_tabs_grey_out_a_label_with_no_pane():
-    tree = {"type": "tabs", "params": {"labels": ["概览", "明细", "没有内容"]},
-            "children": [LEAF]}
+def test_tabs_without_pages_draw_no_switch_bar():
+    """一个子页都没挂：连切换条都不画——一排点进去是空的按钮比什么都没有更糟。
+
+    「标签比子页多」不再画成灰片，而是保存时就报错（见 tests/test_tabs_pages.py）。
+    """
+    tree = {"type": "tabs", "params": {"labels": ["概览", "明细"]}, "children": []}
     html = render_interface(page(tree), VALUES, AGGREGATES)
-    assert "没有内容" in html
-    assert 'class="wh-tab wh-tab-off"' in html
-    assert 'aria-disabled="true"' in html
+    assert "概览" not in html
+    assert "wh-tabbar" not in html
 
 
 def test_tabs_of_only_blank_panes_draw_nothing():

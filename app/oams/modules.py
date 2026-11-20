@@ -227,8 +227,9 @@ _register(
     ),
     _spec(
         "tabs", "标签页", "container",
-        "按标签切换子模块。",
-        {"labels": _param("list[str]", required=True)},
+        "按标签切换子模块：一个标签一页，地址记着当前在第几页（?tab=），切换整页刷新。",
+        {"labels": _param("list[str]", required=True),
+         "keys": _param("list[str]", default=[])},
     ),
     _spec(
         "divider", "分隔线", "container",

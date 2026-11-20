@@ -536,6 +536,47 @@ def _check_page_nav(problems: _Problems, modules: Any) -> None:
                              "页内导航的每一项必须是一张卡片（card）：卡片标题就是导航项的名字")
 
 
+def _check_tabs(problems: _Problems, modules: Any) -> None:
+    """标签页的 `keys`：要么不写（地址里就是序号 1、2…），要么与标签一一对应、不重名。
+
+    `keys` 只用来记「现在在哪一页」（`?tab=`），写错不会报错——页面只会切回第 1
+    页，人以为按钮坏了。所以数量对不上、重名、空串都在这里当场说清是哪个标签。
+    """
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "tabs":
+            continue
+        params = _module_params(node)
+        labels = params.get("labels")
+        label_count = len(labels) if isinstance(labels, list) else 0
+        page_count = len([kid for kid in node.get("children") or [] if isinstance(kid, dict)])
+        if label_count != page_count:
+            problems.add("DATA_RULE_VIOLATION", path,
+                         f"{path} 的 labels 要与子页一一对应：写了 {label_count} 个标签，"
+                         f"却挂了 {page_count} 个子页——多出来的标签点进去是空的")
+            continue
+        if "keys" not in params:
+            continue
+        given = params.get("keys")
+        if not isinstance(given, list):
+            continue  # 类型本身由参数校验负责
+        if len(given) != label_count:
+            problems.add("DATA_RULE_VIOLATION", path,
+                         f"{path} 的 keys 要与 labels 一一对应：labels 有 {label_count} 个，"
+                         f"keys 给了 {len(given)} 个")
+            continue
+        seen: set[str] = set()
+        for index, item in enumerate(given):
+            key = item.strip() if isinstance(item, str) else ""
+            if not key:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.keys[{index}]",
+                             "keys 里每一项都要是非空字符串（只用来记地址，例如 list、fill）")
+                continue
+            if key in seen:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.keys[{index}]",
+                             f"keys 里 {key!r} 重名了：地址里的 tab 就是 key，重名分不清是哪一页")
+            seen.add(key)
+
+
 def _check_record_modules(problems: _Problems, modules: Any, field_keys: set[str]) -> None:
     """只读列表与详情的形态：字段名得是这一页真的有的，详情整页最多一条。
 
@@ -580,6 +621,7 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
     for message in validate_module_tree(modules):
         problems.append(message)
     _check_page_nav(problems, modules)
+    _check_tabs(problems, modules)
     _check_record_modules(problems, modules, field_keys)
 
     if not isinstance(modules, list):

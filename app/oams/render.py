@@ -96,7 +96,7 @@ _CONTRACT_TABLE: tuple[tuple, ...] = (
     ("rows", "container", "行", {"gap": "md"}, (), (), None),
     ("grid", "container", "网格", {"columns": 3, "gap": "md"}, (), (), None),
     ("card", "container", "卡片", {"title": ""}, (), (), None),
-    ("tabs", "container", "标签页", {"labels": []}, (), (), None),
+    ("tabs", "container", "标签页", {"labels": [], "keys": []}, (), (), None),
     ("divider", "container", "分隔线", {"label": ""}, (), (), None),
     ("spacer", "container", "留白", {"size": "md"}, (), (), None),
     ("progress_row", "input", "进度行",
@@ -314,6 +314,8 @@ class _RenderState:
 _STATE: contextvars.ContextVar = contextvars.ContextVar("oams_render_state", default=None)
 _DEPTH: contextvars.ContextVar = contextvars.ContextVar("oams_render_depth", default=0)
 _STACK: contextvars.ContextVar = contextvars.ContextVar("oams_render_stack", default=())
+#: 正在画的子页容器（`tabs`）：`tabs_state()` 靠它知道是哪一组。
+_TABS_STACK: contextvars.ContextVar = contextvars.ContextVar("oams_tabs_stack", default=())
 
 
 def _state() -> _RenderState:
@@ -838,20 +840,113 @@ def layout_children(module: Any) -> list:
     return pairs
 
 
-def tab_panes(module: Any) -> list:
-    """Tabs as (index, label, rendered html), keeping labels aligned to children.
+def tab_labels(module: Any) -> list:
+    """每个子页的标题：作者写的 `labels`，一个字都不猜。"""
+    return [str(item) for item in _as_list(params_of(module).get("labels"))]
 
-    Panes are rendered here rather than in the template because a blank pane
-    must not shift the labels: label N stays with child N even when a neighbour
-    draws nothing.
+
+def tab_keys(module: Any) -> list:
+    """每个子页在地址里的名字：作者给了 `keys` 就用它，没给就是序号（1 起）。
+
+    key 只用来记「现在在哪一页」（`?tab=<key>`）。作者不写，旧描述符一行都不用改，
+    地址里就是 `?tab=1`、`?tab=2`。
     """
-    labels = [str(item) for item in _as_list(params_of(module).get("labels"))]
+    labels = tab_labels(module)
+    given = [str(item).strip() for item in _as_list(params_of(module).get("keys"))]
+    keys: list[str] = []
+    for index in range(len(labels)):
+        named = given[index] if index < len(given) else ""
+        keys.append(named or str(index + 1))
+    return keys
+
+
+def tab_of(request: Any) -> str:
+    """整页地址里的 `?tab=`；没有请求（预览、只读视角）就是空串。"""
+    query = getattr(request, "query_params", None)
+    if query is None:
+        return ""
+    return str(query.get("tab") or "").strip()
+
+
+def requested_tab() -> str:
+    """当前渲染用的整页请求里的 `?tab=`。"""
+    state = _STATE.get()
+    return tab_of(state.request if state is not None else None)
+
+
+def tab_index(module: Any, wanted: str = "") -> int:
+    """当前子页的序号（0 起）：`?tab=` 认 key，也认 1 起的序号；写错回第 1 页。"""
+    keys = tab_keys(module)
+    if not keys:
+        return 0
+    asked = str(wanted).strip()
+    if asked:
+        if asked in keys:
+            return keys.index(asked)
+        if asked.isdigit() and 1 <= int(asked) <= len(keys):
+            return int(asked) - 1
+    return 0
+
+
+def tab_panes(module: Any = None) -> list:
+    """子页列表：每页一条 {index, key, label, active, html}，只画当前那一页。
+
+    以前一次把每一页都渲出来、靠 CSS 藏起别的页；现在切换是整页 GET，没被切到
+    的那几页不该出现在 HTML 里——否则它们的输入框会被当成「这一页画到的字段」，
+    只读的子页也会带着录入块。
+    """
+    if not isinstance(module, dict):
+        stack = _TABS_STACK.get()
+        module = stack[-1] if stack else None
+    if not isinstance(module, dict):
+        return []
+    labels = tab_labels(module)
+    keys = tab_keys(module)
     kids = children_of(module)
+    active = tab_index(module, requested_tab())
     panes = []
-    for index, child in enumerate(kids):
-        label = labels[index] if index < len(labels) else f"标签 {index + 1}"
-        panes.append({"index": index, "label": label, "html": render_module(child)})
+    for index, label in enumerate(labels):
+        child = kids[index] if index < len(kids) else None
+        html = render_module(child) if (child is not None and index == active) else ""
+        panes.append({"index": index, "key": keys[index], "label": label,
+                      "html": html, "active": index == active})
     return panes
+
+
+def _tab_href(key: str) -> str:
+    """切到某一页的整页地址：只带 `?tab=`，不带页码、筛选与详情。
+
+    换子页就该回到那一页的干净开头——带着上一个子页的 `page=2`、`record=<id>`
+    过去，人会落在一个不属于这一页的页码或详情上。
+    """
+    state = _STATE.get()
+    request = state.request if state is not None else None
+    path = getattr(getattr(request, "url", None), "path", "") or ""
+    if not path or not key:
+        return ""
+    return f"{path}?{urlencode({'tab': key})}"
+
+
+def tabs_state(module: Any = None) -> dict:
+    """切换条的数据：{tabs: [{key, title, href, active}], current}。
+
+    模板里直接调 `tabs_state()` 就是正在画的那一组子页（渲染器记着这一组，所以
+    不用把 module 传进来）。没有整页请求时（预览、只读视角）href 是空串，模板
+    画成纯文字即可。
+    """
+    if not isinstance(module, dict):
+        stack = _TABS_STACK.get()
+        module = stack[-1] if stack else None
+    if not isinstance(module, dict) or not children_of(module):
+        # 一个子页都没挂：连切换条都不画（B1）——一排点进去什么也没有的按钮，
+        # 比什么都没有更让人以为页面坏了。
+        return {"tabs": [], "current": ""}
+    labels = tab_labels(module)
+    keys = tab_keys(module)
+    active = tab_index(module, requested_tab())
+    tabs = [{"key": keys[index], "title": labels[index], "href": _tab_href(keys[index]),
+             "active": index == active} for index in range(len(labels))]
+    return {"tabs": tabs, "current": keys[active] if active < len(keys) else ""}
 
 
 def tab_orphan_labels(module: Any) -> list:
@@ -950,6 +1045,11 @@ def _records_href(**extra: Any) -> str:
         # 预览、只读视角没有整页请求：不给链接，模板画成纯文字即可。
         return ""
     query: dict[str, str] = {}
+    # 子页跟着走：记录列表放在多页容器的第二个子页里时，翻页/点详情/切「只看我
+    # 提交的」都不能退回第 1 页（其余无关参数照旧不带）。
+    tab = tab_of(request)
+    if tab:
+        query["tab"] = tab
     # 跟这一页声明的默认排序比：省掉 sort 时回到作者写的那个，只有不一样才写进地址。
     declared_sort = str(records.get("sort_default") or "reported_at_desc")
     sort = records.get("sort") or declared_sort
@@ -1084,6 +1184,7 @@ _ENV.globals.update({
     "rendered_children": rendered_children,
     "layout_children": layout_children,
     "tab_panes": tab_panes,
+    "tabs_state": tabs_state,
     "tab_orphan_labels": tab_orphan_labels,
     "bucket": bucket,
     "private_note": private_note,
@@ -1127,6 +1228,7 @@ def render_module(module: Any) -> Markup:
 
     token_depth = _DEPTH.set(depth)
     token_stack = _STACK.set(_STACK.get() + (module,))
+    token_tabs = _TABS_STACK.set(_TABS_STACK.get() + (module,)) if key == "tabs" else None
     try:
         template = _ENV.get_template(template_name(key))
         # 上下文就是契约 §6 那五个键，别往里加：模板要什么数据走 helper（jinja
@@ -1138,6 +1240,8 @@ def render_module(module: Any) -> Markup:
     finally:
         _DEPTH.reset(token_depth)
         _STACK.reset(token_stack)
+        if token_tabs is not None:
+            _TABS_STACK.reset(token_tabs)
 
 
 def _aggregatable(module: dict, spec: Any) -> Any:
@@ -1273,14 +1377,40 @@ def entry_modules(descriptor: dict) -> list[dict]:
                 found.append(node)
             walk(node.get("children"))
 
-    if isinstance(descriptor, dict):
-        walk(descriptor.get("modules"))
+    walk(nodes_of(descriptor))
     return found
 
 
-def has_entry_modules(descriptor: dict) -> bool:
-    """这一页有没有录入型模块；没有就是「只用来查看」。"""
-    return bool(entry_modules(descriptor))
+def nodes_of(descriptor: Any) -> list:
+    """顶层模块列表（传列表进来就原样当列表）。"""
+    if isinstance(descriptor, dict):
+        return _as_list(descriptor.get("modules"))
+    return _as_list(descriptor)
+
+
+def visible_modules(descriptor: Any, wanted: str = "") -> list:
+    """当前子页那一棵子树：顶层第一个 `tabs` 的第 N 个 child；没有 tabs 就是整页。
+
+    「当前」由整页地址的 `?tab=` 决定，跟渲染用的是同一个判据；写错或没写就是
+    第 1 页。外壳要画的录入表单、补位输入框都按这棵子树算——否则作者把「清单」
+    和「登记」分到两个子页，切到清单时页面顶上还挂着一张表单。
+    """
+    modules = nodes_of(descriptor)
+    for node in modules:
+        if not isinstance(node, dict) or node.get("type") != "tabs":
+            continue
+        kids = children_of(node)
+        index = tab_index(node, wanted if wanted else requested_tab())
+        return [kids[index]] if index < len(kids) else []
+    return modules
+
+
+def has_entry_modules(descriptor: Any, tab: str = "") -> bool:
+    """当前子页有没有录入型模块；没有就是「只用来查看」。
+
+    只算当前子页那一棵子树：整页都算的话，切到清单子页时外壳还画着录入表单。
+    """
+    return bool(entry_modules(visible_modules(descriptor, tab)))
 
 
 def _unshown_fields_block(state: "_RenderState", mode: str) -> str:
@@ -1362,7 +1492,7 @@ def _render(descriptor: dict, values: dict | None, aggregates: dict | None,
                          fields_by_key=fields, key_by_standard=key_by_standard,
                          status_words=status_words, seen_fields={}, uid_seq=0,
                          lookup=lookup, records=records, request=request,
-                         has_entry_modules=has_entry_modules(descriptor))
+                         has_entry_modules=has_entry_modules(descriptor, tab_of(request)))
     token_state = _STATE.set(state)
     token_depth = _DEPTH.set(0)
     token_stack = _STACK.set(())
