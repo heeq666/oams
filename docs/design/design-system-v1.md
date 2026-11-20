@@ -400,7 +400,7 @@ GROUP · 浮层（在 B2）： Tooltip、 Menu（面板 200 宽、圆角 18 —�
 | `bg/subtle` | `--subtle` | `--oams-fill` | #F5F5F5 |
 | `fill/hover` | `--hover` | `--oams-hover` | #E5E5E5 |
 | `text/primary` | `--ink` | `--oams-ink` | #0A0A0A |
-| `text/secondary` | `--ink-2` | — | #525252 |
+| `text/secondary` | `--ink-2` | `--oams-ink-2` | #525252 |
 | `text/muted` | `--muted` | `--oams-muted` | #737373 |
 | `border/default` | `--line` | `--oams-line` | #E5E5E5 |
 | `border/strong` | — | `--oams-line-strong` | #D4D4D4 |

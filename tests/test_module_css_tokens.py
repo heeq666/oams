@@ -289,11 +289,36 @@ def test_tab_chip_carries_no_frame_of_its_own():
 
 
 def test_the_current_chip_draws_a_two_pixel_line_over_the_track():
-    """当前项压在通栏那条浅线上：2 的深线往下让 1 覆盖浅线，并排画会变成 3 的粗线。"""
+    """当前项压在通栏那条浅线上：2 的横条往下让 1 覆盖浅线，并排画会变成 3 的粗线。
+
+    2026-11-20 老大指出高亮横条与底栏那枚不一样，改成同一套：2 高、4 圆角、
+    `--oams-ink-2`（#525252），不再是通到段边的直角深条。
+    """
     on = only_rule(".wh-tab.is-on")
     assert declaration(on, "color") == "var(--oams-ink)"
-    assert declaration(on, "box-shadow") == "inset 0 -2px 0 var(--oams-accent)"
+    assert "box-shadow" not in on.decls, "横条改由 ::after 画，别再留 box-shadow"
     assert px(on, "margin-bottom") == -1
+
+    chip = only_rule(".wh-tab")
+    assert declaration(chip, "position") == "relative", "横条要相对芯片定位"
+
+    bar = only_rule(".wh-tab.is-on::after")
+    assert declaration(bar, "content") == '""'
+    assert declaration(bar, "position") == "absolute"
+    assert px(bar, "left") == 0
+    assert px(bar, "right") == 0
+    assert px(bar, "bottom") == 0
+    assert px(bar, "height") == 2
+    assert declaration(bar, "border-radius") == "var(--oams-radius-micro)"
+    assert declaration(bar, "background") == "var(--oams-ink-2)"
+
+
+def test_the_tab_bar_reuses_the_shell_secondary_ink():
+    """模块层补 `--oams-ink-2`（#525252），与外壳 `--ink-2` 同值：两层值相同但各写一份。"""
+    hits = [r for r in TOP_LEVEL if "--oams-ink-2" in r.decls]
+    assert len(hits) == 1, f"--oams-ink-2 应只在一个作用域里声明一次，实际 {len(hits)} 处"
+    assert ".wh-interface" in hits[0].selectors
+    assert hits[0].decls["--oams-ink-2"] == "#525252"
 
 
 def test_tab_panel_carries_no_face_of_its_own():

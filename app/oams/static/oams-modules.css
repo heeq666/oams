@@ -36,6 +36,8 @@
   --oams-bg: #ffffff;
   --oams-bg-muted: #fafafa;
   --oams-ink: #0A0A0A;
+  /* 次级文字：#525252，与外壳 --ink-2 同值；切换条当前项那道 2 的横条用它。 */
+  --oams-ink-2: #525252;
   --oams-muted: #737373;
   --oams-accent: #171717;
   --oams-on-accent: #FAFAFA;
@@ -421,6 +423,7 @@
   border: 0;
   border-radius: 0;
   text-decoration: none;
+  position: relative;
 }
 
 .wh-tabbar a.wh-tab {
@@ -436,12 +439,23 @@
   outline-offset: -2px;
 }
 
-/* 当前页：字转深、底下一道 2 的深线压在通栏那条 1 的浅线上。
+/* 当前页：字转深，底下一道 2 的横条压在通栏那条 1 的浅线上。
+   横条跟底栏当前项那枚一模一样（2 高、4 圆角、--oams-ink-2），
    往下让 1 是为了盖住通栏那条线——并排着画会变成一道 3 的粗线。 */
 .wh-tab.is-on {
   color: var(--oams-ink);
-  box-shadow: inset 0 -2px 0 var(--oams-accent);
   margin-bottom: -1px;
+}
+
+.wh-tab.is-on::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: var(--oams-radius-micro);
+  background: var(--oams-ink-2);
 }
 
 /* 面板不自带面：外面没有 18 的框，子页里的模块各自带自己的块面。
