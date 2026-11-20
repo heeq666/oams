@@ -130,6 +130,8 @@ def build(modules: list) -> list:
     listed.setdefault("params", {})
     listed["params"]["filter"] = ["status"]
     listed["params"]["search"] = True
+    # 少了这一条，数据层不会算每行能做什么动作，按钮一个都不出（不是模板的问题）。
+    listed["params"]["action"] = True
     detail.setdefault("key", "ticket_detail")
     rhythm.setdefault("key", "rhythm")
 
