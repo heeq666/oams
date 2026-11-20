@@ -450,8 +450,9 @@
 .wh-tab.is-on::after {
   content: "";
   position: absolute;
-  left: 0;
-  right: 0;
+  /* 让出芯片的 padding: 0 2，横条才与文字同宽（底栏那条是贴着文字块画的）。 */
+  left: 2px;
+  right: 2px;
   bottom: 0;
   height: 2px;
   border-radius: var(--oams-radius-micro);

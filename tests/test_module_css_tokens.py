@@ -305,8 +305,9 @@ def test_the_current_chip_draws_a_two_pixel_line_over_the_track():
     bar = only_rule(".wh-tab.is-on::after")
     assert declaration(bar, "content") == '""'
     assert declaration(bar, "position") == "absolute"
-    assert px(bar, "left") == 0
-    assert px(bar, "right") == 0
+    # 让出芯片的 padding: 0 2，横条才与文字同宽（2026-11-20 负责人定）
+    assert px(bar, "left") == 2
+    assert px(bar, "right") == 2
     assert px(bar, "bottom") == 0
     assert px(bar, "height") == 2
     assert declaration(bar, "border-radius") == "var(--oams-radius-micro)"
