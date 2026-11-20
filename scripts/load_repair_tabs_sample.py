@@ -126,6 +126,10 @@ def build(modules: list) -> list:
     # 放进容器里就必须有 key（校验按容器 children 逐节点要）：原页面上它们是顶层
     # 叶子、没写 key，重排到子页里要补上。
     listed.setdefault("key", "ticket_list")
+    # 清单上方那一行：按状态筛、能搜标题。
+    listed.setdefault("params", {})
+    listed["params"]["filter"] = ["status"]
+    listed["params"]["search"] = True
     detail.setdefault("key", "ticket_detail")
     rhythm.setdefault("key", "rhythm")
 

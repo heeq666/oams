@@ -41,7 +41,11 @@ TICKETS = [
     ("IT-2026-1119-01", "五楼会议室话筒有杂音", "planned", 0, "",
      "等分配", "ADMIN001", 4),
 ]
-STATUS_WORDS = {"planned": "待接单", "in_progress": "处理中", "blocked": "被卡住", "done": "已完成"}
+# 部门词表（页面 descriptor 的 status_map）里「被卡住」不在其中：blocked 这一态页面给了
+# 两个说法（等厂商 / 等配件），所以按工单号指定，别拿一个通用词凑——凑出来的词筛不出来、
+# 状态胶囊也认不出。
+STATUS_WORDS = {"planned": "待接单", "in_progress": "处理中", "done": "已完成"}
+BLOCKED_WORDS = {"IT-2026-1113-01": "等厂商", "IT-2026-1118-01": "等配件"}
 
 
 def main() -> int:
@@ -98,7 +102,8 @@ def main() -> int:
                 (interface_id, ticket_no)).fetchone()
             if exists is not None:
                 continue
-            extra = {"ticket_no": ticket_no, "status": STATUS_WORDS[status]}
+            word = BLOCKED_WORDS.get(ticket_no) if status == "blocked" else STATUS_WORDS[status]
+            extra = {"ticket_no": ticket_no, "status": word}
             conn.execute(
                 """INSERT INTO oams.interface_entries
                    (interface_id, title, status, progress_value, blocked_reason,
