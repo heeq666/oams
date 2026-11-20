@@ -50,8 +50,9 @@ from oams import (admin_labels, api, collab, files as evidence_files, metrics, r
                   security, sensitive_fields)
 from oams.config import settings
 from oams.db import connection
-from oams.descriptor import (action_applies, action_for, action_target_status,
-                             entry_actions, recorded_approval_gaps, validate_descriptor)
+from oams.descriptor import (STANDARD_STATUSES, action_applies, action_for,
+                             action_target_status, entry_actions,
+                             recorded_approval_gaps, validate_descriptor)
 from oams.render import (RenderError, display_text, display_time, has_entry_modules,
                          has_record_modules, params_of, render_interface, render_preview,
                          render_read_only, STATUS_TEXT as render_status_text)
@@ -1274,7 +1275,7 @@ def _like_escape(text: str) -> str:
 
 def _record_nodes(descriptor: dict) -> dict[str, dict | None]:
     """这一页上第一个记录列表与第一个记录详情（放在容器里的也算）。"""
-    found: dict[str, dict | None] = {"record_list": None, "record_detail": None}
+    found: dict[str, dict | None] = {"record_list": None, "record_detail": None, "board": None}
     pending = list(descriptor.get("modules") or [])
     while pending:
         node = pending.pop(0)
@@ -1424,6 +1425,172 @@ def _record_action_token(request: Any) -> str:
     return _form_token(request, ENTRY_ACTION_PURPOSE)
 
 
+def _record_where(*, active_id: Any, fields: dict[str, dict], member_id: Any,
+                  show_mine: bool, q: str | None,
+                  filters: dict[str, str]) -> tuple[list[str], list[Any]]:
+    """列表与看板共用的一处取数口径：本页 active 版、active 条目、live 模式。
+
+    `record_list` 与 `board` 都从这里拿 where——两处各写一套的话，同一条记录会在
+    清单里看得到、在看板上消失（或者反过来），读的人只会以为系统坏了。
+    """
+    where = ["e.interface_id = %s", "e.status_entry = 'active'", "e.entry_mode = 'live'"]
+    params: list[Any] = [str(active_id)]
+    if show_mine and member_id is not None:
+        where.append("e.reported_by = %s")
+        params.append(member_id)
+    if q:
+        where.append("e.title ILIKE %s")
+        params.append("%" + _like_escape(q) + "%")
+    for name, value in filters.items():
+        expression, expression_params = _record_value_sql(fields[name])
+        where.append(f"{expression} = %s")
+        params.extend(expression_params)
+        params.append(value)
+    return where, params
+
+
+def _record_count(conn, *, active_id: Any, fields: dict[str, dict], member_id: Any,
+                  show_mine: bool = False, q: str | None = None,
+                  filters: dict[str, str] | None = None) -> int:
+    where, params = _record_where(active_id=active_id, fields=fields, member_id=member_id,
+                                  show_mine=show_mine, q=q, filters=filters or {})
+    return int(conn.execute(
+        "SELECT count(*) AS n FROM oams.interface_entries e WHERE " + " AND ".join(where),
+        params).fetchone()["n"])
+
+
+def _record_entries(conn, *, active_id: Any, fields: dict[str, dict], member_id: Any,
+                    show_mine: bool = False, q: str | None = None,
+                    filters: dict[str, str] | None = None,
+                    sort: str = "reported_at_desc",
+                    limit: int = RECORD_PAGE_SIZE, offset: int = 0) -> list[dict]:
+    """按整页口径取一段记录（列表的一页、或看板最近 200 条），同一条 SQL。"""
+    where, params = _record_where(active_id=active_id, fields=fields, member_id=member_id,
+                                  show_mine=show_mine, q=q, filters=filters or {})
+    order = RECORD_SORTS.get(sort) or RECORD_SORTS["reported_at_desc"]
+    return conn.execute(
+        "SELECT " + RECORD_COLUMNS + ", m.display_name AS reporter_name "
+        "FROM oams.interface_entries e "
+        "LEFT JOIN oams.workforce_members m ON m.member_id = e.reported_by "
+        "WHERE " + " AND ".join(where)
+        + " ORDER BY " + order
+        + " LIMIT %s OFFSET %s", params + [limit, offset]).fetchall()
+
+
+#: 看板最多排这么多条：再多一屏也看不完，页尾说明「只排了最近的这些」。
+BOARD_LIMIT = 200
+#: 记录的值不在声明的列里 / 根本没填：各落一列，有记录才出。
+BOARD_OTHER = "其他"
+BOARD_BLANK = "未填写"
+
+
+def _board_plan(descriptor: dict, field: dict) -> tuple[str, list[tuple[str, str]]]:
+    """看板有哪些列、什么顺序：状态按字段 `options` 的顺序，枚举按 `options`。
+
+    为什么状态列也以 `options` 为准而不是 `status_map`：descriptor 落库是 JSONB，
+    **对象键的顺序不保留**（读回来是按内部规则重排的），所以「声明顺序」只能来自
+    数组——作者写状态字段时列出的 `options` 就是他要的列序。没写 `options` 的老页面
+    退回 `status_map` 的键（顺序不稳定但列齐），这也是契约要求状态字段写 options 的
+    原因之一。
+    """
+    if str(field.get("map_to") or "") == "status":
+        mapped = [str(word) for word in (descriptor.get("status_map") or {})]
+        words = [str(option) for option in (field.get("options") or [])
+                 if str(option).strip()]
+        ordered = words + [word for word in mapped if word not in words]
+        return "status", [(word, word) for word in ordered]
+    return "enum", [(str(option), str(option)) for option in (field.get("options") or [])]
+
+
+def _board_column(descriptor: dict, entry: dict, field: dict, kind: str,
+                  text: str, keys: list[str]) -> str:
+    """这条记录进哪一列：先按部门词/选项值对，再按标准态反查，最后是「其他 / 未填写」。
+
+    状态字段的一个坑：条目里没留部门词时，`_interface_values` 回填的是标准态代码
+    （`in_progress`）——那就拿它去 `status_map` 反查作者写的那一列，跟列表上念出来的
+    状态对得上。反查不到的（这个状态这页还没配词）和作者写错词的都落「其他」；
+    只有真的没值（选项字段没填）才落「未填写」。
+    """
+    if text in keys:
+        return text
+    if kind == "status":
+        if text and text not in STANDARD_STATUSES:
+            # 作者写了词、但这页的列里没有它（多半是抄错）：不猜，进「其他」。
+            return BOARD_OTHER
+        standard = text or str(entry.get("status") or "")
+        for word, state in (descriptor.get("status_map") or {}).items():
+            if str(state) == standard and str(word) in keys:
+                return str(word)
+        return BOARD_BLANK if not text else BOARD_OTHER
+    return BOARD_BLANK if not text else BOARD_OTHER
+
+
+def _board_context(conn, *, descriptor: dict, fields: list[dict], member_id: Any,
+                   choices: dict | None, node: dict, active_id: Any) -> dict[str, Any]:
+    """看板：`group_by` 指的字段把记录分列，列顺序照声明，没记录的列也出。
+
+    取数与 `record_list` 是同一处（`_record_where`/`_record_entries`），权限也同一套
+    ——能走到这里说明路由已经判过这页能不能看。最多取 `BOARD_LIMIT + 1` 条：多出来
+    的那一条只用来判断「还有更多」，不进页面。
+    """
+    params = params_of(node)
+    group_by = str(params.get("group_by") or "")
+    fields_by_key = {field["key"]: field for field in fields if field.get("key")}
+    if group_by not in fields_by_key:
+        # 保存时校验器已经拦过（「看板要指定按哪个字段分列」）；这里只是不让旧数据把
+        # 页面打成 500——没有分列依据就画一块空看板。
+        return {"columns": [], "fields": [], "shown": 0, "total": 0,
+                "limit": BOARD_LIMIT, "truncated": False}
+    field = fields_by_key[group_by]
+    kind, plan = _board_plan(descriptor, field)
+    keys = [key for key, _label in plan]
+    wanted = [str(key) for key in (params.get("fields") or []) if isinstance(key, str)]
+    shown_fields = [fields_by_key[key] for key in wanted if key in fields_by_key]
+    entries = _record_entries(conn, active_id=active_id, fields=fields_by_key,
+                              member_id=member_id, sort="reported_at_desc",
+                              limit=BOARD_LIMIT + 1)
+    truncated = len(entries) > BOARD_LIMIT
+    entries = entries[:BOARD_LIMIT]
+    columns = {key: {"key": key, "label": label, "count": 0, "cards": []}
+               for key, label in plan}
+    for key in (BOARD_BLANK, BOARD_OTHER):
+        # 这两个桶有记录才出：空页面上多两列「未填写 / 其他」只是噪声。
+        columns[key] = {"key": key, "label": key, "count": 0, "cards": []}
+    for entry in entries:
+        values = _interface_values(fields, entry)
+        raw = values.get(group_by)
+        text = "" if raw is None else str(raw).strip()
+        name = _board_column(descriptor, entry, field, kind, text, keys)
+        row = _record_row(entry, shown_fields, member_id, descriptor=descriptor,
+                          choices=choices)
+        card = {
+            "entry_id": row["entry_id"],
+            "title": str(entry.get("title") or ""),
+            "reported_at": display_time(entry.get("reported_at")),
+            "values": row["values"],
+        }
+        columns[name]["cards"].append(card)
+        columns[name]["count"] += 1
+    ordered = list(columns.values())
+    listed = [column for column in ordered if column["key"] not in (BOARD_BLANK, BOARD_OTHER)]
+    extra = [column for column in ordered
+             if column["key"] in (BOARD_BLANK, BOARD_OTHER) and column["count"]]
+    total = len(entries)
+    if truncated:
+        # 页尾那句「共 N 条，只列最近这些」要一个真数：只在截断时才多跑一条 count。
+        total = _record_count(conn, active_id=active_id, fields=fields_by_key,
+                              member_id=member_id)
+    return {
+        "columns": listed + extra,
+        # 卡片上要显示的字段顺序与中文标签：模板拿不到字段表。
+        "fields": _record_columns(shown_fields),
+        "shown": len(entries),
+        "total": total,
+        "limit": BOARD_LIMIT,
+        "truncated": truncated,
+    }
+
+
 def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
                      member_id: Any) -> dict[str, Any] | None:
     """只读列表与详情的整页数据；这一页没有这两种模块时是 None。
@@ -1434,7 +1601,8 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
     """
     nodes = _record_nodes(descriptor)
     list_node, detail_node = nodes["record_list"], nodes["record_detail"]
-    if list_node is None and detail_node is None:
+    board_node = nodes["board"]
+    if list_node is None and detail_node is None and board_node is None:
         return None
     fields = [field for field in descriptor.get("fields") or []
               if isinstance(field, dict) and field.get("key")]
@@ -1487,31 +1655,15 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
             size = min(50, max(5, int(list_params.get("page_size") or RECORD_PAGE_SIZE)))
         except (TypeError, ValueError):
             size = RECORD_PAGE_SIZE
-        where = ["e.interface_id = %s", "e.status_entry = 'active'", "e.entry_mode = 'live'"]
-        params: list[Any] = [str(active_id)]
-        if show_mine and member_id is not None:
-            where.append("e.reported_by = %s")
-            params.append(member_id)
-        if q:
-            where.append("e.title ILIKE %s")
-            params.append("%" + _like_escape(q) + "%")
-        for name, value in wanted_filters.items():
-            expression, expression_params = _record_value_sql(fields_by_key[name])
-            where.append(f"{expression} = %s")
-            params.extend(expression_params)
-            params.append(value)
-        total = int(conn.execute(
-            "SELECT count(*) AS n FROM oams.interface_entries e WHERE "
-            + " AND ".join(where), params).fetchone()["n"])
+        total = _record_count(conn, active_id=active_id, fields=fields_by_key,
+                              member_id=member_id, show_mine=show_mine, q=q,
+                              filters=wanted_filters)
         pages = max(1, (total + size - 1) // size)
         page_no = min(args["page"], pages)
-        found = conn.execute(
-            "SELECT " + RECORD_COLUMNS + ", m.display_name AS reporter_name "
-            "FROM oams.interface_entries e "
-            "LEFT JOIN oams.workforce_members m ON m.member_id = e.reported_by "
-            "WHERE " + " AND ".join(where)
-            + " ORDER BY " + RECORD_SORTS[sort]
-            + " LIMIT %s OFFSET %s", params + [size, (page_no - 1) * size]).fetchall()
+        found = _record_entries(conn, active_id=active_id, fields=fields_by_key,
+                                member_id=member_id, show_mine=show_mine, q=q,
+                                filters=wanted_filters, sort=sort, limit=size,
+                                offset=(page_no - 1) * size)
         rows = [_record_row(entry, list_fields, member_id,
                             descriptor=descriptor, actions=declared_actions,
                             choices=choices)
@@ -1561,6 +1713,11 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
         "action_base": f"/departments/{page['org_unit_id']}/{active_id}",
         # 动作表单的令牌：绑在会话上，模块模板自己造不出来，所以随数据给。
         "action_csrf": _record_action_token(request),
+        # 看板：这一页没有 board 模块时是 None。取数与列表同一处（_record_entries）。
+        "board": (_board_context(conn, descriptor=descriptor, fields=fields,
+                                 member_id=member_id, choices=choices,
+                                 node=board_node, active_id=active_id)
+                  if board_node is not None else None),
     }
 
 

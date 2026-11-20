@@ -786,6 +786,55 @@ def _check_embeds(problems: _Problems, modules: Any) -> None:
                          f"嵌入系统的标题最多 {EMBED_TITLE_MAX} 字，现在写了 {len(title)} 字")
 
 
+def _check_board(problems: _Problems, modules: Any, fields: list[dict]) -> None:
+    """看板（`board`）的写法：分列的那个字段得是状态或选项字段，卡片字段得真有。
+
+    `group_by` 写错在页面上不报错——只是所有卡片挤进「其他」或者一列都不出，
+    作者看不出自己抄错了 key。所以这里按「这一页的字段表」逐条拦：没写的、写错
+    名字的、指向文本字段的、选项字段还没写 options 的，各给一句能照着改的话。
+    """
+    if not isinstance(modules, list):
+        return
+    by_key = {field["key"]: field for field in fields
+              if isinstance(field, dict) and field.get("key")}
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "board":
+            continue
+        params = _module_params(node)
+        listed = params.get("fields")
+        group = params.get("group_by")
+        if group is None or (isinstance(group, str) and not group.strip()):
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.group_by",
+                         "看板要指定按哪个字段分列")
+        elif isinstance(group, str) and group not in by_key:
+            problems.add("FIELD_UNKNOWN", f"{path}.params.group_by",
+                         f"这一页没有字段 {group!r}，写错的话所有卡片会挤进一列")
+        elif isinstance(group, str):
+            field = by_key[group]
+            if str(field.get("map_to") or "") != "status" and field.get("type") != "enum":
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.group_by",
+                             f"看板要按状态或选项字段分列：「{field.get('label') or group}」"
+                             "不是这种字段，写它分不出列")
+            elif (str(field.get("map_to") or "") != "status"
+                  and not [option for option in (field.get("options") or [])
+                           if str(option).strip()]):
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.group_by",
+                             f"「{field.get('label') or group}」还没有选项，看板分不出列")
+        if listed is None:
+            continue
+        if not isinstance(listed, list):
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.fields",
+                         "fields 要写成字段 key 的列表，例如 [\"title\", \"priority\"]")
+            continue
+        for index, key in enumerate(listed):
+            if not isinstance(key, str) or not key.strip():
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.fields[{index}]",
+                             "fields 里每一项都要是这一页的字段 key")
+            elif key not in by_key:
+                problems.add("FIELD_UNKNOWN", f"{path}.params.fields[{index}]",
+                             f"这一页没有字段 {key!r}，写错的话卡片上那一行永远不会出现")
+
+
 def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
                        field_keys: set[str], mapped_fields: set[str],
                        produced: set[str], strict_v02: bool,
@@ -799,6 +848,7 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
     _check_record_modules(problems, modules, field_keys)
     _check_steps(problems, modules)
     _check_embeds(problems, modules)
+    _check_board(problems, modules, fields)
 
     if not isinstance(modules, list):
         return

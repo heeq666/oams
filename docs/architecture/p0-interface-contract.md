@@ -79,6 +79,7 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `record_detail` | display | `fields: list[str] = []`、`title: str = ""` | — | — | None |
 | `steps` | display | `steps: list[str]`（2–6 项）、`current: int = 1` | — | — | None |
 | `embed_frame` | display | `url: str`、`title: str = ""`、`height: int = 0` | — | — | None |
+| `board` | display | `group_by: str`（必填）、`fields: list[str] = []` | — | — | None |
 
 > **每块积木可以给自己起名字（2026-11-12 加）**：`progress_row`、`table`、`timeline`、`blocker_list`、`metric_input`、`evidence_gallery`、`flow_strip`、`status_chart`、`rank_list`、`activity_feed`、`lookup_box` 都接受可选的 `title`，写了就画在块头（`.wh-module-title`），不写就与从前一样不画。名字是给读的人看的，不改变任何取值、不参与汇总。`rank_list` 写了 `title` 就不再拼「〈指标名〉排行」。同一个理由让 `flow_strip` 的 `metrics`、`labels` 都变成可选：阶段已经定了、数字还没接的页面也要能存下来（只写 `labels` 时值显示「—」）。
 
@@ -95,6 +96,8 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 > **`steps`（步骤条，2026-11-20 加，注册表第 26 个键）**：把这一页的流程画成一行——「提交 → 初审 → 发布」，2–6 步，`current` 指出走到第几步（1 起算，不写就是第 1 步）。已过的是实心点，当前这一步描边且名字加粗，未到的浅色；窄屏折行，不横滚。它是 **display 层、`aggregatable` 默认的 `None`**：既不进公司汇总，也不因为「不进汇总」被只读视角整块剔除。**纯声明，不读记录数据**——第一版不跟某条记录的状态自动走（那要渲染层去查「哪条记录走到哪一步」，口径另有归属）。步数不在 2–6 之间、某一步是空字符串，发布期报 `DATA_RULE_VIOLATION`；`current` 不是整数按参数声明报错。为了让页面作者写 JSON 就能用，它被注册成模块而不是只留组件层的 Jinja 宏——宏只有改框架模板的人 import 得到。
 
 > **`embed_frame`（嵌入系统，2026-11-20 加，注册表第 27 个键）**：部门已经有自己的系统（工单、报表、看板），不想搬家，就把那套整块挂进这一页——外壳照旧（顶栏、左栏、底栏都在），内容区让给对方，页头一行写名字（`title`，不写就用页面名）+ 一个「单独打开」的出口（新标签、`rel="noopener noreferrer"`）。`url` 必填、只收完整的 `https://` 网址：`http://`、`javascript:`、`data:`、`//host` 这类协议相对地址、没写协议的、地址里带空格或换行的，发布期报 `DATA_RULE_VIOLATION`（「嵌入地址要以 https:// 开头」等）。`title` 最多 40 字，超了在发布期拒（页头一行，再长就挤掉「单独打开」）。`height` 是内容区的像素高，最小 320——写得更小在渲染时夹到 320，不写（或写 0）就撑满内容区（CSS 用一屏减外壳算）。它是 **display 层、`aggregatable` 默认的 `None`**：不产生任何字段值、不进录入块、不进公司汇总、不被只读视角剔除。
+
+> **`board`（看板，2026-11-20 加，注册表第 28 个键）**：把这一页的记录按一个字段分成几列——「待接单 / 处理中 / 已完成」一眼看全，卡片按上报时间倒序排。`group_by` 只能是状态字段（`map_to: "status"`，列＝`status_map` 的词、按声明顺序）或选项字段（`type: "enum"`，列＝`options` 顺序）；`fields` 点卡片上要显示哪些字段（标题永远显示）。没记录的列也出（空列），值不在列里或没填的落进尾部「其他 / 未填写」两个桶（有记录才出）。它是 **display 层、`aggregatable` 默认的 `None`**：不进录入块、不进公司汇总、不被只读视角剔除。取数与`record_list` 同一处、权限同一套，最多排最近 200 条（超了页尾说明），见 §6.8。
 
 > **嵌入的安全面（三条一起做，缺一条就有洞）**：① **本站自己的页面不许这样嵌**——同源 iframe 加上 `allow-same-origin` + `allow-scripts` 能爬到外层页面改 DOM、读会话。渲染期判 `scheme+host+port` 是否与本服务一致，判中就不画 iframe，只给一句「本站页面不能这样嵌入，请直接打开」（「单独打开」链接留着，人自己在新标签里打开是安全的）；发布期不判（那时没有请求上下文，不知道本站是哪个域）。② iframe 的 `sandbox` 只给 `allow-scripts allow-forms allow-same-origin allow-popups allow-downloads`，**不给** `allow-top-navigation`（能把整页导航走）、`allow-modals`、`allow-pointer-lock`；另带 `referrerpolicy="no-referrer"`。③ 反过来我们也禁止被外面嵌：所有响应带 `X-Frame-Options: SAMEORIGIN`（`api.py` 那条中间件，注册得最晚所以在最外层，403/404 也带得上）。**不做域名白名单**（2026-11-20 定）：地址随页面走审核——谁审这页谁看得到地址，改地址就是新版本、要重审。
 
@@ -593,6 +596,39 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 - **`descriptor` 里没有 HTML 通道**：`custom` 类型在 schema 0.2 已废弃（见 §3 那张表；`modules.py` 遇到 `custom` 直接报 `MODULE_NOT_WHITELISTED`）。所以这五件只对写模板的人生效——**页面作者要用新视觉件，只能走注册表加模块**（`steps` 步骤条就是按这个路子注册成模块的，2026-11-20）；往 `partials/components.html` 里补宏只解决模板层，不是给页面作者开能力，也别指望在页面 JSON 里贴 HTML。
 - **不写行内样式、不写字面颜色**：类名以 `components.html` 为准（`wh-drawer` / `wh-toast` / `wh-upload` / `wh-empty-block` / `wh-steps` 这一套），颜色、圆角、间距走 `--oams-*` 令牌。
 - **脚本由宏自带**（`components_script()`，重复引入只跑一次）；无脚本时抽屉内容仍在页面里、轻提示退化成普通文字——渲染器不用另写降级。
+
+### 6.8 看板：一页记录按状态分列（2026-11-20 定）
+
+`board`（中文名「看板」，注册表第 28 个键）把这一页的记录按**一个字段**分成几列，一列一种
+状态或一个选项，卡片按上报时间倒序。它是 `display` 层、不产生字段值、不进录入块，
+`aggregatable` 默认 `None`（它是「同一批记录换一种看法」，不是一项指标）。
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `group_by` | str，必填 | 按哪个字段分列。**只接受状态字段**（`map_to: "status"`，列＝`status_map` 里的词、按声明顺序）**或选项字段**（`type: "enum"`，列＝`options` 的顺序）。写别的类型、写错字段 key、选项字段还没写 `options`，都在发布期报错——页面上它只会表现为「卡片全挤进一列」，作者看不出自己抄错了 |
+| `fields` | list[str]，默认 `[]` | 卡片上要显示哪些字段（标题永远显示，不用写）。不写就只显示标题 |
+
+数据走 jinja global `board_state()`（没有 `board` 模块的页面是 `None`）：
+
+```text
+{columns: [{key, label, count, cards: [{entry_id, href, title, reported_at, values: {字段 key: 展示串}}]}],
+ fields: [{key, label}], shown: int, total: int, limit: 200, truncated: bool}
+```
+
+- **列顺序＝声明顺序，没有记录的列也要出**（`count: 0`、`cards` 空）：不出空列，读的人会
+  以为那个状态不存在。值不在声明的列里、或根本没填的记录，落在最后两个桶「其他」「未填写」
+  ——**这两个桶有记录才出**，空页面上多两列只是噪声。
+- **取数与权限跟 `record_list` 完全同一处**：本页生效版（`status_entry='active'` 且
+  `entry_mode='live'`）、同一条行级策略，两边用的是同一个查询构造（`web.py` 的
+  `_record_where` / `_record_entries`）。不许另写一条查询——两处各写一套，同一条记录会在清单
+  里看得到、在看板上消失。
+- 最多排最近 **200 条**（上报时间倒序）；超过时 `truncated: true`、`total` 是全量条数，
+  模板在页尾写一句「共 N 条，仅列出最近这些」，别静默截断（不截断时 `total` 就是 `shown`）。
+- `card.href` 是点开详情那条整页地址（`?record=<entry_id>`，当前 `?tab=` 一起带上），由
+  `board_state()` 用 `record_href()` 补好；`reported_at` 已经是排好的字符串（北京时间），
+  模板不要再排一次。
+- **只读**：这一轮不做拖动、不做列内排序、不做列内筛选。卡片上的 `values` 是展示串
+  （成员出名字、金额带符号、开关是／否），与 `page_records().rows[].values` 同一份规则。
 
 ---
 

@@ -188,7 +188,7 @@ def _spec(
 
 
 # --------------------------------------------------------------------------- #
-# The registry (27 modules, keys frozen by contract §1)
+# The registry (28 modules, keys frozen by contract §1)
 # --------------------------------------------------------------------------- #
 
 MODULE_REGISTRY: dict[str, ModuleSpec] = {}
@@ -372,6 +372,18 @@ _register(
          # 行上出动作按钮：列的是这一条记录现在的状态真能执行的动作（页面 actions 声明）。
          "action": _param("bool", default=False),
          "title": _param("str", default="")},
+    ),
+    # 看板（2026-11-20 加，第 28 个键）：按一个状态/选项字段把记录分列。display 层、
+    # 不产生字段值、不进录入块；aggregatable 默认 None——它是「这一页的记录换一种看法」，
+    # 不像指标那样参与公司汇总。取数与 record_list 同一处（web.py 的 _record_entries），
+    # 权限也同一套：能看这一页就能看这一板。
+    _spec(
+        "board", "看板", "display",
+        "按状态把这一页的记录分列排开：一列一种状态，卡片按上报时间倒序，点卡片看详情。",
+        # group_by 不在这里标 required：缺它时要在校验器里报一句「看板要指定按哪个
+        # 字段分列」——参数声明那句「是必填的，你没写」读的人不知道「按什么分」。
+        {"group_by": _param("str", default=""),
+         "fields": _param("list[str]", default=[])},
     ),
     _spec(
         "record_detail", "记录详情", "display",

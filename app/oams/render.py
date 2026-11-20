@@ -1286,6 +1286,78 @@ def page_records() -> dict | None:
     return state.records if state is not None else None
 
 
+def board_state() -> dict | None:
+    """看板数据：列与卡片；这一页没有看板模块时是 None。
+
+    数据由 web.py 按整页口径查好（与记录列表同一处取数、同一条行级策略），这里只补
+    一样模板造不出来的东西——每张卡片点开详情的那条整页地址：它要带上当前的
+    `?tab=`，`record_href()` 才知道怎么拼。预览/只读视角没有整页请求，地址是空串，
+    模板画成纯文字即可。
+    """
+    state = _STATE.get()
+    if state is None:
+        return None
+    records = state.records
+    board = (records or {}).get("board") if isinstance(records, dict) else None
+    if not board:
+        # 没有整页记录数据（预览、只读视角、还没上线过的页面）：列照样画出来，只是都
+        # 是空列——预览要看的是「这一页长什么样」，画一块空白让人以为看板块没配。
+        columns = _board_columns(state)
+        if not columns:
+            return None
+        return {"columns": columns, "fields": [], "shown": 0, "total": 0,
+                "limit": 0, "truncated": False}
+    columns = []
+    for column in board.get("columns") or []:
+        cards = []
+        for card in column.get("cards") or []:
+            item = dict(card)
+            item["href"] = record_href(card.get("entry_id"))
+            cards.append(item)
+        columns.append({**column, "cards": cards})
+    return {**board, "columns": columns}
+
+
+def _first_board_node(modules) -> dict | None:
+    """模块树里第一个看板块（容器里装着也算：作者把它放进 card 也能预览出来）。"""
+    if not isinstance(modules, list):
+        return None
+    for module in modules:
+        if not isinstance(module, dict):
+            continue
+        if module.get("type") == "board":
+            return module
+        found = _first_board_node(module.get("children"))
+        if found is not None:
+            return found
+    return None
+
+
+def _board_columns(state: "_RenderState") -> list[dict]:
+    """看板的列（不带卡片）：从这一页的字段声明与状态词算出来，供预览与空页用。
+
+    与 web.py `_board_context` 同一套列口径（状态按字段 `options` 的顺序、枚举按
+    `options`），只是这里没有库可查——所以只出声明过的列，不补「其他 / 未填写」
+    两个桶（那是记录来了才有的东西）。
+    """
+    node = _first_board_node(state.descriptor.get("modules") or [])
+    if node is None:
+        return []
+    params = params_of(node)
+    field = state.fields_by_key.get(str(params.get("group_by") or ""))
+    if field is None:
+        return []
+    if str(field.get("map_to") or "") == "status":
+        words = [str(option) for option in (field.get("options") or [])
+                 if str(option).strip()]
+        mapped = [str(word) for word in (state.descriptor.get("status_map") or {})]
+        ordered = words + [word for word in mapped if word not in words]
+    else:
+        ordered = [str(option) for option in (field.get("options") or [])
+                   if str(option).strip()]
+    return [{"key": word, "label": word, "count": 0, "cards": []} for word in ordered]
+
+
 def _records_href(**extra: Any) -> str:
     """按当前筛选（页码、排序、只看本人）拼一条整页地址。"""
     state = _STATE.get()
@@ -1457,6 +1529,7 @@ _ENV.globals.update({
     "lookup_result": lookup_result,
     "display_time": display_time,
     "page_records": page_records,
+    "board_state": board_state,
     "record_href": record_href,
     "records_page_href": records_page_href,
     "records_mine_href": records_mine_href,
