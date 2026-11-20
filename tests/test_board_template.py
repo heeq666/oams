@@ -89,8 +89,13 @@ def test_the_truncation_note_only_appears_when_truncated():
     assert "共 260 条，仅列出最近 200 条。" in note
 
 
-def test_without_a_board_module_nothing_is_drawn():
-    assert "wh-board" not in _render(None)
+def test_without_any_data_it_still_draws_the_block_with_a_plain_sentence():
+    """整块不画会让人以为页面坏了；没有数据时给一句话，与其它列表类模块一致。"""
+    html = _render(None)
+
+    assert 'data-type="board"' in html
+    assert '<p class="wh-empty">还没有记录。</p>' in html
+    assert "wh-board-cols" not in html
 
 
 def test_the_module_title_is_optional():
