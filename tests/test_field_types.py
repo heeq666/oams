@@ -23,11 +23,13 @@ import uuid
 import pytest
 
 import oams.api  # noqa: F401  (先导 api：web 与 api 互相 import，单独 import web 会成环)
+from oams import web
 from oams import render
 from oams.descriptor import validate_descriptor
 from oams.web import _read_one_record
+from test_record_modules import _request
 from test_review_preview import METRIC_DESCRIPTOR, _a_live_page, _fill_entry
-from test_review_stages import DESIGN_AUTHOR, room  # noqa: F401
+from test_review_stages import DESIGN_AUTHOR, DESIGN_REVIEWER, room  # noqa: F401
 
 MEMBER_ID = "6f6b6b3c-1c1e-4e3e-9a4d-1b2c3d4e5f60"
 
@@ -190,3 +192,91 @@ def test_someone_who_is_not_on_the_roster_is_refused_at_submit_time(room):
     conn = room["conn"]
     _, _, problem = _read_one_record(FIELDS[:1], {}, {"pick": [str(uuid.uuid4())]}, conn=conn)
     assert problem is not None and "要选一位在岗成员" in problem
+
+
+# --- 只读展示：清单与详情念人话，不念机器值 --------------------------------
+
+def _record_modules() -> list[dict]:
+    return [
+        {"key": "list", "type": "record_list", "params": {"fields": [], "page_size": 10}},
+        {"key": "detail", "type": "record_detail", "params": {"fields": []}},
+    ]
+
+
+def _page_row(room, interface_id):
+    return room["conn"].execute(
+        "SELECT interface_id, org_unit_id, slug, status, descriptor FROM oams.interfaces"
+        " WHERE interface_id = %s", (interface_id,)).fetchone()
+
+
+def _seed_row(room, interface_id, **extra):
+    """直接插一条记录：这一页只为验「清单念什么」，不经过填写表单。"""
+    room["conn"].execute(
+        """INSERT INTO oams.interface_entries
+                 (interface_id, title, status, extra, reported_by, submitted_via,
+                  entry_mode, reported_at)
+           VALUES (%s, %s, 'in_progress', %s, %s, 'human', 'live', now())""",
+        (interface_id, extra.pop("title", "三楼换一台打印机"),
+         json.dumps(extra), room["people"][DESIGN_AUTHOR]))
+
+
+def _records_with(room, **query):
+    interface_id = _a_live_page(room, descriptor=_descriptor(modules=_record_modules()))
+    page_row = _page_row(room, interface_id)
+    return interface_id, web._records_context(
+        room["conn"], request=_request(**query), page=page_row,
+        descriptor=page_row["descriptor"], member_id=room["people"][DESIGN_AUTHOR])
+
+
+def test_the_list_reads_a_member_as_a_name_and_never_as_a_uuid(room):
+    interface_id = _a_live_page(room, descriptor=_descriptor(modules=_record_modules()))
+    page_row = _page_row(room, interface_id)
+    woman = room["people"][DESIGN_REVIEWER]
+    name = room["conn"].execute(
+        "SELECT display_name FROM oams.workforce_members WHERE member_id = %s",
+        (woman,)).fetchone()["display_name"]
+    _seed_row(room, interface_id, pick=str(woman), amount="1200.5", flag="true",
+              tags="红,蓝", title="三楼换一台打印机")
+    records = web._records_context(
+        room["conn"], request=_request(), page=page_row,
+        descriptor=page_row["descriptor"], member_id=room["people"][DESIGN_AUTHOR])
+    shown = records["rows"][0]["values"]
+    assert shown["pick"] == name
+    assert str(woman) not in json.dumps(shown, ensure_ascii=False), "UUID 不许上屏"
+    assert shown["amount"] == "¥1,200.50"
+    assert shown["flag"] == "是"
+    assert shown["tags"] == "红、蓝"
+
+
+def test_a_member_who_left_the_roster_shows_a_dash_not_a_uuid(room):
+    interface_id = _a_live_page(room, descriptor=_descriptor(modules=_record_modules()))
+    page_row = _page_row(room, interface_id)
+    ghost = str(uuid.uuid4())
+    _seed_row(room, interface_id, pick=ghost)
+    records = web._records_context(
+        room["conn"], request=_request(), page=page_row,
+        descriptor=page_row["descriptor"], member_id=room["people"][DESIGN_AUTHOR])
+    shown = records["rows"][0]["values"]
+    assert shown["pick"] == "—"
+    assert ghost not in json.dumps(shown, ensure_ascii=False)
+
+
+def test_the_detail_reads_money_and_switches_the_same_way_as_the_list(room):
+    interface_id = _a_live_page(room, descriptor=_descriptor(modules=_record_modules()))
+    page_row = _page_row(room, interface_id)
+    _seed_row(room, interface_id, amount="1200.5", flag="false", tags="绿")
+    records = web._records_context(
+        room["conn"], request=_request(record=str(_seeded_entry_id(room, interface_id))),
+        page=page_row, descriptor=page_row["descriptor"],
+        member_id=room["people"][DESIGN_AUTHOR])
+    detail = records["detail"]["values"]
+    assert detail["amount"] == "¥1,200.50"
+    assert detail["flag"] == "否"
+    assert detail["tags"] == "绿"
+    assert detail["amount"] == records["rows"][0]["values"]["amount"]
+
+
+def _seeded_entry_id(room, interface_id) -> uuid.UUID:
+    return room["conn"].execute(
+        "SELECT entry_id FROM oams.interface_entries WHERE interface_id = %s"
+        " ORDER BY reported_at DESC, entry_id DESC LIMIT 1", (interface_id,)).fetchone()["entry_id"]

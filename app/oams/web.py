@@ -52,9 +52,9 @@ from oams.config import settings
 from oams.db import connection
 from oams.descriptor import (action_applies, action_for, action_target_status,
                              entry_actions, recorded_approval_gaps, validate_descriptor)
-from oams.render import (RenderError, display_time, has_entry_modules, has_record_modules,
-                         params_of, render_interface, render_preview, render_read_only,
-                         STATUS_TEXT as render_status_text)
+from oams.render import (RenderError, display_text, display_time, has_entry_modules,
+                         has_record_modules, params_of, render_interface, render_preview,
+                         render_read_only, STATUS_TEXT as render_status_text)
 from oams.schemas import (AppStatusUpdate, AssignmentCreate, GrantCreate, MemberCreate,
                             OrgUnitCreate, PositionCreate,
                             ReportCreate, WorkItemCreate)
@@ -675,7 +675,9 @@ def _member_choices(conn, descriptor) -> dict:
         "SELECT member_id, display_name, employee_code FROM oams.workforce_members"
         " WHERE employment_status = 'active' ORDER BY display_name, employee_code").fetchall()
     options = [{"value": str(row["member_id"]),
-                "label": f'{row["display_name"]}（{row["employee_code"] or "无编号"}）'}
+                # 下拉里带上编号方便挑人；只读展示只用 name，不把编号念出来。
+                "label": f'{row["display_name"]}（{row["employee_code"] or "无编号"}）',
+                "name": str(row["display_name"])}
                for row in rows]
     return {key: options for key in keys}
 
@@ -1224,15 +1226,33 @@ def _row_actions(descriptor: dict | None, entry: dict, declared: list[dict]) -> 
 
 def _record_row(entry: dict, fields: list[dict], member_id: Any, *,
                 descriptor: dict | None = None,
-                actions: list[dict] | None = None) -> dict[str, Any]:
-    """一条记录压成模板要的形状：值一律是字符串，空值给空串。"""
+                actions: list[dict] | None = None,
+                choices: dict | None = None) -> dict[str, Any]:
+    """一条记录压成模板要的形状：值一律是给人看的字符串，空值给空串。
+
+    清单与详情只读，所以这里给的是**展示串**（成员出名字、金额带符号、开关是／否），
+    不是用来编辑的原值——原值那一路走 `_interface_values` 回填表单。两处共用
+    `render.display_text`，页面上不会对同一个字段给出两种念法。
+    """
     values = _interface_values(fields, entry)
+    by_key = {str(field.get("key")): field for field in fields if field.get("key")}
+    shown = {}
+    for key, value in values.items():
+        field = by_key.get(str(key))
+        if field is None:
+            shown[key] = "" if value is None else str(value)
+            continue
+        text = display_text(field, value, choices)
+        # 成员留着一串编号、名单里又查不到这个人：画 — 也不能把编号印出去。
+        if not text and field.get("type") == "member" and value:
+            text = "—"
+        shown[key] = text
     return {
         "entry_id": str(entry["entry_id"]),
         "mine": str(entry["reported_by"]) == str(member_id),
         "reported_at": entry["reported_at"],
         "reporter": entry.get("reporter_name") or "",
-        "values": {key: "" if value is None else str(value) for key, value in values.items()},
+        "values": shown,
         # 行上的动作：只列按这条记录现在的状态真能执行的（页面没开 action 时是空列表）。
         "actions": _row_actions(descriptor, entry, actions or []),
     }
@@ -1311,6 +1331,8 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
     if active_id is None:
         return None
     args = _records_args(request)
+    # 成员字段的行值要念成名字：名单只有这边查得到（渲染层不认识数据库）。
+    choices = _member_choices(conn, descriptor)
     list_params = params_of(list_node) if list_node is not None else {}
     detail_params = params_of(detail_node) if detail_node is not None else {}
     # 首屏口径：作者在模块参数里写了只看本人时就按他写的，网址显式给了就听网址。
@@ -1373,7 +1395,8 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
             + " ORDER BY " + RECORD_SORTS[sort]
             + " LIMIT %s OFFSET %s", params + [size, (page_no - 1) * size]).fetchall()
         rows = [_record_row(entry, list_fields, member_id,
-                            descriptor=descriptor, actions=declared_actions)
+                            descriptor=descriptor, actions=declared_actions,
+                            choices=choices)
                 for entry in found]
 
     detail = None
@@ -1391,7 +1414,7 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
                 "WHERE e.entry_id = %s AND e.interface_id = %s AND e.status_entry = 'active'",
                 (wanted, str(active_id))).fetchone()
             if entry is not None:
-                detail = _record_row(entry, detail_fields, member_id)
+                detail = _record_row(entry, detail_fields, member_id, choices=choices)
 
     return {
         "rows": rows,
@@ -3813,12 +3836,14 @@ def _interface_fill_page(request: Request, row: dict[str, Any], *, latest: dict[
         records = _records_context(conn, request=request, page=row,
                                    descriptor=descriptor,
                                    member_id=(_member(request) or {}).get("member_id"))
+        # 成员字段的下拉也要在 with 里查好：连接一关，渲染时的任何查询都会炸成 500。
+        member_choices = _member_choices(conn, descriptor)
     try:
         rendered = render_interface(descriptor, values=values, include_unbound=True,
                                     aggregates=rollup.get("aggregates") or {},
                                     lookup=lookup_prefill,
                                     records=records, request=request,
-                                    choices=_member_choices(conn, descriptor))
+                                    choices=member_choices)
     except RenderError as exc:
         return _render_failed(request, page=row, exc=exc, org_name=row.get("org_name"),
                               back_href="/interfaces", back_label="返回界面列表")

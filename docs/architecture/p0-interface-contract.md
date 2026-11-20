@@ -456,7 +456,7 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 
 | 键 | 类型 | 含义 |
 |---|---|---|
-| `rows` | list | 本页的行：`{entry_id: str, mine: bool, reported_at: 原时间戳, reporter: str, values: {字段 key: str}}`；`values` 里的值一律是字符串，空值给 `""`。`reported_at` 是库里那枚 UTC 时间戳，**模板用 `display_time()`（或过滤器 `| dt`）排成时辰，别自己截字符串**——`[:16]` 截出来是 UTC，上海差 8 小时 |
+| `rows` | list | 本页的行：`{entry_id: str, mine: bool, reported_at: 原时间戳, reporter: str, values: {字段 key: str}}`；`values` 里是**给人看的展示串**、一律字符串，空值给 `""`：成员出名字（名单里查不到这个人画 `—`，**绝不印 UUID**）、金额带币种符号（`¥1,200.50`）、开关「是」／「否」、多选按顿号连成一串（`红、蓝`）。清单与详情都只读，不拿它回填表单——回填那条路走原值。`reported_at` 是库里那枚 UTC 时间戳，**模板用 `display_time()`（或过滤器 `| dt`）排成时辰，别自己截字符串**——`[:16]` 截出来是 UTC，上海差 8 小时 |
 | `total` | int | 符合条件的总条数（不是本页条数） |
 | `page` | int | 当前页，已收敛到 `1..pages` |
 | `pages` | int | 总页数，至少 1 |

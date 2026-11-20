@@ -612,10 +612,36 @@ def _member_label(field: dict, raw: str) -> str:
     """成员显示名：名单里的那一位；查不到（人已离开名单）就不印一串编号。"""
     state = _STATE.get()
     options = (state.choices.get(str(field.get("key"))) if state is not None else None) or []
+    return _picked_name(options, raw)
+
+
+def _picked_name(options: list[dict], raw: str) -> str:
+    """名单里那一位的名字；下拉标签带着编号，展示只要名字。"""
     for option in options:
         if str(option.get("value")) == raw:
-            return str(option.get("label") or "")
+            return str(option.get("name") or option.get("label") or "")
     return ""
+
+
+def display_text(field: dict, raw: Any, choices: dict | None = None) -> str:
+    """同一份展示口径的纯文本版：记录清单与详情把它当字念，不带任何标签。
+
+    模块渲染那条路要标签（多选一值一枚 `wh-tag`），记录清单那条路是表格里的一格，
+    只能是字。两条路共用这一份规则，页面上才不会出现「同一个字段两种念法」。
+    """
+    text = "" if raw is None else str(raw)
+    if not text:
+        return ""
+    kind = str(field.get("type") or "text")
+    if kind == "bool":
+        return "是" if text == "true" else "否"
+    if kind == "money":
+        return money_text(field, text)
+    if kind == "multi_enum":
+        return "、".join(part.strip() for part in text.split(",") if part.strip())
+    if kind == "member":
+        return _picked_name((choices or {}).get(str(field.get("key"))) or [], text)
+    return text
 
 
 def _display_value(field: dict, raw: Any) -> Markup:
@@ -636,7 +662,7 @@ def _display_value(field: dict, raw: Any) -> Markup:
     if kind == "member":
         label = _member_label(field, text)
         return Markup(_text(label) if label else "&mdash;")
-    return Markup(_text(text))
+    return Markup(_text(display_text(field, text)))
 
 
 def _input_html(field: dict, value: Any, *, textarea: bool = False,
