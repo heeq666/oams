@@ -60,6 +60,9 @@
   --oams-scrim: rgba(10, 10, 10, 0.32);
   --oams-float-ms: 200ms;
   --oams-toast-life: 2000ms;
+  /* 步骤条的圆点直径：8 是行内档，不属于间距三档，所以立成令牌，
+     实心（已走完）与描边（正在这一步）两种都取它。 */
+  --oams-step-dot: 8px;
   color: var(--oams-ink);
   font-variant-numeric: tabular-nums;
 }
@@ -1528,4 +1531,117 @@
   .wh-record-value { max-width: none; white-space: normal; }
   .wh-record-fact { flex-direction: column; gap: 8px; }
   .wh-record-fact dt { width: auto; }
+}
+
+/* --- 组件层：文件上传区、空状态、步骤条（2026-11-20） --------------------- */
+
+/* 线框按钮：上传区的「选择文件」与空状态里的动作都用它。
+   30 高、胶囊圆角，跟控件基准线对齐；不用实心色，免得抢页面主按钮。 */
+.wh-btn-line {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--oams-ink);
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-pill);
+  text-decoration: none;
+  cursor: pointer;
+}
+.wh-btn-line:hover { background: var(--oams-fill); }
+.wh-btn-line:focus-visible { outline: 2px solid var(--oams-accent); outline-offset: 2px; }
+
+/* 上传区：按钮 + 一行说明 + 已上传清单，竖着排，左对齐。 */
+.wh-upload { display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+              width: 100%; min-width: 0; }
+/* 真控件（原生选文件）：看得见的是上面那颗按钮，它自己只留可聚焦的位置。 */
+.wh-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+/* 键盘走到隐藏的 input 上时，焦点环落在看得见的按钮上。 */
+.wh-upload .wh-btn-line:focus-within { outline: 2px solid var(--oams-accent); outline-offset: 2px; }
+.wh-upload-hint { margin: 0; font-size: 12px; line-height: 16px; color: var(--oams-muted); }
+.wh-upload-list { display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0;
+                   margin: 0; padding: 0; list-style: none; }
+.wh-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-sm);
+}
+.wh-upload-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+                  white-space: nowrap; font-size: 13px; line-height: 18px; }
+.wh-upload-size { flex: none; font-size: 12px; line-height: 16px; color: var(--oams-muted); }
+.wh-upload-remove {
+  flex: none;
+  height: 30px;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--oams-muted);
+  background: none;
+  border: 0;
+  border-radius: var(--oams-radius-sm);
+  cursor: pointer;
+}
+.wh-upload-remove:hover { color: var(--oams-ink); background: var(--oams-fill); }
+
+/* 空状态：一句灰字，可选一颗线框按钮；上下各 24，不撑满屏。 */
+.wh-empty-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px 0;
+  text-align: center;
+}
+.wh-empty-text { margin: 0; font-size: 13px; line-height: 18px; color: var(--oams-muted); }
+
+/* 步骤条：一行横向，圆点 + 名称，步骤之间一条 1px 连线；
+   窄屏整条折成两行（每行两个），连线收起来，不横滚。 */
+.wh-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 0;
+            margin: 0; padding: 0; list-style: none; }
+.wh-step { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wh-step::after { content: ""; flex: 0 0 auto; width: 24px; height: 1px; margin: 0 12px;
+                  background: var(--oams-line); }
+.wh-step:last-child::after { content: none; }
+.wh-step-dot {
+  flex: none;
+  box-sizing: border-box;
+  width: var(--oams-step-dot);
+  height: var(--oams-step-dot);
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-pill);
+}
+.wh-step.is-done .wh-step-dot { background: var(--oams-ink); border-color: var(--oams-ink); }
+.wh-step.is-current .wh-step-dot { border: 2px solid var(--oams-ink); }
+.wh-step-name { font-size: 13px; line-height: 18px; color: var(--oams-muted); white-space: nowrap; }
+.wh-step.is-done .wh-step-name { color: var(--oams-ink); }
+.wh-step.is-current .wh-step-name { color: var(--oams-ink); font-weight: 500; }
+
+@media (max-width: 760px) {
+  /* 窄屏不再画步骤之间的连线：一条折行的线会把两行连成一串读不通的东西。
+     步数多、名字长时自然折成两行（或更多），一行放得下就仍是一行，绝不横滚。 */
+  /* 连线收起来之后，步与步之间得靠间距隔开，否则圆点贴着上一个名字。 */
+  .wh-steps { row-gap: 12px; column-gap: 12px; }
+  .wh-step::after { content: none; }
 }

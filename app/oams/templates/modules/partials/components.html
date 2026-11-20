@@ -11,6 +11,16 @@
     {{ ui.toast("已经保存。") }}
     {{ ui.toast("没保存上：这一页停用了。", tone="bad") }}
 
+  第二批（文件上传区、空状态、步骤条）：
+
+    {{ ui.file_upload(hint="支持 PDF 与图片，一次一个。",
+                      files=[{"name": "请假单.pdf", "size": "1.2 MB"}]) }}
+    {{ ui.empty_state("这个月还没有汇报。", action_label="写第一条", action_href="/interfaces") }}
+    {{ ui.steps([{"label": "提交", "state": "done"},
+                 {"label": "初审", "state": "current"},
+                 {"label": "复核", "state": "todo"},
+                 {"label": "归档", "state": "todo"}]) }}
+
   两件都照顾到「没有脚本」的场合：
   - 抽屉内容始终在页面里（收着的时候由浏览器藏起来，不是空白）；
   - 轻提示在脚本没起来时就是一段普通文字，不会凭空消失。
@@ -43,6 +53,55 @@
 {% macro toast(text, tone="ok") %}
 <div class="wh-toast{{ ' is-bad' if tone == 'bad' else '' }}" role="status" aria-live="polite">{{ text }}</div>
 {{ components_script() }}
+{% endmacro %}
+
+{% macro file_upload(label="选择文件", hint="", files=None, accept="", multiple=False, name="file") %}
+{# 只用原生 input：没有脚本也能选文件、也能把文件跟着表单交上去（这轮不做上传交互）。 #}
+<div class="wh-upload">
+  <label class="wh-btn-line">
+    <input class="wh-file-input" type="file" name="{{ name }}"{% if accept %} accept="{{ accept }}"{% endif %}{% if multiple %} multiple{% endif %}>
+    {{ label }}
+  </label>
+  {% if hint %}<p class="wh-upload-hint">{{ hint }}</p>{% endif %}
+  {% if files %}
+  <ul class="wh-upload-list">
+    {% for item in files %}
+    <li class="wh-upload-row">
+      <span class="wh-upload-name" title="{{ item.name }}">{{ item.name }}</span>
+      {% if item.size %}<span class="wh-upload-size">{{ item.size }}</span>{% endif %}
+      <button type="button" class="wh-upload-remove">移除</button>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro empty_state(text, action_label="", action_href="") %}
+{# 一句灰字，一颗可选的线框按钮；高度克制，不撑满屏。 #}
+<div class="wh-empty-block">
+  <p class="wh-empty-text">{{ text }}</p>
+  {% if action_label %}
+    {% if action_href %}
+    <a class="wh-btn-line" href="{{ action_href }}">{{ action_label }}</a>
+    {% else %}
+    <button type="button" class="wh-btn-line">{{ action_label }}</button>
+    {% endif %}
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro steps(items) %}
+{# 一行横向步骤：已完成=实心点，正在这一步=描边点且名字加粗，未开始=浅色点。
+   窄屏由 CSS 折成两行，模板不用分支。 #}
+<ol class="wh-steps">
+  {% for item in items %}
+  <li class="wh-step is-{{ item.state or 'todo' }}"{% if item.state == 'current' %} aria-current="step"{% endif %}>
+    <span class="wh-step-dot" aria-hidden="true"></span>
+    <span class="wh-step-name">{{ item.label }}</span>
+  </li>
+  {% endfor %}
+</ol>
 {% endmacro %}
 
 {% macro components_script() %}

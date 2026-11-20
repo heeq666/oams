@@ -536,6 +536,11 @@ def test_record_filter_submit_sits_at_the_right_end():
         ".wh-drawer-body",
         ".wh-drawer::backdrop",
         ".wh-toast.is-live",
+        ".wh-btn-line",
+        ".wh-upload-row",
+        ".wh-step",
+        ".wh-step-dot",
+        ".wh-step-name",
     ],
 )
 def test_locked_rules_use_tokens_not_literal_colour_or_radius(selector):
@@ -622,3 +627,96 @@ def test_a_toast_without_script_is_still_a_sentence():
     assert "position" not in plain.decls
     assert "animation" not in plain.decls
     assert declaration(only_rule(".wh-toast.is-bad.is-live"), "background") == "var(--oams-blocked)"
+
+# --- 组件层第二批：文件上传区、空状态、步骤条（2026-11-20） -----------------
+
+
+def only_rule_in(media: str, selector: str) -> Rule:
+    """某条 @media 里、选择器表含 `selector` 的那条规则。"""
+    found = [r for r in RULES if r.at and media in r.at and selector in r.selectors]
+    assert len(found) == 1, f"{media} 里 {selector} 应恰好一条，实际 {len(found)}"
+    return found[0]
+
+
+def test_the_step_dot_size_is_a_token_not_a_literal():
+    tokens = _token_rule()
+    assert declaration(tokens, "--oams-step-dot") == "8px"
+
+
+def test_upload_button_sits_on_the_control_baseline_as_a_pill():
+    rule = only_rule(".wh-btn-line")
+    assert px(rule, "height") == 30
+    assert side_px(rule, "padding", "left") == 12
+    assert side_px(rule, "padding", "right") == 12
+    assert declaration(rule, "border") == "1px solid var(--oams-line)"
+    assert declaration(rule, "border-radius") == "var(--oams-radius-pill)"
+    # 30 高里含 1px 描边：不止这一处，凡是写死高度的控件都要 border-box。
+    assert declaration(rule, "box-sizing") == "border-box"
+
+
+def test_uploaded_files_are_nine_high_radius_rows():
+    rule = only_rule(".wh-upload-row")
+    assert declaration(rule, "border-radius") == "var(--oams-radius-sm)"
+    assert px(rule, "min-height") == 30
+    assert declaration(rule, "box-sizing") == "border-box"
+    assert side_px(rule, "padding", "left") == 12
+    # 「移除」也是控件：30 高（这一行因此是 30 + 上下各 1px 描边 = 32）。
+    remove = only_rule(".wh-upload-remove")
+    assert px(remove, "height") == 30
+    # 文件名先让位：长名字省略，不把大小与「移除」挤出这一行。
+    name = only_rule(".wh-upload-name")
+    assert declaration(name, "min-width") == "0"
+    assert declaration(name, "text-overflow") == "ellipsis"
+
+
+def test_the_real_file_input_hides_behind_the_visible_button():
+    rule = only_rule(".wh-file-input")
+    assert declaration(rule, "position") == "absolute"
+    assert px(rule, "width") == 1 and px(rule, "height") == 1
+    assert declaration(rule, "clip") == "rect(0 0 0 0)"
+    # 键盘走到隐藏的 input 上，焦点环画在看得见的那颗按钮上。
+    focus = only_rule(".wh-upload .wh-btn-line:focus-within")
+    assert declaration(focus, "outline") == "2px solid var(--oams-accent)"
+
+
+def test_empty_state_is_centred_and_keeps_a_restrained_height():
+    rule = only_rule(".wh-empty-block")
+    assert declaration(rule, "display") == "flex"
+    assert declaration(rule, "text-align") == "center"
+    assert side_px(rule, "padding", "top") == 24
+    assert side_px(rule, "padding", "bottom") == 24
+    assert declaration(rule, "gap") == "12px"
+
+
+def test_steps_are_one_row_with_hairline_connectors():
+    rule = only_rule(".wh-steps")
+    assert declaration(rule, "display") == "flex"
+    assert declaration(rule, "flex-wrap") == "wrap"
+    assert declaration(rule, "list-style") == "none"
+    line = only_rule(".wh-step::after")
+    assert px(line, "height") == 1
+    assert declaration(line, "background") == "var(--oams-line)"
+    assert only_rule(".wh-step:last-child::after").decls["content"] == "none"
+
+
+def test_step_dot_reads_the_token_and_its_three_states_differ():
+    dot = only_rule(".wh-step-dot")
+    assert declaration(dot, "width") == "var(--oams-step-dot)"
+    assert declaration(dot, "height") == "var(--oams-step-dot)"
+    assert declaration(dot, "border-radius") == "var(--oams-radius-pill)"
+    assert declaration(dot, "box-sizing") == "border-box"
+    done = only_rule(".wh-step.is-done .wh-step-dot")
+    assert declaration(done, "background") == "var(--oams-ink)"
+    assert declaration(done, "border-color") == "var(--oams-ink)"
+    current = only_rule(".wh-step.is-current .wh-step-dot")
+    assert declaration(current, "border") == "2px solid var(--oams-ink)"
+    name = only_rule(".wh-step.is-current .wh-step-name")
+    assert declaration(name, "font-weight") == "500"
+
+
+def test_steps_drop_their_connectors_when_a_narrow_screen_folds_them():
+    """窄屏只收起连线、允许折行：一行放得下就一行，放不下折两行，不横滚。"""
+    connector = only_rule_in("max-width: 760px", ".wh-step::after")
+    assert connector.decls["content"] == "none"
+    stacked = only_rule_in("max-width: 760px", ".wh-steps")
+    assert "row-gap" in stacked.decls
