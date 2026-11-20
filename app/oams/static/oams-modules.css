@@ -445,11 +445,11 @@
 }
 
 /* 面板不自带面：外面没有 18 的框，子页里的模块各自带自己的块面。
-   只留与切换条之间的 12；子页里排出两三块时按模块间距 12 分开。 */
+   与切换条之间按「块与块 16」；子页里排出两三块时按模块间距 12 分开。 */
 .wh-tabpanel {
   display: grid;
   gap: var(--oams-gap);
-  padding: 12px 0 0;
+  padding: 16px 0 0;
   border: 0;
   border-radius: 0;
   background: none;

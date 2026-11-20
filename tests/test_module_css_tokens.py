@@ -300,10 +300,11 @@ def test_tab_panel_carries_no_face_of_its_own():
     """面板不再自带面（2026-11-12 起；2026-11-20 外层也不再带面）。
 
     改之前面板是「1px 边 + 圆角 9 + 白底 + 内距 12」，装的内容又是 18 的块面，
-    一个标签页里三层框、圆角内外颠倒。现在面板只剩与芯片之间的 12。
+    一个标签页里三层框、圆角内外颠倒。现在面板只剩与切换条之间的间距——
+    按「块与块 16」（2026-11-20 老大看截图后从 12 拉到 16）。
     """
     rule = only_rule(".wh-tabpanel")
-    assert side_px(rule, "padding", "top") == 12
+    assert side_px(rule, "padding", "top") == 16
     assert side_px(rule, "padding", "right") == 0
     assert side_px(rule, "padding", "bottom") == 0
     assert side_px(rule, "padding", "left") == 0
