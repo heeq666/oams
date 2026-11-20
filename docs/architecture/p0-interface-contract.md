@@ -580,7 +580,7 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 
 上传区、空状态、步骤条三段照抄见 `skills/oams-design-system/SKILL.md` 的「页内组件」一节（同一份原文）。
 
-- **`descriptor` 里没有 HTML 通道**：`custom` 类型在 schema 0.2 已废弃（见 §3 那张表；`modules.py` 遇到 `custom` 直接报 `MODULE_NOT_WHITELISTED`）。所以这五件只对写模板的人生效——页面作者要用新视觉件，走注册表加模块，或在 `partials/components.html` 里补宏，别指望在页面 JSON 里贴 HTML。
+- **`descriptor` 里没有 HTML 通道**：`custom` 类型在 schema 0.2 已废弃（见 §3 那张表；`modules.py` 遇到 `custom` 直接报 `MODULE_NOT_WHITELISTED`）。所以这五件只对写模板的人生效——**页面作者要用新视觉件，只能走注册表加模块**（`steps` 步骤条正在按这个路子注册成模块）；往 `partials/components.html` 里补宏只解决模板层，不是给页面作者开能力，也别指望在页面 JSON 里贴 HTML。
 - **不写行内样式、不写字面颜色**：类名以 `components.html` 为准（`wh-drawer` / `wh-toast` / `wh-upload` / `wh-empty-block` / `wh-steps` 这一套），颜色、圆角、间距走 `--oams-*` 令牌。
 - **脚本由宏自带**（`components_script()`，重复引入只跑一次）；无脚本时抽屉内容仍在页面里、轻提示退化成普通文字——渲染器不用另写降级。
 
