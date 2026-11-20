@@ -745,6 +745,47 @@ def _check_steps(problems: _Problems, modules: Any) -> None:
                              "每一步都要有个名字：空的那一步在页面上只剩一个圆点")
 
 
+#: 嵌入系统：标题最多 40 字（页头一行，再长就挤掉「单独打开」）。
+EMBED_TITLE_MAX = 40
+#: 嵌入系统：iframe 最小高度。写得更小在渲染期夹到这一档（见 `render.embed_state`）。
+EMBED_MIN_HEIGHT = 320
+
+
+def _embed_address_problem(raw: Any) -> str:
+    """嵌入地址只收 https 完整网址；返回中文原因，空串表示可以嵌。
+
+    规则只有一份（`render.embed_address_problem`）：发布期与渲染期必须同一个判据，
+    否则「存得进去、画不出来」或者反过来。这里懒导入，避免 contract 校验层在 import
+    期就把整个渲染器（Jinja 环境）拖起来。
+    """
+    from oams.render import embed_address_problem
+    return embed_address_problem(raw)
+
+
+def _check_embeds(problems: _Problems, modules: Any) -> None:
+    """嵌入系统（`embed_frame`）的写法：https 地址、标题不长。
+
+    地址随页面走审核，这里不查「这个站能不能嵌」——老大定的是不做域名白名单：
+    谁审这页谁看得到地址，改地址就是新版本、要重审。只把「根本不是网页地址」的
+    写法拦在发布期，别让作者把一片空白提交上去。
+    """
+    if not isinstance(modules, list):
+        return
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "embed_frame":
+            continue
+        params = _module_params(node)
+        raw_url = params.get("url")
+        if raw_url is not None:
+            reason = _embed_address_problem(raw_url)
+            if reason:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.url", reason)
+        title = params.get("title")
+        if isinstance(title, str) and len(title) > EMBED_TITLE_MAX:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.title",
+                         f"嵌入系统的标题最多 {EMBED_TITLE_MAX} 字，现在写了 {len(title)} 字")
+
+
 def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
                        field_keys: set[str], mapped_fields: set[str],
                        produced: set[str], strict_v02: bool,
@@ -757,6 +798,7 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
     _check_tabs(problems, modules)
     _check_record_modules(problems, modules, field_keys)
     _check_steps(problems, modules)
+    _check_embeds(problems, modules)
 
     if not isinstance(modules, list):
         return

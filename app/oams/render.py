@@ -907,6 +907,99 @@ def rank_rows(metric_key: Any) -> list[dict]:
     return [dict(row, display=format_number(row["value"], unit)) for row in rows]
 
 
+#: 嵌入系统的 iframe 最小高度：写得更小就夹到这一档，别把内容区压成一条缝。
+EMBED_MIN_HEIGHT = 320
+#: iframe 的 sandbox 白名单：能跑脚本/表单、能读自己的同源存储、能弹窗、能下载；
+#: 不给 top-navigation（否则它能把整个页面导航走）、modal、pointer-lock。
+EMBED_SANDBOX = ("allow-scripts allow-forms allow-same-origin allow-popups "
+                 "allow-downloads")
+
+
+def embed_address_problem(raw: Any) -> str:
+    """嵌入地址只收 https 完整网址；返回中文原因，空串表示可以嵌。
+
+    `javascript:` / `data:` / 以 `//` 开头的协议相对地址 / `http://` 一律不收——
+    前三种是脚本注入，第四种在 https 页面里会被浏览器当混合内容拦掉，作者只会看到
+    一片空白。发布期（`descriptor._check_embeds`）与渲染期都走这一份判据。
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return "嵌入地址要以 https:// 开头"
+    url = raw.strip()
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in url):
+        return "嵌入地址里不能有空格或换行"
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "https" or not parts.netloc or parts.username or parts.password:
+        return "嵌入地址要以 https:// 开头"
+    return ""
+
+
+def _origin_of(request: Any) -> tuple[str, str, int] | None:
+    """请求自己的 (scheme, host, port)；没有请求上下文时返回 None。"""
+    url = getattr(request, "url", None)
+    if url is None:
+        return None
+    raw_scheme = str(getattr(url, "scheme", "") or "").lower()
+    host = str(getattr(url, "hostname", "") or "").lower()
+    if not raw_scheme or not host:
+        return None
+    port = getattr(url, "port", None)
+    if port is None:
+        port = 443 if raw_scheme == "https" else 80
+    return raw_scheme, host, int(port)
+
+
+def _same_origin(url: str, request: Any) -> bool:
+    """这份地址是不是本站自己（scheme+host+port 都一致）。
+
+    同源 iframe 加上 `allow-same-origin` + `allow-scripts` 可以爬到外层页面改 DOM、
+    读会话——所以本站页面不许这样嵌，宁可让作者改用「单独打开」。
+    """
+    origin = _origin_of(request)
+    if origin is None:
+        return False
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    port = parts.port if parts.port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, port) == origin
+
+
+def embed_state(module: Any) -> dict:
+    """嵌入块要画什么：地址、页头名字、高度、以及不能嵌的原因。
+
+    三种「不能嵌」：地址不是 https 完整网址、地址就是本站自己、以及（没有请求上下文
+    时无从比对同源，只能交给有请求的路径）。不给 iframe，给一句话——比画一块空白好，
+    读者至少知道该点「单独打开」。height 小于 EMBED_MIN_HEIGHT 夹到这一档；不写
+    （或写 0）交给 CSS 撑满内容区。
+    """
+    params = params_of(module)
+    raw_url = params.get("url")
+    raw_title = params.get("title")
+    title = str(raw_title).strip() if isinstance(raw_title, str) else ""
+    if not title:
+        title = str(_state().descriptor.get("name") or "").strip()
+    url = ""
+    open_href = ""
+    problem = ""
+    reason = embed_address_problem(raw_url)
+    if reason:
+        problem = reason
+    else:
+        candidate = str(raw_url).strip()
+        # 「单独打开」用的是同一份地址：同源被拦时它仍然有用（人自己点开看那页）。
+        open_href = candidate
+        if _same_origin(candidate, _state().request):
+            problem = "本站页面不能这样嵌入，请直接打开"
+        else:
+            url = candidate
+    height = 0
+    raw_height = params.get("height")
+    if isinstance(raw_height, int) and not isinstance(raw_height, bool) and raw_height > 0:
+        height = max(EMBED_MIN_HEIGHT, raw_height)
+    return {"url": url, "open_href": open_href, "title": title, "height": height,
+            "problem": problem, "sandbox": EMBED_SANDBOX}
+
+
 def steps_items(labels: Any, current: Any) -> list[dict]:
     """Steps bar items: one `{label, state}` per declared step.
 
@@ -1356,6 +1449,7 @@ _ENV.globals.update({
     "status_word": status_word,
     "status_badge": status_badge,
     "steps_items": steps_items,
+    "embed_state": embed_state,
     "progress_percent": progress_percent,
     "progress_text": progress_text,
     "tabs_uid": tabs_uid,
@@ -1776,7 +1870,8 @@ def render_read_only(descriptor: dict, values: dict | None = None,
 
 
 def render_preview(descriptor: dict, sample: bool = True,
-                   choices: dict | None = None) -> str:
+                   choices: dict | None = None,
+                   request: object | None = None) -> str:
     """Preview viewpoint: sample data, widgets live but writing nowhere.
 
     审的是这页的定义（字段、密度、空态），也是部门启用前亲手试一遍的地方：
@@ -1788,7 +1883,8 @@ def render_preview(descriptor: dict, sample: bool = True,
         raise RenderError("descriptor: 必须是 JSON 对象")
     values = _sample_values(descriptor) if sample else {}
     aggregates = _sample_aggregates(descriptor) if sample else {}
-    return _render(descriptor, values, aggregates, mode="preview", choices=choices)
+    return _render(descriptor, values, aggregates, mode="preview", choices=choices,
+                   request=request)
 
 
 # ---------------------------------------------------------------------------

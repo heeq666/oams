@@ -2405,6 +2405,22 @@ async def block_routes_outside_app_whitelist(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def refuse_to_be_framed_elsewhere(request: Request, call_next):
+    """反过来的那半条：**我们的页面不许被别的站嵌**（X-Frame-Options: SAMEORIGIN）。
+
+    前半条在 `render.embed_state`：本页里嵌别人时，同源地址不画 iframe，只给一句话。
+    这一条是另一半：外部站点把 OAMS 页面塞进它的 iframe 时，浏览器直接不画。少了这一
+    半，外面就能套一层「看着像 OAMS」的壳骗人点按钮。
+
+    注册得最晚，于是它在最外层：403/404 这类由别的中间件直接返回的响应也带得上——被嵌
+    的风险与状态码无关。
+    """
+    response = await call_next(request)
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    return response
+
+
 def _six_digit_code(conn) -> str:
     for _ in range(30):
         candidate = f"{secrets.randbelow(1000000):06d}"

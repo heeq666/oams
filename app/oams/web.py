@@ -3640,7 +3640,7 @@ def review_preview(request: Request, interface_id: UUID):
         return _preview_problem(request, refusal + "。", status_code=403)
     try:
         # descriptor only: no connection is open here on purpose.
-        html = render_preview(page["descriptor"] or {})
+        html = render_preview(page["descriptor"] or {}, request=request)
     except RenderError as exc:
         # A version that cannot be drawn is the descriptor's problem, not the
         # route's: the reviewer gets a sentence she can act on, and the details
