@@ -26,7 +26,7 @@ import oams.api  # noqa: F401  (先导 api：web 与 api 互相 import，单独 
 from oams import web
 from oams import render
 from oams.descriptor import validate_descriptor
-from oams.web import _read_one_record
+from oams.web import _field_choices, _read_one_record
 from test_record_modules import _request
 from test_review_preview import METRIC_DESCRIPTOR, _a_live_page, _fill_entry
 from test_review_stages import DESIGN_AUTHOR, DESIGN_REVIEWER, room  # noqa: F401
@@ -280,3 +280,128 @@ def _seeded_entry_id(room, interface_id) -> uuid.UUID:
     return room["conn"].execute(
         "SELECT entry_id FROM oams.interface_entries WHERE interface_id = %s"
         " ORDER BY reported_at DESC, entry_id DESC LIMIT 1", (interface_id,)).fetchone()["entry_id"]
+
+
+# --- 第二批：自动编号、关联记录 --------------------------------------------
+
+AUTO = [{"key": "code", "label": "工单号", "type": "auto_no", "map_to": "display_only",
+         "aggregatable": False, "example": "IT-0001", "params": {"prefix": "IT-", "seq_width": 4}}]
+RELATION = [{"key": "issue", "label": "关联记录", "type": "relation", "map_to": "display_only",
+             "aggregatable": False, "example": "打印机卡纸", "params": {"target": "issues"}}]
+
+
+def test_an_auto_number_needs_a_prefix():
+    fields = [{"key": "code", "label": "工单号", "type": "auto_no", "map_to": "display_only",
+               "aggregatable": False, "params": {}}]
+    problems = validate_descriptor(_descriptor(fields=fields))
+    assert any("prefix" in str(problem) for problem in problems), problems
+
+
+@pytest.mark.parametrize("width", [0, 11, "4", True])
+def test_an_auto_number_width_is_one_to_ten(width):
+    fields = [dict(AUTO[0], params={"prefix": "IT-", "seq_width": width})]
+    problems = validate_descriptor(_descriptor(fields=fields))
+    assert any("seq_width" in str(problem) for problem in problems), problems
+
+
+def test_an_auto_number_counts_up_inside_this_page(room):
+    interface_id = _a_live_page(room, descriptor=_descriptor(fields=AUTO))
+    _seed_row(room, interface_id, code="IT-0001", title="上一张单")
+    values = {"code": ["IT-9999"]}  # 人填的值必须被忽略
+    _, extra, problem = _read_one_record(AUTO, {}, values, conn=room["conn"],
+                                         interface_id=interface_id)
+    assert problem is None
+    assert extra == {"code": "IT-0002"}, extra
+
+    # 一次交多行时也得连号：那几行此时都还没写进库，只看库里的最大值会撞号。
+    rows = {0: {"code": ["IT-9999"]}, 1: {"code": ["IT-9999"]}}
+    solid = web._records_from_rows(AUTO, {}, rows, conn=room["conn"],
+                                   interface_id=interface_id)
+    # 单读那一号还没写进库，所以这一批从 0002 接着排；关键是两行不同号。
+    assert [record[2] for record in solid] == [{"code": "IT-0002"}, {"code": "IT-0003"}]
+
+
+def test_an_auto_number_field_draws_no_input_but_says_so():
+    html = str(render.render_interface(_descriptor(fields=AUTO), values={}, include_unbound=True))
+    assert "提交后自动生成编号" in html
+    assert 'name="code"' not in html
+
+
+def test_a_relation_must_name_a_target_page():
+    fields = [{"key": "issue", "label": "关联记录", "type": "relation", "map_to": "display_only",
+               "aggregatable": False, "params": {}}]
+    problems = validate_descriptor(_descriptor(fields=fields))
+    assert any("target" in str(problem) for problem in problems), problems
+
+
+def test_a_relation_target_must_be_a_live_page_of_this_department():
+    problems = validate_descriptor(_descriptor(fields=RELATION),
+                                   known_page_slugs={"other-page"})
+    assert any("issues" in str(problem) and "上线" in str(problem) for problem in problems), problems
+    assert not validate_descriptor(_descriptor(fields=RELATION),
+                                  known_page_slugs={"issues"})
+
+
+def test_the_relation_dropdown_lists_the_target_pages_records(room):
+    target = _a_live_page(room, descriptor=_descriptor())
+    slug = _page_row(room, target)["slug"]
+    _seed_row(room, target, title="打印机卡纸")
+    fields = [dict(RELATION[0], params={"target": slug})]
+    interface_id = _a_live_page(room, descriptor=_descriptor(fields=fields))
+    page_row = _page_row(room, interface_id)
+    choices = _field_choices(room["conn"], page_row["descriptor"], page_row["org_unit_id"])
+    options = choices["issue"]
+    assert [option["name"] for option in options] == ["打印机卡纸"]
+
+    standard, extra, problem = _read_one_record(
+        fields, {}, {"issue": [options[0]["value"]]},
+        conn=room["conn"], interface_id=interface_id, org_unit_id=page_row["org_unit_id"])
+    assert problem is None and extra["issue"] == options[0]["value"]
+
+    _, _, refused = _read_one_record(
+        fields, {}, {"issue": [str(uuid.uuid4())]},
+        conn=room["conn"], interface_id=interface_id, org_unit_id=page_row["org_unit_id"])
+    assert refused and "关联页上现存的记录" in refused, refused
+
+
+def test_a_relation_reads_as_the_target_title_and_a_dash_when_gone(room):
+    target = _a_live_page(room, descriptor=_descriptor())
+    slug = _page_row(room, target)["slug"]
+    entry = _seed_row(room, target, title="打印机卡纸") or _last_entry(room, target)
+    field = dict(RELATION[0], params={"target": slug})
+    choices = {field["key"]: [{"value": str(entry), "label": "打印机卡纸", "name": "打印机卡纸"}]}
+    assert render.display_text(field, str(entry), choices) == "打印机卡纸"
+    assert render.display_text(field, str(uuid.uuid4()), choices) == ""
+    row = web._record_row({"entry_id": entry, "reported_by": None, "reported_at": None,
+                           "title": "x", "status": "in_progress",
+                           "extra": {"issue": str(uuid.uuid4())},
+                           "reporter_name": ""}, [field], None, choices=choices)
+    assert row["values"]["issue"] == "—"
+
+
+def _last_entry(room, interface_id):
+    return room["conn"].execute(
+        "SELECT entry_id FROM oams.interface_entries WHERE interface_id = %s"
+        " ORDER BY reported_at DESC, entry_id DESC LIMIT 1", (interface_id,)).fetchone()["entry_id"]
+
+
+def test_the_two_new_types_work_on_a_real_page(room):
+    target = _a_live_page(room, descriptor=_descriptor())
+    target_slug = _page_row(room, target)["slug"]
+    _seed_row(room, target, title="打印机卡纸")
+    target_entry = _last_entry(room, target)
+
+    modules = [{"key": "item", "type": "progress_row"}] + _record_modules()
+    fields = AUTO + [dict(RELATION[0], params={"target": target_slug})]
+    interface_id = _a_live_page(room, descriptor=_descriptor(modules=modules, fields=fields))
+    _fill_entry(room, interface_id, {"title": "三楼换一台打印机", "state_word": "进行中",
+                                     "issue": str(target_entry)})
+    stored = room["conn"].execute(
+        "SELECT extra FROM oams.interface_entries WHERE interface_id = %s"
+        " ORDER BY reported_at DESC, entry_id DESC LIMIT 1", (interface_id,)).fetchone()["extra"]
+    assert stored["code"] == "IT-0001", stored
+    assert stored["issue"] == str(target_entry)
+
+    seen = room["client"]().get(f"/interfaces/{interface_id}")
+    assert seen.status_code == 200, seen.text
+    assert "IT-0001" in seen.text

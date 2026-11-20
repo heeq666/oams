@@ -70,6 +70,10 @@ FIELD_TYPE_TO_INPUT = {
     "bool": "checkbox",
     "email": "email",
     "phone": "tel",
+    # 2026-11-20 第二批：自动编号（不画输入框，只印一句「提交后自动生成编号」）、
+    # 关联记录（下拉选项由 web.py 查好传进来，与 member 同一个口子）。
+    "auto_no": "readonly_note",
+    "relation": "member",
 }
 
 #: 金额的符号只在展示时用；没列出来的币种就印代码本身（`SGD 1,200.00`）。
@@ -639,7 +643,8 @@ def display_text(field: dict, raw: Any, choices: dict | None = None) -> str:
         return money_text(field, text)
     if kind == "multi_enum":
         return "、".join(part.strip() for part in text.split(",") if part.strip())
-    if kind == "member":
+    if kind in ("member", "relation"):
+        # member 与 relation 都是「库里存 id、名单/目标页给名字」。
         return _picked_name((choices or {}).get(str(field.get("key"))) or [], text)
     return text
 
@@ -659,7 +664,7 @@ def _display_value(field: dict, raw: Any) -> Markup:
         if not parts:
             return Markup("&mdash;")
         return Markup(" ".join(f'<span class="wh-tag">{_text(part)}</span>' for part in parts))
-    if kind == "member":
+    if kind in ("member", "relation"):
         label = _member_label(field, text)
         return Markup(_text(label) if label else "&mdash;")
     return Markup(_text(display_text(field, text)))
@@ -707,7 +712,11 @@ def _input_html(field: dict, value: Any, *, textarea: bool = False,
                 if state.mode == "edit" and field.get("required") else "")
     inert = ""
     kind = str(field.get("type") or "text")
-    if kind == "member":
+    if kind == "auto_no":
+        # 值由服务端生成：这里只是一个交代，别给人一个能填的框（填了也会被忽略）。
+        return Markup(f'<div class="wh-field">{label_html}'
+                      f'<p class="wh-hint">提交后自动生成编号</p></div>')
+    if kind in ("member", "relation"):
         options = state.choices.get(str(field.get("key"))) or []
         if options:
             inner = ['<option value="">请选择</option>']

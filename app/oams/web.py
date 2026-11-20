@@ -580,7 +580,8 @@ def _row_has_content(values) -> bool:
     return any(value.strip() for group in values.values() for value in group)
 
 
-def _records_from_rows(fields, status_map, rows, *, conn=None):
+def _records_from_rows(fields, status_map, rows, *, conn=None, interface_id=None,
+                       org_unit_id=None, issued=None):
     """按行把提交上来的格子读成一条条记录：同一条路，工作台与填写页都走它。
 
     返回 `(行号, 标准列, 部门自己的列, 给人看的那句话)`；空行直接跳过——空行不
@@ -599,9 +600,14 @@ def _records_from_rows(fields, status_map, rows, *, conn=None):
     elif not numbered and _row_has_content(shared):
         # 单条页面：整页就一组不带行号的格子，照旧落一条。
         solid = [(None, shared)]
+    # 一次提交里可能有好几行：自动编号要连着排，不能每行都从库里同一个最大值
+    # 起算（那几行这时都还没写进库）。`issued` 记这一批已经发出去的号。
+    issued = {} if issued is None else issued
     out = []
     for index, values in solid:
-        standard, extra, problem = _read_one_record(fields, status_map, values, conn=conn)
+        standard, extra, problem = _read_one_record(
+            fields, status_map, values, conn=conn, interface_id=interface_id,
+            org_unit_id=org_unit_id, issued=issued)
         out.append((index, standard, extra, problem))
     return out
 
@@ -614,7 +620,7 @@ EMAIL_TEXT = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 PHONE_TEXT = re.compile(r"^\+?[0-9][0-9\s()\-]{5,19}$")
 
 
-def _type_problem(field, raw, conn):
+def _type_problem(field, raw, conn, org_unit_id=None):
     """某一类字段在提交期的检查；返回一句给人看的中文，没问题返回 None。
 
     发布期只查了「这类字段能不能这么声明」（选项里别有逗号、币种三位代码），
@@ -623,6 +629,23 @@ def _type_problem(field, raw, conn):
     """
     kind = field.get("type")
     label = str(field.get("label") or field.get("key") or "")
+    if kind == "relation":
+        target = str((field.get("params") or {}).get("target") or "")
+        try:
+            entry_id = UUID(raw)
+        except (ValueError, AttributeError):
+            return "「" + label + "」要选一条记录：这个编号不是一条记录"
+        if conn is not None:
+            row = conn.execute(
+                """SELECT 1 FROM oams.interface_entries e
+                   JOIN oams.interfaces i ON i.interface_id = e.interface_id
+                   WHERE e.entry_id = %s AND i.slug = %s AND i.status = 'active'
+                     AND e.status_entry = 'active'
+                     AND (%s::uuid IS NULL OR i.org_unit_id = %s::uuid)""",
+                (entry_id, target, org_unit_id, org_unit_id)).fetchone()
+            if row is None:
+                return "「" + label + "」要选本部门关联页上现存的记录：这条已经找不到了"
+        return None
     if kind == "member":
         try:
             member_id = UUID(raw)
@@ -682,7 +705,88 @@ def _member_choices(conn, descriptor) -> dict:
     return {key: options for key in keys}
 
 
-def _read_entry_form(fields, status_map, form, *, conn=None):
+def _relation_choices(conn, descriptor, org_unit_id) -> dict:
+    """`relation` 字段的下拉：目标页当前记录，按上报时间倒序最多 200 条。
+
+    与 `member` 一样，渲染层不查库，名单/候选由这边查好递进去；目标页只认本部门
+    已经上线的那一页（发布期也校验过，这里再收一次，免得旧数据把页面打空）。
+    """
+    wanted = [field for field in (descriptor.get("fields") or [])
+              if isinstance(field, dict) and field.get("key")
+              and field.get("type") == "relation"]
+    if not wanted or conn is None or org_unit_id is None:
+        return {}
+    out: dict[str, list[dict]] = {}
+    for field in wanted:
+        target = str((field.get("params") or {}).get("target") or "")
+        rows = conn.execute(
+            """SELECT e.entry_id, e.title FROM oams.interface_entries e
+               JOIN oams.interfaces i ON i.interface_id = e.interface_id
+               WHERE i.org_unit_id = %s AND i.slug = %s AND i.status = 'active'
+                 AND e.status_entry = 'active' AND e.entry_mode = 'live'
+               ORDER BY e.reported_at DESC, e.entry_id DESC LIMIT 200""",
+            (org_unit_id, target)).fetchall()
+        out[str(field["key"])] = [
+            {"value": str(row["entry_id"]),
+             "label": str(row["title"] or "（无标题）"),
+             "name": str(row["title"] or "")} for row in rows]
+    return out
+
+
+def _field_choices(conn, descriptor, org_unit_id=None) -> dict:
+    """所有「选项得从库里查」的字段：成员名单 + 关联记录候选。"""
+    return {**_member_choices(conn, descriptor),
+            **_relation_choices(conn, descriptor, org_unit_id)}
+
+
+def _active_slugs(conn, org_unit_id) -> set[str]:
+    """本部门已经上线的页面 slug：`relation` 的目标发布期就按它校验。"""
+    if org_unit_id is None:
+        return set()
+    return {row["slug"] for row in conn.execute(
+        "SELECT slug FROM oams.interfaces WHERE org_unit_id = %s AND status = 'active'",
+        (org_unit_id,)).fetchall()}
+
+
+def _next_auto_no(conn, interface_id, field: dict, issued=None) -> str:
+    """本页同前缀的下一个编号：前缀 + 递增序号（宽度按 `seq_width`）。
+
+    `issued` 是同一次提交里已经发出去的号：那几行还没写进库，只看库里的最大值会
+    让同一次交的多行都拿到同一个号。没有库连接（预览、离线校验）时给空串：生成
+    编号是写库那一侧的事。
+    """
+    params = field.get("params") if isinstance(field.get("params"), dict) else {}
+    prefix = str(params.get("prefix") or "")
+    width = params.get("seq_width", 4)
+    if not prefix or conn is None or interface_id is None:
+        return ""
+    key = str(field.get("key") or "")
+    rows = conn.execute(
+        """SELECT extra->>%s AS value FROM oams.interface_entries
+           WHERE interface_id = %s AND extra->>%s LIKE %s""",
+        (key, interface_id, key,
+         prefix.replace("%", "\\%").replace("_", "\\_") + "%")).fetchall()
+    top = 0
+    for row in rows:
+        tail = str(row["value"] or "")[len(prefix):]
+        if tail.isdigit():
+            top = max(top, int(tail))
+    while True:
+        top += 1
+        candidate = f"{prefix}{top:0{width}d}"
+        if issued and candidate in issued:
+            continue
+        # 没有唯一约束，所以自己先看一眼：并发下同号只可能连号，不会静默覆盖。
+        taken = conn.execute(
+            """SELECT 1 FROM oams.interface_entries
+               WHERE interface_id = %s AND extra->>%s = %s LIMIT 1""",
+            (interface_id, key, candidate)).fetchone()
+        if taken is None:
+            return candidate
+
+
+def _read_entry_form(fields, status_map, form, *, conn=None, interface_id=None,
+                     org_unit_id=None):
     """JSON 接口那一份提交 → 标准列 + 部门自己的列（HTML 表单不走这里）。
 
     网页表单一次能交多条（表格每行一条），取值统一走 `_entry_rows` +
@@ -692,10 +796,12 @@ def _read_entry_form(fields, status_map, form, *, conn=None):
     values: dict[str, list[str]] = {}
     for key, value in form.multi_items():
         values.setdefault(key, []).append(value)
-    return _read_one_record(fields, status_map, values, conn=conn)
+    return _read_one_record(fields, status_map, values, conn=conn,
+                            interface_id=interface_id, org_unit_id=org_unit_id)
 
 
-def _read_one_record(fields, status_map, values, *, conn=None):
+def _read_one_record(fields, status_map, values, *, conn=None, interface_id=None,
+                     org_unit_id=None, issued=None):
     """一行格子 → 标准列 + 部门自己的列；出错时第三项是给人看的一句话。"""
     standard = {}
     extra = {}
@@ -703,8 +809,20 @@ def _read_one_record(fields, status_map, values, *, conn=None):
         key = field.get("key")
         if not key:
             continue
-        posted = [value.strip() for value in values.get(key, [])]
-        raw = next((value for value in posted if value), "")
+        posted: list[str] = []
+        raw = ""
+        if field.get("type") == "auto_no":
+            # 自动编号：人填什么都不算，值由服务端按本页序号生成。生成完照常走
+            # 下面的 map_to，作者可以把它映射成「依据」这类标准列。
+            raw = _next_auto_no(conn, interface_id, field,
+                               issued=(issued or {}).get(str(key)))
+            if not raw:
+                continue
+            if issued is not None:
+                issued.setdefault(str(key), set()).add(raw)
+        else:
+            posted = [value.strip() for value in values.get(key, [])]
+            raw = next((value for value in posted if value), "")
         if field.get("type") == "bool" and posted:
             # 开关：未勾选时浏览器一个键都不发，所以渲染层先摆一个隐藏的 false；
             # 整组里只要都是 true/false，出现过 true 就是「是」。手搓一个别的值
@@ -721,7 +839,7 @@ def _read_one_record(fields, status_map, values, *, conn=None):
             return {}, {}, "「" + str(field.get("label") or key) + "」必填"
         if not raw:
             continue
-        problem = _type_problem(field, raw, conn)
+        problem = _type_problem(field, raw, conn, org_unit_id)
         if problem:
             return {}, {}, problem
         if map_to == "display_only":
@@ -1244,7 +1362,7 @@ def _record_row(entry: dict, fields: list[dict], member_id: Any, *,
             continue
         text = display_text(field, value, choices)
         # 成员留着一串编号、名单里又查不到这个人：画 — 也不能把编号印出去。
-        if not text and field.get("type") == "member" and value:
+        if not text and field.get("type") in ("member", "relation") and value:
             text = "—"
         shown[key] = text
     return {
@@ -1332,7 +1450,7 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
         return None
     args = _records_args(request)
     # 成员字段的行值要念成名字：名单只有这边查得到（渲染层不认识数据库）。
-    choices = _member_choices(conn, descriptor)
+    choices = _field_choices(conn, descriptor, page.get("org_unit_id"))
     list_params = params_of(list_node) if list_node is not None else {}
     detail_params = params_of(detail_node) if detail_node is not None else {}
     # 首屏口径：作者在模块参数里写了只看本人时就按他写的，网址显式给了就听网址。
@@ -1699,7 +1817,9 @@ def department_create_page(request: Request, org_unit_id: UUID, csrf: str = Form
         known_positions = {row["position_code"] for row in conn.execute(
             "SELECT position_code FROM oams.positions WHERE status = 'active'").fetchall()}
         problems = validate_descriptor(descriptor, known_org_unit_codes=codes,
-                                       known_position_codes=known_positions)
+                                       known_position_codes=known_positions,
+                                       # 关联记录只能指向本部门已经上线的页面。
+                                       known_page_slugs=_active_slugs(conn, org_unit_id))
         if problems:
             return RedirectResponse(url=back + "?error=" + urllib.parse.quote("；".join(problems)[:600]),
                                     status_code=303)
@@ -2065,8 +2185,8 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         records = _records_context(conn, request=request, page=page,
                                    descriptor=page["descriptor"],
                                    member_id=principal["member_id"])
-        # 成员字段的下拉选项也要在 with 里查好：连接一关，渲染时的任何查询都会炸成 500。
-        member_choices = _member_choices(conn, descriptor)
+        # 成员名单与关联记录候选都要在 with 里查好：连接一关，渲染时的任何查询都会炸成 500。
+        field_choices = _field_choices(conn, descriptor, page["org_unit_id"])
     descriptor = page["descriptor"]
     fields = [f for f in descriptor.get("fields", []) if isinstance(f, dict) and f.get("key")]
     if values is None:
@@ -2079,7 +2199,7 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
                                     aggregates=rollup.get("aggregates") or {},
                                     lookup=lookup_html,
                                     records=records, request=request,
-                                    choices=member_choices,
+                                    choices=field_choices,
                                     # 靠授权跨部门进来时，页面标题旁加一枚小图标，
                                     # 这句话放进它的 title/aria-label——不再占一整行。
                                     title_note=access_note or "")
@@ -2175,7 +2295,9 @@ async def department_page_submit(request: Request, org_unit_id: UUID, interface_
         form = await request.form()
         # 每一行各存一条：带行号的键按行分组，空行跳过（空行不报必填，也不落库）。
         rows = _entry_rows(form, {f["key"] for f in fields})
-        solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows, conn=conn)
+        solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows, conn=conn,
+                                   interface_id=page["interface_id"],
+                                   org_unit_id=page["org_unit_id"])
         mode = _entry_mode_for(page["status"])
         # 先判完再写：一行有问题就整次不落库（以前边写边判，前面几行已经落库、
         # 后面一行报 400，页面说没交上，库里却多了一条）。
@@ -3836,14 +3958,14 @@ def _interface_fill_page(request: Request, row: dict[str, Any], *, latest: dict[
         records = _records_context(conn, request=request, page=row,
                                    descriptor=descriptor,
                                    member_id=(_member(request) or {}).get("member_id"))
-        # 成员字段的下拉也要在 with 里查好：连接一关，渲染时的任何查询都会炸成 500。
-        member_choices = _member_choices(conn, descriptor)
+        # 成员名单与关联记录候选也要在 with 里查好：连接一关，渲染时的任何查询都会炸成 500。
+        field_choices = _field_choices(conn, descriptor, row["org_unit_id"])
     try:
         rendered = render_interface(descriptor, values=values, include_unbound=True,
                                     aggregates=rollup.get("aggregates") or {},
                                     lookup=lookup_prefill,
                                     records=records, request=request,
-                                    choices=member_choices)
+                                    choices=field_choices)
     except RenderError as exc:
         return _render_failed(request, page=row, exc=exc, org_name=row.get("org_name"),
                               back_href="/interfaces", back_label="返回界面列表")
@@ -3885,7 +4007,9 @@ async def interface_submit(request: Request, interface_id: UUID, csrf: str = For
         # 没有行号的单条页面落一条。填写页以前按裸名取值，表格页从页面上永远
         # 交不进去（控件名带行号，裸名找不到那个键），只能靠脚本绕过去。
         rows = _entry_rows(form, {f["key"] for f in fields})
-        solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows, conn=conn)
+        solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows, conn=conn,
+                                   interface_id=row["interface_id"],
+                                   org_unit_id=row["org_unit_id"])
         mode = _entry_mode_for(row["status"])
 
         def _refuse(problem: str):
@@ -3982,6 +4106,7 @@ def setup_create_interface(request: Request, csrf: str = Form(...), org_unit_id:
             "SELECT position_code FROM oams.positions WHERE status = 'active'").fetchall()}
         problems = validate_descriptor(descriptor, known_org_unit_codes=codes,
                                        known_position_codes=positions_known,
+                                       known_page_slugs=_active_slugs(conn, org_unit_id),
                                        # This is the one door that reaches a live
                                        # page without anyone signing it, so the
                                        # file has to carry the signature itself --
@@ -5763,7 +5888,8 @@ async def api_create_interface(request: Request):
         known_positions = {row["position_code"] for row in conn.execute(
             "SELECT position_code FROM oams.positions WHERE status = 'active'").fetchall()}
         problems = validate_descriptor(descriptor, known_org_unit_codes=codes,
-                                       known_position_codes=known_positions)
+                                       known_position_codes=known_positions,
+                                       known_page_slugs=_active_slugs(conn, org_unit_id))
         if problems:
             return JSONResponse({"error": "描述符没通过校验", "problems": problems}, status_code=422)
         if target is not None:
@@ -6107,7 +6233,9 @@ async def api_create_entry(request: Request, interface_id: UUID):
         fields = [field for field in descriptor.get("fields", [])
                   if isinstance(field, dict) and field.get("key")]
         standard, extra, problem = _read_entry_form(fields, descriptor.get("status_map", {}),
-                                                    _JsonForm(values), conn=conn)
+                                                    _JsonForm(values), conn=conn,
+                                                    interface_id=page["interface_id"],
+                                                    org_unit_id=page.get("org_unit_id"))
         if problem is not None:
             return _json_error(problem)
         mode = _entry_mode_for(page["status"])

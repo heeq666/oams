@@ -65,7 +65,8 @@ DEFAULT_MODULE_TYPES = (
 )
 
 FIELD_TYPES = ("text", "number", "percent", "date", "enum", "link", "file",
-               "member", "multi_enum", "money", "bool", "email", "phone")
+               "member", "multi_enum", "money", "bool", "email", "phone",
+               "auto_no", "relation")
 
 #: 金额字段的币种一律三位大写代码；没写就是 CNY。符号只在展示时用。
 MONEY_CURRENCIES = ("CNY", "USD", "EUR", "JPY", "HKD", "GBP")
@@ -267,7 +268,8 @@ def _check_department(problems: _Problems, descriptor: dict,
 PLATFORM_DERIVED_FIELDS: tuple[str, ...] = ("sample_status", "approval_status")
 
 
-def _check_field_type(problems: _Problems, key: str, field: dict) -> None:
+def _check_field_type(problems: _Problems, key: str, field: dict,
+                      known_page_slugs: Collection[str] | None = None) -> None:
     """某一类字段自己的附加规则（发布期就拦住，别让提交期才发现）。
 
     `multi_enum` 的值是逗号分隔的选项串，所以选项里本身不能再有逗号——否则存下去
@@ -303,10 +305,35 @@ def _check_field_type(problems: _Problems, key: str, field: dict) -> None:
             problems.add("DATA_RULE_VIOLATION", where,
                          f"币种要写三位大写代码（{'、'.join(MONEY_CURRENCIES)}），"
                          f"现在是 {currency!r}")
+    elif kind == "auto_no":
+        params = field.get("params") if isinstance(field.get("params"), dict) else {}
+        prefix = params.get("prefix")
+        if not isinstance(prefix, str) or not prefix.strip():
+            problems.add("DATA_RULE_VIOLATION", where,
+                         "auto_no 必须给 params.prefix：编号总得有个前缀，例如 IT-")
+        elif len(prefix) > 20:
+            problems.add("DATA_RULE_VIOLATION", where,
+                         "前缀最长 20 个字符：再长就不是编号，是一句话了")
+        width = params.get("seq_width", 4)
+        if isinstance(width, bool) or not isinstance(width, int) or not 1 <= width <= 10:
+            problems.add("DATA_RULE_VIOLATION", where,
+                         f"params.seq_width 要写 1 到 10 的整数（默认 4），现在是 {width!r}")
+    elif kind == "relation":
+        params = field.get("params") if isinstance(field.get("params"), dict) else {}
+        target = params.get("target")
+        if not isinstance(target, str) or not target.strip():
+            problems.add("DATA_RULE_VIOLATION", where,
+                         "relation 必须给 params.target：关联到本部门哪一个页面（写它的 slug）")
+        elif known_page_slugs is not None and target not in known_page_slugs:
+            problems.add("DATA_RULE_VIOLATION", where,
+                         f"「{target}」在本部门没有上线的页面：relation 只能指向本部门"
+                         "已经上线的页面，否则下拉永远是空的")
 
 
 def _check_fields(problems: _Problems, descriptor: dict, version: str,
-                  strict_v02: bool) -> tuple[list[dict], set[str], dict[str, dict], set[str]]:
+                  strict_v02: bool,
+                  known_page_slugs: Collection[str] | None = None,
+                  ) -> tuple[list[dict], set[str], dict[str, dict], set[str]]:
     """Fields must map somewhere real, and display-only fields cannot aggregate."""
     vocab = _standard_vocab(version, strict_v02)
     fields = descriptor.get("fields")
@@ -353,7 +380,7 @@ def _check_fields(problems: _Problems, descriptor: dict, version: str,
             problems.add("DATA_RULE_VIOLATION", f"fields[{key}]",
                          f"type {field.get('type')!r} is not one of {FIELD_TYPES}")
         else:
-            _check_field_type(problems, key, field)
+            _check_field_type(problems, key, field, known_page_slugs)
         if not field.get("label"):
             problems.add("DATA_RULE_VIOLATION", f"fields[{key}]", "label is required")
         if "aggregatable" not in field:
@@ -1065,7 +1092,8 @@ def validate_descriptor(descriptor: dict[str, Any],
                         *,
                         strict_v02: bool = True,
                         require_recorded_approval: bool = False,
-                        known_employee_codes: Collection[str] | None = None) -> list[str]:
+                        known_employee_codes: Collection[str] | None = None,
+                        known_page_slugs: Collection[str] | None = None) -> list[str]:
     """Return a list of problems. Empty list means the descriptor may be rendered.
 
     `strict_v02` (default on) makes a v0.2 document use only the v0.2 module
@@ -1078,6 +1106,10 @@ def validate_descriptor(descriptor: dict[str, Any],
     signature that this flag demands. Only the paths that publish a file without
     a review turn it on (`/setup/interfaces`, `oams plugin`); the page that
     does get reviewed is signed by the approval itself, not by its author.
+
+    `known_page_slugs` is the slug list of the pages this department has live.
+    A `relation` field must point at one of them; callers without a database pass
+    ``None`` and say in their report that the target went unverified.
 
     `known_employee_codes` is the employee-code list of the company's active
     members. A path that has a database must pass it: a signature only counts
@@ -1099,7 +1131,7 @@ def validate_descriptor(descriptor: dict[str, Any],
     _check_department(problems, descriptor, known_org_unit_codes, known_position_codes)
 
     fields, field_keys, by_key, mapped_fields = _check_fields(
-        problems, descriptor, version, strict_v02
+        problems, descriptor, version, strict_v02, known_page_slugs
     )
 
     _check_status_map(problems, descriptor)
