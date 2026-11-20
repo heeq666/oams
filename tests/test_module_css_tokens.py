@@ -254,20 +254,46 @@ def test_card_title_bottom_margin_is_12():
     assert side_px(rule, "margin", "top") == 0
 
 
-def test_tab_chip_is_30_high_with_12px_side_padding():
-    """Tab 芯片对齐控件基准线 30，内距 0·12，行高 18。"""
+def test_tab_chip_is_30_high_with_a_two_pixel_side_padding():
+    """Tab 芯片对齐控件基准线 30，内距 0·2（下划线贴着字走），13 号字、行高 18。"""
     rule = only_rule(".wh-tab")
     assert px(rule, "height") == 30
-    assert side_px(rule, "padding", "left") == 12
-    assert side_px(rule, "padding", "right") == 12
+    assert side_px(rule, "padding", "left") == 2
+    assert side_px(rule, "padding", "right") == 2
     assert side_px(rule, "padding", "top") == 0
     assert side_px(rule, "padding", "bottom") == 0
+    assert px(rule, "font-size") == 13
     assert px(rule, "line-height") == 18
 
 
-def test_tabbar_gap_is_8():
+def test_tabbar_is_a_full_width_underline_track():
+    """切换条改成通栏下划线（2026-11-20 老大选的 B）：一条 1 的浅线、页间距 24、无内距。"""
     rule = only_rule(".wh-tabbar")
-    assert px(rule, "gap") == 8
+    assert declaration(rule, "display") == "flex"
+    assert declaration(rule, "align-items") == "flex-end"
+    assert px(rule, "gap") == 24
+    assert px(rule, "padding") == 0
+    assert declaration(rule, "background") == "none"
+    assert declaration(rule, "border") == "0"
+    assert declaration(rule, "border-bottom") == "1px solid var(--oams-line)"
+    assert px(rule, "border-radius") == 0
+    assert declaration(rule, "width") == "100%"
+
+
+def test_tab_chip_carries_no_frame_of_its_own():
+    """芯片不自带边框、底色、圆角：它是目录里的一项，不是一枚按钮。"""
+    chip = only_rule(".wh-tab")
+    assert declaration(chip, "border") == "0"
+    assert declaration(chip, "background") == "none"
+    assert px(chip, "border-radius") == 0
+
+
+def test_the_current_chip_draws_a_two_pixel_line_over_the_track():
+    """当前项压在通栏那条浅线上：2 的深线往下让 1 覆盖浅线，并排画会变成 3 的粗线。"""
+    on = only_rule(".wh-tab.is-on")
+    assert declaration(on, "color") == "var(--oams-ink)"
+    assert declaration(on, "box-shadow") == "inset 0 -2px 0 var(--oams-accent)"
+    assert px(on, "margin-bottom") == -1
 
 
 def test_tab_panel_carries_no_face_of_its_own():
@@ -310,12 +336,6 @@ def test_tabbar_scrolls_sideways_without_wrapping():
     assert declaration(rule, "flex-wrap") == "nowrap"
     assert declaration(rule, "overflow-x") == "auto"
     assert declaration(rule, "scrollbar-width") == "none"
-
-
-def test_tab_chip_radius_is_the_inner_segment_value():
-    """芯片走 9（分段内段）：它不再是胶囊——胶囊是按钮档，导航芯片跟顶栏同档。"""
-    rule = only_rule(".wh-tab")
-    assert declaration(rule, "border-radius") == "var(--oams-radius-sm)"
 
 
 def test_the_shell_does_not_round_the_tab_panel_again():
@@ -417,6 +437,8 @@ def test_locked_rules_use_tokens_not_literal_colour_or_radius(selector):
                 assert "#" not in value, f"{rule.where} 的 {prop} 写死了颜色：{value}"
                 assert "rgb(" not in value, f"{rule.where} 的 {prop} 写死了颜色：{value}"
             if prop.startswith("border-radius"):
-                assert value.startswith("var(--oams-radius"), (
+                # 0 是「这一处不要圆角」（切换条的通栏下划线、芯片本身），不是自造的
+                # 圆角档；其余一律走令牌。
+                assert value == "0" or value.startswith("var(--oams-radius"), (
                     f"{rule.where} 的 {prop} 没走圆角令牌：{value}"
                 )

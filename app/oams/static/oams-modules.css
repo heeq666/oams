@@ -379,12 +379,20 @@
   border-radius: 0;
 }
 
-/* 切换条：一行芯片，放不下就横着滚、绝不换行（换行会把 30 的条撑成两排，
-   底下的内容跟着往下跳）。30 高的条上不露滚条：它会顶掉芯片高度。 */
+/* 切换条走通栏下划线（老大 2026-11-20 在几个方案里选的 B）：
+   一条通栏 1 浅线，当前页在它上面压一道 2 的深线；页与页之间靠 24 的间距分开，
+   不做外框、不做底槽——切换条是「目录」，不是一组按钮。
+   放不下就横着滚、绝不换行；30 高的段上不露滚条（它会顶掉高度）。 */
 .wh-tabbar {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-end;
+  gap: 24px;
+  width: 100%;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--oams-line);
+  border-radius: 0;
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
@@ -396,7 +404,7 @@
   display: none;
 }
 
-/* 芯片：控件基准线 30、内距 0·12、圆角 9（分段内段，与顶栏那组同档）。
+/* 芯片：控件基准线 30、内距 0·2（下划线贴着字走）、13 号字。
    换地址而不是切开关，所以是一枚链接；当前页那枚画成静态文字。 */
 .wh-tab {
   flex: 0 0 auto;
@@ -404,14 +412,14 @@
   align-items: center;
   justify-content: center;
   height: 30px;
-  padding: 0 12px;
-  font-size: 12px;
+  padding: 0 2px;
+  font-size: 13px;
   line-height: 18px;
   white-space: nowrap;
   color: var(--oams-muted);
-  background: var(--oams-bg);
-  border: 1px solid var(--oams-line);
-  border-radius: var(--oams-radius-sm);
+  background: none;
+  border: 0;
+  border-radius: 0;
   text-decoration: none;
 }
 
@@ -421,7 +429,6 @@
 
 .wh-tabbar a.wh-tab:hover {
   color: var(--oams-ink);
-  border-color: var(--oams-line-strong);
 }
 
 .wh-tabbar a.wh-tab:focus-visible {
@@ -429,11 +436,12 @@
   outline-offset: -2px;
 }
 
-/* 当前页：浅底 + 深一档描边，不加粗、不铺深色块（跟顶栏那组同形）。 */
+/* 当前页：字转深、底下一道 2 的深线压在通栏那条 1 的浅线上。
+   往下让 1 是为了盖住通栏那条线——并排着画会变成一道 3 的粗线。 */
 .wh-tab.is-on {
   color: var(--oams-ink);
-  background: var(--oams-fill);
-  border-color: var(--oams-line-strong);
+  box-shadow: inset 0 -2px 0 var(--oams-accent);
+  margin-bottom: -1px;
 }
 
 /* 面板不自带面：外面没有 18 的框，子页里的模块各自带自己的块面。
