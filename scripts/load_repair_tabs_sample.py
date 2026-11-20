@@ -70,6 +70,10 @@ def build(modules: list) -> list:
 
     for order, node in enumerate((kpi, listed, detail), start=1):
         node["order"] = order
+    # 放进容器里就必须有 key（校验按容器 children 逐节点要）：原页面上它们是顶层
+    # 叶子、没写 key，重排到子页里要补上。
+    listed.setdefault("key", "ticket_list")
+    detail.setdefault("key", "ticket_detail")
     cols["order"] = 1
     proof["order"] = 1
 
