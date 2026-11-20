@@ -506,6 +506,13 @@ def test_record_row_actions_sit_at_the_row_end():
     assert px(button, "height") == 30
 
 
+def test_record_filter_submit_sits_at_the_right_end():
+    """筛选表单的提交按钮：30 高，并靠到这一行的右端（窄屏换行后也靠右）。"""
+    button = only_rule(".wh-record-toolbar .wh-btn-sm")
+    assert px(button, "height") == 30
+    assert declaration(button, "margin-left") == "auto"
+
+
 @pytest.mark.parametrize(
     "selector",
     [

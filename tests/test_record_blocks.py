@@ -218,3 +218,82 @@ def test_both_times_on_one_screen_read_in_shanghai_time():
     assert "11-19 15:59" in html            # 上海
     assert "07:59" not in html              # UTC 不许漏出来
     assert html.count("11-19 15:59") == 2   # 列表一处、详情一处，写法一致
+
+
+# --- 筛选条与行上动作（2026-11-20） -----------------------------------------
+
+def _filter_bar_records(**overrides):
+    data = records(
+        q="AW26",
+        filter_fields=[{
+            "key": "status", "label": "打样状态", "value": "打样中",
+            "options": [{"value": "待打样", "label": "待打样", "selected": False},
+                        {"value": "打样中", "label": "打样中", "selected": True}],
+        }],
+        action_csrf="tok-123", action_base="/departments/DESIGN/page",
+    )
+    data.update(overrides)
+    return data
+
+
+def _bar_module(**params):
+    return {"type": "record_list", "key": "list", "params": params}
+
+
+def test_the_filter_bar_is_one_get_form_that_comes_back_to_this_page():
+    module = _bar_module(search=True, filter=["status"])
+    html = render_interface(descriptor(module), records=_filter_bar_records(),
+                            request=_Request("/departments/DESIGN/page", "tab=list"))
+    assert 'class="wh-record-toolbar"' in html
+    assert 'method="get"' in html
+    # 表单回本页；这一块不在 tabs 里，所以地址上没有 ?tab= —— tab 跟着走那半段
+    # 由 tabs 容器给路径，后端有用例钉着。
+    assert 'action="/departments/DESIGN/page"' in html
+    # 下拉用整页口径的 f_<字段>，搜索框用 q；当前值回填，不让人重新选一遍
+    assert 'name="f_status"' in html
+    assert '<option value="打样中" selected>' in html
+    assert 'name="q"' in html and 'value="AW26"' in html
+    # 开关与排序随表单一起走，搜一下不会把它们冲掉
+    assert 'name="show_mine" value="0"' in html
+    assert 'name="sort" value="reported_at_desc"' in html
+    assert ">筛选<" in html
+
+
+def test_a_page_that_did_not_ask_for_search_draws_no_search_box():
+    html = render_interface(descriptor(_bar_module(filter=["status"])),
+                            records=_filter_bar_records(),
+                            request=_Request("/departments/DESIGN/page", "tab=list"))
+    assert 'name="f_status"' in html
+    assert 'name="q"' not in html
+
+
+def test_a_row_action_is_a_form_outside_the_row_link():
+    rows = [{"entry_id": "e1", "mine": True, "reported_at": "2026-11-19 09:12",
+             "reporter": "张设计",
+             "values": {"title": "AW26-001", "status": "打样中", "note": ""},
+             "actions": [{"key": "close", "label": "结案"}]}]
+    module = _bar_module(action=True)
+    html = render_interface(descriptor(module),
+                            records=_filter_bar_records(rows=rows, total=1, pages=1),
+                            request=_Request("/departments/DESIGN/page", "tab=list"))
+    # 整行是链接；表单不能塞在链接里（点按钮会先跳走），只能并排放在行尾
+    row_link = html.split('class="wh-record-row"', 1)[1].split("</a>", 1)[0]
+    assert "<form" not in row_link
+    assert 'class="wh-record-acts"' in html
+    assert 'name="action" value="close"' in html
+    assert 'name="csrf" value="tok-123"' in html
+    assert ">结案<" in html
+    assert "next=%2Fdepartments%2FDESIGN%2Fpage%3Ftab%3Dlist" in html
+
+
+def test_no_token_means_no_action_buttons_rather_than_a_dead_button():
+    rows = [{"entry_id": "e1", "mine": True, "reported_at": "2026-11-19 09:12",
+             "reporter": "张设计",
+             "values": {"title": "AW26-001", "status": "打样中", "note": ""},
+             "actions": [{"key": "close", "label": "结案"}]}]
+    data = _filter_bar_records(rows=rows, total=1, pages=1)
+    del data["action_csrf"]
+    html = render_interface(descriptor(_bar_module(action=True)), records=data,
+                            request=_Request("/departments/DESIGN/page", "tab=list"))
+    assert "结案" not in html
+    assert "wh-record-acts" not in html

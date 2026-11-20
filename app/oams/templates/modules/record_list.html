@@ -19,8 +19,40 @@
 {% set prev_link = records_page_href(shown - 1) %}
 {% set next_link = records_page_href(shown + 1) %}
 {% set mine_link = records_mine_href() if records_mine_href is defined else '' %}
+{#- 筛选条与搜索框：参数名由整页口径定死（q / f_<字段>），提交走普通 GET，
+    不靠脚本；页码不带，提交即回第 1 页。形态见 docs/architecture 的记录清单一节。 -#}
+{% set filter_fields = data.get('filter_fields') or [] %}
+{% set form_action = records_form_action() if records_form_action is defined else '' %}
+{% set bar_uid = uid_for(module, 'rec-filter') %}
 <section class="wh-m wh-display wh-record-list" data-type="record_list">
   {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
+  {% if data and form_action and (filter_fields or p.get('search')) %}
+  <form class="wh-record-toolbar" method="get" action="{{ form_action }}">
+    {% for filter in filter_fields %}
+    {% set filter_id = bar_uid ~ '-' ~ loop.index %}
+    <div class="wh-record-filter">
+      <label class="wh-record-filter-label" for="{{ filter_id }}">{{ filter.get('label') or filter.get('key') }}</label>
+      <select class="wh-input" id="{{ filter_id }}" name="f_{{ filter.get('key') }}">
+        <option value="">全部</option>
+        {% for option in filter.get('options') or [] %}
+        <option value="{{ option.get('value') }}"{% if option.get('selected') %} selected{% endif %}>{{ option.get('label') }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endfor %}
+    {% if p.get('search') %}
+    <div class="wh-record-filter wh-record-search">
+      <label class="wh-record-filter-label" for="{{ bar_uid }}-q">搜索</label>
+      <input class="wh-input" id="{{ bar_uid }}-q" type="search" name="q" value="{{ data.get('q') or '' }}"
+             placeholder="按标题搜索" enterkeyhint="search">
+    </div>
+    {% endif %}
+    {#- 开关与排序是这一页的现状，随筛选一起提交；不带它们，搜一下就等于把开关关了。 -#}
+    <input type="hidden" name="show_mine" value="{{ '1' if data.get('show_mine') else '0' }}">
+    <input type="hidden" name="sort" value="{{ data.get('sort') or '' }}">
+    <button class="wh-btn-sm" type="submit">筛选</button>
+  </form>
+  {% endif %}
   {% if data %}
   <div class="wh-record-head">
     <span class="wh-record-count">共 {{ data.get('total') or 0 }} 条</span>
@@ -64,6 +96,20 @@
           </span>
         </span>
       </{{ 'a' if href else 'div' }}>
+      {% set actions = row.get('actions') or [] %}
+      {#- 动作地址与令牌都由整页口径给；两者缺一时不画按钮，别让人点了撞一堵 403。 -#}
+      {% set action_href = record_action_href(row.get('entry_id')) if record_action_href is defined else '' %}
+      {% if actions and action_href and data.get('action_csrf') %}
+      <span class="wh-record-acts">
+        {% for action in actions %}
+        <form method="post" action="{{ action_href }}">
+          <input type="hidden" name="csrf" value="{{ data.get('action_csrf') }}">
+          <input type="hidden" name="action" value="{{ action.get('key') }}">
+          <button class="wh-btn-sm" type="submit">{{ action.get('label') or action.get('key') }}</button>
+        </form>
+        {% endfor %}
+      </span>
+      {% endif %}
     </li>
     {% endfor %}
   </ul>
