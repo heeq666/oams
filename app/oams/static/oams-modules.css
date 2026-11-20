@@ -67,10 +67,11 @@
      实心（已走完）与描边（正在这一步）两种都取它。 */
   --oams-step-dot: 8px;
   /* 嵌入块（整页挂进来的第三方系统）的高度：一屏减掉外壳上下占的那两条。
-     两个 reserve 是 1440×900 上的实测（页面顶到模块块 123、底栏与浮动入口 88），
-     取整成档；窄屏一屏更矮，用 --oams-embed-h-min 兜住，不把 iframe 压成一条缝。 */
-  --oams-embed-reserve-top: 132px;
-  --oams-embed-reserve-bottom: 88px;
+     两个 reserve 是 1440×900 真页实测：内容区顶 186（顶栏 + 页标题 + 卡片内距），
+     底下到视口 34（底栏）；窄屏页标题折行、顶部更高，在 ≤760 的媒体查询里换成实测的
+     242，让 430 也刚好一屏。 */
+  --oams-embed-reserve-top: 186px;
+  --oams-embed-reserve-bottom: 34px;
   --oams-embed-h: calc(100vh - var(--oams-embed-reserve-top) - var(--oams-embed-reserve-bottom));
   --oams-embed-h-min: 360px;
   color: var(--oams-ink);
@@ -1598,12 +1599,23 @@
   position: relative;
   margin-top: 16px;
   height: var(--oams-embed-h);
-  min-height: var(--oams-embed-h-min);
+  /* 作者自己写了高度时（脚本就地改 --oams-embed-h），最小高也跟着让开：
+     否则 320 会被兜到 360，跟作者写的数对不上；默认高度下仍是 360 打底。 */
+  min-height: min(var(--oams-embed-h-min), var(--oams-embed-h));
   border: 1px solid var(--oams-line);
   border-radius: var(--oams-radius-sm);
   background: var(--oams-bg-muted);
   overflow: hidden;
 }
+/* 顶部留白随页标题折行变高：768 档实测 178，430 档实测 242（三档真页量出来的，
+   不是估的）。底下的 34 是底栏，三档一样。 */
+@media (max-width: 900px) {
+  .wh-interface, .wh-ui, .wh-date-divider { --oams-embed-reserve-top: 178px; }
+}
+@media (max-width: 760px) {
+  .wh-interface, .wh-ui, .wh-date-divider { --oams-embed-reserve-top: 242px; }
+}
+
 .wh-embed-frame {
   display: block;
   width: 100%;
@@ -1635,6 +1647,7 @@
 .wh-embed-fallback {
   position: absolute;
   inset: 0;
+  margin: 0;
   display: flex;
   flex-direction: column;
   align-items: center;

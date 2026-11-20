@@ -734,15 +734,23 @@ def test_steps_drop_their_connectors_when_a_narrow_screen_folds_them():
 def test_the_embed_takes_the_viewport_minus_the_shell_and_never_writes_a_raw_height():
     """高度是「一屏减外壳」：两个 reserve 是令牌，规则里只出现 calc 与令牌。"""
     tokens = _token_rule()
-    assert declaration(tokens, "--oams-embed-reserve-top") == "132px"
-    assert declaration(tokens, "--oams-embed-reserve-bottom") == "88px"
+    assert declaration(tokens, "--oams-embed-reserve-top") == "186px"
+    assert declaration(tokens, "--oams-embed-reserve-bottom") == "34px"
     assert declaration(tokens, "--oams-embed-h") == (
         "calc(100vh - var(--oams-embed-reserve-top) - var(--oams-embed-reserve-bottom))"
     )
     assert declaration(tokens, "--oams-embed-h-min") == "360px"
     body = only_rule(".wh-embed-body")
     assert declaration(body, "height") == "var(--oams-embed-h)"
-    assert declaration(body, "min-height") == "var(--oams-embed-h-min)"
+    assert declaration(body, "min-height") == "min(var(--oams-embed-h-min), var(--oams-embed-h))"
+
+
+def test_narrow_screens_get_their_own_top_reserve():
+    """页标题折行后顶部更高：768 档实测 178、430 档实测 242。"""
+    assert declaration(only_rule_in("max-width: 900px", ".wh-interface"),
+                       "--oams-embed-reserve-top") == "178px"
+    assert declaration(only_rule_in("max-width: 760px", ".wh-interface"),
+                       "--oams-embed-reserve-top") == "242px"
 
 
 def test_the_embed_block_wears_the_module_surface():
@@ -808,3 +816,5 @@ def test_the_embed_fallback_centres_one_line_and_one_outline_button():
     assert declaration(fallback, "justify-content") == "center"
     assert declaration(fallback, "gap") == "var(--oams-gap)"
     assert declaration(fallback, "color") == "var(--oams-muted)"
+    # 兜底多半是 <p>：不抹掉段落外边距，绝对定位的 inset:0 会被顶偏。
+    assert declaration(fallback, "margin") == "0"
