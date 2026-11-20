@@ -1,8 +1,13 @@
-"""把「IT 部报修工单」这一页排成三页：报修清单 / 工单登记 / 工单凭据。
+"""把「IT 部报修工单」这一页排成两页：报修清单 / 工单登记。
 
 为什么要有这一页：多页容器（`tabs`）要证明自己能把「一页塞满表单」变成「一页
-一个小系统」——进来先看清单，要填单再点第二页，凭据单独一页。IT 报修工单是
-业内已经定型的标准场景（老大 2026-11-02 定的试点口径），所以拿它当样例。
+一个小系统」——进来先看清单，要填单再点第二页。IT 报修工单是业内已经定型的
+标准场景（老大 2026-11-02 定的试点口径），所以拿它当样例。
+
+2026-11-20 从三页收回两页：原来第三页「工单凭据」装的是证据区（`evidence_gallery`），
+而它按框架口径是「录入型模块」（贴凭证本身有产物），于是切到那一页时外壳照样
+画一整张填单表单——「来看凭据」变成「又来填单」。凭据本来就跟填单是一件事
+（贴给哪条单），所以并回去，样例只留老大要的那两页。
 
 只重排模块，不动字段、不灌数据（那批单由 `load_repair_list_sample.py` 负责）。
 
@@ -18,8 +23,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 SLUG = "it-repair-tickets"
-LABELS = ["报修清单", "工单登记", "工单凭据"]
-KEYS = ["list", "new", "proof"]
+LABELS = ["报修清单", "工单登记"]
+KEYS = ["list", "new"]
 TABS_KEY = "repair_tabs"
 
 
@@ -38,7 +43,7 @@ def _flatten(modules: list) -> list:
             for child in node.get("children") or []:
                 if not isinstance(child, dict):
                     continue
-                if child.get("type") == "columns" and child.get("key") == "list_page":
+                if child.get("type") == "columns" and child.get("key") in ("list_page", "new_page"):
                     flat.extend(child.get("children") or [])
                 else:
                     flat.append(child)
@@ -46,43 +51,97 @@ def _flatten(modules: list) -> list:
     return modules
 
 
+def _find(nodes: list, **match) -> dict | None:
+    """深度优先找一个节点：按 type / key 命中。"""
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        if all(node.get(k) == v for k, v in match.items()):
+            return node
+        hit = _find(node.get("children") or [], **match)
+        if hit is not None:
+            return hit
+    return None
+
+
+def _detach(nodes: list, target: dict) -> bool:
+    """把 target 从树上摘下来（就地改），摘到返回 True。"""
+    for index, node in enumerate(nodes):
+        if node is target:
+            nodes.pop(index)
+            return True
+        if isinstance(node, dict) and _detach(node.get("children") or [], target):
+            return True
+    return False
+
+
 def build(modules: list) -> list:
-    flat = _flatten(modules)
-    kpi = _node(flat, "metric_grid")
-    cols = _node(flat, "columns")
-    proof = _node(flat, "card")
-    listed = _node(flat, "record_list")
-    detail = _node(flat, "record_detail")
-    # 少一块就不猜：宁可整页不改，也不把页面改残。
+    """把这一页重排成两页；已经是两页就原样收敛（幂等）。
+
+    规则的根子：`tabs` 的每一页只能是**一个**节点，而分栏（columns）与卡片（card）
+    都算层，容器最多两层（`LAYOUT_TOO_DEEP`）——所以「工单登记」那两列原样进
+    第二页（`tabs > columns > card` 刚好），证据区（录入层、不是容器，不计层）挂回
+    「工单登记」那张卡里，动态流（展示层）并到第一页清单下面。
+    """
+    tabs = _find(modules, type="tabs", key=TABS_KEY)
+    if tabs is not None:
+        first, main, proof = tabs.get("children") or []
+    else:  # 还没排过：从原页面的三块起步
+        first = _node(modules, "columns")
+        main = _node(modules, "columns")
+        proof = _node(modules, "card")
+    missing = [name for name, node in (("第一页", first), ("双列块", main)) if node is None]
+    if missing:
+        raise SystemExit(f"这一页缺少 {'、'.join(missing)}，先跑 load_repair_list_sample.py")
+
+    kpi = _find([first], type="metric_grid")
+    listed = _find([first], type="record_list")
+    detail = _find([first], type="record_detail")
+    intake = _find([main], type="card", key="intake")
+    rhythm = _find([main], type="card", key="rhythm")
+    evidence = _find(modules, type="evidence_gallery")
+    feed = _find(modules, type="activity_feed")
     missing = [
         name
         for name, node in (
-            ("指标卡", kpi),
-            ("双列块", cols),
-            ("凭据卡", proof),
-            ("记录列表", listed),
-            ("记录详情", detail),
+            ("指标卡", kpi), ("记录列表", listed), ("记录详情", detail),
+            ("工单登记卡", intake), ("流转卡", rhythm),
+            ("凭据区", evidence), ("动态流", feed),
         )
         if node is None
     ]
     if missing:
         raise SystemExit(f"这一页缺少 {'、'.join(missing)}，先跑 load_repair_list_sample.py")
 
-    for order, node in enumerate((kpi, listed, detail), start=1):
+    for order, node in enumerate((kpi, listed, detail, feed), start=1):
         node["order"] = order
     # 放进容器里就必须有 key（校验按容器 children 逐节点要）：原页面上它们是顶层
     # 叶子、没写 key，重排到子页里要补上。
     listed.setdefault("key", "ticket_list")
     detail.setdefault("key", "ticket_detail")
-    cols["order"] = 1
-    proof["order"] = 1
+    intake.setdefault("key", "intake")
+    rhythm.setdefault("key", "rhythm")
 
-    first = {
+    # 证据区挂回「工单登记」卡里：贴凭证跟填单是一件事，而且它不计层。
+    _detach(modules, evidence)
+    if evidence not in (intake.get("children") or []):
+        intake.setdefault("children", []).append(evidence)
+        evidence["order"] = max((c.get("order") or 0) for c in intake["children"]) + 1
+    _detach(modules, feed)
+
+    first_page = {
         "key": "list_page",
         "type": "columns",
         "order": 1,
         "params": {"gap": "md", "columns": 1},
-        "children": [kpi, listed, detail],
+        "children": [kpi, listed, detail, feed],
+    }
+    second_page = {
+        "key": "new_page",
+        "type": "columns",
+        "order": 2,
+        "params": {"gap": "md", "columns": 2},
+        "children": [intake, rhythm],
     }
     return [{
         "key": TABS_KEY,
@@ -90,7 +149,7 @@ def build(modules: list) -> list:
         "order": 1,
         "module_version": "^1.0",
         "params": {"labels": LABELS, "keys": KEYS},
-        "children": [first, cols, proof],
+        "children": [first_page, second_page],
     }]
 
 
@@ -120,7 +179,7 @@ def main() -> int:
             (json.dumps(descriptor, ensure_ascii=False), page["interface_id"]),
         )
         conn.commit()
-    print(f"已排成三页：{' / '.join(LABELS)}")
+    print(f"已排成两页：{' / '.join(LABELS)}")
     return 0
 
 
