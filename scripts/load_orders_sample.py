@@ -62,6 +62,8 @@ def build_descriptor(org_code: str, position_code: str, target: str) -> dict:
         ],
         "modules": [
             {"type": "columns", "key": "main", "params": {"columns": 1}, "children": [
+                {"type": "steps", "key": "flow",
+                 "params": {"steps": ["提交申请", "部门审批", "领用出库"], "current": 2}},
                 {"type": "card", "key": "intake", "params": {"title": "填一张申请"},
                  "children": [{"type": "progress_row", "key": "form"}]},
                 {"type": "record_list", "key": "all_items",
