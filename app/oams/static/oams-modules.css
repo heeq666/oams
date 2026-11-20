@@ -52,6 +52,14 @@
   --oams-decision: #D97706;
   --oams-done: #16A34A;
   --oams-gap: 12px;
+  /* 浮层与轻提示（组件层）：抽屉宽度、遮罩、浮层离边、出现时长、提示停留时长。
+     都是「这一件自己的尺寸」，所以立自己的令牌，不在规则里写裸值。 */
+  --oams-drawer-w: 480px;
+  --oams-toast-w: 480px;
+  --oams-float-gap: 16px;
+  --oams-scrim: rgba(10, 10, 10, 0.32);
+  --oams-float-ms: 200ms;
+  --oams-toast-life: 2000ms;
   color: var(--oams-ink);
   font-variant-numeric: tabular-nums;
 }
@@ -1440,6 +1448,74 @@
 .wh-record-fact dt { flex: none; width: 160px; color: var(--oams-muted); }
 /* 长段落的换行照作者写的样子保留：这条记录写的就是这么多行。 */
 .wh-record-fact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* 浮层组件（2026-11-20）：抽屉与轻提示。
+   两件都只在 .wh-interface 里用，颜色、圆角、尺寸、时长一律走 --oams-*。
+   抽屉落在原生 <dialog> 的顶层托盘里（Esc 与焦点回收由浏览器负责，不自己造遮罩层）；
+   轻提示默认就是一段普通文字，脚本把角色演起来时才浮到底部、自己散掉。 */
+
+.wh-drawer {
+  /* 从右侧贴边滑出：高度撑满，宽度一档；窄到放不下时按 100% 收。 */
+  position: fixed; inset: 0 0 0 auto; margin: 0;
+  width: min(var(--oams-drawer-w), 100%); max-width: 100%;
+  height: 100%; max-height: 100%;
+  padding: 0; border: 0;
+  background: var(--oams-bg); color: var(--oams-ink);
+  border-radius: var(--oams-radius-card) 0 0 var(--oams-radius-card);
+  overflow: hidden;
+  flex-direction: column;
+}
+/* 收着的抽屉归浏览器藏；作者若给 .wh-drawer 写了 display，这条兜住别让它常驻。 */
+.wh-drawer:not([open]) { display: none; }
+.wh-drawer[open] { display: flex; animation: wh-drawer-in var(--oams-float-ms) ease-out; }
+.wh-drawer::backdrop { background: var(--oams-scrim); }
+.wh-drawer-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  flex: none; padding: 16px;
+  border-bottom: 1px solid var(--oams-line);
+}
+.wh-drawer-title { margin: 0; font-size: 16px; line-height: 1.4; font-weight: 600; }
+.wh-drawer-close {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 30px; height: 30px; padding: 0;
+  border: 0; border-radius: var(--oams-radius-sm);
+  background: none; color: var(--oams-muted); cursor: pointer;
+}
+.wh-drawer-close:hover { background: var(--oams-fill); color: var(--oams-ink); }
+.wh-drawer-close:focus-visible { outline: 2px solid var(--oams-accent); outline-offset: -2px; }
+/* 内容区自己滚：长内容不把页头带出去，也不撑破整页。 */
+.wh-drawer-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px; }
+@keyframes wh-drawer-in {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+/* 轻提示：没有脚本时就是一段文字（读得见、不消失）；脚本给 .is-live 才浮起来。 */
+.wh-toast { display: block; margin: 8px 0; font-size: 13px; line-height: 1.3; }
+.wh-toast.is-live {
+  position: fixed; left: 50%; bottom: var(--oams-float-gap);
+  z-index: 60;
+  transform: translateX(-50%);
+  max-width: min(var(--oams-toast-w), calc(100% - 2 * var(--oams-float-gap)));
+  margin: 0; padding: 8px 16px;
+  border-radius: var(--oams-radius-pill);
+  background: var(--oams-ink); color: var(--oams-on-accent);
+  /* 不挡操作：飘在页面上但点得穿。 */
+  pointer-events: none;
+  animation: wh-toast-life var(--oams-toast-life) ease forwards;
+}
+.wh-toast.is-bad.is-live { background: var(--oams-blocked); }
+@keyframes wh-toast-life {
+  0% { opacity: 0; transform: translate(-50%, 8px); }
+  12% { opacity: 1; transform: translate(-50%, 0); }
+  80% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, 4px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wh-drawer[open], .wh-toast.is-live { animation: none; }
+  .wh-toast.is-live { opacity: 1; }
+}
 
 @media (max-width: 760px) {
   /* 窄屏一行放不下行尾的动作按钮：让它们换到行下面，占满一整行靠右，

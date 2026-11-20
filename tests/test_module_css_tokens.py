@@ -529,6 +529,13 @@ def test_record_filter_submit_sits_at_the_right_end():
         ".wh-container",
         ".wh-record-toolbar",
         ".wh-record-acts",
+        ".wh-drawer",
+        ".wh-drawer-head",
+        ".wh-drawer-close",
+        ".wh-drawer-title",
+        ".wh-drawer-body",
+        ".wh-drawer::backdrop",
+        ".wh-toast.is-live",
     ],
 )
 def test_locked_rules_use_tokens_not_literal_colour_or_radius(selector):
@@ -546,3 +553,72 @@ def test_locked_rules_use_tokens_not_literal_colour_or_radius(selector):
                 assert value == "0" or value.startswith("var(--oams-radius"), (
                     f"{rule.where} 的 {prop} 没走圆角令牌：{value}"
                 )
+
+
+# --- 组件层：抽屉与轻提示（2026-11-20） -------------------------------------
+
+
+def _token_rule() -> Rule:
+    """那条声明 --oams-* 的规则（选择器表里含 .wh-interface）。"""
+    found = [r for r in TOP_LEVEL if ".wh-interface" in r.selectors]
+    assert len(found) == 1, f"令牌块应恰好一条，实际 {len(found)}"
+    return found[0]
+
+
+def test_drawer_and_toast_sizes_are_tokens_not_literals():
+    tokens = _token_rule()
+    assert declaration(tokens, "--oams-drawer-w") == "480px"
+    assert declaration(tokens, "--oams-toast-w") == "480px"
+    assert declaration(tokens, "--oams-float-gap") == "16px"
+    assert declaration(tokens, "--oams-float-ms") == "200ms"
+    assert declaration(tokens, "--oams-toast-life") == "2000ms"
+    assert declaration(tokens, "--oams-scrim").startswith("rgba(")
+
+
+def test_the_drawer_hangs_on_the_right_edge_and_takes_one_width_tier():
+    drawer = only_rule(".wh-drawer")
+    assert declaration(drawer, "position") == "fixed"
+    assert declaration(drawer, "inset") == "0 0 0 auto"
+    assert declaration(drawer, "width") == "min(var(--oams-drawer-w), 100%)"
+    # 浮层档圆角：只圆靠内容区的两角，贴边那侧是直角。
+    assert declaration(drawer, "border-radius") == (
+        "var(--oams-radius-card) 0 0 var(--oams-radius-card)"
+    )
+
+
+def test_the_drawer_body_scrolls_inside_the_panel():
+    body = only_rule(".wh-drawer-body")
+    assert declaration(body, "overflow-y") == "auto"
+    assert side_px(body, "padding", "top") == 16
+    assert side_px(body, "padding", "left") == 16
+
+
+def test_a_closed_drawer_is_hidden_and_an_open_one_slides_in():
+    closed = only_rule(".wh-drawer:not([open])")
+    assert declaration(closed, "display") == "none"
+    opened = only_rule(".wh-drawer[open]")
+    assert declaration(opened, "display") == "flex"
+    assert declaration(opened, "animation").startswith("wh-drawer-in var(--oams-float-ms)")
+
+
+def test_the_scrim_uses_the_token_not_a_hand_written_grey():
+    backdrop = only_rule(".wh-drawer::backdrop")
+    assert declaration(backdrop, "background") == "var(--oams-scrim)"
+
+
+def test_the_toast_floats_at_the_bottom_and_leaves_on_its_own():
+    live = only_rule(".wh-toast.is-live")
+    assert declaration(live, "position") == "fixed"
+    assert declaration(live, "bottom") == "var(--oams-float-gap)"
+    assert declaration(live, "left") == "50%"
+    # 飘着但点得穿：不挡下面的操作。
+    assert declaration(live, "pointer-events") == "none"
+    assert "var(--oams-toast-life)" in declaration(live, "animation")
+
+
+def test_a_toast_without_script_is_still_a_sentence():
+    plain = only_rule(".wh-toast")
+    assert declaration(plain, "display") == "block"
+    assert "position" not in plain.decls
+    assert "animation" not in plain.decls
+    assert declaration(only_rule(".wh-toast.is-bad.is-live"), "background") == "var(--oams-blocked)"
