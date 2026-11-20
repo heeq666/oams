@@ -537,6 +537,12 @@ def test_record_filter_submit_sits_at_the_right_end():
         ".wh-drawer::backdrop",
         ".wh-toast.is-live",
         ".wh-btn-line",
+        ".wh-embed",
+        ".wh-embed-head",
+        ".wh-embed-open",
+        ".wh-embed-body",
+        ".wh-embed-skeleton",
+        ".wh-embed-fallback",
         ".wh-upload-row",
         ".wh-step",
         ".wh-step-dot",
@@ -720,3 +726,85 @@ def test_steps_drop_their_connectors_when_a_narrow_screen_folds_them():
     assert connector.decls["content"] == "none"
     stacked = only_rule_in("max-width: 760px", ".wh-steps")
     assert "row-gap" in stacked.decls
+
+
+# --- 模块：embed_frame（整页挂进来的第三方系统，2026-11-20） -------------------
+
+
+def test_the_embed_takes_the_viewport_minus_the_shell_and_never_writes_a_raw_height():
+    """高度是「一屏减外壳」：两个 reserve 是令牌，规则里只出现 calc 与令牌。"""
+    tokens = _token_rule()
+    assert declaration(tokens, "--oams-embed-reserve-top") == "132px"
+    assert declaration(tokens, "--oams-embed-reserve-bottom") == "88px"
+    assert declaration(tokens, "--oams-embed-h") == (
+        "calc(100vh - var(--oams-embed-reserve-top) - var(--oams-embed-reserve-bottom))"
+    )
+    assert declaration(tokens, "--oams-embed-h-min") == "360px"
+    body = only_rule(".wh-embed-body")
+    assert declaration(body, "height") == "var(--oams-embed-h)"
+    assert declaration(body, "min-height") == "var(--oams-embed-h-min)"
+
+
+def test_the_embed_block_wears_the_module_surface():
+    block = only_rule(".wh-embed")
+    assert declaration(block, "padding") == "16px"
+    assert declaration(block, "background") == "var(--oams-bg)"
+    assert declaration(block, "border") == "1px solid var(--oams-line)"
+    assert declaration(block, "border-radius") == "var(--oams-radius)"
+
+
+def test_the_embed_head_is_one_control_baseline_row():
+    head = only_rule(".wh-embed-head")
+    assert px(head, "height") == 30
+    assert declaration(head, "display") == "flex"
+    assert declaration(head, "align-items") == "center"
+    assert declaration(head, "justify-content") == "space-between"
+    assert declaration(head, "gap") == "var(--oams-gap)"
+
+
+def test_a_long_embed_title_shortens_instead_of_pushing_the_link_out():
+    """430 档标题不换行、不把「单独打开」挤出卡片，也不让整页横滚。"""
+    title = only_rule(".wh-embed-title")
+    assert declaration(title, "overflow") == "hidden"
+    assert declaration(title, "text-overflow") == "ellipsis"
+    assert declaration(title, "white-space") == "nowrap"
+    assert declaration(title, "min-width") == "0"
+    opened = only_rule(".wh-embed-open")
+    assert px(opened, "height") == 30
+    # 30 里含 1px 描边，跟上传区那颗线框按钮同一条规矩，否则会多出 2px。
+    assert declaration(opened, "box-sizing") == "border-box"
+    assert declaration(opened, "border-radius") == "var(--oams-radius-pill)"
+    assert declaration(opened, "flex") == "none"
+
+
+def test_the_embed_frame_fills_its_body_without_a_frame_of_its_own():
+    frame = only_rule(".wh-embed-frame")
+    assert declaration(frame, "width") == "100%"
+    assert declaration(frame, "height") == "100%"
+    assert declaration(frame, "border") == "0"
+
+
+def test_the_embed_skeleton_reuses_the_image_shimmer():
+    """骨架跟图片块一个观感：同一道白光、同一条动画，不新造名字。"""
+    skeleton = only_rule(".wh-embed-skeleton")
+    assert declaration(skeleton, "position") == "absolute"
+    assert declaration(skeleton, "inset") == "0"
+    assert declaration(skeleton, "background") == "var(--oams-bg-muted)"
+    sweep = only_rule(".wh-embed-skeleton::after")
+    assert "var(--oams-skeleton-shine)" in declaration(sweep, "background")
+    assert declaration(sweep, "animation").startswith("wh-image-skeleton-sweep ")
+    still = only_rule_in("prefers-reduced-motion: reduce", ".wh-embed-skeleton::after")
+    assert still.decls["animation"] == "none"
+    assert still.decls["background"] == "none"
+
+
+def test_the_embed_fallback_centres_one_line_and_one_outline_button():
+    fallback = only_rule(".wh-embed-fallback")
+    assert declaration(fallback, "position") == "absolute"
+    assert declaration(fallback, "inset") == "0"
+    assert declaration(fallback, "display") == "flex"
+    assert declaration(fallback, "flex-direction") == "column"
+    assert declaration(fallback, "align-items") == "center"
+    assert declaration(fallback, "justify-content") == "center"
+    assert declaration(fallback, "gap") == "var(--oams-gap)"
+    assert declaration(fallback, "color") == "var(--oams-muted)"

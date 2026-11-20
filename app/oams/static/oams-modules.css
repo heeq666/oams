@@ -66,6 +66,13 @@
   /* 步骤条的圆点直径：8 是行内档，不属于间距三档，所以立成令牌，
      实心（已走完）与描边（正在这一步）两种都取它。 */
   --oams-step-dot: 8px;
+  /* 嵌入块（整页挂进来的第三方系统）的高度：一屏减掉外壳上下占的那两条。
+     两个 reserve 是 1440×900 上的实测（页面顶到模块块 123、底栏与浮动入口 88），
+     取整成档；窄屏一屏更矮，用 --oams-embed-h-min 兜住，不把 iframe 压成一条缝。 */
+  --oams-embed-reserve-top: 132px;
+  --oams-embed-reserve-bottom: 88px;
+  --oams-embed-h: calc(100vh - var(--oams-embed-reserve-top) - var(--oams-embed-reserve-bottom));
+  --oams-embed-h-min: 360px;
   color: var(--oams-ink);
   font-variant-numeric: tabular-nums;
 }
@@ -260,7 +267,8 @@
 }
 /* 扫光在「减少动态效果」下停掉：留一块静态灰底，仍然说明这里在等图。 */
 @media (prefers-reduced-motion: reduce) {
-  .wh-image-block-skeleton::after { animation: none; background: none; }
+  .wh-image-block-skeleton::after,
+  .wh-embed-skeleton::after { animation: none; background: none; }
 }
 .wh-image-block-broken-icon { width: 24px; height: 24px; flex: none; }
 .wh-image-block-broken-text { font-size: 13px; }
@@ -1534,6 +1542,108 @@
   .wh-record-value { max-width: none; white-space: normal; }
   .wh-record-fact { flex-direction: column; gap: 8px; }
   .wh-record-fact dt { width: auto; }
+}
+
+/* --- embed_frame：整页挂进来的第三方系统（2026-11-20） -------------------- */
+
+/* 模块块本身与其它块同一张面：白底、1px 描边、18 圆角、16 内距。 */
+.wh-embed {
+  margin: 0;
+  padding: 16px;
+  min-width: 0;
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius);
+}
+
+/* 页头一行贴着控件基准线（30）：标题吃掉剩余宽度（长了省略），「单独打开」贴右。 */
+.wh-embed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--oams-gap);
+  height: 30px;
+  min-width: 0;
+}
+.wh-embed-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--oams-ink);
+}
+.wh-embed-open {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--oams-ink);
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-pill);
+  text-decoration: none;
+}
+.wh-embed-open:hover { background: var(--oams-fill); }
+.wh-embed-open:focus-visible { outline: 2px solid var(--oams-accent); outline-offset: 2px; }
+
+/* 内容区：一屏减掉外壳，宽度永远 100%（430 档不横滚）。 */
+.wh-embed-body {
+  position: relative;
+  margin-top: 16px;
+  height: var(--oams-embed-h);
+  min-height: var(--oams-embed-h-min);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-sm);
+  background: var(--oams-bg-muted);
+  overflow: hidden;
+}
+.wh-embed-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--oams-bg);
+}
+
+/* 骨架：与图片块同一套观感——同高的浅底 + 一道来回扫的白光（复用那条动画，
+   不另立名字，前缀表里只有 wh-image-skeleton-sweep 这一条扫光）。 */
+.wh-embed-skeleton {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: var(--oams-radius-sm);
+  background: var(--oams-bg-muted);
+}
+.wh-embed-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--oams-radius-sm);
+  background: linear-gradient(90deg,
+    transparent 0%, var(--oams-skeleton-shine) 50%, transparent 100%);
+  animation: wh-image-skeleton-sweep 1.6s ease-in-out infinite;
+}
+
+/* 兜底：地址取不到时的一句话 + 一颗线框按钮，盖住内容区。 */
+.wh-embed-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--oams-gap);
+  padding: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--oams-muted);
 }
 
 /* --- 组件层：文件上传区、空状态、步骤条（2026-11-20） --------------------- */
