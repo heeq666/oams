@@ -543,6 +543,10 @@ def test_record_filter_submit_sits_at_the_right_end():
         ".wh-embed-body",
         ".wh-embed-skeleton",
         ".wh-embed-fallback",
+        ".wh-board-col",
+        ".wh-board-card",
+        ".wh-board-card-title",
+        ".wh-board-empty",
         ".wh-upload-row",
         ".wh-step",
         ".wh-step-dot",
@@ -818,3 +822,54 @@ def test_the_embed_fallback_centres_one_line_and_one_outline_button():
     assert declaration(fallback, "color") == "var(--oams-muted)"
     # 兜底多半是 <p>：不抹掉段落外边距，绝对定位的 inset:0 会被顶偏。
     assert declaration(fallback, "margin") == "0"
+
+
+# --- 模块：board（看板，2026-11-20） ----------------------------------------
+
+
+def test_the_board_column_width_is_a_token():
+    assert declaration(_token_rule(), "--oams-board-col-w") == "280px"
+
+
+def test_board_columns_are_one_wrapping_row_of_even_columns():
+    cols = only_rule(".wh-board-cols")
+    assert declaration(cols, "display") == "flex"
+    assert declaration(cols, "flex-wrap") == "wrap"
+    assert declaration(cols, "gap") == "var(--oams-gap)"
+    assert declaration(cols, "align-items") == "flex-start"
+
+    col = only_rule(".wh-board-col")
+    assert declaration(col, "flex") == "1 1 var(--oams-board-col-w)"
+    assert declaration(col, "min-width") == "0"
+    assert px(col, "padding") == 12
+    assert declaration(col, "border-radius") == "var(--oams-radius)"
+    assert declaration(col, "border") == "1px solid var(--oams-line)"
+
+
+def test_a_board_card_is_one_link_at_the_inner_radius():
+    card = only_rule(".wh-board-card")
+    assert declaration(card, "border-radius") == "var(--oams-radius-sm)"
+    assert px(card, "padding") == 12
+    assert declaration(card, "text-decoration") == "none"
+    assert declaration(card, "min-width") == "0"
+    assert declaration(card, "display") == "flex"
+
+    cards = only_rule(".wh-board-cards")
+    assert declaration(cards, "gap") == "8px"
+
+
+def test_a_long_board_title_shortens_instead_of_widening_the_card():
+    title = only_rule(".wh-board-card-title")
+    assert declaration(title, "overflow") == "hidden"
+    assert declaration(title, "text-overflow") == "ellipsis"
+    assert declaration(title, "white-space") == "nowrap"
+
+
+def test_narrow_screens_scroll_the_board_sideways_without_a_visible_bar():
+    cols = only_rule_in("max-width: 760px", ".wh-board-cols")
+    assert declaration(cols, "flex-wrap") == "nowrap"
+    assert declaration(cols, "overflow-x") == "auto"
+    assert declaration(cols, "scrollbar-width") == "none"
+
+    col = only_rule_in("max-width: 760px", ".wh-board-col")
+    assert declaration(col, "flex") == "0 0 var(--oams-board-col-w)"

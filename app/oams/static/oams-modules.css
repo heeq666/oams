@@ -66,6 +66,9 @@
   /* 步骤条的圆点直径：8 是行内档，不属于间距三档，所以立成令牌，
      实心（已走完）与描边（正在这一步）两种都取它。 */
   --oams-step-dot: 8px;
+  /* 看板一列的最小宽：桌面上按这个宽排，排不下换行；窄屏按这个宽横滚。
+     280 是「一张卡放得下标题 + 两行字段」的实测宽，不是间距档，所以立成令牌。 */
+  --oams-board-col-w: 280px;
   /* 嵌入块（整页挂进来的第三方系统）的高度：一屏减掉外壳上下占的那两条。
      两个 reserve 是 1440×900 真页实测：内容区顶 186（顶栏 + 页标题 + 卡片内距），
      底下到视口 34（底栏）；窄屏页标题折行、顶部更高，在 ≤760 的媒体查询里换成实测的
@@ -1770,4 +1773,135 @@
   /* 连线收起来之后，步与步之间得靠间距隔开，否则圆点贴着上一个名字。 */
   .wh-steps { row-gap: 12px; column-gap: 12px; }
   .wh-step::after { content: none; }
+}
+
+/* =====================================================================
+   看板：一列一个状态，列里竖排卡片，整张卡是一个链接
+   ---------------------------------------------------------------------
+   列宽走 --oams-board-col-w；桌面上排不下换行，≤760 改成一条横滚带
+   （不换行、不露滚动条）。卡片里没有表单：点整张卡就是打开那条记录。
+   列容器 18、卡片 9（同心：18 - 8 = 10，取 9 那一档）。
+   ===================================================================== */
+.wh-board-cols {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--oams-gap);
+  min-width: 0;
+}
+.wh-board-col {
+  flex: 1 1 var(--oams-board-col-w);
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 12px;
+  background: var(--oams-bg-muted);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius);
+}
+.wh-board-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 8px;
+}
+.wh-board-col-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--oams-ink);
+}
+.wh-board-col-count {
+  flex: none;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--oams-muted);
+  font-variant-numeric: tabular-nums;
+}
+.wh-board-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.wh-board-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 12px;
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-sm);
+  color: inherit;
+  text-decoration: none;
+}
+.wh-board-card:hover { border-color: var(--oams-line-strong); }
+.wh-board-card:focus-visible { outline: 2px solid var(--oams-accent); outline-offset: 2px; }
+.wh-board-card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--oams-ink);
+}
+.wh-board-card-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.wh-board-card-field {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+.wh-board-card-key { flex: none; color: var(--oams-muted); }
+.wh-board-card-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--oams-ink);
+}
+.wh-board-card-time {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--oams-muted);
+  font-variant-numeric: tabular-nums;
+}
+.wh-board-empty {
+  margin: 0;
+  padding: 12px 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--oams-muted);
+}
+.wh-board-note {
+  margin: 16px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--oams-muted);
+}
+
+@media (max-width: 760px) {
+  /* 窄屏不换行：几列排成一条横滚带，列宽固定，卡片不跟着缩、也不横向撑破。 */
+  .wh-board-cols {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .wh-board-cols::-webkit-scrollbar { display: none; }
+  .wh-board-col { flex: 0 0 var(--oams-board-col-w); }
 }
