@@ -22,7 +22,7 @@ OAMS（Organizational App Management System，组织应用中台）：组织内 
 
 ## 做部门界面（descriptor）之前必读
 
-`skills/oams-department-interface/SKILL.md` + `docs/architecture/p0-interface-contract.md`。硬约束：容器只排版不做数据；字段必须映射标准字段（至少 `title` / `status` / `evidence`）；状态必须映射到 `planned / in_progress / blocked / done`；模块只能从 `app/oams/modules.py` 的 `MODULE_REGISTRY` 白名单（23 个 key）里选。
+`skills/oams-department-interface/SKILL.md` + `docs/architecture/p0-interface-contract.md`。硬约束：容器只排版不做数据；字段必须映射标准字段（至少 `title` / `status` / `evidence`）；状态必须映射到 `planned / in_progress / blocked / done`；模块只能从 `app/oams/modules.py` 的 `MODULE_REGISTRY` 白名单（27 个 key）里选。
 验收 descriptor / 页面能不能上手时，**要按第三方开发者视角跑**：只给它 `skills/` 里的说明书和一个真 AI，让它从一句话需求写出一页。拿仓库里自己写的样例和自己造的数据当验收不算数——自己出题自己考，验不出外人卡在哪。
 - **给开发者用的东西，判据只有一条：能不能在页面的 JSON 里被声明**。页面是外部 AI 照着说明书写的 descriptor，它**只能声明模块、贴不了 HTML 片段**。所以凡是「要让部门用上」的能力，必须注册进 `MODULE_REGISTRY`；只在 `templates/modules/partials/components.html` 里加 Jinja 宏、只有改框架模板的人能 `{% import %}` 的，是模板层件、只服务框架自己，**不算给开发者的能力**。2026-11-20 踩过：一批组件（抽屉、轻提示、上传区、空状态、步骤条）做完了，写页面的 AI 一个都用不上——步骤条因此从宏改成注册模块。
 - **页内导航由开发者自己做，框架只负责把位置腾出来**：底栏与左下浮动「开始」面板只是外壳那一条，不侵占页内；要不要侧栏、哪些项进导航，只有开发者知道，我们不提供「原生侧栏组件」、也不替它定导航项。同理别把「页面」想成单页——它可能是个小系统，所以要给的是可组合的框架、模块与元素（`MODULE_REGISTRY` / 组件组），让开发者自己拼。

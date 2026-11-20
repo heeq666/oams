@@ -218,7 +218,7 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 | `METRIC_UNDEFINED` | 引了不存在的指标 | 本页 emit 一个 `dept.<CODE>.<名>`，或改成引用目录里有的平台指标 |
 | `CAPABILITY_ESCALATION` | 声明了词表外的能力 | 只用那七条 |
 | `CAPABILITY_NOT_IMPLEMENTED` | 写了当前版本还没实现的能力 | 删掉那个没实现的能力 |
-| `MODULE_NOT_WHITELISTED` | 模块名不在白名单 | 只用那 23 个（8 容器 / 7 录入 / 8 展示） |
+| `MODULE_NOT_WHITELISTED` | 模块名不在白名单 | 只用那 27 个（8 容器 / 7 录入 / 12 展示） |
 | `LAYOUT_TOO_DEEP` | 容器套太深 | 最多两层：容器里放容器，叶子在第二层 |
 | `DATA_RULE_VIOLATION` | 数据对不上 | 看它写的路径：部门码/岗位码不存在、字段重复、`display_only` 却 `aggregatable:true` |
 

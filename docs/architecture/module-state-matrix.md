@@ -101,7 +101,9 @@ preview 不是「只读 + 角标」——那套旧方案**整体作废**，不�
 >
 > 2026-11-18 追加：注册表加入 `page_nav`（页内导航，第 22 个键）。它不绑字段、不出数字，形态与校验规则见 `p0-interface-contract.md` §1，本表的字段级三态对它不适用。
 >
-> 2026-11-19 追加：注册表到 **23 个 key**，第 23 个是 `image_block`（图片块，input 层）。地址只认 http/https 外链或本页字段 `image_url` 那张图；取不到时降级成「图片暂时取不到」的占位、不印地址；`aggregatable=False`，但只读视角照旧渲染。形态见 `docs/architecture/media-modules.md`，本表的字段级三态对它不适用。
+> 2026-11-19 追加：注册表加入 `image_block`（图片块，第 23 个键，input 层）。地址只认 http/https 外链或本页字段 `image_url` 那张图；取不到时降级成「图片暂时取不到」的占位、不印地址；`aggregatable=False`，但只读视角照旧渲染。形态见 `docs/architecture/media-modules.md`，本表的字段级三态对它不适用。
+
+> 2026-11-20 追加：注册表到 **27 个 key**。第 26 个是 `steps`（步骤条，display 层：作者写 2–6 步与走到第几步，纯声明、不读记录数据），第 27 个是 `embed_frame`（嵌入系统，display 层：把部门已有的第三方系统整块挂进内容区，只收完整的 https 地址）。两者 `aggregatable` 都是默认的 `None`，不进汇总也不被只读视角剔除；形态、参数与校验见 `p0-interface-contract.md` §1，本表的字段级三态对它们不适用。
 
 三张表按视图分：行 = 20 个模块，列 = 空 / 不全 / 有数据。格子里的文案就是验收文案。
 
