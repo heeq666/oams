@@ -393,7 +393,9 @@
   padding: 0;
   background: none;
   border: 0;
-  border-bottom: 1px solid var(--oams-line);
+  /* 那条 1 的浅线用 inset 阴影画在 padding box 里：这一条要横滚
+     （overflow-x: auto），border 会被内容溢出与裁剪带歪，阴影不会。 */
+  box-shadow: inset 0 -1px 0 var(--oams-line);
   border-radius: 0;
   flex-wrap: nowrap;
   overflow-x: auto;
@@ -440,11 +442,10 @@
 }
 
 /* 当前页：字转深，底下一道 2 的横条压在通栏那条 1 的浅线上。
-   横条跟底栏当前项那枚一模一样（2 高、4 圆角、--oams-ink-2），
-   往下让 1 是为了盖住通栏那条线——并排着画会变成一道 3 的粗线。 */
+   横条跟底栏当前项那枚一模一样（2 高、4 圆角、--oams-ink-2）。
+   不出芯片底边：切换条要横滚，伸出内容区的那截会被 overflow 裁掉。 */
 .wh-tab.is-on {
   color: var(--oams-ink);
-  margin-bottom: -1px;
 }
 
 .wh-tab.is-on::after {

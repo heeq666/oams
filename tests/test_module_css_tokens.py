@@ -267,7 +267,11 @@ def test_tab_chip_is_30_high_with_a_two_pixel_side_padding():
 
 
 def test_tabbar_is_a_full_width_underline_track():
-    """切换条改成通栏下划线（2026-11-20 老大选的 B）：一条 1 的浅线、页间距 24、无内距。"""
+    """切换条改成通栏下划线（2026-11-20 老大选的 B）：一条 1 的浅线、页间距 24、无内距。
+
+    那条浅线用 inset 阴影画、不用 border：这一条要横滚（`overflow-x: auto`），
+    内容溢出时 border 会跟着盒子一起被挤、被裁，阴影画在 padding box 里不受影响。
+    """
     rule = only_rule(".wh-tabbar")
     assert declaration(rule, "display") == "flex"
     assert declaration(rule, "align-items") == "flex-end"
@@ -275,7 +279,8 @@ def test_tabbar_is_a_full_width_underline_track():
     assert px(rule, "padding") == 0
     assert declaration(rule, "background") == "none"
     assert declaration(rule, "border") == "0"
-    assert declaration(rule, "border-bottom") == "1px solid var(--oams-line)"
+    assert "border-bottom" not in rule.decls, "浅线走 box-shadow，不用 border-bottom"
+    assert declaration(rule, "box-shadow") == "inset 0 -1px 0 var(--oams-line)"
     assert px(rule, "border-radius") == 0
     assert declaration(rule, "width") == "100%"
 
@@ -289,7 +294,7 @@ def test_tab_chip_carries_no_frame_of_its_own():
 
 
 def test_the_current_chip_draws_a_two_pixel_line_over_the_track():
-    """当前项压在通栏那条浅线上：2 的横条往下让 1 覆盖浅线，并排画会变成 3 的粗线。
+    """当前项压在通栏那条浅线上：2 的横条盖住浅线，并排画会变成 3 的粗线。
 
     2026-11-20 老大指出高亮横条与底栏那枚不一样，改成同一套：2 高、4 圆角、
     `--oams-ink-2`（#525252），不再是通到段边的直角深条。
@@ -297,7 +302,7 @@ def test_the_current_chip_draws_a_two_pixel_line_over_the_track():
     on = only_rule(".wh-tab.is-on")
     assert declaration(on, "color") == "var(--oams-ink)"
     assert "box-shadow" not in on.decls, "横条改由 ::after 画，别再留 box-shadow"
-    assert px(on, "margin-bottom") == -1
+    assert "margin-bottom" not in on.decls, "横条不许靠负 margin 伸出内容区（会被裁剪）"
 
     chip = only_rule(".wh-tab")
     assert declaration(chip, "position") == "relative", "横条要相对芯片定位"
@@ -312,6 +317,20 @@ def test_the_current_chip_draws_a_two_pixel_line_over_the_track():
     assert px(bar, "height") == 2
     assert declaration(bar, "border-radius") == "var(--oams-radius-micro)"
     assert declaration(bar, "background") == "var(--oams-ink-2)"
+
+
+def test_the_current_chip_never_uses_a_negative_margin():
+    """防回归（2026-11-20）：负 margin 把那 1px 伸到内容区外，`overflow-x: auto`
+    会连带把另一个轴变成 auto，把 `::after` 裁得只剩 1px——数字全对、肉眼看不见。
+    装饰一律画在 padding box 里，不许伸出芯片底边。
+    """
+    on = only_rule(".wh-tab.is-on")
+    for prop, value in on.decls.items():
+        if prop.startswith("margin"):
+            assert not value.strip().startswith("-"), f"{prop}: {value} 是负 margin"
+
+    bar = only_rule(".wh-tab.is-on::after")
+    assert px(bar, "bottom") == 0, "横条贴芯片底边，不再下移"
 
 
 def test_the_tab_bar_reuses_the_shell_secondary_ink():
