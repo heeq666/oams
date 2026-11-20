@@ -271,7 +271,7 @@ def test_tabbar_gap_is_8():
 
 
 def test_tab_panel_carries_no_face_of_its_own():
-    """面板不再自带面（2026-11-12）：标签块自己就是块面。
+    """面板不再自带面（2026-11-12 起；2026-11-20 外层也不再带面）。
 
     改之前面板是「1px 边 + 圆角 9 + 白底 + 内距 12」，装的内容又是 18 的块面，
     一个标签页里三层框、圆角内外颠倒。现在面板只剩与芯片之间的 12。
@@ -286,13 +286,36 @@ def test_tab_panel_carries_no_face_of_its_own():
     assert declaration(rule, "background") == "none"
 
 
-def test_modules_inside_a_tab_panel_lose_their_face():
-    """面板里的模块也不许再套一层框：容器是块面，里面只留内容。"""
-    rule = only_rule(".wh-tabpanel > .wh-m")
-    assert px(rule, "border-radius") == 0
+def test_tabs_container_carries_no_face():
+    """多页容器不套 18 的框（2026-11-20）：一条切换条直接落在页面上，跟顶栏那组同形。
+
+    改之前切换条被整块包在 18 的卡里，里面又是子页自己的块面：卡片里再套卡片。
+    """
+    rule = only_rule(".wh-tabs")
     assert declaration(rule, "background") == "none"
-    assert px(rule, "padding") == 0
     assert declaration(rule, "border") == "0"
+    assert px(rule, "padding") == 0
+    assert px(rule, "border-radius") == 0
+
+
+def test_the_shell_container_radius_does_not_leave_a_frame():
+    """外壳给 .wh-container 补的 18 圆角要在这里按回 0：不然量测会把切换条读成一张壳。"""
+    rule = only_rule(".wh-interface .wh-container.wh-tabs")
+    assert px(rule, "border-radius") == 0
+
+
+def test_tabbar_scrolls_sideways_without_wrapping():
+    """子页多到放不下就横着滚，绝不换行；滚条不露出来（30 高的条会被它顶掉高度）。"""
+    rule = only_rule(".wh-tabbar")
+    assert declaration(rule, "flex-wrap") == "nowrap"
+    assert declaration(rule, "overflow-x") == "auto"
+    assert declaration(rule, "scrollbar-width") == "none"
+
+
+def test_tab_chip_radius_is_the_inner_segment_value():
+    """芯片走 9（分段内段）：它不再是胶囊——胶囊是按钮档，导航芯片跟顶栏同档。"""
+    rule = only_rule(".wh-tab")
+    assert declaration(rule, "border-radius") == "var(--oams-radius-sm)"
 
 
 def test_the_shell_does_not_round_the_tab_panel_again():

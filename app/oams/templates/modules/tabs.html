@@ -1,18 +1,21 @@
-{#- Container: real tabs -- one radio group, labels are the chips, no JS. -#}
-{% set panes = tab_panes(module) %}
-{% set draws = panes | selectattr('html') | list %}
-{% set uid = tabs_uid(module) %}
-{% if draws %}
+{#- 容器：多页容器（tabs）。一个子页一屏，切换是整个页面换地址（?tab=<key>）——
+    所以这里是链接而不是 radio：地址能收藏、能刷新、能前进后退。
+    只画当前子页的块：别的页后端没有渲染，模板也没有别的东西可挑。 -#}
+{% set state = tabs_state() %}
+{% set panes = tab_panes() %}
+{% set shown = panes | selectattr('html') | list %}
+{% set many = state.tabs | length > 1 %}
+{% if many or shown %}
 <div class="wh-m wh-container wh-tabs" data-type="tabs">
-  {% for pane in panes %}
-  <input class="wh-tab-radio" type="radio" name="{{ uid }}" id="{{ uid }}-{{ pane.index }}"
-         {% if loop.first %}checked{% endif %}>
-  <label class="wh-tab" for="{{ uid }}-{{ pane.index }}">{{ pane.label }}</label>
-  <div class="wh-tabpanel" data-panel="{{ pane.index }}">{{ pane.html }}</div>
-  {% endfor %}
-  {#- 标签比面板多：多出来的 chip 置灰，不装看不见的开关（B1）-#}
-  {% for label in tab_orphan_labels(module) %}
-  <span class="wh-tab wh-tab-off" aria-disabled="true">{{ label }}</span>
-  {% endfor %}
+  {% if many %}
+  <nav class="wh-tabbar" aria-label="子页">
+    {% for tab in state.tabs %}
+    {% if tab.active %}<span class="wh-tab is-on" aria-current="page">{{ tab.title }}</span>
+    {% elif tab.href %}<a class="wh-tab" href="{{ tab.href }}">{{ tab.title }}</a>
+    {% else %}<span class="wh-tab">{{ tab.title }}</span>{% endif %}
+    {% endfor %}
+  </nav>
+  {% endif %}
+  {% if shown %}<div class="wh-tabpanel">{{ shown[0].html }}</div>{% endif %}
 </div>
 {% endif %}

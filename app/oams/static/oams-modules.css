@@ -363,103 +363,89 @@
   flex: 1;
 }
 
-/* tabs: a segmented strip, panels collapse so long pages stay readable */
+/* tabs：一个子页一屏，切换是整页 GET（?tab=<key>），这里只管切换条与面板的位置。
+   外层不再套一层 18 的框：切换条跟顶栏那组同形，块面由子页里的模块各自带。 */
+.wh-tabs {
+  display: block;
+  background: none;
+  border: 0;
+  padding: 0;
+  border-radius: 0;
+}
+
+/* 外壳那条 `.wh-interface .wh-container` 会给容器补 18 的圆角；切换条下面没有
+   框，留着只会在量测里冒充一个壳，这里按回 0（比外壳那条多一个类，才盖得住）。 */
+.wh-interface .wh-container.wh-tabs {
+  border-radius: 0;
+}
+
+/* 切换条：一行芯片，放不下就横着滚、绝不换行（换行会把 30 的条撑成两排，
+   底下的内容跟着往下跳）。30 高的条上不露滚条：它会顶掉芯片高度。 */
 .wh-tabbar {
   display: flex;
-  /* 芯片间距 8（规范 §6 模块层 · tabs） */
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.wh-tabs {
-  /* 一行芯片 + 一块面板：radio 换面板，零 JS。
-     用 flex 而不是 grid：面板要占满整行（grid-column: 1/-1）会把 auto-fit 的列数
-     压成一列，芯片于是被拉成通栏胶囊。flex 里芯片天然按内容宽，面板 flex-basis 100%
-     自己另起一行。 */
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.wh-tab-radio {
-  /* 隐藏但保持可聚焦（clip 而不是 display:none，键盘 Tab 才进得来） */
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  border: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-.wh-tab {
-  /* Tab 芯片对齐控件高 30（规范 §6 模块层 · tabs，与 §3 控件基准线同高） */
-  order: 1;
-  display: inline-flex;
-  flex: 0 0 auto;
-  cursor: pointer;
   align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  margin: 0;
+}
+
+.wh-tabbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* 芯片：控件基准线 30、内距 0·12、圆角 9（分段内段，与顶栏那组同档）。
+   换地址而不是切开关，所以是一枚链接；当前页那枚画成静态文字。 */
+.wh-tab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 30px;
   padding: 0 12px;
   font-size: 12px;
   line-height: 18px;
-  border-radius: var(--oams-radius-pill);
-  border: 1px solid var(--oams-line);
-  background: var(--oams-bg);
+  white-space: nowrap;
   color: var(--oams-muted);
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-sm);
+  text-decoration: none;
 }
 
-.wh-tab-radio:checked + .wh-tab {
-  background: var(--oams-accent);
-  border-color: var(--oams-accent);
-  color: var(--oams-on-accent);
+.wh-tabbar a.wh-tab {
+  cursor: pointer;
 }
 
-.wh-tab-radio:focus-visible + .wh-tab {
+.wh-tabbar a.wh-tab:hover {
+  color: var(--oams-ink);
+  border-color: var(--oams-line-strong);
+}
+
+.wh-tabbar a.wh-tab:focus-visible {
   outline: 2px solid var(--oams-accent);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
-/* 标签比面板多时多出来的 chip：看得见、点不动，也不冒充开关（B1） */
-.wh-tab-off {
-  order: 1;
-  cursor: default;
-  opacity: .5;
-  /* 与可点的 chip 同高，但不吃 hover/focus */
-  pointer-events: none;
+/* 当前页：浅底 + 深一档描边，不加粗、不铺深色块（跟顶栏那组同形）。 */
+.wh-tab.is-on {
+  color: var(--oams-ink);
+  background: var(--oams-fill);
+  border-color: var(--oams-line-strong);
 }
 
-/* 面板不自带面（2026-11-12 改）：标签块自己已经是块面，面板再描一圈就成「框里套框」，
-   而且是 9 的框里装 18 的件、圆角内外颠倒（同心公式 r = R − p 反着来）。面板只留
-   与芯片之间的 12，和 .wh-tabbar 的下边距同档。 */
+/* 面板不自带面：外面没有 18 的框，子页里的模块各自带自己的块面。
+   只留与切换条之间的 12；子页里排出两三块时按模块间距 12 分开。 */
 .wh-tabpanel {
-  display: none;
-  order: 2;
-  flex: 1 0 100%;
+  display: grid;
+  gap: var(--oams-gap);
   padding: 12px 0 0;
   border: 0;
   border-radius: 0;
   background: none;
 }
-
-/* 面板里的模块同样不再带自己的面：容器是块面，里面只留内容（否则又是框套框）。 */
-.wh-tabpanel > .wh-m {
-  border: 0;
-  border-radius: 0;
-  background: none;
-  padding: 0;
-}
-
-.wh-tab-radio:checked + .wh-tab + .wh-tabpanel {
-  display: block;
-}
-
-/* 没有选中项（比如标签比面板多、或是第一次渲染）时至少露出一块，别开盲盒 */
-
 
 /* divider / spacer */
 .wh-divider {
