@@ -9,7 +9,8 @@
 * 模块自己报 ``--m-span`` 占几列：小件 3、查件框 4、中件 6、明细表与容器 12。
 * 窄屏格子装不下，往下并成整行。
 
-这里钉的是分工：格子是 grid、每个类型都报了列数、该独占的独占、没有哪页还在收窄。
+这里钉的是分工：格子是 grid、报了的列数跟分组对得上、不报的确实走兜底整行、
+每个注册类型都归了组、没有哪页还在收窄。
 """
 from __future__ import annotations
 
@@ -23,16 +24,33 @@ TEMPLATES = ROOT / "app" / "oams" / "templates"
 
 COMMENT = re.compile(r"/\*.*?\*/", re.S)
 
-#: 每个模块类型都要报列数；漏一个就落进兜底的 span 12，页面上多出一张通栏空卡。
-ALL_TYPES = (
-    "activity_feed", "blocker_list", "card", "columns", "divider", "evidence_gallery",
-    "flow_strip", "grid", "image_block", "lookup_box", "metric_card", "metric_grid",
-    "metric_input", "note_block", "progress_row", "rank_list", "record_detail",
-    "record_list", "rows", "spacer", "status_chart", "table", "tabs", "timeline",
-)
-#: 自带列数的容器与整行件：明细表列多、容器拼自己、流程条是一排阶段、分隔线要断开。
+# 注册表里的类型分两组，一组一档，**没有第三组**：
+#
+# * ``SPAN_DECLARED``：自己在样式表里报了 ``--m-span``。其中整行件报 12，小件报 3/4/6。
+# * ``DEFAULT_WHOLE_ROW``：不报列数，靠 ``.wh-m`` 那条兜底 ``grid-column: span
+#   var(--m-span, 12)`` 占满一行。步骤条、嵌入系统、页内导航都是「整块占一行」的东西，
+#   窄屏也一样，所以不给它们单独的档——**别为了让列表好看硬编一个 span 进去**。
+#
+# 两组必须正好等于 ``MODULE_REGISTRY``（见下面「每个注册类型都归了组」那条用例）：
+# 新模块注册进来却没归类，那条就红，不会悄悄落进兜底组当成整行件。
+#: 报 12 列的整行件：明细表列多、容器拼自己、流程条是一排阶段、分隔线要断开、
+#  记录列表与记录详情要整行才放得下。
 WHOLE_ROW = ("table", "columns", "rows", "grid", "card", "tabs",
-             "metric_grid", "flow_strip", "divider", "spacer")
+             "metric_grid", "flow_strip", "divider", "spacer",
+             "record_list", "record_detail")
+#: 报半行 6 列的件：一句话+状态 / 进度行 / 一段话 / 动态 / 排行 / 时间线 / 状态图 / 缩略图。
+HALF_ROW = ("blocker_list", "progress_row", "note_block", "activity_feed",
+            "rank_list", "timeline", "status_chart", "evidence_gallery", "image_block")
+#: 报小列数的件：一行能并排好几个。
+SMALL = {"metric_input": "3", "metric_card": "3", "lookup_box": "4"}
+#: 不报列数、走兜底整行的件（2026-11-20 补上：它们在注册表里，却不在这张表里，
+#  于是「每类都要报列数」那条断言根本管不到它们）。看板是排横列卡片的整块，也走整行；
+#  它要是以后自己报了列数，就挪到 WHOLE_ROW 那组去。
+DEFAULT_WHOLE_ROW = ("board", "embed_frame", "page_nav", "steps")
+#: 自己报列数的类型 → 宽屏该报几列。
+SPAN_DECLARED = {**{t: "12" for t in WHOLE_ROW},
+                 **{t: "6" for t in HALF_ROW},
+                 **SMALL}
 
 
 def _css(path: Path) -> str:
@@ -68,6 +86,13 @@ def _span_of(css: str, data_type: str) -> str:
     return spans[-1]
 
 
+def _declares_span(css: str, data_type: str) -> bool:
+    """这个类型在样式表里有没有自己的 --m-span 规则。"""
+    return bool(re.search(
+        r'\.wh-interface-body\s*>\s*\.wh-m\[data-type="%s"\]' % re.escape(data_type), css
+    ))
+
+
 def test_the_body_is_a_twelve_column_grid() -> None:
     css = _css(MODULES_CSS)
     block = re.search(r"\.wh-interface-body\s*\{([^{}]*)\}", css)
@@ -79,11 +104,46 @@ def test_the_body_is_a_twelve_column_grid() -> None:
     )
 
 
-def test_every_module_type_declares_how_many_columns_it_takes() -> None:
-    css = _css(MODULES_CSS)
-    missing = [t for t in ALL_TYPES if not re.search(
-        r'\.wh-interface-body\s*>\s*\.wh-m\[data-type="%s"\]' % t, css)]
-    assert not missing, f"这些类型没报占几列，会落成通栏：{missing}"
+def test_every_registered_type_is_classified() -> None:
+    """注册表里每个类型都必须归进上面两组之一。
+
+    这条管的是「以后加模块」：新类型进了 ``MODULE_REGISTRY`` 却没归组，这里立刻红，
+    不会静悄悄落到兜底组、被当成「本来就不报列数」，页面上多出一张通栏空卡也没人发现。
+    2026-11-20 就是靠它发现 ``steps`` / ``embed_frame`` / ``page_nav`` 三个从没被管过。
+    """
+    from oams.modules import MODULE_REGISTRY
+
+    classified = set(SPAN_DECLARED) | set(DEFAULT_WHOLE_ROW)
+    registered = set(MODULE_REGISTRY)
+    assert not registered - classified, (
+        f"这些模块注册了但没归组（报列数的那组，还是走兜底整行的那组？）："
+        f"{sorted(registered - classified)}"
+    )
+    assert not classified - registered, (
+        f"这些类型在用例的组里，注册表里却没有（改名了？还是删了没清表？）："
+        f"{sorted(classified - registered)}"
+    )
+
+
+def test_types_without_a_span_take_the_whole_row() -> None:
+    """不报列数的类型，靠 ``.wh-m`` 的兜底占满 12 列；别为了对齐数字硬编一个 span。
+
+    判据有两条，缺一条都不算「走了兜底」：样式表里**没有**它自己的 ``--m-span`` 规则
+    （报了就该归到上面那组去），且它的模板确实渲染出 ``.wh-m`` + ``data-type``——
+    也就是它真在格子里当子元素，兜底才对它生效。
+    """
+    css = _wide_css(MODULES_CSS)
+    for data_type in DEFAULT_WHOLE_ROW:
+        assert not _declares_span(css, data_type), (
+            f"{data_type} 现在自己报了列数，就该归到 WHOLE_ROW / SMALL 那一组去，别留在兜底组"
+        )
+        template = TEMPLATES / "modules" / f"{data_type}.html"
+        assert template.is_file(), f"没有模板 {template}"
+        markup = template.read_text(encoding="utf-8")
+        assert 'class="wh-m' in markup, f"{data_type} 的根元素没有 .wh-m，兜底的 12 列管不到它"
+        assert f'data-type="{data_type}"' in markup, (
+            f"{data_type} 的根元素没有 data-type，样式表按类型写的规则（含兜底）都认不出它"
+        )
 
 
 def test_modules_read_their_span_from_one_variable() -> None:
@@ -95,19 +155,14 @@ def test_modules_read_their_span_from_one_variable() -> None:
     assert "min-width: 0" in body, "格子里不写 min-width: 0，长内容会把格子撑破"
 
 
-def test_tables_and_containers_take_the_whole_row() -> None:
+def test_declared_types_report_their_columns() -> None:
     css = _wide_css(MODULES_CSS)
-    wrong = {t: _span_of(css, t) for t in WHOLE_ROW if _span_of(css, t) != "12"}
-    assert not wrong, f"这些必须独占一行：{wrong}"
-
-
-def test_small_modules_stay_small() -> None:
-    css = _wide_css(MODULES_CSS)
-    assert _span_of(css, "metric_input") == "3"
-    assert _span_of(css, "metric_card") == "3"
-    assert _span_of(css, "lookup_box") == "4"
-    assert _span_of(css, "blocker_list") == "6"
-    assert _span_of(css, "note_block") == "6"
+    wrong = {}
+    for data_type, want in SPAN_DECLARED.items():
+        got = _span_of(css, data_type)  # 没报的话这里直接断言失败，不会漏过去
+        if got != want:
+            wrong[data_type] = f"{got}≠{want}"
+    assert not wrong, f"自己报了列数的类型，列数跟分组对不上：{wrong}"
 
 
 def test_narrow_screens_collapse_to_one_row() -> None:
