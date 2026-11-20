@@ -542,9 +542,17 @@ def _check_tabs(problems: _Problems, modules: Any) -> None:
     `keys` 只用来记「现在在哪一页」（`?tab=`），写错不会报错——页面只会切回第 1
     页，人以为按钮坏了。所以数量对不上、重名、空串都在这里当场说清是哪个标签。
     """
+    # `tabs` 是页面级的壳：只能放在最外层。嵌在 columns / card 里时，地址的
+    # `?tab=` 只认顶层那一个（visible_modules），而「外壳按当前子页算表单」也只
+    # 认顶层那棵子树——一嵌就会切了页、表单却不跟着变。
+    top_level = {id(node) for node in (modules or []) if isinstance(node, dict)}
     for node, path in _iter_modules(modules):
         if node.get("type") != "tabs":
             continue
+        if id(node) not in top_level:
+            problems.add("DATA_RULE_VIOLATION", path,
+                         f"{path} 里的 tabs 只能放在页面最外层：地址里的 ?tab= 与"
+                         "「按当前子页算表单」都只认顶层那一个，套在容器里切页会对不上")
         params = _module_params(node)
         labels = params.get("labels")
         label_count = len(labels) if isinstance(labels, list) else 0

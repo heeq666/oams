@@ -72,6 +72,12 @@ DATA_RULE_VIOLATION = "DATA_RULE_VIOLATION"
 #: Containers may nest at most this many layout levels (contract §1, concept §3.3).
 CONTAINER_DEPTH_LIMIT = 2
 
+# 页面级的壳：它们跟页面根同性质，不占布局层级（见 §1 的深度语义）。
+# `page_nav`：整页一条竖栏 + 全部段落；`tabs`：一个子页一屏。两者下面都要能
+# 直接放完整布局（columns > card），所以不能各占一层——否则最常见的排法一上来
+# 就顶到三层上限。
+SHELL_CONTAINERS = frozenset({"page_nav", "tabs"})
+
 #: A container node may carry identity, ordering, version and children -- nothing else.
 CONTAINER_ALLOWED_KEYS: frozenset[str] = frozenset(
     {"key", "type", "order", "children", "params", "module_version"}
@@ -590,7 +596,7 @@ def _container_level(nodes: Any, level: int) -> int:
         if not isinstance(node, dict):
             continue
         spec = get_module(node.get("type"))
-        if spec is not None and spec.layer == "container":
+        if spec is not None and spec.layer == "container" and spec.key not in SHELL_CONTAINERS:
             here = level + 1
             deepest = max(deepest, here, _container_level(node.get("children"), here))
         else:
@@ -720,9 +726,10 @@ def validate_module_tree(modules: list[dict]) -> list[str]:
                 continue
 
             # Only containers add a level (contract §1: leaves do not count).
-            # `page_nav` 是例外：它是页面级的一层壳（跟页面根同性质），自己不再
-            # 占一级——否则「导航 > 卡片 > 行」一上来就顶到 3 层，作者什么都不能放。
-            adds_level = spec.layer == "container" and mtype != "page_nav"
+            # `page_nav` / `tabs` 是例外：页面级的一层壳（跟页面根同性质），自己不
+            # 占一级——否则「导航 > 卡片 > 行」「子页 > 两列 > 卡片」一上来就顶到
+            # 三层，作者什么都不能放。
+            adds_level = spec.layer == "container" and mtype not in SHELL_CONTAINERS
             level = container_level + 1 if adds_level else container_level
             if spec.layer == "container" and level > CONTAINER_DEPTH_LIMIT:
                 problems.append(

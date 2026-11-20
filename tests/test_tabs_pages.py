@@ -228,6 +228,51 @@ def test_keys_are_optional():
     assert _problems(_two_pages()) == []
 
 
+def test_a_page_full_of_columns_and_cards_fits_inside_a_tab():
+    """子页里要能直接放完整布局：tabs > columns > card > 叶子 合法。"""
+    tree = {"key": "pages", "type": "tabs", "params": {"labels": ["清单", "登记"]},
+            "children": [
+                {"key": "list", "type": "columns", "params": {"columns": 2}, "children": [
+                    {"key": "left", "type": "card", "params": {"title": "本周打样"},
+                     "children": [_note("a", "左边")]},
+                    {"key": "right", "type": "card", "params": {"title": "下周计划"},
+                     "children": [_note("b", "右边")]},
+                ]},
+                _note("c", "登记页"),
+            ]}
+
+    assert _problems(tree) == []
+
+
+def test_tabs_must_sit_at_the_top_of_the_page():
+    """嵌在卡片里不行：?tab= 与外壳都只认顶层那一个，一嵌就对不上。"""
+    tree = {"key": "board", "type": "card", "params": {"title": "本周"}, "children": [
+        {"key": "pages", "type": "tabs", "params": {"labels": ["清单", "登记"]},
+         "children": [_note("a", "清单"), _note("b", "登记")]},
+    ]}
+
+    problems = _problems(tree)
+    assert any("只能放在页面最外层" in problem for problem in problems), problems
+    assert _problems({"key": "pages", "type": "tabs",
+                      "params": {"labels": ["清单", "登记"]},
+                      "children": [_note("a", "清单"), _note("b", "登记")]}) == []
+
+
+def test_tabs_do_not_loosen_the_depth_gate():
+    """壳不占层，别的容器照旧：三列套三列仍然报 LAYOUT_TOO_DEEP。"""
+    tree = {"key": "pages", "type": "tabs", "params": {"labels": ["一"]},
+            "children": [
+                {"key": "c1", "type": "columns", "children": [
+                    {"key": "c2", "type": "columns", "children": [
+                        {"key": "c3", "type": "columns", "children": [_note("d", "最里")]},
+                    ]},
+                ]},
+            ]}
+
+    problems = _problems(tree)
+    assert any(problem.startswith("[LAYOUT_TOO_DEEP]") for problem in problems), problems
+
+
 def test_every_label_needs_a_page_of_its_own():
     """标签比子页多 = 有个标签点进去是空的：保存时就报，不画成灰片。"""
     problems = _problems({"key": "pages", "type": "tabs",
