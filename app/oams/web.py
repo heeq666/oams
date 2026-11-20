@@ -2042,6 +2042,8 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         records = _records_context(conn, request=request, page=page,
                                    descriptor=page["descriptor"],
                                    member_id=principal["member_id"])
+        # 成员字段的下拉选项也要在 with 里查好：连接一关，渲染时的任何查询都会炸成 500。
+        member_choices = _member_choices(conn, descriptor)
     descriptor = page["descriptor"]
     fields = [f for f in descriptor.get("fields", []) if isinstance(f, dict) and f.get("key")]
     if values is None:
@@ -2054,7 +2056,7 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
                                     aggregates=rollup.get("aggregates") or {},
                                     lookup=lookup_html,
                                     records=records, request=request,
-                                    choices=_member_choices(conn, descriptor),
+                                    choices=member_choices,
                                     # 靠授权跨部门进来时，页面标题旁加一枚小图标，
                                     # 这句话放进它的 title/aria-label——不再占一整行。
                                     title_note=access_note or "")
