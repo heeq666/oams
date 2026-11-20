@@ -913,17 +913,22 @@ def tab_panes(module: Any = None) -> list:
     return panes
 
 
-def _tab_href(key: str) -> str:
+def _tab_href(key: str, *, first: bool = False) -> str:
     """切到某一页的整页地址：只带 `?tab=`，不带页码、筛选与详情。
 
     换子页就该回到那一页的干净开头——带着上一个子页的 `page=2`、`record=<id>`
     过去，人会落在一个不属于这一页的页码或详情上。
+
+    第 1 页是裸地址（`?tab=` 省掉就是第 1 页）：跟记录列表「默认值不写进地址」
+    同一条口径，也让「这一页的正常地址」只有一种写法。
     """
     state = _STATE.get()
     request = state.request if state is not None else None
     path = getattr(getattr(request, "url", None), "path", "") or ""
     if not path or not key:
         return ""
+    if first:
+        return path
     return f"{path}?{urlencode({'tab': key})}"
 
 
@@ -944,7 +949,8 @@ def tabs_state(module: Any = None) -> dict:
     labels = tab_labels(module)
     keys = tab_keys(module)
     active = tab_index(module, requested_tab())
-    tabs = [{"key": keys[index], "title": labels[index], "href": _tab_href(keys[index]),
+    tabs = [{"key": keys[index], "title": labels[index],
+             "href": _tab_href(keys[index], first=index == 0),
              "active": index == active} for index in range(len(labels))]
     return {"tabs": tabs, "current": keys[active] if active < len(keys) else ""}
 

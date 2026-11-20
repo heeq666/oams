@@ -491,7 +491,8 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 | `tabs_state()` | `{tabs: [{key, title, href, active}], current}` | 切换条的数据；`current` 是当前子页的 key。模板不用把 `module` 传进来 |
 | `tab_panes()` | `[{index, key, label, active, html}]` | 每页一条，**只有当前那页的 `html` 非空**；模板画 `selectattr('html')` 那一条即可 |
 
-`tabs_state()` 给的 `href` **只带 `?tab=<key>`**：换子页就回到那一页的干净开头，不带上一个
+`tabs_state()` 给的 `href` **只带 `?tab=<key>`**（第 1 页给**裸地址**：`?tab=` 省掉就是第 1 页，
+默认值不写进地址，跟记录列表翻页同一条口径）：换子页就回到那一页的干净开头，不带上一个
 子页的页码、筛选与详情。反过来，记录列表的 `record_href()` / `records_page_href()` /
 `records_mine_href()` 会把当前的 `tab` 原样带上——清单在第 2 个子页里翻页，翻完仍停在第 2 个。
 没有整页请求时（预览、只读视角）两条 helper 给空地址，模板画成纯文字即可。一个子页都没挂的

@@ -102,7 +102,7 @@ def test_every_tab_is_listed_with_its_own_address():
     assert [tab["title"] for tab in state["tabs"]] == ["清单", "登记"]
     assert [tab["key"] for tab in state["tabs"]] == ["list", "fill"]
     assert [tab["href"] for tab in state["tabs"]] == [
-        "/interfaces/b2f3a1c0?tab=list", "/interfaces/b2f3a1c0?tab=fill"]
+        "/interfaces/b2f3a1c0", "/interfaces/b2f3a1c0?tab=fill"]
     assert [tab["active"] for tab in state["tabs"]] == [False, True]
 
 
@@ -115,6 +115,8 @@ def test_the_switch_link_carries_only_the_tab():
         render._STATE.reset(token)
 
     assert state["tabs"][1]["href"] == "/interfaces/b2f3a1c0?tab=fill"
+    # 第 1 页是裸地址：默认值不写进地址，跟记录列表翻页同一条口径。
+    assert state["tabs"][0]["href"] == "/interfaces/b2f3a1c0"
 
 
 def test_without_a_page_request_there_are_no_links():
