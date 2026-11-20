@@ -839,7 +839,7 @@ def test_board_columns_are_one_wrapping_row_of_even_columns():
     assert declaration(cols, "align-items") == "flex-start"
 
     col = only_rule(".wh-board-col")
-    assert declaration(col, "flex") == "1 1 var(--oams-board-col-w)"
+    assert declaration(col, "flex") == "0 0 var(--oams-board-col-w)"
     assert declaration(col, "min-width") == "0"
     assert px(col, "padding") == 12
     assert declaration(col, "border-radius") == "var(--oams-radius)"

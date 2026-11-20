@@ -1790,7 +1790,9 @@
   min-width: 0;
 }
 .wh-board-col {
-  flex: 1 1 var(--oams-board-col-w);
+  /* 列宽就是令牌那一档，不跟着页面伸——两列时也还是一列一张卡那么宽，
+     否则 1440 上两列会各自摊到 596，卡片里的字离得很远。 */
+  flex: 0 0 var(--oams-board-col-w);
   min-width: 0;
   box-sizing: border-box;
   padding: 12px;
