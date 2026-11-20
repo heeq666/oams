@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}页面管理 · OAMS{% endblock %}
 {% from "_preview_sheet.html" import preview_thumb %}
+{% from "partials/review_steps.html" import review_steps %}
 
 {% block content %}
 {# 三屏共用一张模板，标签上各用自己那一屏的名字，别都叫「页面管理」。 #}
@@ -31,6 +32,8 @@
 {% for p in pending %}
 {% set b = p.bundle %}
 <section class="card review-card span-12">
+  {# 这张卡走到哪一步：部门初审 / 已初审待发布。状态取不到就整块不画。 #}
+  {{ review_steps(p.review_stage) }}
   <div class="card-head">
     <div>
       <div class="row" style="gap:8px">
@@ -214,6 +217,10 @@
 <div class="span-4">
   <div class="card">
     <div class="card-head"><h2 id="preview-title" style="margin:0">{{ first.org_name }} · {{ first.name }}</h2></div>
+    {# 这一页在审核流程里的位置：已启用 / 待审 / 草稿。 #}
+    {% set preview_stage = 'published' if first.status == 'active'
+                           else ('department' if first.status == 'pending' else '') %}
+    {{ review_steps(preview_stage) }}
     <button type="button" class="thumb" id="preview-thumb" data-preview-open
             data-preview-url="/reviews/{{ first.interface_id }}/preview"
             data-preview-title="{{ first.org_name }} · {{ first.name }}{% if first.version_no %} v{{ first.version_no }}{% endif %}"

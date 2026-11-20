@@ -12,9 +12,12 @@
 /* 令牌作用域。第二行是给「跨天日期分隔」这一件用的：它要同时出现在模块层和
    协作室消息区，而协作室那块不一定包在 .wh-interface 里。把作用域复制到本件
    自身，是为了让它取 --oams-* 而不必去借外壳的 --bg/--ink（两套变量不许混用）。
+   `.wh-ui` 是外壳页（/reviews 这类不在 .wh-interface 里的页面）用组件层时挂的
+   包裹层：同样的令牌挂在包裹层上，组件不必借外壳的短名。
    自定义属性只是声明，不会改变这个节点自己的版式。 */
 .wh-interface,
-.wh-date-divider {
+.wh-date-divider,
+.wh-ui {
   /* Same five tiers as the shell (base.html :root): 26 container / 18 control
      (输入框、下拉、文本域也在这档 -- 它们长在卡片里，是二级元件) / 9 row / 4 micro
      / 999 pill. A module never invents its own radius. */

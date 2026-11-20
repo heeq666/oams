@@ -191,6 +191,18 @@ def test_the_detail_before_a_record_is_chosen_points_at_the_list():
     assert "从列表点一条记录，它的内容显示在这里。" in html
 
 
+def test_an_empty_page_says_it_has_no_records_yet():
+    """一条记录都没有的页：一句人话，不摆空表格、也不给按钮。"""
+    module = {"type": "record_detail", "key": "one"}
+    html = render_interface(descriptor(module),
+                            records=records(rows=[], total=0, detail=None),
+                            request=_Request())
+    assert "这一页还没有记录。" in html
+    assert "从列表点一条记录" not in html
+    assert "wh-empty-text" in html
+    assert "<button" not in html and "<form" not in html
+
+
 def test_the_two_blocks_share_one_payload_on_the_same_page():
     modules = ({"type": "record_list", "key": "list"},
                {"type": "record_detail", "key": "one"})
