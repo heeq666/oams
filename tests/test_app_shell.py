@@ -120,7 +120,7 @@ def _script() -> None:
         _, names3, _ = shell(html)
         check(third + " keeps the rail and does not add itself as a second-level item",
               status == 200 and names3 == names, (status, names3))
-    check("admin top bar keeps globals", links == ["进度中心", "汇报中心", "页面管理", "设置"], links)
+    check("admin top bar keeps globals", links == ["主页", "汇报中心", "页面管理", "设置"], links)
 
     status, html, _ = admin_call("/progress")
     has_rail, names, links = shell(html)
@@ -171,7 +171,7 @@ def _script() -> None:
     check("staff column shows the company overview and their own department",
           has_rail and names == ["公司总览", "设计部"], names)
     check("staff top bar keeps the pages they may read",
-          links == ["进度中心", "汇报中心", "页面管理"], links)
+          links == ["主页", "汇报中心", "页面管理"], links)
     # 2026-11-18：部门自己的页面改由底栏那排三级页面承载，内容区顶部不再排一条同名页签。
     check("department pages live in the bottom bar, not duplicated inside the content area",
           'class="page-tabs"' not in html and 'id="statusbar-tabs"' in html
