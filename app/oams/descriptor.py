@@ -64,7 +64,11 @@ DEFAULT_MODULE_TYPES = (
     "cycle_block",
 )
 
-FIELD_TYPES = ("text", "number", "percent", "date", "enum", "link", "file")
+FIELD_TYPES = ("text", "number", "percent", "date", "enum", "link", "file",
+               "member", "multi_enum", "money", "bool", "email", "phone")
+
+#: 金额字段的币种一律三位大写代码；没写就是 CNY。符号只在展示时用。
+MONEY_CURRENCIES = ("CNY", "USD", "EUR", "JPY", "HKD", "GBP")
 DISPLAY_ONLY = "display_only"
 
 # Keys that would turn a descriptor into executable behaviour. Their presence
@@ -263,6 +267,44 @@ def _check_department(problems: _Problems, descriptor: dict,
 PLATFORM_DERIVED_FIELDS: tuple[str, ...] = ("sample_status", "approval_status")
 
 
+def _check_field_type(problems: _Problems, key: str, field: dict) -> None:
+    """某一类字段自己的附加规则（发布期就拦住，别让提交期才发现）。
+
+    `multi_enum` 的值是逗号分隔的选项串，所以选项里本身不能再有逗号——否则存下去
+    就拆不回来了；重名同理，选了同一个词两次分不清。`money` 的币种只收三位大写
+    代码（展示时按它配符号），写错就是页面上一串看不懂的字母。
+    """
+    where = f"fields[{key}]"
+    kind = field.get("type")
+    if kind == "multi_enum":
+        options = field.get("options")
+        if not isinstance(options, list) or not options:
+            problems.add("DATA_RULE_VIOLATION", where,
+                         "multi_enum 必须给 options：多选要有可选项")
+            return
+        seen: list[str] = []
+        for option in options:
+            if not isinstance(option, str) or not option.strip():
+                problems.add("DATA_RULE_VIOLATION", where,
+                             "multi_enum 的每个选项都要是非空字符串")
+                continue
+            if "," in option or "，" in option:
+                problems.add("DATA_RULE_VIOLATION", where,
+                             f"多选选项「{option}」里不能有逗号：值用逗号分隔，"
+                             "选项里再有逗号就拆不回来了")
+            if option in seen:
+                problems.add("DATA_RULE_VIOLATION", where,
+                             f"多选选项「{option}」重复了：同一个词不能既当一次")
+            seen.append(option)
+    elif kind == "money":
+        params = field.get("params") or {}
+        currency = params.get("currency", "CNY") if isinstance(params, dict) else "CNY"
+        if not isinstance(currency, str) or currency not in MONEY_CURRENCIES:
+            problems.add("DATA_RULE_VIOLATION", where,
+                         f"币种要写三位大写代码（{'、'.join(MONEY_CURRENCIES)}），"
+                         f"现在是 {currency!r}")
+
+
 def _check_fields(problems: _Problems, descriptor: dict, version: str,
                   strict_v02: bool) -> tuple[list[dict], set[str], dict[str, dict], set[str]]:
     """Fields must map somewhere real, and display-only fields cannot aggregate."""
@@ -310,6 +352,8 @@ def _check_fields(problems: _Problems, descriptor: dict, version: str,
         if field.get("type") not in FIELD_TYPES:
             problems.add("DATA_RULE_VIOLATION", f"fields[{key}]",
                          f"type {field.get('type')!r} is not one of {FIELD_TYPES}")
+        else:
+            _check_field_type(problems, key, field)
         if not field.get("label"):
             problems.add("DATA_RULE_VIOLATION", f"fields[{key}]", "label is required")
         if "aggregatable" not in field:
@@ -1119,7 +1163,7 @@ __all__ = [
     "CAPABILITIES", "CONTAINER_DEPTH_LIMIT", "CURRENT_SCHEMA_VERSION",
     "DEFAULT_MODULE_TYPES", "DISPLAY_METRIC_PARAMS", "DISPLAY_ONLY",
     "DescriptorError", "FIELD_TYPES", "FORBIDDEN_KEYS", "LEGACY_SCHEMA_VERSION",
-    "MODULE_REGISTRY", "PLATFORM_DERIVED_FIELDS", "REJECT_CODES",
+    "MONEY_CURRENCIES", "MODULE_REGISTRY", "PLATFORM_DERIVED_FIELDS", "REJECT_CODES",
     "REQUIRED_TOP_LEVEL_KEYS",
     "REVIEWED_CAPABILITIES", "SCHEMA_VERSIONS", "STANDARD_FIELDS",
     "STANDARD_FIELD_VOCAB", "STANDARD_STATUSES", "UNIMPLEMENTED_CAPABILITIES",

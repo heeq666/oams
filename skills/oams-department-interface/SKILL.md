@@ -166,6 +166,30 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 
 必须换成你自己的：`interface_id`（新页编号）、`name`、`org_unit_code`、`position_codes`、`meta.author_position_code`——这四个是「这一页属于谁」的印记，照抄别人的等于做出一页挂错部门的残页。
 
+## 字段类型一览（`fields[].type`，写错要在保存时被拒）
+
+| type | 值 | 录入 | 只读 |
+|---|---|---|---|
+| `text` | 任意文本 | 文本框 | 原文 |
+| `number` | 数字串 | 数字框 | 原文 |
+| `percent` | 0–100 整数串 | 数字框（不超过 100） | 原文 |
+| `date` | `YYYY-MM-DD` | 日期框 | 原文 |
+| `enum` | 选项之一 | 下拉（`options`） | 原文 |
+| `link` | http/https/mailto 地址 | 地址框 | 链接 |
+| `file` | 文件说明 | 文本框 | 原文 |
+| `member` | `member_id`（系统给，不是编号） | 在岗成员下拉，显示「名字（编号）」 | 成员名；查不到画 `—`，不印编号 |
+| `multi_enum` | 逗号分隔的选项串（`红,蓝`） | 一组复选框（`options` 必填） | 每个值一枚标签 |
+| `money` | 非负数字串、最多两位小数；`params.currency` 缺省 `CNY` | 数字框（0.01 步进） | `¥1,200.00` |
+| `bool` | `"true"` / `"false"` | 开关 | 是／否 |
+| `email` | 邮箱地址 | 邮箱框 | 原文 |
+| `phone` | 电话（数字、空格、+、-、括号） | 电话框 | 原文 |
+
+三条容易踩的：
+
+- `multi_enum` 的选项里**不能有逗号**（值用逗号分隔，拆不回来），也不能重名；不过这两条在保存时就会报错。
+- `money` 的币种只收三位大写代码（`CNY/USD/EUR/JPY/HKD/GBP`），写 `rmb` 会被拒。
+- 成员、多选、金额这些值交上来时服务端会校验，报错是一句人话（例如「「负责人」要选一位在岗成员」）；你不用在前端做校验，也没有前端可写。
+
 ## 第七步：能力与指标
 
 `capabilities` 没声明就没有权限。能写的只有七条：`entries:write`（填数据）、`entries:read:dept`（看本部门条目）、`entries:read:self`（只看自己填的）、`aggregate:read:dept`（本部门汇总）、`aggregate:read:company`（进公司汇总）、`entries:link:work_item`（挂到工作项）、`export:dept`（导出本部门条目）。常见组合是前三条；要导出入口就额外声明 `export:dept`。

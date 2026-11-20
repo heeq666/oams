@@ -29,6 +29,7 @@ import html as html_text
 import io
 import json
 import logging
+import re
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -579,7 +580,7 @@ def _row_has_content(values) -> bool:
     return any(value.strip() for group in values.values() for value in group)
 
 
-def _records_from_rows(fields, status_map, rows):
+def _records_from_rows(fields, status_map, rows, *, conn=None):
     """按行把提交上来的格子读成一条条记录：同一条路，工作台与填写页都走它。
 
     返回 `(行号, 标准列, 部门自己的列, 给人看的那句话)`；空行直接跳过——空行不
@@ -600,12 +601,86 @@ def _records_from_rows(fields, status_map, rows):
         solid = [(None, shared)]
     out = []
     for index, values in solid:
-        standard, extra, problem = _read_one_record(fields, status_map, values)
+        standard, extra, problem = _read_one_record(fields, status_map, values, conn=conn)
         out.append((index, standard, extra, problem))
     return out
 
 
-def _read_entry_form(fields, status_map, form):
+#: 金额：非负、最多两位小数（不做四舍五入，写多了直接让人改）。
+MONEY_TEXT = re.compile(r"^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,2})?$")
+#: 邮箱：一个 @、域名里至少一个点，不追求 RFC 全量。
+EMAIL_TEXT = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+#: 电话：可选 +、数字开头，允许空格/横线/括号，总长 6–20。
+PHONE_TEXT = re.compile(r"^\+?[0-9][0-9\s()\-]{5,19}$")
+
+
+def _type_problem(field, raw, conn):
+    """某一类字段在提交期的检查；返回一句给人看的中文，没问题返回 None。
+
+    发布期只查了「这类字段能不能这么声明」（选项里别有逗号、币种三位代码），
+    值对不对要到人交上来的这一刻才知道：成员在不在名单里、多选的每一项在不在
+    选项里、金额能不能解析——都是得查库或解析才知道的事。
+    """
+    kind = field.get("type")
+    label = str(field.get("label") or field.get("key") or "")
+    if kind == "member":
+        try:
+            member_id = UUID(raw)
+        except (ValueError, AttributeError):
+            return "「" + label + "」要选一位在岗成员：这个编号不在成员名单里"
+        if conn is not None:
+            row = conn.execute(
+                "SELECT 1 FROM oams.workforce_members WHERE member_id = %s"
+                " AND employment_status = 'active'", (member_id,)).fetchone()
+            if row is None:
+                return "「" + label + "」要选一位在岗成员：名单里没有这个编号"
+        return None
+    if kind == "multi_enum":
+        allowed = [str(option) for option in (field.get("options") or [])]
+        picked = [part.strip() for part in raw.split(",") if part.strip()]
+        wrong = [part for part in picked if part not in allowed]
+        if wrong:
+            return "「" + label + "」里有不在选项里的值：" + "、".join(wrong)
+        return None
+    if kind == "money":
+        if not MONEY_TEXT.match(raw):
+            return "「" + label + "」要写成金额：不能是负数，最多两位小数"
+        return None
+    if kind == "bool":
+        if raw not in ("true", "false"):
+            return "「" + label + "」只能填是或否"
+        return None
+    if kind == "email":
+        if not EMAIL_TEXT.match(raw):
+            return "「" + label + "」要写成邮箱地址，例如 name@example.com"
+        return None
+    if kind == "phone":
+        if not PHONE_TEXT.match(raw):
+            return "「" + label + "」要写成电话号码：数字、空格、+、- 或括号"
+        return None
+    return None
+
+
+def _member_choices(conn, descriptor) -> dict:
+    """`member` 字段的下拉选项：在岗成员，显示「名字（编号）」。
+
+    渲染层不认识数据库，名单只能由这边查好递进去；没有这段话，字段只能退回一个
+    文本框，人得手抄一串 UUID 才交得上。
+    """
+    keys = [str(field.get("key")) for field in (descriptor.get("fields") or [])
+            if isinstance(field, dict) and field.get("key") and field.get("type") == "member"]
+    if not keys or conn is None:
+        return {}
+    rows = conn.execute(
+        "SELECT member_id, display_name, employee_code FROM oams.workforce_members"
+        " WHERE employment_status = 'active' ORDER BY display_name, employee_code").fetchall()
+    options = [{"value": str(row["member_id"]),
+                "label": f'{row["display_name"]}（{row["employee_code"] or "无编号"}）'}
+               for row in rows]
+    return {key: options for key in keys}
+
+
+def _read_entry_form(fields, status_map, form, *, conn=None):
     """JSON 接口那一份提交 → 标准列 + 部门自己的列（HTML 表单不走这里）。
 
     网页表单一次能交多条（表格每行一条），取值统一走 `_entry_rows` +
@@ -615,10 +690,10 @@ def _read_entry_form(fields, status_map, form):
     values: dict[str, list[str]] = {}
     for key, value in form.multi_items():
         values.setdefault(key, []).append(value)
-    return _read_one_record(fields, status_map, values)
+    return _read_one_record(fields, status_map, values, conn=conn)
 
 
-def _read_one_record(fields, status_map, values):
+def _read_one_record(fields, status_map, values, *, conn=None):
     """一行格子 → 标准列 + 部门自己的列；出错时第三项是给人看的一句话。"""
     standard = {}
     extra = {}
@@ -628,6 +703,13 @@ def _read_one_record(fields, status_map, values):
             continue
         posted = [value.strip() for value in values.get(key, [])]
         raw = next((value for value in posted if value), "")
+        if field.get("type") == "bool" and posted:
+            # 开关：未勾选时浏览器一个键都不发，所以渲染层先摆一个隐藏的 false；
+            # 整组里只要都是 true/false，出现过 true 就是「是」。手搓一个别的值
+            # 不在这里替人猜，交给下面的类型校验去拒。
+            odd = [value for value in posted if value not in ("true", "false")]
+            if not odd:
+                raw = "true" if "true" in posted else "false"
         map_to = field.get("map_to")
         # 一个填报页会给同一个字段渲染好几个控件（每块模块各一行）。空行视为
         # 「没填」：取第一个非空值，而不是第一个控件。必填也只在主记录字段
@@ -637,6 +719,9 @@ def _read_one_record(fields, status_map, values):
             return {}, {}, "「" + str(field.get("label") or key) + "」必填"
         if not raw:
             continue
+        problem = _type_problem(field, raw, conn)
+        if problem:
+            return {}, {}, problem
         if map_to == "display_only":
             extra[key] = raw
             continue
@@ -1969,6 +2054,7 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
                                     aggregates=rollup.get("aggregates") or {},
                                     lookup=lookup_html,
                                     records=records, request=request,
+                                    choices=_member_choices(conn, descriptor),
                                     # 靠授权跨部门进来时，页面标题旁加一枚小图标，
                                     # 这句话放进它的 title/aria-label——不再占一整行。
                                     title_note=access_note or "")
@@ -2064,7 +2150,7 @@ async def department_page_submit(request: Request, org_unit_id: UUID, interface_
         form = await request.form()
         # 每一行各存一条：带行号的键按行分组，空行跳过（空行不报必填，也不落库）。
         rows = _entry_rows(form, {f["key"] for f in fields})
-        solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows)
+        solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows, conn=conn)
         mode = _entry_mode_for(page["status"])
         # 先判完再写：一行有问题就整次不落库（以前边写边判，前面几行已经落库、
         # 后面一行报 400，页面说没交上，库里却多了一条）。
@@ -3729,7 +3815,8 @@ def _interface_fill_page(request: Request, row: dict[str, Any], *, latest: dict[
         rendered = render_interface(descriptor, values=values, include_unbound=True,
                                     aggregates=rollup.get("aggregates") or {},
                                     lookup=lookup_prefill,
-                                    records=records, request=request)
+                                    records=records, request=request,
+                                    choices=_member_choices(conn, descriptor))
     except RenderError as exc:
         return _render_failed(request, page=row, exc=exc, org_name=row.get("org_name"),
                               back_href="/interfaces", back_label="返回界面列表")
@@ -3771,7 +3858,7 @@ async def interface_submit(request: Request, interface_id: UUID, csrf: str = For
         # 没有行号的单条页面落一条。填写页以前按裸名取值，表格页从页面上永远
         # 交不进去（控件名带行号，裸名找不到那个键），只能靠脚本绕过去。
         rows = _entry_rows(form, {f["key"] for f in fields})
-        solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows)
+        solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows, conn=conn)
         mode = _entry_mode_for(row["status"])
 
         def _refuse(problem: str):
@@ -5993,7 +6080,7 @@ async def api_create_entry(request: Request, interface_id: UUID):
         fields = [field for field in descriptor.get("fields", [])
                   if isinstance(field, dict) and field.get("key")]
         standard, extra, problem = _read_entry_form(fields, descriptor.get("status_map", {}),
-                                                    _JsonForm(values))
+                                                    _JsonForm(values), conn=conn)
         if problem is not None:
             return _json_error(problem)
         mode = _entry_mode_for(page["status"])

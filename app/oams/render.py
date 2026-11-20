@@ -38,7 +38,8 @@ from __future__ import annotations
 import contextvars
 import html
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -61,7 +62,18 @@ FIELD_TYPE_TO_INPUT = {
     "enum": "select",
     "link": "url",
     "file": "text",
+    # 2026-11-20 第一批：下拉、多选、金额、开关、邮箱、电话。member 的选项来自
+    # 成员名单（由 web.py 查好传进来），渲染层不查库。
+    "member": "member",
+    "multi_enum": "checkbox",
+    "money": "number",
+    "bool": "checkbox",
+    "email": "email",
+    "phone": "tel",
 }
+
+#: 金额的符号只在展示时用；没列出来的币种就印代码本身（`SGD 1,200.00`）。
+CURRENCY_SIGNS = {"CNY": "¥", "USD": "$", "EUR": "€", "JPY": "¥", "HKD": "HK$", "GBP": "£"}
 
 SAFE_URL_SCHEMES = ("http", "https", "mailto")
 
@@ -309,6 +321,9 @@ class _RenderState:
     request: object | None = None
     # 这一页有没有录入型模块。没有就是「只用来查看」：不补输入框，页面自己说一句。
     has_entry_modules: bool = False
+    # 字段 key -> 可选项 [{value,label}]：`member` 的下拉要用成员名单，名单只有
+    # web.py 查得到（渲染层不认识数据库）。其余类型自己带 options，不用这张表。
+    choices: dict = dataclass_field(default_factory=dict)
 
 
 _STATE: contextvars.ContextVar = contextvars.ContextVar("oams_render_state", default=None)
@@ -578,6 +593,52 @@ def inline_widgets() -> bool:
 
 # --- widgets ----------------------------------------------------------------
 
+def money_text(field: dict, raw: Any) -> str:
+    """金额的展示形态：`¥1,200.00`；币种不认识就印代码，不猜符号。"""
+    text = "" if raw is None else str(raw)
+    if not text:
+        return ""
+    currency = str((field.get("params") or {}).get("currency") or "CNY")
+    try:
+        amount = Decimal(text)
+    except (InvalidOperation, ValueError):
+        return text
+    shown = f"{amount:,.2f}"
+    sign = CURRENCY_SIGNS.get(currency)
+    return f"{sign}{shown}" if sign else f"{currency} {shown}"
+
+
+def _member_label(field: dict, raw: str) -> str:
+    """成员显示名：名单里的那一位；查不到（人已离开名单）就不印一串编号。"""
+    state = _STATE.get()
+    options = (state.choices.get(str(field.get("key"))) if state is not None else None) or []
+    for option in options:
+        if str(option.get("value")) == raw:
+            return str(option.get("label") or "")
+    return ""
+
+
+def _display_value(field: dict, raw: Any) -> Markup:
+    """只读视角下这一格怎么念：金额带符号、开关是／否、多选是标签、成员是名字。"""
+    text = "" if raw is None else str(raw)
+    if not text:
+        return Markup("&mdash;")
+    kind = str(field.get("type") or "text")
+    if kind == "bool":
+        return Markup("是" if text == "true" else "否")
+    if kind == "money":
+        return Markup(_text(money_text(field, text)))
+    if kind == "multi_enum":
+        parts = [part.strip() for part in text.split(",") if part.strip()]
+        if not parts:
+            return Markup("&mdash;")
+        return Markup(" ".join(f'<span class="wh-tag">{_text(part)}</span>' for part in parts))
+    if kind == "member":
+        label = _member_label(field, text)
+        return Markup(_text(label) if label else "&mdash;")
+    return Markup(_text(text))
+
+
 def _input_html(field: dict, value: Any, *, textarea: bool = False,
                 labelled: bool = True, row: int | None = None) -> Markup:
     """One escaped widget for one descriptor field, respecting the render mode."""
@@ -603,7 +664,7 @@ def _input_html(field: dict, value: Any, *, textarea: bool = False,
     label_html = f'<label class="wh-field-label" for="{fid}">{label}</label>' if labelled else ""
     aria = "" if labelled else f' aria-label="{label}"'
     if state.mode not in INLINE_MODES:
-        shown = _text(raw) if raw else "&mdash;"
+        shown = _display_value(field, raw)
         static_label = f'<span class="wh-field-label">{label}</span>' if labelled else ""
         return Markup(f'<div class="wh-field wh-field-static">{static_label}'
                       f'<span class="wh-field-value">{shown}</span></div>')
@@ -619,6 +680,37 @@ def _input_html(field: dict, value: Any, *, textarea: bool = False,
     required = (' aria-required="true"'
                 if state.mode == "edit" and field.get("required") else "")
     inert = ""
+    kind = str(field.get("type") or "text")
+    if kind == "member":
+        options = state.choices.get(str(field.get("key"))) or []
+        if options:
+            inner = ['<option value="">请选择</option>']
+            for option in options:
+                picked = " selected" if str(option.get("value")) == raw else ""
+                inner.append(f'<option value="{_text(option.get("value"))}"{picked}>'
+                             f'{_text(option.get("label"))}</option>')
+            return Markup(f'<div class="wh-field">{label_html}'
+                          f'<select class="wh-input" id="{fid}" name="{form_name}"{aria}{required}{inert}>'
+                          f'{"".join(inner)}</select></div>')
+        # 名单取不到（预览、脱离请求的渲染）：退回文本框，别画一个只剩「请选择」的空下拉。
+    if kind == "multi_enum":
+        chosen = {part.strip() for part in raw.split(",") if part.strip()}
+        boxes = []
+        for option in _as_list(field.get("options")):
+            checked = " checked" if str(option) in chosen else ""
+            boxes.append(f'<label class="wh-choice"><input type="checkbox" name="{form_name}"'
+                         f' value="{_text(option)}"{checked}> <span>{_text(option)}</span></label>')
+        # 一个都不勾时浏览器什么都不发，服务端就当「清空」——这正是多选该有的行为。
+        return Markup(f'<div class="wh-field">{label_html}'
+                      f'<div class="wh-choices">{"".join(boxes)}</div></div>')
+    if kind == "bool":
+        checked = " checked" if raw == "true" else ""
+        # 未勾选时浏览器不发这个键，先摆一个 false 的隐藏项：服务端读到「有 true 才是是」，
+        # 于是「改回否」也存得下去，不会因为没发键而保留旧值。
+        return Markup(f'<div class="wh-field">{label_html}'
+                      f'<label class="wh-choice"><input type="hidden" name="{form_name}" value="false">'
+                      f'<input type="checkbox" name="{form_name}" value="true"{checked}>'
+                      f' <span>是</span></label></div>')
     if textarea:
         return Markup(f'<div class="wh-field">{label_html}'
                       f'<textarea class="wh-input" id="{fid}" name="{form_name}" rows="2"{aria}{required}{inert}>'
@@ -636,8 +728,10 @@ def _input_html(field: dict, value: Any, *, textarea: bool = False,
     attrs = ""
     if widget == "number":
         attrs = ' min="0" step="any"'
-        if str(field.get("type")) == "percent":
+        if kind == "percent":
             attrs = ' min="0" max="100" step="any"'
+        elif kind == "money":
+            attrs = ' min="0" step="0.01"'
     placeholder = _text(field.get("example") or "")
     return Markup(f'<div class="wh-field">{label_html}'
                   f'<input class="wh-input" id="{fid}" name="{form_name}" type="{widget}"'
@@ -679,7 +773,7 @@ def static_for(source: Any) -> Markup:
     if field is None:
         return Markup('<span class="wh-field-value">&mdash;</span>')
     raw = _value_for(source)
-    shown = _text(raw) if raw not in (None, "") else "&mdash;"
+    shown = _display_value(field, raw)
     return Markup(f'<span class="wh-field-value">{shown}</span>')
 
 
@@ -1532,7 +1626,7 @@ def _unshown_fields_block(state: "_RenderState", mode: str) -> str:
             value = STATUS_TEXT.get(value, value)
         rows.append(
             '<div class="wh-lookup-line"><dt>%s</dt><dd>%s</dd></div>'
-            % (_text(field.get("label") or key), _text(value)))
+            % (_text(field.get("label") or key), _display_value(field, value)))
     if not rows:
         return ""
     return ('<section class="wh-m wh-display"><dl class="wh-lookup-fields">%s</dl></section>'
@@ -1556,7 +1650,8 @@ _SHARED_ICON = (
 def _render(descriptor: dict, values: dict | None, aggregates: dict | None,
             mode: str, lookup: str = "", include_unbound: bool = False,
             title_note: str = "", records: dict | None = None,
-            request: object | None = None) -> str:
+            request: object | None = None,
+            choices: dict | None = None) -> str:
     if mode not in MODES:
         raise RenderError(f"mode: 未知视角 {mode!r}")
     problems = _structural_problems(descriptor)
@@ -1569,7 +1664,8 @@ def _render(descriptor: dict, values: dict | None, aggregates: dict | None,
                          fields_by_key=fields, key_by_standard=key_by_standard,
                          status_words=status_words, seen_fields={}, uid_seq=0,
                          lookup=lookup, records=records, request=request,
-                         has_entry_modules=has_entry_modules(descriptor, tab_of(request)))
+                         has_entry_modules=has_entry_modules(descriptor, tab_of(request)),
+                         choices=dict(choices or {}))
     token_state = _STATE.set(state)
     token_depth = _DEPTH.set(0)
     token_stack = _STACK.set(())
@@ -1599,7 +1695,8 @@ def render_interface(descriptor: dict, values: dict | None = None,
                      include_unbound: bool = False,
                      title_note: str = "",
                      records: dict | None = None,
-                     request: object | None = None) -> str:
+                     request: object | None = None,
+                     choices: dict | None = None) -> str:
     """Department viewpoint: input modules render widgets, display modules real numbers.
 
     ``lookup`` is the already-rendered result block a lookup box should show on a
@@ -1609,16 +1706,18 @@ def render_interface(descriptor: dict, values: dict | None = None,
     """
     return _render(descriptor, values, aggregates, mode="edit", lookup=lookup,
                    include_unbound=include_unbound, title_note=title_note,
-                   records=records, request=request)
+                   records=records, request=request, choices=choices)
 
 
 def render_read_only(descriptor: dict, values: dict | None = None,
-                     aggregates: dict[str, float] | None = None) -> str:
+                     aggregates: dict[str, float] | None = None,
+                     choices: dict | None = None) -> str:
     """Manager viewpoint: no input anywhere, department-private modules skipped."""
-    return _render(descriptor, values, aggregates, mode="readonly")
+    return _render(descriptor, values, aggregates, mode="readonly", choices=choices)
 
 
-def render_preview(descriptor: dict, sample: bool = True) -> str:
+def render_preview(descriptor: dict, sample: bool = True,
+                   choices: dict | None = None) -> str:
     """Preview viewpoint: sample data, widgets live but writing nowhere.
 
     审的是这页的定义（字段、密度、空态），也是部门启用前亲手试一遍的地方：
@@ -1630,7 +1729,7 @@ def render_preview(descriptor: dict, sample: bool = True) -> str:
         raise RenderError("descriptor: 必须是 JSON 对象")
     values = _sample_values(descriptor) if sample else {}
     aggregates = _sample_aggregates(descriptor) if sample else {}
-    return _render(descriptor, values, aggregates, mode="preview")
+    return _render(descriptor, values, aggregates, mode="preview", choices=choices)
 
 
 # ---------------------------------------------------------------------------

@@ -470,6 +470,9 @@ PERSONNEL_ACCESS_POINTS: dict[str, tuple[int, str]] = {
     "web.py::_employee_code_of": (1, "只取 employee_code"),
     "web.py::_member_id_for_code": (1, "只取 member_id"),
     "web.py::_active_employee_codes": (1, "只取在职员工编号"),
+    "web.py::_member_choices": (1, "member 字段的下拉选项：只取在岗成员的 member_id / 显示名 / 编号，"
+                                    "编号本来就是页面上要显示给人看的"),
+    "web.py::_type_problem": (1, "member 字段提交期只查「这个 id 在不在在岗名单里」，不取任何列、不返回行"),
     "web.py::_review_view": (2, "审核页联表取 reviewer 姓名"),
     "web.py::interface_board": (1, "看板联表取最近进展的填报人姓名"),
     "web.py::<module>": (2, "授权清单页的大 SQL，联表取 display_name；"
