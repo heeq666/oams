@@ -566,7 +566,25 @@ def _fill_values_from_form(fields, form) -> dict[str, Any]:
     return values
 
 
-def _entry_rows(form, field_keys):
+def _sub_list_specs(modules) -> dict[str, dict]:
+    specs: dict[str, dict] = {}
+    queue = list(modules) if isinstance(modules, list) else []
+    while queue:
+        node = queue.pop(0)
+        if not isinstance(node, dict):
+            continue
+        if node.get("type") == "sub_list":
+            params = node.get("params") if isinstance(node.get("params"), dict) else {}
+            key = params.get("store_key")
+            if isinstance(key, str) and key:
+                specs[key] = params
+        children = node.get("children")
+        if isinstance(children, list):
+            queue.extend(children)
+    return specs
+
+
+def _entry_rows(form, field_keys, sub_lists=None):
     """把提交上来的格子按行拆开：name 形如 `key@3` 的归到第 3 行。
 
     表格的每一行现在各存一条记录（2026-11-11）。带行号的键按行归组，不带的
@@ -576,21 +594,32 @@ def _entry_rows(form, field_keys):
     rows: dict[int | None, dict[str, list[str]]] = {}
     for key, value in form.multi_items():
         base, at, index = key.rpartition("@")
-        name = base if (at and index.isdigit() and base) else key
+        has_parent_slot = bool(at and index.isdigit() and base)
+        name = base if has_parent_slot else key
+        slot = int(index) if has_parent_slot else None
+        if sub_lists:
+            marker, dot, tail = name.partition(".")
+            child_index, separator, column = tail.partition(".")
+            if (dot and separator and marker in sub_lists and child_index.isdigit()
+                    and column):
+                # 子表名为 store_key.<子行>.<列>@<主行>；单条填写页可省略 @ 主行。
+                rows.setdefault(slot, {}).setdefault(marker, []).append(
+                    (int(child_index), column, value))
+                continue
         if name not in field_keys:
             continue
-        slot = int(index) if name is not key else None
         rows.setdefault(slot, {}).setdefault(name, []).append(value)
     return rows
 
 
 def _row_has_content(values) -> bool:
     """这一行是不是一个字都没填（空行不存，也不报必填）。"""
-    return any(value.strip() for group in values.values() for value in group)
+    return any((item[2] if isinstance(item, tuple) else item).strip()
+               for group in values.values() for item in group)
 
 
 def _records_from_rows(fields, status_map, rows, *, conn=None, interface_id=None,
-                       org_unit_id=None, issued=None):
+                       org_unit_id=None, issued=None, sub_lists=None):
     """按行把提交上来的格子读成一条条记录：同一条路，工作台与填写页都走它。
 
     返回 `(行号, 标准列, 部门自己的列, 给人看的那句话)`；空行直接跳过——空行不
@@ -614,10 +643,53 @@ def _records_from_rows(fields, status_map, rows, *, conn=None, interface_id=None
     issued = {} if issued is None else issued
     out = []
     for index, values in solid:
+        ordinary = {key: value for key, value in values.items() if key not in (sub_lists or {})}
         standard, extra, problem = _read_one_record(
-            fields, status_map, values, conn=conn, interface_id=interface_id,
+            fields, status_map, ordinary, conn=conn, interface_id=interface_id,
             org_unit_id=org_unit_id, issued=issued)
-        out.append((index, standard, extra, problem))
+        if problem is None:
+            for store_key, params in (sub_lists or {}).items():
+                raw_cells = values.get(store_key, [])
+                columns = params.get("fields") if isinstance(params.get("fields"), list) else []
+                by_key = {column.get("key"): column for column in columns
+                          if isinstance(column, dict) and column.get("key")}
+                child_rows: dict[int, dict[str, str]] = {}
+                for cell in raw_cells:
+                    if not isinstance(cell, (tuple, list)) or len(cell) != 3:
+                        continue
+                    child_index, child_key, raw = cell
+                    if child_key in by_key:
+                        child_rows.setdefault(int(child_index), {})[child_key] = str(raw).strip()
+                max_rows = params.get("max_rows", 20)
+                if len(child_rows) > max_rows:
+                    problem = f"子表最多填写 {max_rows} 行"
+                    break
+                saved_rows = []
+                for child_index in sorted(child_rows):
+                    child = child_rows[child_index]
+                    if not any(value for value in child.values()):
+                        continue
+                    for child_key, column in by_key.items():
+                        raw = child.get(child_key, "")
+                        label = column.get("label") or child_key
+                        if not raw:
+                            problem = f"「{label}」必填"
+                            break
+                        if column.get("type") in ("number", "money"):
+                            try:
+                                float(raw)
+                            except ValueError:
+                                problem = f"「{label}」要写成数字"
+                                break
+                        if column.get("type") == "enum" and raw not in column.get("options", []):
+                            problem = f"「{label}」要从给出的选项中选择"
+                            break
+                    if problem:
+                        break
+                    saved_rows.append({key: str(child[key]) for key in by_key})
+                if problem is None:
+                    extra[store_key] = saved_rows
+        out.append((index, standard, extra if problem is None else {}, problem))
     return out
 
 
@@ -2664,10 +2736,11 @@ async def department_page_submit(request: Request, org_unit_id: UUID, interface_
         fields = [f for f in descriptor.get("fields", []) if isinstance(f, dict) and f.get("key")]
         form = await request.form()
         # 每一行各存一条：带行号的键按行分组，空行跳过（空行不报必填，也不落库）。
-        rows = _entry_rows(form, {f["key"] for f in fields})
+        sub_lists = _sub_list_specs(descriptor.get("modules"))
+        rows = _entry_rows(form, {f["key"] for f in fields}, sub_lists)
         solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows, conn=conn,
                                    interface_id=page["interface_id"],
-                                   org_unit_id=page["org_unit_id"])
+                                   org_unit_id=page["org_unit_id"], sub_lists=sub_lists)
         mode = _entry_mode_for(page["status"])
         # 先判完再写：一行有问题就整次不落库（以前边写边判，前面几行已经落库、
         # 后面一行报 400，页面说没交上，库里却多了一条）。
@@ -4383,10 +4456,11 @@ async def interface_submit(request: Request, interface_id: UUID, csrf: str = For
         # 与部门工作台同一条取值路径：表格的每一行（`item_name@0`）各存一条，
         # 没有行号的单条页面落一条。填写页以前按裸名取值，表格页从页面上永远
         # 交不进去（控件名带行号，裸名找不到那个键），只能靠脚本绕过去。
-        rows = _entry_rows(form, {f["key"] for f in fields})
+        sub_lists = _sub_list_specs(descriptor.get("modules"))
+        rows = _entry_rows(form, {f["key"] for f in fields}, sub_lists)
         solid = _records_from_rows(fields, descriptor.get("status_map", {}), rows, conn=conn,
                                    interface_id=row["interface_id"],
-                                   org_unit_id=row["org_unit_id"])
+                                   org_unit_id=row["org_unit_id"], sub_lists=sub_lists)
         mode = _entry_mode_for(row["status"])
 
         def _refuse(problem: str):

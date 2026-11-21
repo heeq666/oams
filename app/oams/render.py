@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import contextvars
 import html
+import json
 import re
 from dataclasses import dataclass, field as dataclass_field
 from decimal import Decimal, InvalidOperation
@@ -1322,6 +1323,46 @@ def display_time(value: Any, fmt: str = "%m-%d %H:%M") -> str:
     return str(value)
 
 
+def sub_list_state(module: dict | None = None) -> dict | None:
+    """Return the fixed sub-list shape for input and readonly rendering."""
+    state = _STATE.get()
+    if state is None:
+        return None
+    node = module if isinstance(module, dict) and module.get("type") == "sub_list" else None
+    if node is None:
+        for candidate in _walk_modules(state.descriptor.get("modules") or []):
+            if candidate.get("type") == "sub_list":
+                node = candidate
+                break
+    if node is None:
+        return None
+    params = params_of(node)
+    fields = [dict(field) for field in (params.get("fields") or []) if isinstance(field, dict)]
+    max_rows = int(params.get("max_rows") or 20)
+    columns = params.get("columns")
+    if columns is None:
+        columns = max(2, min(6, len(fields)))
+    raw = state.values.get(str(params.get("store_key") or ""))
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            raw = []
+    rows = [dict(row) for row in raw if isinstance(row, dict)] if isinstance(raw, list) else []
+    if state.mode in INLINE_MODES and not rows:
+        rows = [{}]
+    return {"store_key": str(params.get("store_key") or ""), "fields": fields,
+            "rows": rows[:max_rows], "max_rows": max_rows, "columns": columns}
+
+
+def _walk_modules(nodes):
+    for node in nodes if isinstance(nodes, list) else []:
+        if not isinstance(node, dict):
+            continue
+        yield node
+        yield from _walk_modules(node.get("children"))
+
+
 def page_records() -> dict | None:
     """这一页的记录数据；没有记录列表/详情的页面是 None。"""
     state = _STATE.get()
@@ -1636,6 +1677,7 @@ _ENV.globals.update({
     "lookup_result": lookup_result,
     "display_time": display_time,
     "page_records": page_records,
+    "sub_list_state": sub_list_state,
     "board_state": board_state,
     "notice_state": notice_state,
     "record_href": record_href,

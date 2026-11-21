@@ -275,6 +275,16 @@ _register(
         aggregatable=True,
     ),
     _spec(
+        "sub_list", "子表", "input",
+        "一条主记录里的多行明细，整张表一次提交。",
+        {"store_key": _param("str", required=True),
+         "fields": _param("list[{key,label,type}]", required=True),
+         "max_rows": _param("int", default=20, minimum=1, maximum=50),
+         # 省略时由 helper 按 fields 数推导；注册表用 None 表示「未指定」。
+         "columns": _param("int", default=None, minimum=2, maximum=6)},
+        consumes=(), produces=(), aggregatable=None,
+    ),
+    _spec(
         "timeline", "里程碑", "input",
         "按到期时间排序的里程碑。",
         {"title": _param("str", default="")},

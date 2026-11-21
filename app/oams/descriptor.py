@@ -681,6 +681,66 @@ def _check_record_filter(problems: _Problems, wanted: Any, field_keys: set[str],
             seen.add(key)
 
 
+SUB_LIST_TYPES = ("text", "number", "money", "date", "enum")
+
+
+def _check_sub_lists(problems: _Problems, modules: Any, fields: list[dict]) -> None:
+    """Validate sub-list declarations without making them part of rollups."""
+    if not isinstance(modules, list):
+        return
+    by_key = {field.get("key"): field for field in fields
+              if isinstance(field, dict) and field.get("key")}
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "sub_list":
+            continue
+        params = _module_params(node)
+        store_key = params.get("store_key")
+        store = by_key.get(store_key) if isinstance(store_key, str) else None
+        if store is None:
+            problems.add("FIELD_UNKNOWN", f"{path}.params.store_key",
+                         f"子表要存进本页的 display_only 字段，找不到 {store_key!r}")
+        elif store.get("map_to") != DISPLAY_ONLY:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.store_key",
+                         f"子表只能存进 display_only 字段：「{store.get('label') or store_key}」不是这种字段")
+        listed = params.get("fields")
+        if not isinstance(listed, list) or not 1 <= len(listed) <= 6:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.fields",
+                         "子表的 fields 要写 1 到 6 列 {key,label,type}")
+        else:
+            seen: set[str] = set()
+            for index, column in enumerate(listed):
+                where = f"{path}.params.fields[{index}]"
+                if not isinstance(column, dict):
+                    problems.add("DATA_RULE_VIOLATION", where, "子表每列都要写 key、label、type")
+                    continue
+                key, kind = column.get("key"), column.get("type")
+                if not isinstance(key, str) or not key.strip() or key in seen:
+                    problems.add("DATA_RULE_VIOLATION", where, "子表列 key 必须非空且不能重复")
+                else:
+                    seen.add(key)
+                if not isinstance(column.get("label"), str) or not column.get("label").strip():
+                    problems.add("DATA_RULE_VIOLATION", where, "子表列 label 必须是非空文字")
+                if kind not in SUB_LIST_TYPES:
+                    problems.add("DATA_RULE_VIOLATION", where,
+                                 "子表列 type 只能是 text、number、money、date、enum")
+                if kind == "enum" and (not isinstance(column.get("options"), list)
+                                         or not column.get("options")):
+                    problems.add("DATA_RULE_VIOLATION", where, "enum 列必须给非空 options")
+        max_rows = params.get("max_rows", 20)
+        if isinstance(max_rows, bool) or not isinstance(max_rows, int) or not 1 <= max_rows <= 50:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.max_rows", "子表 max_rows 要写 1 到 50 的整数")
+        if "columns" in params:
+            columns = params.get("columns")
+            if isinstance(columns, bool) or not isinstance(columns, int) or not 2 <= columns <= 6:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.columns", "子表 columns 要写 2 到 6 的整数")
+            elif isinstance(listed, list) and columns > len(listed):
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.columns",
+                             "子表 columns 不能多于 fields 列数")
+        elif isinstance(listed, list) and not 1 <= len(listed) <= 6:
+            # fields 数量本身已经在上面报错；保留这里的分支只避免默认值走错。
+            pass
+
+
 def _check_record_modules(problems: _Problems, modules: Any, field_keys: set[str]) -> None:
     """只读列表与详情的形态：字段名得是这一页真的有的，详情整页最多一条。
 
@@ -943,6 +1003,7 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
     _check_embeds(problems, modules)
     _check_board(problems, modules, fields)
     _check_notices(problems, modules, fields, status_words)
+    _check_sub_lists(problems, modules, fields)
 
     if not isinstance(modules, list):
         return
