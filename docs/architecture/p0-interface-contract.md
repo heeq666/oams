@@ -81,6 +81,7 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `embed_frame` | display | `url: str`、`title: str = ""`、`height: int = 0`、`probe: bool = true`、`tint: str = "light"` | — | — | None |
 | `board` | display | `group_by: str`（必填）、`fields: list[str] = []` | — | — | None |
 | `notice_rule` | display | `field: str = ""`、`age_hours: int = 0`、`op: str`（`gt` / `lt` / `eq` / `ne`）、`value: number`、`status_in: list[str] = []`、`text: str`（必填，要含 `{count}`）、`tone: str = "warn"`（`warn` / `info`）、`limit: int = 3`（1–10） | — | — | None |
+| `sub_list` | input | `store_key: str`（必填）、`fields: list[{key,label,type}]`（1–6；type 为 text/number/money/date/enum）、`max_rows: int = 20`（1–50）、`columns: int`（省略时按 fields 数夹至 2–6；显式 2–6 且不超过 fields 数） | — | — | None |
 
 > **每块积木可以给自己起名字（2026-11-12 加）**：`progress_row`、`table`、`timeline`、`blocker_list`、`metric_input`、`evidence_gallery`、`flow_strip`、`status_chart`、`rank_list`、`activity_feed`、`lookup_box` 都接受可选的 `title`，写了就画在块头（`.wh-module-title`），不写就与从前一样不画。名字是给读的人看的，不改变任何取值、不参与汇总。`rank_list` 写了 `title` 就不再拼「〈指标名〉排行」。同一个理由让 `flow_strip` 的 `metrics`、`labels` 都变成可选：阶段已经定了、数字还没接的页面也要能存下来（只写 `labels` 时值显示「—」）。
 
@@ -674,6 +675,8 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 - **不做**：不定时、不推送、不做表达式求值。它是页面的一部分，打开这一页时算一次。
 
 ---
+
+> **`sub_list`（子表，2026-11-21 加）**：一条主记录内多行明细；必须存入本页 `map_to: "display_only"` 的字段，字段为每行必填的 `text`、`number`、`money`、`date` 或 `enum`。`enum` 必须声明非空 `options`。提交时控件名为 `store_key.<子行号>.<字段key>@<主行号>`；单条填写页可省略 `@<主行号>`，外层多记录表单必须带。所有明细行先一起校验，再写入该主记录 `extra[store_key]`；任一行不合格，整次提交不落库。`number`/`money` 必须可由 `float()` 转换。它不进入汇总与条件提醒。只读 helper 为 `sub_list_state(module)`，固定返回 `{store_key, fields, rows, max_rows, columns}`，模板上下文五键不变。
 
 ## 7. 指标计算契约
 
