@@ -729,16 +729,13 @@ def _check_sub_lists(problems: _Problems, modules: Any, fields: list[dict]) -> N
         max_rows = params.get("max_rows", 20)
         if isinstance(max_rows, bool) or not isinstance(max_rows, int) or not 1 <= max_rows <= 50:
             problems.add("DATA_RULE_VIOLATION", f"{path}.params.max_rows", "子表 max_rows 要写 1 到 50 的整数")
-        if "columns" in params:
-            columns = params.get("columns")
+        columns = params.get("columns")
+        if "columns" in params and columns is not None:
             if isinstance(columns, bool) or not isinstance(columns, int) or not 2 <= columns <= 6:
                 problems.add("DATA_RULE_VIOLATION", f"{path}.params.columns", "子表 columns 要写 2 到 6 的整数")
             elif isinstance(listed, list) and columns > len(listed):
                 problems.add("DATA_RULE_VIOLATION", f"{path}.params.columns",
                              "子表 columns 不能多于 fields 列数")
-        elif isinstance(listed, list) and not 1 <= len(listed) <= 6:
-            # fields 数量本身已经在上面报错；保留这里的分支只避免默认值走错。
-            pass
 
 
 def _check_record_modules(problems: _Problems, modules: Any, field_keys: set[str]) -> None:
