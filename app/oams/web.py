@@ -30,7 +30,11 @@ import io
 import json
 import logging
 import re
+import ssl
+import urllib.error
 import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -53,8 +57,11 @@ from oams.db import connection
 from oams.descriptor import (STANDARD_STATUSES, action_applies, action_for,
                              action_target_status, entry_actions,
                              recorded_approval_gaps, validate_descriptor)
-from oams.render import (RenderError, bare_page, display_text, display_time,
-                         has_entry_modules, has_record_modules, params_of, render_interface,
+from oams.render import (EMBED_PROBE_TIMEOUT, RenderError, bare_page, display_text,
+                         display_time, embed_targets,
+                         has_entry_modules, has_record_modules, page_tint, page_tint_ink,
+                         params_of,
+                         render_interface,
                          render_preview,
                          render_read_only, STATUS_TEXT as render_status_text)
 from oams.schemas import (AppStatusUpdate, AssignmentCreate, GrantCreate, MemberCreate,
@@ -1592,6 +1599,47 @@ def _board_context(conn, *, descriptor: dict, fields: list[dict], member_id: Any
     }
 
 
+def _probe_url(url: str, *, timeout: float = EMBED_PROBE_TIMEOUT) -> bool:
+    """对一个 https 地址发一次轻量请求：HEAD，服务器不认就退 GET。返回能不能打开。
+
+    「能打开」只认「服务器有回应且不是 5xx」：DNS 失败、连不上、握手失败、超时一律
+    当打不开；4xx 算打得开（那台机器在应答，页面可能是要登录或 404，交给浏览器自己
+    说）。请求不带 cookie、不带 referer，也不读响应体——这里只探活，不是抓取。
+    """
+    context = ssl.create_default_context()
+    for method in ("HEAD", "GET"):
+        request = urllib.request.Request(
+            url, method=method, headers={"User-Agent": "OAMS-probe/1.0"})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout,
+                                        context=context) as response:
+                return int(getattr(response, "status", 200) or 200) < 500
+        except urllib.error.HTTPError as exc:
+            if method == "HEAD" and exc.code in (405, 501):
+                continue  # 服务器不认 HEAD：换 GET 再来一次
+            return int(exc.code) < 500
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            return False
+    return False
+
+
+def _embed_reachability(urls: list[str], *, timeout: float = EMBED_PROBE_TIMEOUT,
+                        probe=None) -> dict[str, bool]:
+    """并行探活，同一个地址只探一次（一页三块串着等要九秒）。
+
+    结果在这一次渲染里复用：`render.embed_state` 拿这张表决定画 iframe 还是写
+    「这个地址打不开」——同一个地址不会被第二块再问一遍。
+    """
+    wanted = list(dict.fromkeys(url for url in urls if url))
+    if not wanted:
+        return {}
+    probe = probe or _probe_url
+    workers = min(8, len(wanted))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(lambda url: probe(url, timeout=timeout), wanted))
+    return dict(zip(wanted, results))
+
+
 def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
                      member_id: Any) -> dict[str, Any] | None:
     """只读列表与详情的整页数据；这一页没有这两种模块时是 None。
@@ -2500,6 +2548,10 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
     fields = [f for f in descriptor.get("fields", []) if isinstance(f, dict) and f.get("key")]
     if values is None:
         values = _interface_values(fields, latest)
+    # 嵌入地址先并行探一次（3 秒硬超时、同址只探一次）：打不开就别画 iframe 等浏览器
+    # 转圈，直接说打不开。探活要发网络请求，所以放在数据库连接关掉之后。
+    embeds = _embed_reachability(embed_targets(
+        descriptor, str(request.query_params.get("tab") or ""), request))
     try:
         # `rollup` above already holds the numbers this page declared (`dept.*`);
         # without handing them to the renderer every display module shows "—",
@@ -2508,7 +2560,7 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
                                     aggregates=rollup.get("aggregates") or {},
                                     lookup=lookup_html,
                                     records=records, request=request,
-                                    choices=field_choices,
+                                    choices=field_choices, embeds=embeds,
                                     # 靠授权跨部门进来时，页面标题旁加一枚小图标，
                                     # 这句话放进它的 title/aria-label——不再占一整行。
                                     title_note=access_note or "")
@@ -2530,6 +2582,12 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         # 这一页只摆了一块嵌入系统：内容区整块让给对方，外壳不垫白卡、不留白。
         "bare_page": bare_page(page["descriptor"],
                                str(request.query_params.get("tab") or "")),
+        # 这一页声明的底色（缺省 light）：铺满页时外壳把它涂到顶栏上，与内容区连成
+        # 一整块。非铺满页永远是缺省——别的页面不该跟着某个块变色。
+        "page_tint": page_tint(page["descriptor"],
+                               str(request.query_params.get("tab") or "")),
+        "page_tint_ink": page_tint_ink(page["descriptor"],
+                                       str(request.query_params.get("tab") or "")),
         # 外壳那套动作按钮也带上「回原地」：与记录模块同一条规则，别只给模块做。
         "action_next": urllib.parse.quote(
             str(request.url.path) + (f"?{request.url.query}" if request.url.query else ""),
@@ -4272,12 +4330,15 @@ def _interface_fill_page(request: Request, row: dict[str, Any], *, latest: dict[
                                    member_id=(_member(request) or {}).get("member_id"))
         # 成员名单与关联记录候选也要在 with 里查好：连接一关，渲染时的任何查询都会炸成 500。
         field_choices = _field_choices(conn, descriptor, row["org_unit_id"])
+    # 与工作台同一条探活口径：填写页也是真人看的一页，打不开就别画空白 iframe。
+    embeds = _embed_reachability(embed_targets(
+        descriptor, str(request.query_params.get("tab") or ""), request))
     try:
         rendered = render_interface(descriptor, values=values, include_unbound=True,
                                     aggregates=rollup.get("aggregates") or {},
                                     lookup=lookup_prefill,
                                     records=records, request=request,
-                                    choices=field_choices)
+                                    choices=field_choices, embeds=embeds)
     except RenderError as exc:
         return _render_failed(request, page=row, exc=exc, org_name=row.get("org_name"),
                               back_href="/interfaces", back_label="返回界面列表")
@@ -4287,6 +4348,10 @@ def _interface_fill_page(request: Request, row: dict[str, Any], *, latest: dict[
         # 只会被必填拦回来，页面上根本没有那个输入框）。
         "has_entry_modules": has_entry_modules(descriptor,
                                                str(request.query_params.get("tab") or "")),
+        "page_tint": page_tint(descriptor,
+                               str(request.query_params.get("tab") or "")),
+        "page_tint_ink": page_tint_ink(descriptor,
+                                       str(request.query_params.get("tab") or "")),
         "member": _member(request), "saved": saved, "error": error,
         "csrf": _form_token(request, "oams:interface-form:v1")}, status_code=status_code)
 

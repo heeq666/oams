@@ -328,6 +328,9 @@ class _RenderState:
     # 字段 key -> 可选项 [{value,label}]：`member` 的下拉要用成员名单，名单只有
     # web.py 查得到（渲染层不认识数据库）。其余类型自己带 options，不用这张表。
     choices: dict = dataclass_field(default_factory=dict)
+    # 嵌入地址 -> 探活结果（True 能打开）。整页渲染前由 web.py 并行探好传进来：
+    # 渲染层不做网络。None 表示「没探」（预览/编辑视角），照旧画 iframe。
+    embeds: dict | None = None
 
 
 _STATE: contextvars.ContextVar = contextvars.ContextVar("oams_render_state", default=None)
@@ -913,6 +916,10 @@ EMBED_MIN_HEIGHT = 320
 #: 不给 top-navigation（否则它能把整个页面导航走）、modal、pointer-lock。
 EMBED_SANDBOX = ("allow-scripts allow-forms allow-same-origin allow-popups "
                  "allow-downloads")
+#: 探活的硬超时（秒）。页面渲染时最多等第三方这么久，超时按「打不开」算。
+EMBED_PROBE_TIMEOUT = 3.0
+#: 探活打不开时画的那一句：不画 iframe、不画骨架，只剩这句话与那颗图标按钮。
+EMBED_UNREACHABLE = "这个地址打不开，可以单独打开查看"
 
 
 def embed_address_problem(raw: Any) -> str:
@@ -964,13 +971,43 @@ def _same_origin(url: str, request: Any) -> bool:
     return (scheme, host, port) == origin
 
 
+def embed_targets(descriptor: Any, tab: str = "", request: Any = None) -> list[str]:
+    """这一页要探活的嵌入地址（去重，按出现顺序）。
+
+    `probe: false` 的块不探（作者知道那个地址只在浏览器里可用）；地址本身不合规、
+    或就是本站自己（渲染期会用别的原因拦住）也不探——探了只是白等一次。渲染层
+    不做网络：真正发请求的是 web.py，把结果放进 `_RenderState.embeds`。
+    """
+    urls: list[str] = []
+    seen: set[str] = set()
+    stack = list(reversed(visible_modules(descriptor, tab)))
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, dict):
+            continue
+        if node.get("type") == "embed_frame":
+            params = params_of(node)
+            if params.get("probe") is False:
+                continue
+            raw = params.get("url")
+            if not isinstance(raw, str) or embed_address_problem(raw):
+                continue
+            url = raw.strip()
+            if not _same_origin(url, request) and url not in seen:
+                seen.add(url)
+                urls.append(url)
+        for child in reversed(children_of(node)):
+            stack.append(child)
+    return urls
+
+
 def embed_state(module: Any) -> dict:
     """嵌入块要画什么：地址、页头名字、高度、以及不能嵌的原因。
 
-    三种「不能嵌」：地址不是 https 完整网址、地址就是本站自己、以及（没有请求上下文
-    时无从比对同源，只能交给有请求的路径）。不给 iframe，给一句话——比画一块空白好，
-    读者至少知道该点「单独打开」。height 小于 EMBED_MIN_HEIGHT 夹到这一档；不写
-    （或写 0）交给 CSS 撑满内容区。
+    三种「不能嵌」：地址不是 https 完整网址、地址就是本站自己、以及服务端探活
+    打不开（`web.py` 探好放进 `_RenderState.embeds`）。都不给 iframe，给一句话——
+    比画一块空白好，读者至少知道该点那颗图标按钮。height 小于 EMBED_MIN_HEIGHT
+    夹到这一档；不写（或写 0）交给 CSS 撑满内容区。
     """
     params = params_of(module)
     raw_url = params.get("url")
@@ -992,6 +1029,11 @@ def embed_state(module: Any) -> dict:
             problem = "本站页面不能这样嵌入，请直接打开"
         else:
             url = candidate
+    probed = _state().embeds
+    if url and probed is not None and probed.get(url) is False:
+        # 探活没打开：别画一块空白等浏览器转圈，直接说打不开，留那颗图标按钮。
+        problem = EMBED_UNREACHABLE
+        url = ""
     height = 0
     raw_height = params.get("height")
     if isinstance(raw_height, int) and not isinstance(raw_height, bool) and raw_height > 0:
@@ -1892,6 +1934,75 @@ def bare_page(descriptor: Any, tab: str = "") -> bool:
     return not entry_modules(shown)
 
 
+#: 嵌入页可声明的那几档底色：白 / 浅灰 / 深色。外壳（顶栏）与内容区同一个色。
+PAGE_TINTS = ("light", "subtle", "dark")
+#: 三档关键字解析成的实际色值（外壳与模块层都用同一份令牌值，不另起颜色）：
+#: light＝白、subtle＝模块层的浅灰 `--oams-fill`、dark＝深色 `--oams-ink`。
+PAGE_TINT_COLORS = {"light": "#ffffff", "subtle": "#f5f5f5", "dark": "#0a0a0a"}
+#: 浅底上写深字、深底上写白字：按背景亮度挑，界面直接用，不让前端再算一遍。
+PAGE_TINT_INK = "#0a0a0a"
+PAGE_TINT_INK_ON_DARK = "#ffffff"
+PAGE_TINT_DEFAULT = PAGE_TINT_COLORS["light"]
+_HEX_TINT = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def tint_color(raw: Any) -> str:
+    """作者写的 tint → 一个 CSS 颜色；认不出就回空串（调用方落回缺省）。
+
+    只认三档关键字与 `#rrggbb`：这是要写进 CSS 的值，不接 `rgb()`、`var()`、三位/
+    八位十六进制——校验期（`descriptor._check_embeds`）用同一份判据报中文错。
+    """
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip()
+    if text in PAGE_TINT_COLORS:
+        return PAGE_TINT_COLORS[text]
+    if _HEX_TINT.match(text):
+        return text.lower()
+    return ""
+
+
+def tint_ink(color: str) -> str:
+    """这个底色上该写什么颜色的字：按相对亮度挑深字或白字。"""
+    text = (color or "").lstrip("#")
+    if len(text) != 6:
+        return PAGE_TINT_INK
+    try:
+        red, green, blue = (int(text[index:index + 2], 16) / 255.0 for index in (0, 2, 4))
+    except ValueError:
+        return PAGE_TINT_INK
+    def channel(value: float) -> float:
+        return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+    luminance = 0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue)
+    return PAGE_TINT_INK if luminance > 0.5 else PAGE_TINT_INK_ON_DARK
+
+
+def _page_tint_raw(descriptor: Any, tab: str) -> str:
+    if not bare_page(descriptor, tab):
+        return ""
+    for node in visible_modules(descriptor, tab):
+        if not isinstance(node, dict) or node.get("type") != "embed_frame":
+            continue
+        raw = params_of(node).get("tint")
+        return tint_color(raw)
+    return ""
+
+
+def page_tint(descriptor: Any, tab: str = "") -> str:
+    """这一页的底色（实际色值），非铺满页永远是白。
+
+    跨域读不到对方系统的颜色，只能由作者在嵌入块里写 `tint`；而且只在「这一页就是
+    一块嵌入系统」时生效——别的页面外壳不该跟着某个块变色。写错了在发布期就报
+    （`descriptor._check_embeds`），这里再把非法值落回缺省，别让旧数据把整页染错。
+    """
+    return _page_tint_raw(descriptor, tab) or PAGE_TINT_DEFAULT
+
+
+def page_tint_ink(descriptor: Any, tab: str = "") -> str:
+    """与 `page_tint` 配套的字色：浅底给深字、深底给白字。"""
+    return tint_ink(page_tint(descriptor, tab))
+
+
 def _unshown_fields_block(state: "_RenderState", mode: str) -> str:
     """页面上没有任何模块画到的字段，按当前视角补一处。
 
@@ -1959,7 +2070,8 @@ def _render(descriptor: dict, values: dict | None, aggregates: dict | None,
             mode: str, lookup: str = "", include_unbound: bool = False,
             title_note: str = "", records: dict | None = None,
             request: object | None = None,
-            choices: dict | None = None) -> str:
+            choices: dict | None = None,
+            embeds: dict | None = None) -> str:
     if mode not in MODES:
         raise RenderError(f"mode: 未知视角 {mode!r}")
     problems = _structural_problems(descriptor)
@@ -1973,7 +2085,7 @@ def _render(descriptor: dict, values: dict | None, aggregates: dict | None,
                          status_words=status_words, seen_fields={}, uid_seq=0,
                          lookup=lookup, records=records, request=request,
                          has_entry_modules=has_entry_modules(descriptor, tab_of(request)),
-                         choices=dict(choices or {}))
+                         choices=dict(choices or {}), embeds=embeds)
     token_state = _STATE.set(state)
     token_depth = _DEPTH.set(0)
     token_stack = _STACK.set(())
@@ -2004,7 +2116,8 @@ def render_interface(descriptor: dict, values: dict | None = None,
                      title_note: str = "",
                      records: dict | None = None,
                      request: object | None = None,
-                     choices: dict | None = None) -> str:
+                     choices: dict | None = None,
+                     embeds: dict | None = None) -> str:
     """Department viewpoint: input modules render widgets, display modules real numbers.
 
     ``lookup`` is the already-rendered result block a lookup box should show on a
@@ -2014,14 +2127,16 @@ def render_interface(descriptor: dict, values: dict | None = None,
     """
     return _render(descriptor, values, aggregates, mode="edit", lookup=lookup,
                    include_unbound=include_unbound, title_note=title_note,
-                   records=records, request=request, choices=choices)
+                   records=records, request=request, choices=choices, embeds=embeds)
 
 
 def render_read_only(descriptor: dict, values: dict | None = None,
                      aggregates: dict[str, float] | None = None,
-                     choices: dict | None = None) -> str:
+                     choices: dict | None = None,
+                     embeds: dict | None = None) -> str:
     """Manager viewpoint: no input anywhere, department-private modules skipped."""
-    return _render(descriptor, values, aggregates, mode="readonly", choices=choices)
+    return _render(descriptor, values, aggregates, mode="readonly", choices=choices,
+                   embeds=embeds)
 
 
 def render_preview(descriptor: dict, sample: bool = True,

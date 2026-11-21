@@ -27,6 +27,7 @@ from oams import api as api_mod, descriptor as descriptor_mod, modules, render, 
 
 from test_render_modules import AGGREGATES, VALUES, page
 from test_review_preview import METRIC_DESCRIPTOR
+from test_review_stages import DESIGN_AUTHOR, room  # noqa: F401  (fixture)
 
 
 def _embed(url: str = "https://example.com/itsm", **params) -> dict:
@@ -98,7 +99,10 @@ def test_the_float_open_button_and_the_iframe_carry_what_the_author_wrote():
     assert 'target="_blank"' in html and 'rel="noopener noreferrer"' in html
     assert '<iframe class="wh-embed-frame" src="https://example.com/itsm"' in html
     assert 'title="工单系统"' in html
-    assert "单独打开" in html
+    # 「单独打开」不再上屏：按钮是一枚图标（方框 + 右上箭头），名字给读屏与 hover。
+    assert "wh-embed-open-float" in html and "<svg" in html
+    assert 'title="在新标签页打开"' in html and 'aria-label="在新标签页打开"' in html
+    assert "单独打开" in html  # 只剩 8 秒兜底那句里的「可以单独打开查看」
 
 
 def test_the_frame_cannot_navigate_the_page_or_lock_the_pointer():
@@ -242,3 +246,186 @@ def test_the_workbench_context_carries_bare_page():
     source = inspect.getsource(web._workbench_page)
     assert "bare_page(page[\"descriptor\"]" in source
     assert "\"bare_page\":" in source
+
+# --------------------------------------------------------------------------- #
+# 探活：服务端先问一次地址活不活，打不开就别画一块空白
+# --------------------------------------------------------------------------- #
+
+PROBE_URL = "https://example.com/itsm"
+
+
+def _rendered(reached, *, url: str = PROBE_URL, **params):
+    return render.render_interface(_page_for(_embed(url, **params)), VALUES, AGGREGATES,
+                                   embeds=reached)
+
+
+def test_an_address_that_does_not_answer_gets_a_sentence_instead_of_a_blank():
+    html = _rendered({PROBE_URL: False})
+
+    assert "这个地址打不开，可以单独打开查看" in html
+    assert "<iframe" not in html
+    # 也不画骨架：骨架是「正在连」，这里已经知道连不上。
+    assert "wh-embed-skeleton" not in html
+    # 那颗图标按钮还要在：人自己在新标签里打开仍然是出路。
+    assert 'class="wh-embed-open-float"' in html
+    assert 'href="https://example.com/itsm"' in html
+
+
+def test_an_address_that_answers_keeps_its_frame():
+    html = _rendered({PROBE_URL: True})
+    assert '<iframe class="wh-embed-frame" src="https://example.com/itsm"' in html
+    assert "这个地址打不开" not in html
+
+
+def test_without_a_probe_result_the_frame_is_drawn_as_before():
+    # 预览与编辑视角不探活（没有人真在等那一页），照旧画 iframe。
+    for reached in (None, {}):
+        html = render.render_interface(_page_for(_embed()), VALUES, AGGREGATES, embeds=reached)
+        assert "<iframe" in html
+
+
+def test_only_addresses_worth_probing_are_collected():
+    descriptor = dict(page(), modules=[
+        _embed("https://example.com/a"),
+        _embed("https://example.com/a"),          # 同一个地址：整页只探一次
+        _embed("https://example.com/b", probe=False),   # 作者说别探
+        _embed("http://example.com/c"),           # 地址本身就不合规，探了白等
+    ])
+    assert render.embed_targets(descriptor) == ["https://example.com/a"]
+
+
+def test_our_own_page_is_not_probed():
+    descriptor = page(_embed("https://oams.example.com/departments/x"))
+    request = _request("https://oams.example.com/departments/y")
+    assert render.embed_targets(descriptor, request=request) == []
+
+
+def test_the_probe_gives_up_when_the_timeout_is_reached():
+    import socket
+    import time
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)              # 只排队不应答：握手永远等不到回应
+    port = listener.getsockname()[1]
+    started = time.monotonic()
+    try:
+        assert web._probe_url(f"https://127.0.0.1:{port}/", timeout=0.3) is False
+    finally:
+        listener.close()
+    assert time.monotonic() - started < 2.0
+
+
+def test_many_blocks_are_probed_at_once_and_each_url_once():
+    import time
+
+    calls: list[str] = []
+
+    def fake(url: str, *, timeout: float) -> bool:
+        calls.append(url)
+        time.sleep(0.3)
+        return True
+
+    started = time.monotonic()
+    reached = web._embed_reachability(
+        ["https://example.com/a", "https://example.com/b", "https://example.com/a"],
+        probe=fake)
+    elapsed = time.monotonic() - started
+
+    assert reached == {"https://example.com/a": True, "https://example.com/b": True}
+    assert sorted(calls) == ["https://example.com/a", "https://example.com/b"]
+    assert elapsed < 0.55          # 串着探要 0.6 秒以上
+
+
+@pytest.mark.db
+def test_a_real_page_asks_the_network_once_and_never_paints_an_empty_frame(room, monkeypatch):
+    """整条路：真页请求 → web 探活（这里换成假的）→ 渲染层不画 iframe。"""
+    from test_review_preview import _a_live_page
+
+    descriptor = json.loads(json.dumps(METRIC_DESCRIPTOR))
+    descriptor["modules"] = [_embed("https://example.invalid/nope")]
+    interface_id = _a_live_page(room, descriptor=descriptor)
+    asked: list[str] = []
+
+    def dead(url: str, *, timeout: float = 3.0) -> bool:
+        asked.append(url)
+        return False
+
+    monkeypatch.setattr(web, "_probe_url", dead)
+    room["as_"](DESIGN_AUTHOR)
+    html = room["client"]().get(
+        f"/departments/{room['design']}/{interface_id}").text
+
+    assert asked == ["https://example.invalid/nope"]
+    assert "这个地址打不开，可以单独打开查看" in html
+    # 只断嵌入块自己的 iframe：外壳里另有一枚凭证预览的 iframe（界面的东西），与这页无关。
+    assert '<iframe class="wh-embed-frame"' not in html
+    assert 'src="https://example.invalid/nope"' not in html
+
+
+# --------------------------------------------------------------------------- #
+# 底色：顶栏与内容区涂成同一个色（作者声明一次）
+# --------------------------------------------------------------------------- #
+
+def _tinted(tint: str, *others: dict) -> dict:
+    return dict(page(), modules=[_embed(tint=tint), *others])
+
+
+@pytest.mark.parametrize("tint,colour,ink", [
+    ("light", "#ffffff", "#0a0a0a"),
+    ("subtle", "#f5f5f5", "#0a0a0a"),
+    ("dark", "#0a0a0a", "#ffffff"),
+])
+def test_the_three_keywords_resolve_to_the_shell_colours(tint, colour, ink):
+    descriptor = _tinted(tint)
+    assert render.page_tint(descriptor) == colour
+    assert render.page_tint_ink(descriptor) == ink
+
+
+def test_the_default_is_white_with_dark_text():
+    descriptor = page(_embed())
+    assert render.page_tint(descriptor) == "#ffffff"
+    assert render.page_tint_ink(descriptor) == "#0a0a0a"
+
+
+def test_a_custom_six_digit_colour_is_taken_and_its_text_colour_follows():
+    dark = _tinted("#1f2933")
+    assert render.page_tint(dark) == "#1f2933"
+    assert render.page_tint_ink(dark) == "#ffffff"
+    pale = _tinted("#F0F0F0")
+    assert render.page_tint(pale) == "#f0f0f0"      # 统一小写，别在两条路径上写成两种
+    assert render.page_tint_ink(pale) == "#0a0a0a"
+
+
+def test_a_page_with_more_than_the_embed_keeps_the_default_colour():
+    descriptor = dict(page(), modules=[
+        _embed(tint="dark"),
+        {"key": "note", "type": "note_block", "params": {"text": "这一页怎么用"}}])
+    assert render.page_tint(descriptor) == "#ffffff"
+    assert render.page_tint_ink(descriptor) == "#0a0a0a"
+
+
+@pytest.mark.parametrize("bad", [
+    "rgb(0,0,0)",            # 函数写法：不接
+    "var(--oams-fill)",      # 变量：不接
+    "#fff",                  # 三位：不接
+    "#1f29338f",             # 八位（带透明度）：不接
+    "1f2933",                # 没有 #
+    "#1f2933;}",             # 注入形状：这是要写进 CSS 的值
+    "white",                 # 颜色名：三档关键字之外不接
+])
+def test_a_colour_that_is_not_a_six_digit_hex_is_refused(bad):
+    problems = _problems(_embed(tint=bad))
+    assert any("底色只能写" in p for p in problems), problems
+
+
+def test_a_valid_custom_colour_passes_publish_time_validation():
+    assert [p for p in _problems(_embed(tint="#1f2933")) if "底色" in p] == []
+    assert [p for p in _problems(_embed(tint="subtle")) if "底色" in p] == []
+
+
+def test_the_workbench_context_carries_the_tint_pair():
+    import inspect
+
+    source = inspect.getsource(web._workbench_page)
+    assert '"page_tint":' in source and '"page_tint_ink":' in source

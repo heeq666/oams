@@ -22,6 +22,7 @@ always collects everything it can.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
 from typing import Any
 from urllib.parse import urlsplit
@@ -747,6 +748,23 @@ def _check_steps(problems: _Problems, modules: Any) -> None:
 
 #: 嵌入系统：标题最多 40 字（页头一行，再长就挤掉「单独打开」）。
 EMBED_TITLE_MAX = 40
+#: 嵌入页可声明的那几档底色（顶栏与内容区同一个色）：白 / 浅灰 / 深色；
+#: 三档关键字之外只收 `#rrggbb`（要写进 CSS，`rgb()`/`var()`/三位/八位一概不收）。
+EMBED_TINTS = ("light", "subtle", "dark")
+_TINT_HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def _embed_tint_problem(raw: Any) -> str:
+    """tint 写法的中文原因；空串表示能收（与 render.tint_color 同一份判据）。"""
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text in EMBED_TINTS:
+            return ""
+        if _TINT_HEX.match(text):
+            return ""
+    shown = raw if isinstance(raw, str) else repr(raw)
+    return (f"嵌入系统的底色只能写 light（白）、subtle（浅灰）、dark（深色），"
+            f"或一个 # 加六位十六进制色值（如 #1f2933）；现在写的是 {shown}")
 #: 嵌入系统：iframe 最小高度。写得更小在渲染期夹到这一档（见 `render.embed_state`）。
 EMBED_MIN_HEIGHT = 320
 
@@ -784,6 +802,10 @@ def _check_embeds(problems: _Problems, modules: Any) -> None:
         if isinstance(title, str) and len(title) > EMBED_TITLE_MAX:
             problems.add("DATA_RULE_VIOLATION", f"{path}.params.title",
                          f"嵌入系统的标题最多 {EMBED_TITLE_MAX} 字，现在写了 {len(title)} 字")
+        tint = params.get("tint")
+        if tint is not None and not _embed_tint_problem(tint) == "":
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.tint",
+                         _embed_tint_problem(tint))
 
 
 def _check_board(problems: _Problems, modules: Any, fields: list[dict]) -> None:

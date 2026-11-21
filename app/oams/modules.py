@@ -430,7 +430,13 @@ _register(
         "把已经有的第三方系统整块挂进这一页：外壳照旧，内容区让给对方。",
         {"url": _param("str", required=True),
          "title": _param("str", default=""),
-         "height": _param("int", default=0)},
+         "height": _param("int", default=0),
+         # 服务端探活（2026-11-21 加）：默认探一次，打不开就别画一块空白；作者确认
+         # 那个地址只在浏览器里可用（要登录、要内网代理）时可以写 false 跳过。
+         "probe": _param("bool", default=True),
+         # 这一页的底色（2026-11-21 加）：铺满页时顶栏与内容区涂成同一个色，作者在这里
+         # 声明一次；跨域读不到对方颜色，所以只能由作者写。缺省 light。
+         "tint": _param("str", default="light")},
     ),
     _spec(
         "steps", "步骤条", "display",
