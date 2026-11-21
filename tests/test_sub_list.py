@@ -267,18 +267,25 @@ def test_readonly_sub_list_shows_rows_without_input_controls():
         descriptor, values={"line_items": [{"item": "纸张", "qty": "2", "price": "12.50",
                                             "date": "2026-11-21", "state": "待办"}]})
     assert "纸张" in html
-    assert '<section class="wh-m wh-input wh-sub-list" data-type="sub_list">' in html
+    assert '<section class="wh-m wh-sub-list" data-type="sub_list">' in html
     assert "<input" not in html and "<select" not in html
 
 
-def test_inline_sub_list_defaults_columns_to_field_count_clamped_to_six():
+def test_readonly_empty_sub_list_has_empty_state_without_inputs():
+    html = render.render_read_only(_descriptor(), values={"line_items": []})
+    assert "还没有明细。" in html
+    assert "<input" not in html and "<select" not in html
+
+
+def test_omitted_columns_accepts_default_and_renders_declared_fields():
     descriptor = _descriptor()
     del descriptor["modules"][1]["params"]["columns"]
+    assert _problems(descriptor) == ""
     html = render.render_interface(descriptor)
-    table = re.search(r'<table class="wh-table wh-sub-list-table" data-sub-list>', html)
+    table = re.search(r'<table class="wh-table wh-sub-list-table" data-sub-list>(.*?)</table>',
+                      html, re.S)
     assert table
-    state = render.sub_list_state(descriptor["modules"][1])
-    assert state["columns"] == 5
+    assert len(re.findall(r"<th>", table.group(1))) == len(descriptor["modules"][1]["params"]["fields"])
 
 
 def test_too_many_child_rows_refuses_without_writing(room):
