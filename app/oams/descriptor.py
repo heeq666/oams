@@ -703,7 +703,8 @@ def _check_sub_lists(problems: _Problems, modules: Any, fields: list[dict]) -> N
             problems.add("DATA_RULE_VIOLATION", f"{path}.params.store_key",
                          f"子表只能存进 display_only 字段：「{store.get('label') or store_key}」不是这种字段")
         listed = params.get("fields")
-        if not isinstance(listed, list) or not 2 <= len(listed) <= 6:
+        fields_valid = isinstance(listed, list) and 2 <= len(listed) <= 6
+        if not fields_valid:
             problems.add("DATA_RULE_VIOLATION", f"{path}.params.fields",
                          "子表的 fields 要写 2 到 6 列 {key,label,type}")
         else:
@@ -733,7 +734,7 @@ def _check_sub_lists(problems: _Problems, modules: Any, fields: list[dict]) -> N
         if "columns" in params and columns is not None:
             if isinstance(columns, bool) or not isinstance(columns, int) or not 2 <= columns <= 6:
                 problems.add("DATA_RULE_VIOLATION", f"{path}.params.columns", "子表 columns 要写 2 到 6 的整数")
-            elif isinstance(listed, list) and columns > len(listed):
+            elif fields_valid and columns > len(listed):
                 problems.add("DATA_RULE_VIOLATION", f"{path}.params.columns",
                              "子表 columns 不能多于 fields 列数")
 
