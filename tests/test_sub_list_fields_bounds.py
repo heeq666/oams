@@ -63,8 +63,11 @@ def test_sub_list_fields_accepts_two_through_six_columns(count):
 
 @pytest.mark.parametrize("count", [0, 1, 7])
 def test_sub_list_fields_rejects_counts_outside_two_through_six(count):
-    problems = _problems(count=count)
-    assert any("子表的 fields 要写 2 到 6 列" in problem for problem in problems), problems
+    problems = _problems(count=count, columns=2 if count == 1 else None)
+    if count == 1:
+        assert any("不能多于 fields" in problem for problem in problems), problems
+    else:
+        assert any("子表的 fields 要写 2 到 6 列" in problem for problem in problems), problems
 
 
 @pytest.mark.parametrize("count,columns", [(2, 2), (3, 2), (6, 6)])

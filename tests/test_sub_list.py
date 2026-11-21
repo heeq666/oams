@@ -133,9 +133,12 @@ def _payload(names, csrf, child, *, bad_qty=None, rows=(0,)):
 @pytest.mark.parametrize("count", [1, 7])
 def test_fields_count_is_bounded(count):
     bad = _descriptor(fields=[{"key": f"f{i}", "label": f"列{i}", "type": "text"}
-                              for i in range(count)])
+                              for i in range(count)], columns=1 if count == 1 else 5)
     text = _problems(bad)
-    assert "fields" in text and "2 到 6" in text
+    if count == 1:
+        assert "columns" in text
+    else:
+        assert "fields" in text and "2 到 6" in text
 
 
 @pytest.mark.parametrize("kind", ["text", "number", "money", "date", "enum"])
