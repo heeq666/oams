@@ -465,6 +465,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   body.has-page-tint header.topbar.is-scrolled { width: 100%; padding: 0 40px; }
   /* 玻璃层在这一页没有意义：底色已经是不透明的实色。 */
   body.has-page-tint header.topbar .bar-glass { display: none; }
+  body.has-page-tint-light-ink header.topbar .brand img { filter: invert(1); }
   body.has-page-tint header.topbar a,
   body.has-page-tint header.topbar .who,
   body.has-page-tint header.topbar .bar-nav a { color: var(--page-tint-ink); }
@@ -1217,7 +1218,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 </style>
 </head>
 {% set path = request.url.path %}
-<body class="{% block bodyclass %}{% endblock %}{% if page_tint %} has-page-tint{% endif %}{% if member %} has-collab{% endif %}"{% if page_tint %} style="--page-tint: {{ page_tint }}; --page-tint-ink: {{ page_tint_ink if page_tint_ink else 'var(--ink)' }}"{% endif %}>
+<body class="{% block bodyclass %}{% endblock %}{% if page_tint %} has-page-tint{% if page_tint_ink|lower in ('#ffffff', '#fafafa') %} has-page-tint-light-ink{% endif %}{% endif %}{% if member %} has-collab{% endif %}"{% if page_tint %} style="--page-tint: {{ page_tint }}; --page-tint-ink: {{ page_tint_ink if page_tint_ink else 'var(--ink)' }}"{% endif %}>
 {# Design stage says the login screen is off. Saying so on every page is the cheap
    insurance against shipping that state: nobody can look at the app and not know
    why it never asked who they are. #}

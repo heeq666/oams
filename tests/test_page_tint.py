@@ -67,6 +67,13 @@ def test_the_hairline_and_the_nav_capsule_follow_the_ink(source):
     assert "color: var(--page-tint-ink)" in links
 
 
+def test_dark_tint_inverts_the_brand_mark(source):
+    body = _rule(source, "body.has-page-tint-light-ink header.topbar .brand img")
+    assert "filter: invert(1)" in body
+    assert "has-page-tint-light-ink" in source
+    assert "'#ffffff', '#fafafa'" in source
+
+
 def test_the_glass_layer_is_dropped_only_where_the_band_is_solid(source):
     rule = _rule(source, "body.has-page-tint header.topbar .bar-glass")
     assert "display: none" in rule
