@@ -136,7 +136,7 @@ def test_fields_count_is_bounded(count):
                               for i in range(count)], columns=1 if count == 1 else 5)
     text = _problems(bad)
     if count == 1:
-        assert "columns" in text
+        assert "columns 至少 2" in text or "columns 要写 2 到 6 的整数" in text
     else:
         assert "fields" in text and "2 到 6" in text
 
