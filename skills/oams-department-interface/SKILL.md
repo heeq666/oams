@@ -139,7 +139,7 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 | `metric_input` | 数值录入 | 一个带单位的数，进部门汇总 | `unit`（必填）、`title` | 单位写参数，别写进标题 |
 | `evidence_gallery` | 证据区 | 图片 / 附件证据 | `title` | 不进公司汇总；只读视角照旧显示 |
 | `image_block` | 图片块 | 一张图配一句说明 | `src`、`caption`、`fit`（`cover` 默认 / `contain`） | 地址只认 `http(s)://` 外链与本站相对地址（如 `/images/<id>`）；取不到显示占位、不印地址；别自己写 `<img>` |
-| `sub_list` | 子表 | 一条主记录里的多行明细，整张表一次提交 | `store_key`（必填）、`fields`（必填，1–6 列 `{key,label,type}`；`type` 为 `text` / `number` / `money` / `date` / `enum`）、`max_rows`（默认 20，1–50）、`columns`（省略时按 fields 数夹至 2–6；显式 2–6 且不超过 fields 数） | 存入本页 `display_only` 字段；每行必填；`enum` 必须有非空 `options`；全表先校验再写入，任一行不合格整次不落库；不进汇总与条件提醒；详见契约 §1 的 `sub_list` 说明 |
+| `sub_list` | 子表 | 一条主记录里的多行明细，整张表一次提交 | `store_key`（必填）、`fields`（必填，2–6 列 `{key,label,type}`；`type` 为 `text` / `number` / `money` / `date` / `enum`）、`max_rows`（默认 20，1–50）、`columns`（省略时按 fields 数夹至 2–6；显式 2–6 且不超过 fields 数） | 存入本页 `display_only` 字段；每行必填；`enum` 必须有非空 `options`；全表先校验再写入，任一行不合格整次不落库；不进汇总与条件提醒；详见契约 §1 的 `sub_list` 说明 |
 
 ### 展示块（14 个，只读）
 
