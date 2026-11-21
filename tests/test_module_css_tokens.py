@@ -783,8 +783,16 @@ def test_the_embed_opens_from_a_floating_button_in_its_corner():
     assert px(floated, "right") == 12
     assert declaration(floated, "z-index") == "20"
     assert px(floated, "height") == 30
+    # 2026-11-21：从「文字胶囊」改成图标按钮 —— 30×30 的方框，内距归零，
+    # 靠 flex 居中把 16 见方的图标压在正中。宽度也钉死，不能靠内距撑。
+    assert px(floated, "width") == 30
+    assert declaration(floated, "padding") == "0"
+    assert declaration(floated, "justify-content") == "center"
     assert declaration(floated, "box-sizing") == "border-box"
     assert declaration(floated, "border-radius") == "var(--oams-radius-pill)"
+    icon = only_rule(".wh-embed-open-float svg")
+    assert px(icon, "width") == 16
+    assert px(icon, "height") == 16
 
 
 def test_the_fallback_link_is_the_same_30_pill():
@@ -813,7 +821,8 @@ def test_the_embed_skeleton_reuses_the_image_shimmer():
     skeleton = only_rule(".wh-embed-skeleton")
     assert declaration(skeleton, "position") == "absolute"
     assert declaration(skeleton, "inset") == "0"
-    assert declaration(skeleton, "background") == "var(--oams-bg-muted)"
+    # 加载态不能是纯白：底色走浅灰 --oams-fill（2026-11-21 老大看的演示站）。
+    assert declaration(skeleton, "background") == "var(--oams-fill)"
     sweep = only_rule(".wh-embed-skeleton::after")
     assert "var(--oams-skeleton-shine)" in declaration(sweep, "background")
     assert declaration(sweep, "animation").startswith("wh-image-skeleton-sweep ")
