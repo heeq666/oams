@@ -1,5 +1,6 @@
 {#- 嵌入系统：把部门已经有的第三方系统整块挂进这一页。外壳照旧（顶栏、左栏、底栏都在），
-    内容区让给对方；页头一行写名字 + 一个「单独打开」的出口。
+    内容区让给对方；这一页只摆这一块时判定为「铺满页」（render.bare_page），外壳不垫白卡、
+    不留白，从顶栏下沿铺到底栏上沿。「单独打开」是右上角一颗浮动按钮，不再占一行。
 
     安全面（三条一起做，缺一条就有洞）：
       1. 本站自己的页面不许这样嵌（同源 + allow-same-origin + allow-scripts 能爬到外层
@@ -18,12 +19,10 @@
     行内样式）。没有脚本时退回默认高度，不报错。 -#}
 {% set s = embed_state(module) %}
 <section class="wh-m wh-display wh-embed" data-type="embed_frame">
-  <div class="wh-embed-head">
-    <span class="wh-embed-title" title="{{ s.title }}">{{ s.title }}</span>
-    {% if s.open_href %}
-    <a class="wh-embed-open" href="{{ s.open_href }}" target="_blank" rel="noopener noreferrer">单独打开</a>
-    {% endif %}
-  </div>
+  {% if s.open_href %}
+  <a class="wh-embed-open-float" href="{{ s.open_href }}" target="_blank" rel="noopener noreferrer"
+     title="在新窗口里打开「{{ s.title }}」">单独打开</a>
+  {% endif %}
   <div class="wh-embed-body"{% if s.height %} data-height="{{ s.height }}"{% endif %}>
     {% if s.problem %}
     <p class="wh-embed-fallback">{{ s.problem }}</p>

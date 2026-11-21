@@ -1876,6 +1876,22 @@ def has_entry_modules(descriptor: Any, tab: str = "") -> bool:
     return bool(entry_modules(visible_modules(descriptor, tab)))
 
 
+def bare_page(descriptor: Any, tab: str = "") -> bool:
+    """这一页（当前子页）只摆了一块嵌入系统：内容区整块让给对方，外壳不再垫白卡。
+
+    判据只写在这一处，模板不要自己去数模块：当前子页正好一块模块、且是
+    `embed_frame`，同时没有录入型模块。多摆一块（说明、清单、表格）就还是普通
+    页面——那时白卡的边与内距正是把两块分开的东西。
+    """
+    shown = visible_modules(descriptor, tab)
+    if len(shown) != 1:
+        return False
+    only = shown[0]
+    if not isinstance(only, dict) or only.get("type") != "embed_frame":
+        return False
+    return not entry_modules(shown)
+
+
 def _unshown_fields_block(state: "_RenderState", mode: str) -> str:
     """页面上没有任何模块画到的字段，按当前视角补一处。
 

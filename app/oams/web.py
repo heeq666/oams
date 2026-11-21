@@ -53,8 +53,9 @@ from oams.db import connection
 from oams.descriptor import (STANDARD_STATUSES, action_applies, action_for,
                              action_target_status, entry_actions,
                              recorded_approval_gaps, validate_descriptor)
-from oams.render import (RenderError, display_text, display_time, has_entry_modules,
-                         has_record_modules, params_of, render_interface, render_preview,
+from oams.render import (RenderError, bare_page, display_text, display_time,
+                         has_entry_modules, has_record_modules, params_of, render_interface,
+                         render_preview,
                          render_read_only, STATUS_TEXT as render_status_text)
 from oams.schemas import (AppStatusUpdate, AssignmentCreate, GrantCreate, MemberCreate,
                             OrgUnitCreate, PositionCreate,
@@ -2526,6 +2527,9 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         # 这一页自己画了记录清单时，外壳不再列一遍（否则同一屏两套动作按钮）。
         "has_record_modules": has_record_modules(page["descriptor"],
                                                  str(request.query_params.get("tab") or "")),
+        # 这一页只摆了一块嵌入系统：内容区整块让给对方，外壳不垫白卡、不留白。
+        "bare_page": bare_page(page["descriptor"],
+                               str(request.query_params.get("tab") or "")),
         # 外壳那套动作按钮也带上「回原地」：与记录模块同一条规则，别只给模块做。
         "action_next": urllib.parse.quote(
             str(request.url.path) + (f"?{request.url.query}" if request.url.query else ""),

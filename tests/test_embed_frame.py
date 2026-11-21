@@ -1,7 +1,7 @@
 """嵌入系统（`embed_frame`）：把部门已经有的第三方系统整块挂进这一页。
 
-外壳照旧（顶栏、左栏、底栏都在），内容区让给对方，页头一行写名字 + 一个「单独打开」
-的出口。它是 display 层、`aggregatable` 默认的 `None`：不进录入块（它不产生任何字段
+外壳照旧（顶栏、左栏、底栏都在），内容区让给对方；这一页只摆这一块时是「铺满页」
+（`render.bare_page`：外壳不垫白卡、不留白），右上角一颗浮动的「单独打开」。它是 display 层、`aggregatable` 默认的 `None`：不进录入块（它不产生任何字段
 值）、不进公司汇总。
 
 这个模块的价值一半在安全面，用例一半也在那儿：
@@ -23,7 +23,7 @@ import pytest
 from starlette.datastructures import URL
 from starlette.testclient import TestClient
 
-from oams import api as api_mod, descriptor as descriptor_mod, modules, render
+from oams import api as api_mod, descriptor as descriptor_mod, modules, render, web
 
 from test_render_modules import AGGREGATES, VALUES, page
 from test_review_preview import METRIC_DESCRIPTOR
@@ -87,15 +87,17 @@ def test_a_title_longer_than_forty_characters_is_refused():
 # 画出来的样子
 # --------------------------------------------------------------------------- #
 
-def test_the_header_and_the_iframe_carry_what_the_author_wrote():
+def test_the_float_open_button_and_the_iframe_carry_what_the_author_wrote():
     html = render.render_interface(
         page(_embed("https://example.com/itsm", title="工单系统")), VALUES, AGGREGATES)
 
-    assert 'class="wh-embed-title"' in html and "工单系统" in html
-    assert 'class="wh-embed-open"' in html
+    # 页头那行已经去掉：名字只在 iframe 的 title 与浮动按钮的 title 里，不占一行。
+    assert "wh-embed-head" not in html and "wh-embed-title" not in html
+    assert 'class="wh-embed-open-float"' in html
     assert 'href="https://example.com/itsm"' in html
     assert 'target="_blank"' in html and 'rel="noopener noreferrer"' in html
     assert '<iframe class="wh-embed-frame" src="https://example.com/itsm"' in html
+    assert 'title="工单系统"' in html
     assert "单独打开" in html
 
 
@@ -195,3 +197,48 @@ def test_the_read_only_view_still_draws_the_frame():
                                    VALUES, AGGREGATES)
     assert '<section class="wh-m wh-display wh-embed"' in html
     assert "<input" not in html and "<select" not in html
+
+
+# --------------------------------------------------------------------------- #
+# 铺满页：只摆一块嵌入系统时，外壳不垫白卡、不留白
+# --------------------------------------------------------------------------- #
+
+def test_a_page_with_only_one_embed_frame_is_bare():
+    assert render.bare_page(page(_embed())) is True
+
+
+def test_another_display_block_makes_it_a_normal_page():
+    modules = list(page(_embed())["modules"]) + [
+        {"key": "note", "type": "note_block", "params": {"text": "这一页怎么用"}}]
+    descriptor = dict(page(), modules=modules)
+    assert render.bare_page(descriptor) is False
+
+
+def test_an_input_block_makes_it_a_normal_page():
+    descriptor = dict(page(), modules=list(page(_embed())["modules"]) + [
+        {"key": "form", "type": "metric_input", "params": {
+            "field": "f_progress", "label": "进度"}}])
+    assert render.bare_page(descriptor) is False
+
+
+def test_only_the_current_tab_counts():
+    tabs = [{"key": "tabs", "type": "tabs", "params": {"labels": ["外部系统", "说明"]},
+             "children": [
+                 {"key": "one", "type": "card", "params": {"title": "外部系统"},
+                  "children": list(page(_embed())["modules"])},
+                 {"key": "two", "type": "card", "params": {"title": "说明"},
+                  "children": [{"key": "note", "type": "note_block",
+                                "params": {"text": "这一页怎么用"}}]},
+             ]}]
+    descriptor = dict(page(), modules=tabs)
+    # 两个子页都是「卡片里装东西」：顶层只有 tabs 一块，不是嵌入页。
+    assert render.bare_page(descriptor, "one") is False
+
+
+def test_the_workbench_context_carries_bare_page():
+    """外壳拿到的变量由 serve 那一条路给：这里只钉「判定函数只有一处」。"""
+    import inspect
+
+    source = inspect.getsource(web._workbench_page)
+    assert "bare_page(page[\"descriptor\"]" in source
+    assert "\"bare_page\":" in source
