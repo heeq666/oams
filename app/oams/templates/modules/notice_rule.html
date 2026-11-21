@@ -5,11 +5,12 @@
     已经填好，模板不再拼。展开用原生 <details>/<summary>，没有脚本、没有「关闭」按钮——
     条件不满足了它自己就没了。
 
-    `tone` 是作者参数：`warn` 暖底、`info` 中性底；不写或写错按 `info`。
+    `tone` 是作者参数：`warn` 暖底（注册表默认）、`info` 中性底；写错的值校验器会拦，
+    模板兜底按 `info`。
 
     形状见 docs/architecture/p0-interface-contract.md 的条件提醒一节。 -#}
 {% set p = params_of(module) %}
-{% set state = notice_state() %}
+{% set state = notice_state(module) %}
 {#- 这个 set 留在 if 外面：Jinja 的 meta.find_undeclared_variables 把写在 {% if %}
     里的 {% set %} 名字仍算「未声明」，契约上下文那条通用用例会判红。 -#}
 {% set items = (state.get('items') if state else []) or [] %}

@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 import oams.api  # noqa: F401  —— 先装配好路由
+import oams.render as render_mod  # noqa: E402
 from oams import web  # noqa: E402
 
 
@@ -29,8 +30,10 @@ def render(state, *, tone=None, title=None):
             values={},
             aggregates={},
             mode="edit",
-            params_of=lambda module: module.get("params") or {},
-            notice_state=lambda: state,
+            # 用真的 params_of：它会把注册表默认值（tone 默认 warn）并进来，
+             # 用例看到的参数与真页面一致。
+            params_of=render_mod.params_of,
+            notice_state=lambda module=None: state,
         )
     )
 
@@ -66,14 +69,17 @@ def test_at_most_three_items_are_listed():
     assert "第四条" not in html
 
 
-def test_tone_defaults_to_info_and_only_known_values_are_taken():
-    info = render({"count": 1, "text": "一。", "items": ITEMS[:1]})
+def test_tone_follows_the_registry_default_and_only_known_values_are_taken():
+    # 不写 tone：注册表默认 warn（暖底），用例走真的 params_of 合并。
+    default = render({"count": 1, "text": "一。", "items": ITEMS[:1]})
+    assert "is-warn" in default
+    info = render({"count": 1, "text": "一。", "items": ITEMS[:1]}, tone="info")
     assert "is-info" in info
-    warn = render({"count": 1, "text": "一。", "items": ITEMS[:1]}, tone="warn")
-    assert "is-warn" in warn
-    assert "is-info" not in warn
+    assert "is-warn" not in info
+    # 写错的值校验器会拦；模板自己兜底按 info，不把未知值当类名输出。
     bogus = render({"count": 1, "text": "一。", "items": ITEMS[:1]}, tone="danger")
     assert "is-info" in bogus
+    assert "is-danger" not in bogus
 
 
 def test_without_items_there_is_nothing_to_expand():
