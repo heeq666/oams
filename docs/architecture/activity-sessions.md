@@ -63,8 +63,7 @@ create table oams.activity_votes (
 
 - 主键即约束：`(activity_id, item_id, member_id)` 保证**每人每项一条**，重复投票走 `on conflict … do update`，
   `updated_at` 跟着改（「覆盖自己的原评分」由此成立，不需要应用层去重）。
-- `activity_items` 需要补一个 `unique (activity_id, item_id)`，或把主键设成 `(activity_id, item_id)` 以便上面那个复合外键成立——
-  实现时二选一，别留一个指不到的复合外键。
+- 本项目固定采用：`item_id` 继续作为单列主键，并额外保留 `unique (activity_id, item_id)`，供上面的复合外键引用；不要改成复合主键，避免与现有活动域层和数据库结构分叉。
 
 ## 3. 权限（三档，按人算，不按票算）
 
