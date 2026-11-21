@@ -45,38 +45,28 @@ def test_the_body_carries_the_page_colour_and_nothing_else_needs_judging(source)
     assert "var(--ink)" in tag
 
 
-def test_the_tinted_topbar_becomes_one_full_width_band(source):
-    rule = _rule(source, "body.has-page-tint header.topbar")
-    assert "top: 0" in rule
-    assert "height: 60px" in rule
-    assert "border-radius: 0" in rule
-    assert "background: var(--page-tint)" in rule
-    assert "transform: none" in rule
+def test_the_tinted_page_keeps_the_global_topbar(source):
+    # 页面底色只影响内容区；顶栏不再换成满宽实色条。
+    assert "body.has-page-tint header.topbar" not in re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    clean = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    rules = re.findall(r"header\.topbar \{([^}]*)\}", clean, re.S)
+    rule = next((body for body in rules if "position: fixed" in body), None)
+    assert rule is not None
+    assert "border-radius: var(--r-pill)" in rule
 
 
-def test_the_hairline_and_the_nav_capsule_follow_the_ink(source):
-    rule = _rule(source, "body.has-page-tint header.topbar")
-    # 下沿那道线用字色降透明度画，深底不会露白线。
-    assert "box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--page-tint-ink) 12%, transparent)" in rule
-
-    nav = _rule(source, "body.has-page-tint header.topbar .bar-nav")
-    assert "var(--page-tint-ink)" in nav
-    assert "rgba(255, 255, 255" not in nav
-
-    links = _rule(source, "body.has-page-tint header.topbar a,\n  body.has-page-tint header.topbar .who,\n  body.has-page-tint header.topbar .bar-nav a")
-    assert "color: var(--page-tint-ink)" in links
+def test_the_tinted_page_does_not_override_the_global_nav_colours(source):
+    clean = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    assert "body.has-page-tint header.topbar .bar-nav" not in clean
+    assert "body.has-page-tint header.topbar a" not in clean
 
 
-def test_dark_tint_inverts_the_brand_mark(source):
-    body = _rule(source, "body.has-page-tint-light-ink header.topbar .brand img")
-    assert "filter: invert(1)" in body
-    assert "has-page-tint-light-ink" in source
-    assert "'#ffffff', '#fafafa'" in source
-
-
-def test_the_glass_layer_is_dropped_only_where_the_band_is_solid(source):
-    rule = _rule(source, "body.has-page-tint header.topbar .bar-glass")
-    assert "display: none" in rule
+def test_page_tint_keeps_its_content_only_behaviour(source):
+    clean = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    assert "body.has-page-tint .app-frame > main.is-bare" in clean
+    assert "body.has-page-tint .app-frame > main.is-bare .wh-embed-body" in clean
+    assert "body.has-page-tint header.topbar" not in clean
+    assert "body.has-page-tint .bar-glass" not in clean
 
 
 def test_the_bare_content_area_takes_the_same_colour(source):

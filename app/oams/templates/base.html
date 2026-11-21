@@ -450,54 +450,14 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                                    font-weight: 500; }
   header.topbar .account .avatar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   header.topbar .account .avatar[aria-expanded="true"] { box-shadow: 0 0 0 3px rgba(23, 23, 23, .14); }
-  /* ---- 嵌入页：顶栏跟这一页同一个底色（作者声明的 page_tint）-------------------
-     作者给这一页声明一个底色，顶栏就换成这个颜色、铺满一整条（不再是一颗浮卡片），
-     内容从 60 起，接缝处没有第二条线，看上去从顶上到内容是同一块。
-     字色与线色都由后端按底色亮度算好给（page_tint_ink），这里不再自己判深浅：
-     hairline 与导航胶囊的底都用它调透明度，深底不会露出一条白线。
-     没有 page_tint 的页一概不碰：还是透明胶囊 + 玻璃层，跟今天一模一样。 */
-  body.has-page-tint header.topbar {
-    top: 0; left: 0; right: 0; width: 100%; height: 60px; padding: 0 40px;
-    transform: none; border-radius: 0;
-    background: var(--page-tint);
-    box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--page-tint-ink) 12%, transparent);
-  }
-  body.has-page-tint header.topbar.is-scrolled { width: 100%; padding: 0 40px; }
-  /* 玻璃层在这一页没有意义：底色已经是不透明的实色。 */
-  body.has-page-tint header.topbar .bar-glass { display: none; }
-  body.has-page-tint-light-ink header.topbar .brand img { filter: invert(1); }
-  body.has-page-tint header.topbar a,
-  body.has-page-tint header.topbar .who,
-  body.has-page-tint header.topbar .bar-nav a { color: var(--page-tint-ink); }
-  body.has-page-tint header.topbar .bar-nav {
-    background: color-mix(in srgb, var(--page-tint-ink) 8%, transparent);
-    box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
-  }
-  body.has-page-tint header.topbar.is-scrolled .bar-nav {
-    background: color-mix(in srgb, var(--page-tint-ink) 8%, transparent);
-  }
-  body.has-page-tint header.topbar .bar-nav a:hover {
-    color: var(--page-tint-ink);
-    background: color-mix(in srgb, var(--page-tint-ink) 12%, transparent);
-  }
-  body.has-page-tint header.topbar .bar-nav a.on {
-    color: var(--page-tint-ink);
-    background: color-mix(in srgb, var(--page-tint-ink) 16%, transparent);
-  }
-  body.has-page-tint header.topbar .account .avatar[aria-expanded="true"] {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--page-tint-ink) 16%, transparent);
-  }
-  /* 内容区同色：裸页的底、嵌入块自己的底、以及加载骨架的底，都从这一页的底色来，
+  /* 嵌入页只改变内容区底色，顶栏仍沿用全局同一套滚动胶囊和玻璃状态。 */
+   /* 内容区同色：裸页的底、嵌入块自己的底、以及加载骨架的底，都从这一页的底色来，
      顶栏与内容之间不留第二种颜色。骨架比底色深一点点（字色 8% 压上去），
      深底页面不会闪一块浅灰。 */
   body.has-page-tint .app-frame > main.is-bare { background: var(--page-tint); }
   body.has-page-tint .app-frame > main.is-bare .wh-embed-body { background: var(--page-tint); }
   body.has-page-tint .app-frame > main.is-bare .wh-embed-skeleton {
     background: color-mix(in srgb, var(--page-tint-ink) 8%, var(--page-tint));
-  }
-  @media (max-width: 760px) {
-    body.has-page-tint header.topbar { padding: 0 16px; }
-    body.has-page-tint header.topbar.is-scrolled { padding: 0 16px; }
   }
   /* ---- 浮层载体 ---------------------------------------------------------
      面板档浮层的唯一长相（design-system-v1 §7.3）：位置、层级、玻璃、圆角、投影
@@ -830,14 +790,13 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 
   /* 铺满页（2026-11-21）：这一页只摆一块嵌入的第三方系统时，内容区整块让给对方——
      不垫白卡、不留内距、不圆角，从顶栏下沿铺到底栏上沿。顶栏是浮层胶囊（顶 20、
-     高 40，栏底 60），底栏固定贴底、总高 --statusbar-h（45 里含 1 的边线）：这两条
+     高 40，栏底 60），底栏固定贴底、总高 --statusbar-h：这两条
      是量出来的上下沿，所以把内容区 fixed + inset 钉住，不再叠基础规则的 72/40 内距，
      也不留给卡的内距（嵌入块原来那 186 的顶部保留量就是被这些内距撑出来的）。 */
   :root { --bare-top: 60px; }
   .app-frame > main.is-bare {
-    /* 下沿用栏高减 1：底栏的 1px 边线在栏外，减掉它 iframe 才正好贴到栏顶，
-       否则宽屏会露一条 1px 的页面底色。窄屏栏高多 1，多出来的那 1px 压在栏下面。 */
-    position: fixed; inset: var(--bare-top) 0 calc(var(--statusbar-h) - 1px) 0;
+    /* 下沿直接贴到底栏上沿，避免内容区与底栏之间出现空隙。 */
+    position: fixed; inset: var(--bare-top) 0 var(--statusbar-h) 0;
     height: auto; min-height: 0; padding: 0; overflow: hidden;
     background: transparent; border-radius: 0;
   }
@@ -996,20 +955,20 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   /* ---- 底部状态栏与开始面板（2026-11-17） ------------------------------------
      左栏不再在内容区占一列：它变成底栏最左边的一颗开始按钮，竖排入口从按钮
      上方浮起。底栏贴底全宽、浮在内容之上，内容区底内距就是它的高度。 */
-  :root { --statusbar-h: 45px; }   /* 44 的栏 + 1 的边线 */
+  :root { --statusbar-h: 44px; }   /* 全站底栏统一 44px，总高度含边界 */
   .app-frame, .app-frame.no-rail { display: block; }
   .app-frame > main { padding-bottom: calc(var(--statusbar-h) + 16px); }
 
   .statusbar { position: fixed; right: 0; bottom: 0; left: 0; z-index: 30;
-               box-sizing: content-box; height: 44px;
+               box-sizing: border-box; height: var(--statusbar-h);
                display: flex; align-items: center; gap: 8px; padding: 0 8px;
-               background: var(--card); border-top: 1px solid var(--line); }
+               background: var(--card); border-top: 0; }
   /* 页面与底栏是一整块（2026-11-18 老大否掉「纸浮在栏上」那版）：不投影，圆角画在
      页面底部两角，底面直接压在底栏上沿，底栏自己的上沿不圆。不画描边、不发丝线、
      不加内高光；--statusbar-h 仍留给其它定位用。 */
   @media (min-width: 761px) {
     .app-frame > main {
-      height: calc(100vh - 44px);
+      height: calc(100vh - var(--statusbar-h));
       padding-bottom: 28px;
       /* 页面底边两角用最大容器档 26（与卡片一致，不再用 40 那条具名例外）。
          页面自己不投影：贴边那道暗带由下面的 body::after 画，叠在内容之上。 */
@@ -1020,19 +979,19 @@ body { margin: 0; background: var(--bg); color: var(--ink);
       padding-right: 68px;
     }
     /* 页面底部两个圆角缺口里要露出底栏同款玻璃，否则圆角与页面身下的地面同色、
-       看不见。衬底必须在页面「下面」：贴住底栏上沿往上 40（与圆角等高），页面
+       看不见。衬底必须在页面「下面」：贴住底栏上沿往上一个圆角高度，页面
        不透明处把它整块挡住，只有两个缺口露出来。放 .statusbar 里会画在页面上面，
        页底会多出一条白带（实测 249→251），也仍然没有弧线。 */
     body::before { content: ""; position: fixed; left: 0; right: 0;
-                   bottom: 44px; height: var(--r-card);
+                   bottom: var(--statusbar-h); height: var(--r-card);
                    background: rgba(255, 255, 255, .70);
                    pointer-events: none; z-index: 0; }
-    /* 贴边暗带：跟着 40 的弧一起弯，只在页面内侧压一道很淡的影。
+    /* 贴边暗带：跟着圆角一起弯，只在页面内侧压一道很淡的影。
        不能写成 main 自己的 inset —— 阴影绘在背景之上、子元素之下，页面底部整段
        被内容块（白底）盖住，实测 x=200、y=810–854 全是 255，影根本看不见；
        这里用一层压在内容之上的浮层（z 5，底栏 30 之下），不吃鼠标。 */
     body::after { content: ""; position: fixed; left: 0; right: 0;
-                  bottom: 44px; height: var(--r-card);
+                  bottom: var(--statusbar-h); height: var(--r-card);
                   border-radius: 0 0 var(--r-card) var(--r-card);
                   /* 贴边暗带用渐变、不用 inset 阴影：inset 的最深点落在离底边约 8px 处、
                      底边反而变浅，看着像一块浮灰；渐变的最深处就在底边、往上淡出，

@@ -4,9 +4,7 @@
 底栏贴底、拉满全宽、页面滚动时不移动，内容不再被左侧栏占掉一列。旧的左栏断言
 换成底栏断言，语义（导航常驻、内容让位）保持不变。
 
-设计口径 ef101c5（2026-11-19 照 Figma 定稿）：≥761 时页面底边两角 40px（具名例外 page-bottom-corner）、内容区高度收到
-100vh − 44px，底栏撤掉 border-top
-（原 45 高含 1px 发丝线，现 44 高）；≤760 仍保留 1px 上边线（总高 45）、按钮仍是 44×44。
+设计口径：底栏在所有视口统一总高 44px、无上边线；内容区高度按 `100vh − 44px` 让位。窄屏只调整按钮布局，不改变底栏总高。
 
 Layout is a claim about pixels, so it is checked in a real browser rather than by
 reading the served HTML. The browser is ego (see AGENTS.md「浏览器自动化」),
@@ -37,11 +35,9 @@ MEASURE_JS = """(() => {
     // 底栏贴底拉满：左右到视口两边，下沿压着视口下沿。
     barPinnedBottom: Math.abs(r.bottom - window.innerHeight) <= 1,
     barFullWidth: Math.abs(r.width - window.innerWidth) <= 1,
-    // ef101c5：≥761 撤掉 border-top（原 45 高含 1px 发丝线，现 44 高）；
-    // ≤760 仍保留 1px 上边线，总高 45。按视口宽判定两档口径。
-    barTall: Math.abs(Math.round(r.height) - (wide ? 44 : 45)) <= 1,
-    // 宽 ≥761 时无发丝线（0），宽 ≤760 时仍为 1px。
-    barNoHairline: getComputedStyle(bar).borderTopWidth === (wide ? '0px' : '1px'),
+    // 底栏总高与上边线在所有视口统一。
+    barTall: Math.abs(Math.round(r.height) - 44) <= 1,
+    barNoHairline: getComputedStyle(bar).borderTopWidth === '0px',
     barTop: Math.round(b.top), barWidth: Math.round(b.width),
     barFloatsOnTop: Math.round(b.top) >= 8 && Math.round(b.top) <= 28
       && Math.round(b.height) === 40,
