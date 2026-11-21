@@ -1,7 +1,7 @@
 """子表（sub_list）验收清单。
 
 这组用例只锁产品契约，不替后端决定 HTML 命名：页面测试先读取真实控件名，
-再原样提交。规格来自群 #251：fields 1--6、列类型 text/number/money/date/enum，
+再原样提交。规格来自群 #251：fields 2--6、列类型 text/number/money/date/enum，
 enum.options 非空，max_rows 1--50（默认 20），columns 2--6 且不超过 fields；
 整张子表先验后写入主记录的 extra JSON。
 
@@ -130,12 +130,12 @@ def _payload(names, csrf, child, *, bad_qty=None, rows=(0,)):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("count", [0, 7])
+@pytest.mark.parametrize("count", [1, 7])
 def test_fields_count_is_bounded(count):
     bad = _descriptor(fields=[{"key": f"f{i}", "label": f"列{i}", "type": "text"}
                               for i in range(count)])
     text = _problems(bad)
-    assert "fields" in text and "1 到 6" in text
+    assert "fields" in text and "2 到 6" in text
 
 
 @pytest.mark.parametrize("kind", ["text", "number", "money", "date", "enum"])
@@ -149,13 +149,15 @@ def test_each_locked_column_type_is_accepted(kind):
 
 
 def test_unknown_column_type_is_rejected_by_name():
-    bad = _descriptor(fields=[{"key": "x", "label": "列", "type": "url"}])
+    bad = _descriptor(fields=[{"key": "x", "label": "列", "type": "url"},
+                              {"key": "other", "label": "另一列", "type": "text"}])
     text = _problems(bad)
     assert "type" in text and "text、number、money、date、enum" in text
 
 
 def test_enum_without_options_is_rejected():
-    bad = _descriptor(fields=[{"key": "state", "label": "状态", "type": "enum"}])
+    bad = _descriptor(fields=[{"key": "state", "label": "状态", "type": "enum"},
+                              {"key": "other", "label": "另一列", "type": "text"}])
     text = _problems(bad)
     assert "enum" in text and "options" in text
 
@@ -179,7 +181,10 @@ def test_columns_boundary_is_reported_or_accepted(columns):
 
 
 def test_columns_cannot_exceed_fields():
-    bad = _descriptor(fields=[{"key": "a", "label": "甲", "type": "text"}], columns=2)
+    bad = _descriptor(
+        fields=[{"key": "a", "label": "甲", "type": "text"},
+                {"key": "b", "label": "乙", "type": "text"}],
+        columns=3)
     text = _problems(bad)
     assert "columns" in text and "不能多于 fields" in text
 
