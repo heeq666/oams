@@ -80,6 +80,7 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `steps` | display | `steps: list[str]`（2–6 项）、`current: int = 1` | — | — | None |
 | `embed_frame` | display | `url: str`、`title: str = ""`、`height: int = 0` | — | — | None |
 | `board` | display | `group_by: str`（必填）、`fields: list[str] = []` | — | — | None |
+| `notice_rule` | display | `field: str = ""`、`age_hours: int = 0`、`op: str`（`gt` / `lt` / `eq` / `ne`）、`value: number`、`status_in: list[str] = []`、`text: str`（必填，要含 `{count}`）、`tone: str = "warn"`（`warn` / `info`）、`limit: int = 3`（1–10） | — | — | None |
 
 > **每块积木可以给自己起名字（2026-11-12 加）**：`progress_row`、`table`、`timeline`、`blocker_list`、`metric_input`、`evidence_gallery`、`flow_strip`、`status_chart`、`rank_list`、`activity_feed`、`lookup_box` 都接受可选的 `title`，写了就画在块头（`.wh-module-title`），不写就与从前一样不画。名字是给读的人看的，不改变任何取值、不参与汇总。`rank_list` 写了 `title` 就不再拼「〈指标名〉排行」。同一个理由让 `flow_strip` 的 `metrics`、`labels` 都变成可选：阶段已经定了、数字还没接的页面也要能存下来（只写 `labels` 时值显示「—」）。
 
@@ -98,6 +99,8 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 > **`embed_frame`（嵌入系统，2026-11-20 加，注册表第 27 个键）**：部门已经有自己的系统（工单、报表、看板），不想搬家，就把那套整块挂进这一页——外壳照旧（顶栏、左栏、底栏都在），内容区让给对方，页头一行写名字（`title`，不写就用页面名）+ 一个「单独打开」的出口（新标签、`rel="noopener noreferrer"`）。`url` 必填、只收完整的 `https://` 网址：`http://`、`javascript:`、`data:`、`//host` 这类协议相对地址、没写协议的、地址里带空格或换行的，发布期报 `DATA_RULE_VIOLATION`（「嵌入地址要以 https:// 开头」等）。`title` 最多 40 字，超了在发布期拒（页头一行，再长就挤掉「单独打开」）。`height` 是内容区的像素高，最小 320——写得更小在渲染时夹到 320，不写（或写 0）就撑满内容区（CSS 用一屏减外壳算）。它是 **display 层、`aggregatable` 默认的 `None`**：不产生任何字段值、不进录入块、不进公司汇总、不被只读视角剔除。
 
 > **`board`（看板，2026-11-20 加，注册表第 28 个键）**：把这一页的记录按一个字段分成几列——「待接单 / 处理中 / 已完成」一眼看全，卡片按上报时间倒序排。`group_by` 只能是状态字段（`map_to: "status"`，列＝`status_map` 的词、按声明顺序）或选项字段（`type: "enum"`，列＝`options` 顺序）；`fields` 点卡片上要显示哪些字段（标题永远显示）。没记录的列也出（空列），值不在列里或没填的落进尾部「其他 / 未填写」两个桶（有记录才出）。它是 **display 层、`aggregatable` 默认的 `None`**：不进录入块、不进公司汇总、不被只读视角剔除。取数与`record_list` 同一处、权限同一套，最多排最近 200 条（超了页尾说明），见 §6.8。
+
+> **`notice_rule`（条件提醒，2026-11-21 加，注册表第 29 个键）**：**条件满足才出现**的一条提醒——「3 张单超过 24 小时没接」，点开就是那 3 条。条件两种写法，**只能选一种**：`field` 按本页某个**数字 / 金额 / 日期**字段跟 `value` 比（`op` 写 `gt` / `lt` / `eq` / `ne`），或 `age_hours` 按**上报时间**距今超过多少小时算（按「还没处理」的单算）。可再收窄 `status_in`（只在某几个状态词里算）。`text` 必填、要含 `{count}`（框架把条数填进去），`tone` 只有 `warn`（默认，提醒色）/ `info`（普通色），`limit` 是点开后最多列几条（默认 3）。条数为 0 时**返回 `None`、整块不画**——这是它的正常状态，不是没配好。取数与 `record_list` 完全同一处（本页生效版、同一条行级策略、同一当前子页、「只看本人」也跟着当前视图走），所以不会出现「提示说有 3 条、点进去只看到 1 条」。**它不定时、不推送、不做表达式**：你打开这一页时算一次。见 §6.9。
 
 > **嵌入的安全面（三条一起做，缺一条就有洞）**：① **本站自己的页面不许这样嵌**——同源 iframe 加上 `allow-same-origin` + `allow-scripts` 能爬到外层页面改 DOM、读会话。渲染期判 `scheme+host+port` 是否与本服务一致，判中就不画 iframe，只给一句「本站页面不能这样嵌入，请直接打开」（「单独打开」链接留着，人自己在新标签里打开是安全的）；发布期不判（那时没有请求上下文，不知道本站是哪个域）。② iframe 的 `sandbox` 只给 `allow-scripts allow-forms allow-same-origin allow-popups allow-downloads`，**不给** `allow-top-navigation`（能把整页导航走）、`allow-modals`、`allow-pointer-lock`；另带 `referrerpolicy="no-referrer"`。③ 反过来我们也禁止被外面嵌：所有响应带 `X-Frame-Options: SAMEORIGIN`（`api.py` 那条中间件，注册得最晚所以在最外层，403/404 也带得上）。**不做域名白名单**（2026-11-20 定）：地址随页面走审核——谁审这页谁看得到地址，改地址就是新版本、要重审。
 
@@ -629,6 +632,43 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
   模板不要再排一次。
 - **只读**：这一轮不做拖动、不做列内排序、不做列内筛选。卡片上的 `values` 是展示串
   （成员出名字、金额带符号、开关是／否），与 `page_records().rows[].values` 同一份规则。
+
+### 6.9 条件提醒：条件满足才出现的一条（2026-11-21 定）
+
+`notice_rule`（中文名「条件提醒」，注册表第 29 个键）是「**先告诉人有几条要处理，再让人点进去**」
+的那一块：条数为 0 时整块不出现，所以它只在真有积压的时候占地方。`display` 层、不产生字段值、
+不进录入块，`aggregatable` 默认 `None`。
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `field` | str，默认 `""` | 按哪个字段算。只接受 `number` / `money` / `date` 三种字段——文本、选项、附件比不出大小，发布期就报错 |
+| `age_hours` | int，默认 `0` | 按上报时间距今超过多少小时算（正整数）。与 `field` **二选一**，两个都写或都不写都在发布期报错 |
+| `op` | str | 用 `field` 时必填：`gt`（大于）、`lt`（小于）、`eq`（等于）、`ne`（不等于） |
+| `value` | number | 用 `field` 时必填，跟哪个数比。日期字段按**距今天数**比（`lt 0` ＝已经过期） |
+| `status_in` | list[str]，默认 `[]` | 只在某几个状态里算；每一项必须是这一页的状态词（`status_map` 的词或标准态），写错发布期报错 |
+| `text` | str，必填 | 提醒的那句话，**必须含 `{count}`**——框架把条数填进去。发布期检查，缺了报错 |
+| `tone` | str，默认 `"warn"` | `warn`（提醒色）/ `info`（普通色），别的值发布期报错 |
+| `limit` | int，默认 `3` | 点开后最多列几条（1–10）。**条数是全量、名单只列这么多**——「共 5 条」但只点开 3 条，别把计数也截了 |
+
+数据走 jinja global `notice_state(module=None)`（这一页没有条件提醒、或条件没命中时是 `None`）：
+
+```text
+{count: int, text: str, items: [{title: str, href: str}]}
+```
+
+- **条数为 0 → `None`，整块不画**。模板只在非 `None` 时画（`{% if state %}…{% endif %}` 就够）。
+- **取数与 `record_list` 完全同一处**：同一个 `_records_context`、同一条行级策略、同一个当前
+  子页过滤，连「只看本人提交的」也跟着记录列表当前视图走（`?show_mine=1` 时提醒只算自己的）。
+  不许另写一条查询——两处各算一套，就会出现「提示说有 3 条、点进去只看到 1 条」。
+- 一个页面里有几块提醒时，模板把 `module` 传进去（`notice_state(module)`），按 `key` 取自己
+  那一块；只有一块时可以不传。
+- `text` 里的 `{count}` 已经替换成条数；`items[].href` 是点开那条详情的整页地址
+  （`?record=<entry_id>`，当前 `?tab=` 一起带上），由后端用 `record_href()` 补好。
+- **编辑 / 预览 / 只读视角**没有整页记录数据，条件算不出来：这时画一条形状、条数写「若干」，
+  让作者看得见这块在哪、文字长什么样。真实页面上条数为 0 时整块不画。
+- 比较口径：`number` / `money` 读成数字（`¥`、千分位逗号、空格都去掉），`date` 读成「距今天的
+  天数」（负数＝已经过去）。**空值不算命中**——没填的单子不该被算进「超时」。
+- **不做**：不定时、不推送、不做表达式求值。它是页面的一部分，打开这一页时算一次。
 
 ---
 

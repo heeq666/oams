@@ -1318,6 +1318,71 @@ def board_state() -> dict | None:
     return {**board, "columns": columns}
 
 
+def notice_state(module: dict | None = None) -> dict | None:
+    """条件提醒的数据：条件满足才返回 `{count, text, items}`，否则 None（整块不画）。
+
+    数据由 web.py 按整页口径算好（与记录列表同一处取数、同一个当前子页、同一套
+    行级策略），这里只补两样模板造不出来的东西：每条提醒指向的整页地址（`?record=`
+    要带上当前 `?tab=`），以及「这一页有几条」这件事本身。
+
+    没有整页记录数据时（编辑、预览、只读视角），条件算不出来——这时画一条形状、
+    条数写「若干」，让作者看得见这块在哪、文字长什么样；真实页面上条数为 0 时整块
+    不画，那才是它的正常状态。
+    """
+    state = _STATE.get()
+    if state is None:
+        return None
+    records = state.records
+    if isinstance(records, dict) and "notices" in records:
+        # 有整页记录数据：条数为 0 就是条件不满足，整块不画——这是它的正常状态。
+        notices = records.get("notices") or []
+        notice = _pick_notice(notices, module) if notices else None
+        if notice is None:
+            return None
+        items = []
+        for item in notice.get("items") or []:
+            copy = dict(item)
+            copy["href"] = record_href(item.get("entry_id"))
+            items.append(copy)
+        return {**notice, "items": items}
+    node = _notice_node(state.descriptor.get("modules") or [], module)
+    if node is None:
+        return None
+    text = str(params_of(node).get("text") or "")
+    if "{count}" not in text:
+        return None
+    return {"count": None, "text": text.replace("{count}", "若干"), "items": []}
+
+
+def _notice_node(modules, module: dict | None) -> dict | None:
+    """这一块对应的节点：给了 module 就按它的 key 找，没给就取第一个条件提醒。"""
+    if isinstance(module, dict) and module.get("type") == "notice_rule":
+        return module
+    wanted = module.get("key") if isinstance(module, dict) else None
+    pending = list(modules) if isinstance(modules, list) else []
+    while pending:
+        node = pending.pop(0)
+        if not isinstance(node, dict):
+            continue
+        if node.get("type") == "notice_rule" and (wanted is None or node.get("key") == wanted):
+            return node
+        children = node.get("children")
+        if isinstance(children, list):
+            pending.extend(children)
+    return None
+
+
+def _pick_notice(notices: list[dict], module: dict | None) -> dict | None:
+    """同一页有几块提醒时按 key 取自己那一块；只有一块时不用给 module。"""
+    wanted = module.get("key") if isinstance(module, dict) else None
+    if wanted is None:
+        return notices[0]
+    for notice in notices:
+        if notice.get("key") == wanted:
+            return notice
+    return None
+
+
 def _first_board_node(modules) -> dict | None:
     """模块树里第一个看板块（容器里装着也算：作者把它放进 card 也能预览出来）。"""
     if not isinstance(modules, list):
@@ -1530,6 +1595,7 @@ _ENV.globals.update({
     "display_time": display_time,
     "page_records": page_records,
     "board_state": board_state,
+    "notice_state": notice_state,
     "record_href": record_href,
     "records_page_href": records_page_href,
     "records_mine_href": records_mine_href,

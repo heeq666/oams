@@ -51,6 +51,8 @@ def _bad_value(declaration: dict):
         return "是"                     # 写成中文而不是 true/false
     if type_name == "str":
         return ["一段", "文字"]
+    if type_name == "number":
+        return "一百二"                 # 类型错：写成中文数字
     if type_name == "list[str]":
         return "title,room"             # 一整个字符串，而不是一组
     if type_name == "list[{key,label}]":

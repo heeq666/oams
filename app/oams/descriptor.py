@@ -835,10 +835,81 @@ def _check_board(problems: _Problems, modules: Any, fields: list[dict]) -> None:
                              f"这一页没有字段 {key!r}，写错的话卡片上那一行永远不会出现")
 
 
+NOTICE_FIELD_TYPES: tuple[str, ...] = ("number", "money", "date")
+NOTICE_OPS: tuple[str, ...] = ("gt", "lt", "eq", "ne")
+NOTICE_TONES: tuple[str, ...] = ("warn", "info")
+
+
+def _check_notices(problems: _Problems, modules: Any, fields: list[dict],
+                   status_words: set[str] | None = None) -> None:
+    """条件提醒（`notice_rule`）的写法：按什么算、跟谁比、文字里有没有 `{count}`。
+
+    这些错在页面上都不报错：`field` 写错名字就永远只有 0 条（整块不出现，作者以为
+    「条件没满足」）、`op` 写错就按默认方向算、文字少写 `{count}` 就永远只印一句话
+    看不出几条。所以全部拦在发布期，每条都给一句能照着改的话。
+    """
+    if not isinstance(modules, list):
+        return
+    by_key = {field["key"]: field for field in fields
+              if isinstance(field, dict) and field.get("key")}
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "notice_rule":
+            continue
+        params = _module_params(node)
+        field_key = str(params.get("field") or "").strip()
+        raw_age = params.get("age_hours")
+        age_hours = raw_age if isinstance(raw_age, int) and not isinstance(raw_age, bool) else 0
+        if field_key and age_hours > 0:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params",
+                         "条件提醒只能选一种算法：按字段算（field）或按小时算（age_hours），"
+                         "别两个都写——写两个时我会按小时算，作者会以为按字段算")
+            continue
+        if not field_key and age_hours <= 0:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params",
+                         "条件提醒要指定怎么算：写 field（按某个字段比）或 age_hours"
+                         "（距上报超过多少小时）")
+            continue
+        if field_key:
+            field = by_key.get(field_key)
+            label = (field or {}).get("label") or field_key
+            if field is None:
+                problems.add("FIELD_UNKNOWN", f"{path}.params.field",
+                             f"这一页没有字段 {field_key!r}，写错的话提醒永远是 0 条、"
+                             f"不会出现")
+            elif str(field.get("type") or "") not in NOTICE_FIELD_TYPES:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.field",
+                             f"条件提醒只按数字、金额或日期字段算：「{label}」不是这几种，"
+                             f"比不出大小")
+            op = str(params.get("op") or "").strip()
+            if op not in NOTICE_OPS:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.op",
+                             "用 field 时要写 op：gt（大于）、lt（小于）、eq（等于）、"
+                             "ne（不等于）")
+            if "value" not in params:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.value",
+                             f"用 field 时要写 value：跟哪个数比，例如 value: 0")
+        text = params.get("text")
+        if isinstance(text, str) and "{count}" not in text:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.text",
+                         "条件提醒的文字里要用 {count} 写条数，例如"
+                         "「{count} 张单超过 24 小时没接」；少写它，读的人看不出有几条")
+        listed = params.get("status_in")
+        if isinstance(listed, list) and status_words:
+            for index, word in enumerate(listed):
+                if not isinstance(word, str) or not word.strip():
+                    problems.add("DATA_RULE_VIOLATION", f"{path}.params.status_in[{index}]",
+                                 "status_in 里每一项都要写一个状态词")
+                elif word not in status_words:
+                    problems.add("DATA_RULE_VIOLATION", f"{path}.params.status_in[{index}]",
+                                 f"「{word}」不是这一页的状态词（能写的是 "
+                                 f"{sorted(status_words)}）")
+
+
 def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
                        field_keys: set[str], mapped_fields: set[str],
                        produced: set[str], strict_v02: bool,
-                       org_unit_code: str = "", emitted: set[str] | None = None) -> None:
+                       org_unit_code: str = "", emitted: set[str] | None = None,
+                       status_words: set[str] | None = None) -> None:
     """v0.2 module rules: registry whitelist, nesting, params, field consumption."""
     # Structural gate first (types, versions, container iron law, depth).
     for message in validate_module_tree(modules):
@@ -849,6 +920,7 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
     _check_steps(problems, modules)
     _check_embeds(problems, modules)
     _check_board(problems, modules, fields)
+    _check_notices(problems, modules, fields, status_words)
 
     if not isinstance(modules, list):
         return
@@ -1272,7 +1344,9 @@ def validate_descriptor(descriptor: dict[str, Any],
         # v0.2 lets the structural gate speak for itself (empty / non-list trees).
         _check_modules_v02(problems, modules, fields, field_keys, mapped_fields,
                            produced, strict_v02, _org_unit_code(descriptor),
-                           emitted_metric_keys(descriptor))
+                           emitted_metric_keys(descriptor),
+                           status_words=(set((descriptor.get("status_map") or {}).keys())
+                                         | set(STANDARD_STATUSES)))
 
     # No executable or credential material anywhere in the document.
     # _walk 收集 (path, key)，由这里决定文案：v0.1 保持原裸格式，v0.2 走

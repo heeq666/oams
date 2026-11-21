@@ -42,7 +42,7 @@ INPUT_KEYS = {
 DISPLAY_KEYS = {
     "metric_card", "metric_grid", "flow_strip", "status_chart", "rank_list",
     "activity_feed", "note_block", "lookup_box", "record_list", "record_detail",
-    "steps", "embed_frame", "board",
+    "steps", "embed_frame", "board", "notice_rule",
 }
 
 FIELDS = [
@@ -164,6 +164,8 @@ MODULES: dict[str, dict] = {
     "embed_frame": {"type": "embed_frame",
                     "params": {"url": "https://example.com/app", "title": "工单系统"}},
     "board": {"type": "board", "params": {"group_by": "f_status"}},
+    "notice_rule": {"type": "notice_rule",
+                    "params": {"age_hours": 24, "text": "{count} 张单超过 24 小时没接"}},
 }
 
 
@@ -197,7 +199,7 @@ BY_LAYER = [(key, get_module(key).layer) for key in ALL_KEYS]
 
 
 def test_registry_is_the_frozen_table():
-    assert len(MODULE_REGISTRY) == 28
+    assert len(MODULE_REGISTRY) == 29
     assert set(MODULE_REGISTRY) == CONTAINER_KEYS | INPUT_KEYS | DISPLAY_KEYS
     assert set(known_module_keys()) == set(MODULE_REGISTRY)
 

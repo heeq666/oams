@@ -31,7 +31,7 @@ import json
 import logging
 import re
 import urllib.parse
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -1602,7 +1602,8 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
     nodes = _record_nodes(descriptor)
     list_node, detail_node = nodes["record_list"], nodes["record_detail"]
     board_node = nodes["board"]
-    if list_node is None and detail_node is None and board_node is None:
+    notice_nodes = _notice_nodes(descriptor)
+    if list_node is None and detail_node is None and board_node is None and not notice_nodes:
         return None
     fields = [field for field in descriptor.get("fields") or []
               if isinstance(field, dict) and field.get("key")]
@@ -1718,7 +1719,157 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
                                  member_id=member_id, choices=choices,
                                  node=board_node, active_id=active_id)
                   if board_node is not None else None),
+        # 条件提醒：取数与列表同一处、同一个「只看本人」口径；count 为 0 的那条不返回。
+        "notices": _notice_context(conn, descriptor=descriptor, fields=fields,
+                                   member_id=member_id, nodes=notice_nodes,
+                                   active_id=active_id, show_mine=show_mine),
     }
+
+
+#: 条件提醒最多按最近这么多条记录判断：它是「一进页面就该看见」的那一条，不是报表。
+#: 超过这个数时提醒可能偏少而不是偏多——宁可少说一条，也不要为了算准它把整页拖慢。
+NOTICE_SCAN = 500
+
+
+def _notice_nodes(descriptor: dict) -> list[dict]:
+    """这一页所有的条件提醒（放在容器里的也算），按出现顺序。"""
+    found: list[dict] = []
+    pending = list(descriptor.get("modules") or [])
+    while pending:
+        node = pending.pop(0)
+        if not isinstance(node, dict):
+            continue
+        if node.get("type") == "notice_rule":
+            found.append(node)
+        children = node.get("children")
+        if isinstance(children, list):
+            pending.extend(children)
+    return found
+
+
+def _notice_number(raw: Any) -> float | None:
+    """字段值当数字看；读不出来（空、文字）就是 None——不是 0。"""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        return float(str(raw).replace(",", "").replace("¥", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _notice_days(raw: Any) -> float | None:
+    """日期字段距今多少天（今天 0、过去为负、未来为正）。读不出来就是 None。
+
+    `value` 写的是「天数」：`op: lt, value: 0` 就是「日期已经过了」，`lt: 7` 是
+    「七天内到期（含已过期）」。用同一把尺子比，作者不用换算成时间戳。
+    """
+    day: date | None = None
+    if isinstance(raw, datetime):
+        day = raw.astimezone(DISPLAY_TZ).date() if raw.tzinfo else raw.date()
+    elif isinstance(raw, date):
+        day = raw
+    else:
+        text = str(raw or "").strip()
+        if text:
+            try:
+                day = date.fromisoformat(text[:10])
+            except ValueError:
+                day = None
+    if day is None:
+        return None
+    return float((day - datetime.now(DISPLAY_TZ).date()).days)
+
+
+def _notice_compare(left: float, op: str, right: float) -> bool:
+    if op == "gt":
+        return left > right
+    if op == "lt":
+        return left < right
+    if op == "eq":
+        return left == right
+    if op == "ne":
+        return left != right
+    return False
+
+
+def _notice_matches(descriptor: dict, entry: dict, *, field: dict | None,
+                    op: str = "", value: float = 0.0, age_hours: int = 0,
+                    status_in: list[str] | None = None) -> bool:
+    """这一条算不算进提醒：状态词在范围内，且（按字段比 / 按小时算）成立。
+
+    比较不出值的记录一律不算：空日期、空数字不是「满足条件」，否则页面上会出现
+    「3 条超时」而点开是三条什么都没填的单子。
+    """
+    if status_in:
+        word = _entry_status_word(descriptor, entry)
+        if word not in status_in and str(entry.get("status") or "") not in status_in:
+            return False
+    if age_hours > 0:
+        reported = entry.get("reported_at")
+        if not isinstance(reported, datetime):
+            return False
+        stamped = reported if reported.tzinfo else reported.replace(tzinfo=timezone.utc)
+        hours = (datetime.now(timezone.utc) - stamped).total_seconds() / 3600
+        return hours > age_hours
+    if field is None:
+        return False
+    raw = _entry_field_value(entry, field)
+    if str(field.get("type") or "") == "date":
+        left = _notice_days(raw)
+    else:
+        left = _notice_number(raw)
+    if left is None:
+        return False
+    return _notice_compare(left, op, float(value))
+
+
+def _notice_context(conn, *, descriptor: dict, fields: list[dict], member_id: Any,
+                    nodes: list[dict], active_id: Any, show_mine: bool = False) -> list[dict]:
+    """条件提醒的数据：每个 `notice_rule` 一条 `{key, count, text, items}`。
+
+    取数与 `record_list` 是同一处（`_record_entries`，同一套行级策略、同一个当前
+    子页、同一个「只看本人」），不另写查询——两处各查一次就会出现「提示说有 3 条、
+    点进去只看到 1 条」。`count == 0` 的那条不出现在返回值里（模板整块不画）。
+    """
+    if not nodes or active_id is None:
+        return []
+    fields_by_key = {field["key"]: field for field in fields if field.get("key")}
+    entries = _record_entries(conn, active_id=active_id, fields=fields_by_key,
+                              member_id=member_id, show_mine=show_mine,
+                              sort="reported_at_desc", limit=NOTICE_SCAN)
+    notices: list[dict] = []
+    for node in nodes:
+        params = params_of(node)
+        field_key = str(params.get("field") or "").strip()
+        raw_age = params.get("age_hours")
+        age_hours = raw_age if isinstance(raw_age, int) and not isinstance(raw_age, bool) else 0
+        raw_value = params.get("value")
+        value = raw_value if isinstance(raw_value, (int, float)) and not isinstance(raw_value, bool) else 0
+        op = str(params.get("op") or "").strip()
+        listed = [str(word) for word in (params.get("status_in") or [])
+                  if isinstance(word, str) and word.strip()]
+        try:
+            limit = min(10, max(1, int(params.get("limit") or 3)))
+        except (TypeError, ValueError):
+            limit = 3
+        field = fields_by_key.get(field_key) if field_key else None
+        matched = [entry for entry in entries
+                   if _notice_matches(descriptor, entry, field=field, op=op,
+                                      value=float(value), age_hours=age_hours,
+                                      status_in=listed)]
+        if not matched:
+            continue
+        text = str(params.get("text") or "").replace("{count}", str(len(matched)))
+        notices.append({
+            "key": node.get("key"),
+            "count": len(matched),
+            "text": text,
+            # 只给名单前几条：提醒条是「一进页面就该看见」的那一条，不是清单。
+            "items": [{"title": entry.get("title") or "", "entry_id": entry.get("entry_id")}
+                      for entry in matched[:limit]],
+            "limit": limit,
+        })
+    return notices
 
 
 def _lookup_fields(descriptor, key_field):

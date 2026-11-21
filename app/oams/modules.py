@@ -188,7 +188,7 @@ def _spec(
 
 
 # --------------------------------------------------------------------------- #
-# The registry (28 modules, keys frozen by contract §1)
+# The registry (29 modules, keys frozen by contract §1)
 # --------------------------------------------------------------------------- #
 
 MODULE_REGISTRY: dict[str, ModuleSpec] = {}
@@ -385,6 +385,27 @@ _register(
         {"group_by": _param("str", default=""),
          "fields": _param("list[str]", default=[])},
     ),
+    # 条件提醒（2026-11-21 加，第 29 个键）：条件满足才出现的一条提醒，点开就是那
+    # 几条记录。display 层、不产生字段值、不进录入块；aggregatable 默认 None——它是
+    # 「这一页的记录里，有几条该管了」，不参与公司汇总。
+    # 取数与 record_list 同一处（web.py 的 _record_entries）、同一个当前子页、同一套
+    # 行级策略（含作者声明的只看本人）：两处各查一次，就会出现「提示说有 3 条、点进去
+    # 只看到 1 条」——读的人只会判断这页坏了。
+    # `field` 与 `age_hours` 二选一：前者按某个字段比（数字/金额/日期），后者按上报
+    # 时间算「多久没动」。两个都不写、或两个都写，都在校验器里报（不在这里标 required：
+    # 「二选一」写不成必填）。
+    _spec(
+        "notice_rule", "条件提醒", "display",
+        "条件满足才出现的一条提醒：点开就是那几条记录。不定时、不推送，看这一页时算一次。",
+        {"field": _param("str", default=""),
+         "age_hours": _param("int", default=0, minimum=0),
+         "op": _param("str", default="", choices=("gt", "lt", "eq", "ne")),
+         "value": _param("number", default=None),
+         "status_in": _param("list[str]", default=[]),
+         "text": _param("str", required=True),
+         "tone": _param("str", default="warn", choices=("warn", "info")),
+         "limit": _param("int", default=3, minimum=1, maximum=10)},
+    ),
     _spec(
         "record_detail", "记录详情", "display",
         "一条记录的全部字段；从列表里点进来时显示那一条。",
@@ -564,6 +585,12 @@ def param_problem(spec: ModuleSpec, name: str, value: Any) -> str | None:
             return f"{where} 至少 {minimum}，你写的是 {value}"
         if maximum is not None and value > maximum:
             return f"{where} 最多 {maximum}，你写的是 {value}"
+        return None
+
+    if type_name == "number":
+        # 金额阈值会写 1200.5，整数阈值写 3——两种都收，布尔不是数字。
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return f"{where} 要写一个数字，你写的是 {_written_value(value)}"
         return None
 
     if type_name == "str":

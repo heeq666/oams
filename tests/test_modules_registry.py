@@ -39,7 +39,7 @@ INPUT_KEYS = {
 DISPLAY_KEYS = {
     "metric_card", "metric_grid", "flow_strip", "status_chart", "rank_list",
     "activity_feed", "note_block", "lookup_box", "record_list", "record_detail",
-    "steps", "embed_frame", "board",
+    "steps", "embed_frame", "board", "notice_rule",
 }
 
 
@@ -50,7 +50,7 @@ DISPLAY_KEYS = {
 
 def test_registry_holds_exactly_the_frozen_keys():
     assert set(MODULE_REGISTRY) == CONTAINER_KEYS | INPUT_KEYS | DISPLAY_KEYS
-    assert len(MODULE_REGISTRY) == 28
+    assert len(MODULE_REGISTRY) == 29
 
 
 def test_layer_split_matches_the_registry():
@@ -61,7 +61,7 @@ def test_layer_split_matches_the_registry():
     assert by_layer["container"] == CONTAINER_KEYS
     assert by_layer["input"] == INPUT_KEYS
     assert by_layer["display"] == DISPLAY_KEYS
-    assert (len(by_layer["container"]), len(by_layer["input"]), len(by_layer["display"])) == (8, 7, 13)
+    assert (len(by_layer["container"]), len(by_layer["input"]), len(by_layer["display"])) == (8, 7, 14)
 
 
 def test_only_containers_can_nest():
@@ -124,9 +124,9 @@ def test_get_module_unknown_and_non_string():
 
 
 def test_list_modules_filters_by_layer():
-    assert len(list_modules()) == 28
-    assert len(list_modules(None)) == 28
-    assert len(list_modules("all")) == 28
+    assert len(list_modules()) == 29
+    assert len(list_modules(None)) == 29
+    assert len(list_modules("all")) == 29
     assert {m["key"] for m in list_modules("container")} == CONTAINER_KEYS
     assert {m["key"] for m in list_modules("input")} == INPUT_KEYS
     assert {m["key"] for m in list_modules("display")} == DISPLAY_KEYS
