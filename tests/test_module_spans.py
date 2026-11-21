@@ -46,7 +46,7 @@ SMALL = {"metric_input": "3", "metric_card": "3", "lookup_box": "4"}
 #: 不报列数、走兜底整行的件（2026-11-20 补上：它们在注册表里，却不在这张表里，
 #  于是「每类都要报列数」那条断言根本管不到它们）。看板是排横列卡片的整块，也走整行；
 #  它要是以后自己报了列数，就挪到 WHOLE_ROW 那组去。
-DEFAULT_WHOLE_ROW = ("board", "embed_frame", "notice_rule", "page_nav", "steps")
+DEFAULT_WHOLE_ROW = ("board", "embed_frame", "notice_rule", "page_nav", "steps", "sub_list")
 #: 自己报列数的类型 → 宽屏该报几列。
 SPAN_DECLARED = {**{t: "12" for t in WHOLE_ROW},
                  **{t: "6" for t in HALF_ROW},

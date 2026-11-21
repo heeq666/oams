@@ -36,7 +36,7 @@ TEMPLATE_DIR = Path(render.__file__).resolve().parent / "templates" / "modules"
 
 CONTAINER_KEYS = {"columns", "rows", "grid", "card", "tabs", "divider", "spacer", "page_nav"}
 INPUT_KEYS = {
-    "progress_row", "table", "timeline", "blocker_list", "metric_input", "evidence_gallery",
+    "progress_row", "table", "sub_list", "timeline", "blocker_list", "metric_input", "evidence_gallery",
     "image_block",
 }
 DISPLAY_KEYS = {
@@ -164,6 +164,11 @@ MODULES: dict[str, dict] = {
     "embed_frame": {"type": "embed_frame",
                     "params": {"url": "https://example.com/app", "title": "工单系统"}},
     "board": {"type": "board", "params": {"group_by": "f_status"}},
+    "sub_list": {"type": "sub_list", "params": {
+        "store_key": "line_items", "columns": 2,
+        "fields": [{"key": "item", "label": "项目", "type": "text"},
+                   {"key": "quantity", "label": "数量", "type": "number"}],
+    }},
     "notice_rule": {"type": "notice_rule",
                     "params": {"age_hours": 24, "text": "{count} 张单超过 24 小时没接"}},
 }
@@ -199,7 +204,7 @@ BY_LAYER = [(key, get_module(key).layer) for key in ALL_KEYS]
 
 
 def test_registry_is_the_frozen_table():
-    assert len(MODULE_REGISTRY) == 29
+    assert len(MODULE_REGISTRY) == 30
     assert set(MODULE_REGISTRY) == CONTAINER_KEYS | INPUT_KEYS | DISPLAY_KEYS
     assert set(known_module_keys()) == set(MODULE_REGISTRY)
 

@@ -55,6 +55,8 @@ def _bad_value(declaration: dict):
         return "一百二"                 # 类型错：写成中文数字
     if type_name == "list[str]":
         return "title,room"             # 一整个字符串，而不是一组
+    if type_name == "list[{key,label,type}]":
+        return ["item", "quantity"]   # 字符串列表，不是列声明对象列表
     if type_name == "list[{key,label}]":
         return ["title", "room"]        # 就是那次翻车的写法
     return None
@@ -82,7 +84,10 @@ def test_every_declared_param_refuses_a_wrong_shape(module_key, param_name):
     value = _bad_value(spec.params[param_name])
     assert value is not None, f"{module_key}.{param_name} 没有对应的坏样本"
 
-    problems = validate_module_tree([_node(spec, param_name, value)])
+    if module_key == "sub_list" and param_name == "fields":
+        problems = validate_descriptor(_with_modules(_node(spec, param_name, value)))
+    else:
+        problems = validate_module_tree([_node(spec, param_name, value)])
     assert problems, f"{module_key}.{param_name} = {value!r} 被静默放过了"
     joined = "\n".join(problems)
     assert "[DATA_RULE_VIOLATION]" in joined
