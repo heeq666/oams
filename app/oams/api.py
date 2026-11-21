@@ -2297,6 +2297,7 @@ APP_ROUTE_WHITELIST: tuple[tuple[str, str], ...] = (
     ("POST", "/v1/interfaces/{interface_id}/review"),
     ("GET", "/v1/interfaces/{interface_id}/entries"),
     ("POST", "/v1/interfaces/{interface_id}/entries"),
+    ("PATCH", "/v1/interfaces/{interface_id}/entries/{entry_id}"),
     # 让 AI 自己找得到页、点得动记录上的动作：前者是读页面清单（部门范围内），
     # 后者和网页那颗「通过／驳回」共用 `_apply_entry_action`，票的面子就是人的面子。
     ("GET", "/v1/pages"),

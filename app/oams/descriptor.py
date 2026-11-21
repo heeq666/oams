@@ -135,7 +135,9 @@ REJECT_CODES: tuple[str, ...] = (
 )
 
 #: Top-level keys that only a v0.2 descriptor may carry.
-V02_ONLY_TOP_LEVEL_KEYS = ("capabilities", "metrics")
+V02_ONLY_TOP_LEVEL_KEYS = ("capabilities", "metrics", "entry_edit")
+ENTRY_EDIT_FIELDS = frozenset({"title", "blocked_reason", "needs_decision",
+                               "progress_value", "note", "evidence", "extra"})
 
 #: Module keys that only a v0.2 descriptor may carry.
 V02_ONLY_MODULE_KEYS = ("children", "module_version")
@@ -400,6 +402,43 @@ def _check_status_map(problems: _Problems, descriptor: dict) -> None:
         if target not in STANDARD_STATUSES:
             problems.add("STATUS_UNMAPPED", f"status_map[{word}]",
                          f"{target!r} is not one of {STANDARD_STATUSES}")
+
+
+def _check_entry_edit(problems: _Problems, descriptor: dict, fields: list[dict]) -> None:
+    raw = descriptor.get("entry_edit")
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        problems.add("DATA_RULE_VIOLATION", "entry_edit", "entry_edit 要写成对象")
+        return
+    unknown = sorted(set(raw) - {"fields"})
+    if unknown:
+        problems.add("DATA_RULE_VIOLATION", "entry_edit",
+                     f"entry_edit 只能声明 fields，不能写 {unknown}")
+    listed = raw.get("fields")
+    if not isinstance(listed, list) or not listed:
+        problems.add("DATA_RULE_VIOLATION", "entry_edit.fields",
+                     "可编辑字段要写成非空字段 key 列表")
+        return
+    by_key = {field.get("key"): field for field in fields if isinstance(field, dict)}
+    seen = set()
+    for index, key in enumerate(listed):
+        path = f"entry_edit.fields[{index}]"
+        if not isinstance(key, str) or not key.strip():
+            problems.add("DATA_RULE_VIOLATION", path, "每项都要是字段 key")
+            continue
+        if key in seen:
+            problems.add("DATA_RULE_VIOLATION", path, f"字段 {key!r} 重复声明")
+            continue
+        seen.add(key)
+        field = by_key.get(key)
+        if field is None:
+            problems.add("FIELD_UNKNOWN", path, f"这一页没有字段 {key!r}")
+        elif (field.get("map_to") in {"status", DISPLAY_ONLY}
+              or (field.get("map_to") not in STANDARD_FIELD_VOCAB
+                  and field.get("map_to") not in (ENTRY_EDIT_FIELDS - {"extra"}))):
+            problems.add("DATA_RULE_VIOLATION", path,
+                         f"字段「{field.get('label') or key}」不在主记录可编辑范围内")
 
 
 def _check_actions(problems: _Problems, descriptor: dict) -> None:
@@ -1410,6 +1449,7 @@ def validate_descriptor(descriptor: dict[str, Any],
 
     _check_status_map(problems, descriptor)
     _check_actions(problems, descriptor)
+    _check_entry_edit(problems, descriptor, fields)
 
     _check_v01_only_legacy(problems, descriptor, version)
 

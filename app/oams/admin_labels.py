@@ -32,6 +32,7 @@ EVENT_LABELS = {
     "interface_entry.image_added": "传了一张图片",
     "interface_entry.retracted": "撤回了条目",
     "interface_entry.transitioned": "改了条目状态",
+    "interface_entry.edited": "修改了页面条目",
     "interface_entry.linked": "挂了条目关联",
     "interface_entry.unlinked": "解除了条目关联",
     # 应用与接入

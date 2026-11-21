@@ -280,6 +280,7 @@ CREATE TABLE IF NOT EXISTS oams.interface_entries (
     retracted_by uuid,
     retracted_at timestamp with time zone,
     entry_mode text DEFAULT 'live'::text NOT NULL,
+    revision integer DEFAULT 1 NOT NULL,
     CONSTRAINT interface_entries_check CHECK (((status_entry <> 'retracted'::text) OR ((retracted_by IS NOT NULL) AND (retracted_at IS NOT NULL)))),
     CONSTRAINT interface_entries_check1 CHECK (((status IS NULL) OR (status <> 'blocked'::text) OR ((blocked_reason IS NOT NULL) AND (btrim(blocked_reason) <> ''::text)))),
     CONSTRAINT interface_entries_entry_mode_check CHECK ((entry_mode = ANY (ARRAY['live'::text, 'draft'::text]))),
@@ -289,6 +290,10 @@ CREATE TABLE IF NOT EXISTS oams.interface_entries (
     CONSTRAINT interface_entries_status_entry_check CHECK ((status_entry = ANY (ARRAY['active'::text, 'retracted'::text]))),
     CONSTRAINT interface_entries_submitted_via_check CHECK ((submitted_via = ANY (ARRAY['human'::text, 'agent'::text])))
 );
+
+-- 老库补列：编辑使用乐观锁；旧记录统一从 revision=1 开始。
+ALTER TABLE oams.interface_entries
+    ADD COLUMN IF NOT EXISTS revision integer DEFAULT 1 NOT NULL;
 
 --
 -- Name: entry_files; Type: TABLE; Schema: oams; Owner: -

@@ -193,6 +193,7 @@ ROLLUP_STATE_BADGES = {"counted": "human", "counted_unlinked": "vacant",
 ENTRY_LINK_PURPOSE = "oams:entry-link:v1"
 # 撤回一条已存的记录：部门管理员才能做，动之前先记审计（谁、哪条、什么状态）。
 ENTRY_RETRACT_PURPOSE = "oams:entry-retract:v1"
+ENTRY_EDIT_PURPOSE = "oams:entry-edit:v1"
 
 # 汇总那几行给填表人看，不是给开发者看：口径写「计数/求和」，字段写页面上的
 # 中文名，状态写本部门自己的词。英文键名（count / stage / planned）一律不出现在
@@ -2910,6 +2911,208 @@ def entry_retract(request: Request, org_unit_id: UUID, interface_id: UUID, entry
 
 class _EntryActionRefused(Exception):
     """这个动作对这条记录做不了，消息就是给人看的那句话。"""
+
+
+class _EntryEditRefused(Exception):
+    def __init__(self, message: str, status_code: int = 422):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _entry_edit_fields(descriptor: dict[str, Any]) -> list[dict[str, Any]]:
+    keys = set((descriptor.get("entry_edit") or {}).get("fields") or [])
+    fields = []
+    for field in descriptor.get("fields") or []:
+        if not isinstance(field, dict) or field.get("key") not in keys:
+            continue
+        # extra 是声明字段的局部更新容器；display_only 只负责承载子表，不能把
+        # 容器本身当成普通业务字段开放编辑。
+        if field.get("map_to") == "display_only":
+            continue
+        fields.append(field)
+    return fields
+
+
+def _entry_edit_allowed(conn, principal, page, entry) -> bool:
+    member_id = str(principal["member_id"])
+    if str(entry.get("reported_by")) == member_id:
+        return True
+    if page["org_unit_id"] in security.administered_org_unit_ids(conn, principal["member_id"]):
+        return True
+    # 页面填报者是页面访问权限的一部分，不看这条记录由人还是 AI 写入；
+    # 接入方是否能走到编辑路由另由 entries:write 票范围收窄。
+    return security.can_fill_interface(conn, principal["member_id"],
+                                       page["org_unit_id"], page["slug"])
+
+
+def _entry_edit_storage(field: dict[str, Any]) -> str | None:
+    """Return the physical column, or ``extra`` for a declared custom field."""
+    map_to = str(field.get("map_to") or "")
+    if map_to in {"title", "blocked_reason", "needs_decision", "progress_value",
+                  "note", "evidence"}:
+        return map_to
+    # Status words and all page-specific fields are stored by their descriptor key.
+    # `extra` is a JSON object, not a nested field named ``extra``.
+    return "extra"
+
+
+def _entry_edit_snapshot(entry, fields: list[dict[str, Any]]) -> dict[str, Any]:
+    result = {}
+    extra = entry.get("extra") or {}
+    for field in fields:
+        key = str(field["key"])
+        storage = _entry_edit_storage(field)
+        result[key] = extra.get(key) if storage == "extra" else entry.get(storage)
+    return result
+
+
+def _sensitive_edit_keys(fields: list[dict[str, Any]]) -> set[str]:
+    sensitive = sensitive_fields.sensitive_keys()
+    return {str(field["key"]) for field in fields
+            if str(field.get("key") or "").lower() in sensitive
+            or str(field.get("map_to") or "").lower() in sensitive}
+
+
+def _edit_entry(conn, principal, page, entry_id, payload: dict[str, Any]) -> dict[str, Any]:
+    """Shared HTML/API edit path: authorize, validate, compare revision, update, audit."""
+    if page["status"] != "active" or _current_version_id(conn, page["org_unit_id"], page["slug"]) != page["interface_id"]:
+        raise _EntryEditRefused("只能修改当前启用版本的记录。", 409)
+    descriptor = page.get("descriptor") or {}
+    fields = _entry_edit_fields(descriptor)
+    if not fields:
+        raise _EntryEditRefused("此页面未开放记录修改。", 403)
+    entry = conn.execute(
+        """SELECT e.* FROM oams.interface_entries e
+            WHERE e.entry_id = %s AND e.interface_id = %s
+              AND e.status_entry = 'active' FOR UPDATE""",
+        (entry_id, page["interface_id"])).fetchone()
+    if entry is None:
+        raise _EntryEditRefused("这条记录不存在或已撤回。", 404)
+    if not _entry_edit_allowed(conn, principal, page, entry):
+        raise _EntryEditRefused("你没有修改这条记录的权限。", 403)
+    expected_revision = payload.get("revision")
+    if isinstance(expected_revision, bool) or not isinstance(expected_revision, int):
+        raise _EntryEditRefused("revision 必须是当前记录版本号。")
+    if expected_revision != entry["revision"]:
+        raise _EntryEditRefused("记录已被其他人修改，请刷新后重试。", 409)
+    reason = str(payload.get("reason") or "").strip()
+    if not reason:
+        raise _EntryEditRefused("请填写修改原因。")
+    allowed_keys = {str(field["key"]) for field in fields}
+    supplied = payload.get("values")
+    if not isinstance(supplied, dict):
+        raise _EntryEditRefused("values 必须是对象。")
+    unknown = set(supplied) - allowed_keys
+    if unknown:
+        raise _EntryEditRefused(f"不能修改未声明的字段：{sorted(unknown)}")
+    before_values = _entry_edit_snapshot(entry, fields)
+    after_values = dict(before_values)
+    after_values.update(supplied)
+    standard = {}
+    extra = dict(entry.get("extra") or {})
+    extra_changed = False
+    for field in fields:
+        key = str(field["key"])
+        if key not in supplied:
+            continue
+        raw = supplied[key]
+        storage = _entry_edit_storage(field)
+        map_to = str(field.get("map_to") or "")
+        if storage == "extra":
+            if raw is None:
+                extra.pop(key, None)
+            elif isinstance(raw, (dict, list)):
+                extra[key] = raw
+            else:
+                extra[key] = str(raw)
+            extra_changed = True
+            continue
+        if map_to in ("title", "evidence", "note", "blocked_reason"):
+            value = str(raw or "").strip() or None
+            if map_to == "title" and not value:
+                raise _EntryEditRefused("标题不能为空。")
+            if map_to == "evidence" and not value:
+                raise _EntryEditRefused("依据不能为空。")
+            if map_to == "blocked_reason" and value is None and entry.get("status") == "blocked":
+                raise _EntryEditRefused("记录处于阻塞状态，修改原因不能为空。")
+        elif map_to == "needs_decision":
+            if isinstance(raw, bool):
+                value = raw
+            elif str(raw).lower() in ("true", "false"):
+                value = str(raw).lower() == "true"
+            else:
+                raise _EntryEditRefused(f"「{field.get('label') or key}」要写 true 或 false。")
+        elif map_to == "progress_value":
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                raise _EntryEditRefused(f"「{field.get('label') or key}」要写整数。")
+            if not 0 <= value <= 100:
+                raise _EntryEditRefused(f"「{field.get('label') or key}」要在 0 到 100 之间。")
+        standard[map_to] = value
+    changed = {key for key in allowed_keys if before_values.get(key) != after_values.get(key)}
+    if not changed:
+        raise _EntryEditRefused("没有需要保存的修改。")
+    sensitive = _sensitive_edit_keys(fields)
+    before_audit = {key: ("已变更" if key in sensitive else before_values.get(key))
+                    for key in changed}
+    after_audit = {key: ("已变更" if key in sensitive else after_values.get(key))
+                   for key in changed}
+    assignments = [f"{column} = %s" for column in standard]
+    params = list(standard.values())
+    if extra_changed:
+        assignments.append("extra = %s")
+        params.append(Jsonb(extra))
+    assignments.append("revision = revision + 1")
+    params.extend([entry_id, page["interface_id"], expected_revision])
+    updated = conn.execute(
+        "UPDATE oams.interface_entries SET " + ", ".join(assignments)
+        + " WHERE entry_id = %s AND interface_id = %s AND revision = %s AND status_entry = 'active'"
+        + " RETURNING revision, title, status, blocked_reason, needs_decision, progress_value, note, evidence, extra",
+        params).fetchone()
+    if updated is None:
+        raise _EntryEditRefused("记录已被其他人修改，请刷新后重试。", 409)
+    api.audit(conn, principal["member_id"], "interface_entry.edited", "interface_entry", entry_id,
+              reason, after_audit, before=before_audit,
+              metadata={"revision": updated["revision"], "changed_fields": sorted(changed)})
+    return {**dict(updated), "entry_id": str(entry_id)}
+
+
+@router.post("/departments/{org_unit_id}/{interface_id}/entries/{entry_id}/edit")
+def entry_edit(request: Request, org_unit_id: UUID, interface_id: UUID, entry_id: UUID,
+               csrf: str = Form(...), revision: int = Form(...),
+               reason: str = Form(...), values: str = Form("{}"),
+               next: str = ""):
+    """网页与 API 共用的主记录编辑入口。"""
+    try:
+        principal = _require(request, "workforce.reports", "read")
+        _require(request, "workforce.reports", "submit")
+    except _NotSignedIn:
+        return RedirectResponse(url="/login?next=/departments", status_code=302)
+    except _NotPermitted:
+        return _denied(request, "修改记录需要 workforce.reports/read 与 submit 权限。")
+    api.require_app_scope(principal, "entries:write")
+    _check_form_token(request, csrf, ENTRY_EDIT_PURPOSE)
+    base = f"/departments/{org_unit_id}/{interface_id}"
+    target = _return_to(next, base)
+    try:
+        parsed_values = json.loads(values)
+    except (TypeError, ValueError):
+        return RedirectResponse(url=_with_query(target, error="修改内容格式不正确。"), status_code=303)
+    payload = {"revision": revision, "reason": reason, "values": parsed_values}
+    with connection() as conn:
+        unit = _resolve_department(conn, principal, org_unit_id)
+        page = _page_version(conn, org_unit_id, interface_id)
+        if unit is None or page is None:
+            return _denied(request, "该页面不存在或不属于该部门。")
+        can_view, _ = _page_access(conn, principal, page)
+        if not can_view:
+            return _denied(request, "不在该部门范围内。")
+        try:
+            _edit_entry(conn, principal, page, entry_id, payload)
+        except _EntryEditRefused as refused:
+            return RedirectResponse(url=_with_query(target, error=str(refused)), status_code=303)
+    return RedirectResponse(url=_with_query(target, saved="edited"), status_code=303)
 
 
 def _apply_entry_action(conn, principal, page, entry, action: str, note: str) -> dict[str, Any]:
@@ -6619,6 +6822,7 @@ def api_list_entries(request: Request, interface_id: UUID, limit: int = 200):
         rows = conn.execute(
             """SELECT e.entry_id, e.interface_id, e.title, e.status, e.note, e.evidence,
                       e.progress_value, e.reported_at, e.status_entry, e.entry_mode, e.extra,
+                      e.revision,
                       v.version_no
                  FROM oams.interface_entries e JOIN oams.interfaces v USING (interface_id)
                 WHERE v.org_unit_id = %s AND v.slug = %s AND e.status_entry = 'active'
@@ -6639,6 +6843,7 @@ def api_list_entries(request: Request, interface_id: UUID, limit: int = 200):
             or next((word for word, state in status_map.items() if state == row["status"]), None) \
             or row["status"]
         item["version_no"] = row["version_no"]
+        item["revision"] = row["revision"]
         item["reported_at"] = row["reported_at"].isoformat() if row["reported_at"] else None
         item["extra"] = row["extra"] or {}
         # 凭证文件（2026-11-13）：AI 挂上去的图片/PDF。`url` 是站内地址，
@@ -6698,7 +6903,7 @@ async def api_create_entry(request: Request, interface_id: UUID):
         placeholders = ", ".join(["%s"] * len(columns))
         entry = conn.execute(
             "INSERT INTO oams.interface_entries (interface_id, " + keys + ") VALUES (%s, "
-            + placeholders + ") RETURNING entry_id, title, status, note, evidence, reported_at",
+            + placeholders + ") RETURNING entry_id, title, status, note, evidence, reported_at, revision",
             (interface_id, *columns.values())).fetchone()
         app_name = _app_name_for(conn, principal) or "接入方"
         wrote = "本页现行的条目" if mode == "live" else "草稿版里的条目"
@@ -6715,6 +6920,7 @@ async def api_create_entry(request: Request, interface_id: UUID):
         "status": entry["status"],
         "entry_mode": mode,
         "status_entry": "active",
+        "revision": entry["revision"],
         "extra": extra,
     }, status_code=201)
 
@@ -6759,6 +6965,38 @@ def api_department_interfaces(request: Request, org_code: str = ""):
     } for row in rows]
     return {"org_unit_code": unit["org_code"], "name": unit["name"],
             "count": len(pages), "pages": pages}
+
+
+@router.patch("/v1/interfaces/{interface_id}/entries/{entry_id}")
+async def api_edit_entry(request: Request, interface_id: UUID, entry_id: UUID):
+    """编辑一条现行记录；网页与接入方共用同一 revision 和审计逻辑。"""
+    principal = _api_principal(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        return _json_error("请求体必须是 JSON", 400)
+    if not isinstance(payload, dict):
+        return _json_error("请求体必须是 JSON 对象", 400)
+    with connection() as conn:
+        if not (has_permission(conn, principal["member_id"], "workforce.reports", "read")
+                and has_permission(conn, principal["member_id"], "workforce.reports", "submit")):
+            raise HTTPException(status_code=403, detail="修改条目需要 workforce.reports 读写权限")
+        api.require_app_scope(principal, "entries:write")
+        try:
+            page = _page_for_app(conn, principal, interface_id)
+        except HTTPException:
+            raise
+        if page["status"] == "archived":
+            return _json_error("该版本已归档，不可修改记录：请先打开该页面当前版本。", 409)
+        # 最终编辑者判定由共享函数完成：提交人、页面填报者、所属部门管理员
+        # 三者取并集；这里不能先用页面的 can_fill 把提交人挡掉。
+        try:
+            outcome = _edit_entry(conn, principal, page, entry_id, payload)
+        except _EntryEditRefused as refused:
+            return _json_error(str(refused), refused.status_code)
+    outcome.update({"interface_id": str(interface_id), "slug": page["slug"],
+                    "url": f"/departments/{page['org_unit_id']}/{interface_id}"})
+    return JSONResponse(outcome)
 
 
 @router.post("/v1/interfaces/{interface_id}/entries/{entry_id}/actions")
