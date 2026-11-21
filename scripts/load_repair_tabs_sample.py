@@ -23,8 +23,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 SLUG = "it-repair-tickets"
-LABELS = ["报修清单", "工单登记"]
-KEYS = ["list", "new"]
+LABELS = ["报修清单", "工单登记", "报修看板"]
+KEYS = ["list", "new", "board"]
 TABS_KEY = "repair_tabs"
 
 
@@ -143,20 +143,43 @@ def build(modules: list) -> list:
     # 一页会出现三份同样的「故障事项」。证据区只留它自己独有的那两项。
     evidence["source_fields"] = ["shot_url", "note"]
 
+    notice = {
+        "key": "stale_notice",
+        "type": "notice_rule",
+        "order": 0,
+        "params": {
+            "age_hours": 24,
+            "status_in": ["待接单"],
+            "text": "{count} 张单超过 24 小时还没人接",
+            "tone": "warn",
+        },
+    }
     first_page = {
         "key": "list_page",
         "type": "columns",
         "order": 1,
         "params": {"gap": "md", "columns": 1},
-        "children": [kpi, listed, detail, feed],
+        "children": [notice, kpi, listed, detail, feed],
     }
     evidence["order"] = 1
     second_page = {
         "key": "new_page",
         "type": "columns",
-        "order": 2,
+        "order": 1,
         "params": {"gap": "md", "columns": 2},
         "children": [evidence, rhythm],
+    }
+    board_page = {
+        "key": "board_page",
+        "type": "columns",
+        "order": 1,
+        "params": {"gap": "md", "columns": 1},
+        "children": [{
+            "key": "status_board",
+            "type": "board",
+            "order": 1,
+            "params": {"group_by": "status"},
+        }],
     }
     return [{
         "key": TABS_KEY,
@@ -164,7 +187,7 @@ def build(modules: list) -> list:
         "order": 1,
         "module_version": "^1.0",
         "params": {"labels": LABELS, "keys": KEYS},
-        "children": [first_page, second_page],
+        "children": [first_page, second_page, board_page],
     }]
 
 
@@ -195,7 +218,7 @@ def main() -> int:
             (json.dumps(descriptor, ensure_ascii=False), page["interface_id"]),
         )
         conn.commit()
-    print(f"已排成两页：{' / '.join(LABELS)}；动作 {len(SAMPLE_ACTIONS)} 个")
+    print(f"已排成三页：{' / '.join(LABELS)}；动作 {len(SAMPLE_ACTIONS)} 个")
     return 0
 
 
