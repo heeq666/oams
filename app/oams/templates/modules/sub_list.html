@@ -2,9 +2,6 @@
 {% set state = sub_list_state(module) or {} %}
 {% set fields = state.get('fields') or [] %}
 {% set rows = state.get('rows') or [] %}
-{% set state = sub_list_state(module) or {} %}
-{% set fields = state.get('fields') or [] %}
-{% set rows = state.get('rows') or [] %}
 {% set store_key = state.get('store_key') or p.get('store_key') or 'sub_list' %}
 {% set input_rows = rows if rows else [{}] %}
 <section class="wh-m wh-sub-list{% if inline_widgets() %} wh-input{% endif %}" data-type="sub_list">
