@@ -66,6 +66,8 @@
   /* 步骤条的圆点直径：8 是行内档，不属于间距三档，所以立成令牌，
      实心（已走完）与描边（正在这一步）两种都取它。 */
   --oams-step-dot: 8px;
+  /* 条件提醒左侧那颗小圆点：与步骤条的点同档，单独命名免得两处含义混用。 */
+  --oams-notice-dot: 8px;
   /* 看板一列的基准宽与最小宽：放得下就按 280 排（不伸不缩），放不下先缩，
      缩到 220 还放不下才横滚——缩一档总比只露半列、又看不出右边还有东西好。
      280 是「一张卡放得下标题 + 两行字段」的实测宽，220 是再窄就挤的实测底线。 */
@@ -1903,4 +1905,97 @@
   font-size: 12px;
   line-height: 16px;
   color: var(--oams-muted);
+}
+
+/* ------------------------------------------------------------------ */
+/* 组件层：条件提醒（一条会自己出现的提示条）                              */
+/* ------------------------------------------------------------------ */
+
+/* 提示条自己就是那块面（18 圆角、1px 描边、收起时一行 30 高），不再套一层卡面；
+   展开的列表行是 9 圆角的白底行，藏在条里、随条一起圆角。收起态一行 = 上下各 6 内距
+   + 18 行高 = 30；窄屏文字折行时条自己长高，圆点与「看这几条」不换行也不被压。 */
+.wh-notice-bar {
+  margin: 0;
+  background: var(--oams-fill);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius);
+  overflow: hidden;
+}
+.wh-notice-bar.is-warn {
+  background: var(--oams-warning-soft);
+  border-color: var(--oams-warning-line);
+}
+.wh-notice-sum {
+  display: flex;
+  /* 顶端对齐：文案折行时圆点与「看这几条」跟着第一行走，不会浮在第二三行旁边。 */
+  align-items: flex-start;
+  gap: var(--oams-gap);
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 6px 12px;
+  list-style: none;
+  cursor: pointer;
+}
+.wh-notice-bar > .wh-notice-sum { cursor: default; }
+.wh-notice-sum::-webkit-details-marker { display: none; }
+.wh-notice-sum:focus-visible {
+  outline: 2px solid var(--oams-accent);
+  outline-offset: -2px;
+}
+.wh-notice-dot {
+  flex: none;
+  /* 8 的点在 18 的字行里垂直居中： (18 - 8) / 2 */
+  margin-top: 5px;
+  width: var(--oams-notice-dot);
+  height: var(--oams-notice-dot);
+  background: var(--oams-ink-2);
+  border-radius: var(--oams-radius-pill);
+}
+.wh-notice-bar.is-warn .wh-notice-dot { background: var(--oams-ink); }
+/* 文字可以折行（不许被省略号吃掉），但不能把圆点挤变形、也不许把「看这几条」挤走。 */
+.wh-notice-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--oams-ink);
+  overflow-wrap: anywhere;
+}
+.wh-notice-more {
+  flex: none;
+  /* 12/16 的字，跟 13/18 的首行对齐时下移 1 */
+  margin-top: 1px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--oams-muted);
+  white-space: nowrap;
+}
+.wh-notice-bar[open] .wh-notice-more,
+.wh-notice-sum:hover .wh-notice-more { color: var(--oams-ink-2); }
+.wh-notice-items {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0 12px 12px;
+  list-style: none;
+}
+.wh-notice-item {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--oams-ink);
+  text-decoration: none;
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-sm);
+}
+.wh-notice-item:hover { border-color: var(--oams-line-strong); }
+.wh-notice-item:focus-visible {
+  outline: 2px solid var(--oams-accent);
+  outline-offset: -2px;
 }

@@ -547,6 +547,11 @@ def test_record_filter_submit_sits_at_the_right_end():
         ".wh-board-card",
         ".wh-board-card-title",
         ".wh-board-empty",
+        ".wh-notice-bar",
+        ".wh-notice-dot",
+        ".wh-notice-text",
+        ".wh-notice-more",
+        ".wh-notice-item",
         ".wh-upload-row",
         ".wh-step",
         ".wh-step-dot",
@@ -878,3 +883,63 @@ def test_the_board_scrolls_sideways_instead_of_wrapping_to_a_second_row():
     bars = [r for r in TOP_LEVEL if ".wh-board-cols::-webkit-scrollbar" in r.selectors]
     assert len(bars) == 1
     assert declaration(bars[0], "display") == "none"
+
+
+def test_the_notice_bar_is_one_line_at_the_control_baseline():
+    """收起时一行 30：上下各 6 内距 + 18 行高；条自己就是那块面（18 圆角、1px 描边），
+    不再套一层卡面。"""
+    bar = only_rule(".wh-notice-bar")
+    assert declaration(bar, "border-radius") == "var(--oams-radius)"
+    assert declaration(bar, "border") == "1px solid var(--oams-line)"
+    assert declaration(bar, "background") == "var(--oams-fill)"
+    assert declaration(bar, "overflow") == "hidden"
+
+    warn = only_rule(".wh-notice-bar.is-warn")
+    assert declaration(warn, "background") == "var(--oams-warning-soft)"
+    assert declaration(warn, "border-color") == "var(--oams-warning-line)"
+    # 暖底与中性底用的都是已有令牌，没有新造颜色
+    assert "#" not in declaration(warn, "background")
+
+    summ = only_rule(".wh-notice-sum")
+    assert declaration(summ, "display") == "flex"
+    assert declaration(summ, "align-items") == "flex-start"
+    assert declaration(summ, "gap") == "var(--oams-gap)"
+    assert px(summ, "min-height") == 30
+    assert declaration(summ, "padding") == "6px 12px"
+    assert declaration(summ, "list-style") == "none"
+
+
+def test_the_notice_dot_is_a_token_wide_dot_and_the_text_may_wrap():
+    dot = only_rule(".wh-notice-dot")
+    assert declaration(dot, "flex") == "none"
+    assert declaration(dot, "width") == "var(--oams-notice-dot)"
+    assert declaration(dot, "height") == "var(--oams-notice-dot)"
+    assert declaration(dot, "border-radius") == "var(--oams-radius-pill)"
+    assert px(dot, "margin-top") == 5
+
+    text = only_rule(".wh-notice-text")
+    assert declaration(text, "flex") == "1 1 auto"
+    assert declaration(text, "min-width") == "0"
+    # 文案折行：不许被省略号吃掉、也不许横向撑破
+    assert "white-space" not in text.decls
+    assert "text-overflow" not in text.decls
+    assert declaration(text, "overflow-wrap") == "anywhere"
+
+    more = only_rule(".wh-notice-more")
+    assert declaration(more, "flex") == "none"
+    assert declaration(more, "white-space") == "nowrap"
+
+
+def test_notice_items_are_inner_radius_rows_inside_the_bar():
+    items = only_rule(".wh-notice-items")
+    assert declaration(items, "display") == "flex"
+    assert declaration(items, "flex-direction") == "column"
+    assert declaration(items, "gap") == "8px"
+    assert declaration(items, "padding") == "0 12px 12px"
+
+    item = only_rule(".wh-notice-item")
+    assert declaration(item, "border-radius") == "var(--oams-radius-sm)"
+    assert px(item, "min-height") == 30
+    assert declaration(item, "padding") == "0 12px"
+    assert declaration(item, "text-decoration") == "none"
+    assert declaration(item, "background") == "var(--oams-bg)"
