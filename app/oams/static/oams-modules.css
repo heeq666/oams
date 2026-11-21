@@ -1245,7 +1245,7 @@
   }
 }
 
-.wh-table {
+.wh-table-controls .wh-table {
   display: table;
   table-layout: fixed;
 }
