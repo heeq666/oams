@@ -1249,6 +1249,11 @@
   display: table;
   table-layout: fixed;
 }
+
+.wh-sub-list-table {
+  display: table;
+  table-layout: fixed;
+}
 .wh-table-controls .wh-table thead { display: table-header-group; }
 .wh-table-controls .wh-table tbody { display: table-row-group; }
 .wh-table-controls .wh-table tr { display: table-row; }
