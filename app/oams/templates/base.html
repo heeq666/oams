@@ -450,6 +450,54 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                                    font-weight: 500; }
   header.topbar .account .avatar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   header.topbar .account .avatar[aria-expanded="true"] { box-shadow: 0 0 0 3px rgba(23, 23, 23, .14); }
+  /* ---- 嵌入页：顶栏跟这一页同一个底色（作者声明的 page_tint）-------------------
+     作者给这一页声明一个底色，顶栏就换成这个颜色、铺满一整条（不再是一颗浮卡片），
+     内容从 60 起，接缝处没有第二条线，看上去从顶上到内容是同一块。
+     字色与线色都由后端按底色亮度算好给（page_tint_ink），这里不再自己判深浅：
+     hairline 与导航胶囊的底都用它调透明度，深底不会露出一条白线。
+     没有 page_tint 的页一概不碰：还是透明胶囊 + 玻璃层，跟今天一模一样。 */
+  body.has-page-tint header.topbar {
+    top: 0; left: 0; right: 0; width: 100%; height: 60px; padding: 0 40px;
+    transform: none; border-radius: 0;
+    background: var(--page-tint);
+    box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--page-tint-ink) 12%, transparent);
+  }
+  body.has-page-tint header.topbar.is-scrolled { width: 100%; padding: 0 40px; }
+  /* 玻璃层在这一页没有意义：底色已经是不透明的实色。 */
+  body.has-page-tint header.topbar .bar-glass { display: none; }
+  body.has-page-tint header.topbar a,
+  body.has-page-tint header.topbar .who,
+  body.has-page-tint header.topbar .bar-nav a { color: var(--page-tint-ink); }
+  body.has-page-tint header.topbar .bar-nav {
+    background: color-mix(in srgb, var(--page-tint-ink) 8%, transparent);
+    box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
+  body.has-page-tint header.topbar.is-scrolled .bar-nav {
+    background: color-mix(in srgb, var(--page-tint-ink) 8%, transparent);
+  }
+  body.has-page-tint header.topbar .bar-nav a:hover {
+    color: var(--page-tint-ink);
+    background: color-mix(in srgb, var(--page-tint-ink) 12%, transparent);
+  }
+  body.has-page-tint header.topbar .bar-nav a.on {
+    color: var(--page-tint-ink);
+    background: color-mix(in srgb, var(--page-tint-ink) 16%, transparent);
+  }
+  body.has-page-tint header.topbar .account .avatar[aria-expanded="true"] {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--page-tint-ink) 16%, transparent);
+  }
+  /* 内容区同色：裸页的底、嵌入块自己的底、以及加载骨架的底，都从这一页的底色来，
+     顶栏与内容之间不留第二种颜色。骨架比底色深一点点（字色 8% 压上去），
+     深底页面不会闪一块浅灰。 */
+  body.has-page-tint .app-frame > main.is-bare { background: var(--page-tint); }
+  body.has-page-tint .app-frame > main.is-bare .wh-embed-body { background: var(--page-tint); }
+  body.has-page-tint .app-frame > main.is-bare .wh-embed-skeleton {
+    background: color-mix(in srgb, var(--page-tint-ink) 8%, var(--page-tint));
+  }
+  @media (max-width: 760px) {
+    body.has-page-tint header.topbar { padding: 0 16px; }
+    body.has-page-tint header.topbar.is-scrolled { padding: 0 16px; }
+  }
   /* ---- 浮层载体 ---------------------------------------------------------
      面板档浮层的唯一长相（design-system-v1 §7.3）：位置、层级、玻璃、圆角、投影
      只写在这里，面板自己只声明宽度与内边距。谁要新加浮层，带上 data-wh-popover
@@ -816,6 +864,9 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     padding: 0; border: 0; border-radius: 0; background: transparent;
   }
   main.is-bare .wh-embed-body { margin-top: 0; border: 0; border-radius: 0; }
+  /* 骨架在模块层是 9 的行圆角；铺满页里内容区已经是方的，圆角会在左上/右上
+     各留出一小块背后的颜色（放大看像缺了一角），跟着一起归零。 */
+  main.is-bare .wh-embed-skeleton { border-radius: 0; }
   main.is-bare .wh-embed-body:not([data-height]) { flex: 1 1 auto; height: auto; min-height: 0; }
   /* 页内导航（2026-11-18）：页面自带一条左侧竖栏时，让出左边距，让那条栏贴着
      内容区左沿——它属于页面自己的一列，不该被页面留白再包一层。窄屏那条栏由
@@ -1166,7 +1217,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 </style>
 </head>
 {% set path = request.url.path %}
-<body class="{% block bodyclass %}{% endblock %}{% if member %} has-collab{% endif %}">
+<body class="{% block bodyclass %}{% endblock %}{% if page_tint %} has-page-tint{% endif %}{% if member %} has-collab{% endif %}"{% if page_tint %} style="--page-tint: {{ page_tint }}; --page-tint-ink: {{ page_tint_ink if page_tint_ink else 'var(--ink)' }}"{% endif %}>
 {# Design stage says the login screen is off. Saying so on every page is the cheap
    insurance against shipping that state: nobody can look at the app and not know
    why it never asked who they are. #}
