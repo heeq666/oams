@@ -676,7 +676,7 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 
 ---
 
-> **`sub_list`（子表，2026-11-21 加）**：一条主记录内多行明细；必须存入本页 `map_to: "display_only"` 的字段，字段为每行必填的 `text`、`number`、`money`、`date` 或 `enum`。`enum` 必须声明非空 `options`。提交时控件名为 `store_key.<子行号>.<字段key>@<主行号>`；单条填写页可省略 `@<主行号>`，外层多记录表单必须带。所有明细行先一起校验，再写入该主记录 `extra[store_key]`；任一行不合格，整次提交不落库。`number`/`money` 必须可由 `float()` 转换。它不进入汇总与条件提醒。只读 helper 为 `sub_list_state(module)`，固定返回 `{store_key, fields, rows, max_rows, columns}`，模板上下文五键不变。
+> **`sub_list`（子表，2026-11-21 加，注册表第 30 个键）**：一条主记录内多行明细；必须存入本页 `map_to: "display_only"` 的字段，字段为每行必填的 `text`、`number`、`money`、`date` 或 `enum`。`enum` 必须声明非空 `options`。提交时控件名为 `store_key.<子行号>.<字段key>@<主行号>`；单条填写页可省略 `@<主行号>`，外层多记录表单必须带。所有明细行先一起校验，再写入该主记录 `extra[store_key]`；任一行不合格，整次提交不落库。`number`/`money` 必须可由 `float()` 转换。它不进入汇总与条件提醒。只读 helper 为 `sub_list_state(module)`，固定返回 `{store_key, fields, rows, max_rows, columns}`，模板上下文五键不变。
 
 ## 7. 指标计算契约
 
