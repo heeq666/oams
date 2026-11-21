@@ -1,0 +1,49 @@
+{% set p = params_of(module) %}
+{% set state = sub_list_state(module) or {} %}
+{% set fields = state.get('fields') or [] %}
+{% set rows = state.get('rows') or [] %}
+{% set max_rows = state.get('max_rows') or 20 %}
+{% set store_key = state.get('store_key') or p.get('store_key') or 'sub_list' %}
+<section class="wh-m wh-input wh-sub-list" data-type="sub_list">
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
+  {% if mode == 'readonly' %}
+    {% if rows %}
+    <div class="wh-sub-list-scroll"><table class="wh-table wh-sub-list-table">
+      <thead><tr>{% for field in fields %}<th>{{ field.get('label') or field.get('key') }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in rows %}<tr>{% for field in fields %}<td data-label="{{ field.get('label') or field.get('key') }}">{{ row.get(field.get('key')) or '—' }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="wh-empty">还没有明细。</p>{% endif %}
+  {% elif inline_widgets() %}
+    <div class="wh-sub-list-scroll"><table class="wh-table wh-sub-list-table" data-sub-list>
+      <thead><tr>{% for field in fields %}<th>{{ field.get('label') or field.get('key') }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for row_index in range(max_rows) %}
+      {% set row = rows[row_index] if row_index < (rows|length) else {} %}
+      <tr data-row="{{ row_index }}">
+        {% for field in fields %}
+        {% set key = field.get('key') %}
+        {% set kind = field.get('type') %}
+        <td data-label="{{ field.get('label') or key }}">
+          <label class="sr-only" for="{{ store_key }}-{{ row_index }}-{{ key }}">{{ field.get('label') or key }}</label>
+          {% if kind == 'enum' %}
+          <select class="wh-input" id="{{ store_key }}-{{ row_index }}-{{ key }}" name="{{ store_key }}.{{ row_index }}.{{ key }}">
+            <option value="">请选择</option>
+            {% for option in field.get('options') or [] %}<option value="{{ option }}"{% if row.get(key) == option %} selected{% endif %}>{{ option }}</option>{% endfor %}
+          </select>
+          {% else %}
+          <input class="wh-input" id="{{ store_key }}-{{ row_index }}-{{ key }}" name="{{ store_key }}.{{ row_index }}.{{ key }}" type="{{ 'date' if kind == 'date' else 'text' }}" value="{{ row.get(key) or '' }}">
+          {% endif %}
+        </td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  {% elif rows %}
+    <div class="wh-sub-list-scroll"><table class="wh-table wh-sub-list-table">
+      <thead><tr>{% for field in fields %}<th>{{ field.get('label') or field.get('key') }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in rows %}<tr>{% for field in fields %}<td data-label="{{ field.get('label') or field.get('key') }}">{{ row.get(field.get('key')) or '—' }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+  {% else %}<p class="wh-empty">还没有明细。</p>{% endif %}
+  {{ private_note(module, spec) }}
+</section>
