@@ -703,9 +703,9 @@ def _check_sub_lists(problems: _Problems, modules: Any, fields: list[dict]) -> N
             problems.add("DATA_RULE_VIOLATION", f"{path}.params.store_key",
                          f"子表只能存进 display_only 字段：「{store.get('label') or store_key}」不是这种字段")
         listed = params.get("fields")
-        if not isinstance(listed, list) or not 1 <= len(listed) <= 6:
+        if not isinstance(listed, list) or not 2 <= len(listed) <= 6:
             problems.add("DATA_RULE_VIOLATION", f"{path}.params.fields",
-                         "子表的 fields 要写 1 到 6 列 {key,label,type}")
+                         "子表的 fields 要写 2 到 6 列 {key,label,type}")
         else:
             seen: set[str] = set()
             for index, column in enumerate(listed):
