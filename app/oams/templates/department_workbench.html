@@ -75,7 +75,7 @@
       {% if can_fill and has_entry_modules %}
       <form method="post" action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <div class="card">{{ page_visibility() }}{{ rendered | safe }}</div>
+        <div class="card{% if bare_page %} is-bare{% endif %}">{{ page_visibility() }}{{ rendered | safe }}</div>
         <p class="sub">提交后由填报岗位负责；AI 整理的文字请先核对事实。</p>
         <button type="submit">{{ '保存试填' if page.status != 'active' else '提交汇报' }}</button>
       </form>
@@ -83,7 +83,7 @@
       {# 不画表单的两种情形：别的部门共享过来的人（只能看），以及这一页本来就没有
          录入型模块、只有查看块（没有可填的东西，页面自己会说一句「本页只用于查看」）。
          两种情况都不该把表单画出来再拒一次或再被必填拦一次。 #}
-      <div class="card">{{ page_visibility() }}{{ rendered | safe }}</div>
+      <div class="card{% if bare_page %} is-bare{% endif %}">{{ page_visibility() }}{{ rendered | safe }}</div>
       {# 页头已经有「这是谁的页面、开给谁查看」那条时，这里不再叠第二条：两句说的是同一件事，
          叠起来只是噪音。只有在拿不到那条说明（例如代管进来）时才用下面这句兜底。
          这一页没有录入块时那句说明是另一件事（不是权限问题），不叠。 #}

@@ -778,6 +778,45 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   body { display: block; height: 100vh; overflow: hidden; }
   .app-frame { height: 100vh; }
   .app-frame > main { position: relative; padding: 72px 32px 40px; }
+
+  /* 铺满页（2026-11-21）：这一页只摆一块嵌入的第三方系统时，内容区整块让给对方——
+     不垫白卡、不留内距、不圆角，从顶栏下沿铺到底栏上沿。顶栏是浮层胶囊（顶 20、
+     高 40，栏底 60），底栏固定贴底、总高 --statusbar-h（45 里含 1 的边线）：这两条
+     是量出来的上下沿，所以把内容区 fixed + inset 钉住，不再叠基础规则的 72/40 内距，
+     也不留给卡的内距（嵌入块原来那 186 的顶部保留量就是被这些内距撑出来的）。 */
+  :root { --bare-top: 60px; }
+  .app-frame > main.is-bare {
+    /* 下沿用栏高减 1：底栏的 1px 边线在栏外，减掉它 iframe 才正好贴到栏顶，
+       否则宽屏会露一条 1px 的页面底色。窄屏栏高多 1，多出来的那 1px 压在栏下面。 */
+    position: fixed; inset: var(--bare-top) 0 calc(var(--statusbar-h) - 1px) 0;
+    height: auto; min-height: 0; padding: 0; overflow: hidden;
+    background: transparent; border-radius: 0;
+  }
+  /* 卡在铺满页里只剩一层壳：没有面、没有边、没有内距，内容直接贴着对方系统。 */
+  .card.is-bare {
+    display: flex; flex-direction: column; height: 100%;
+    padding: 0; border: 0; border-radius: 0; background: transparent;
+  }
+  /* 「这一页开给谁看」不归铺满页回答，那枚可见范围标记收掉。 */
+  .card.is-bare .page-visibility { display: none; }
+  /* 铺满页只摆这一块：main 里其它东西（说明句、别的块）一律不画；界面壳上那行页标题
+     也收掉，它会把对方系统往下推 35。 */
+  main.is-bare > :not(.bar-sentinel):not(.card.is-bare) { display: none; }
+  main.is-bare .wh-interface-title { display: none; }
+  /* 唯一的模块撑满内容区：界面壳与 12 格都交给这一块，嵌入块再把它分给 iframe；
+     作者自己写了高度的那一档不动（模块层按 --oams-embed-h 给，后端脚本就地改数）。 */
+  main.is-bare .wh-interface {
+    display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
+  }
+  main.is-bare .wh-interface-body { flex: 1 1 auto; height: 100%; min-height: 0; }
+  main.is-bare .wh-interface-body { align-items: stretch; grid-auto-rows: 1fr; }
+  main.is-bare .wh-interface-body > .wh-m { display: flex; flex-direction: column; min-height: 0; }
+  main.is-bare .wh-embed {
+    flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0;
+    padding: 0; border: 0; border-radius: 0; background: transparent;
+  }
+  main.is-bare .wh-embed-body { margin-top: 0; border: 0; border-radius: 0; }
+  main.is-bare .wh-embed-body:not([data-height]) { flex: 1 1 auto; height: auto; min-height: 0; }
   /* 页内导航（2026-11-18）：页面自带一条左侧竖栏时，让出左边距，让那条栏贴着
      内容区左沿——它属于页面自己的一列，不该被页面留白再包一层。窄屏那条栏由
      模块层收掉（≤1024），这里不加媒体查询就只在宽屏生效。 */
@@ -1210,7 +1249,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 {% set rails = request.state.rail or [] %}
 {% from "_rail_icons.html" import rail_icon %}
 <div class="app-frame no-rail">
-  <main>
+  <main{% if bare_page %} class="is-bare"{% endif %}>
   {# A one-pixel marker at the top of the content: it leaves the scrolling
      viewport at exactly 40px, which is the threshold the capsule waits for.
      Watching a marker beats listening to scroll -- no rAF loop, no jank, and a

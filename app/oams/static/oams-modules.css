@@ -1556,6 +1556,7 @@
 
 /* 模块块本身与其它块同一张面：白底、1px 描边、18 圆角、16 内距。 */
 .wh-embed {
+  position: relative;
   margin: 0;
   padding: 16px;
   min-width: 0;
@@ -1564,24 +1565,6 @@
   border-radius: var(--oams-radius);
 }
 
-/* 页头一行贴着控件基准线（30）：标题吃掉剩余宽度（长了省略），「单独打开」贴右。 */
-.wh-embed-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--oams-gap);
-  height: 30px;
-  min-width: 0;
-}
-.wh-embed-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--oams-ink);
-}
 .wh-embed-open {
   flex: none;
   display: inline-flex;
@@ -1601,10 +1584,34 @@
 .wh-embed-open:hover { background: var(--oams-fill); }
 .wh-embed-open:focus-visible { outline: 2px solid var(--oams-accent); outline-offset: 2px; }
 
+/* 「单独打开」在块内右上角浮着（2026-11-21）：页头那行撤掉之后它不再占位，直接压在
+   内容之上，距块边 12。层级 20：高过 iframe 与骨架，低过外壳底栏（30）与开发浮标（60）。 */
+.wh-embed-open-float {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--oams-ink);
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-pill);
+  text-decoration: none;
+}
+.wh-embed-open-float:hover { background: var(--oams-fill); }
+.wh-embed-open-float:focus-visible { outline: 2px solid var(--oams-accent); outline-offset: 2px; }
+
 /* 内容区：一屏减掉外壳，宽度永远 100%（430 档不横滚）。 */
 .wh-embed-body {
   position: relative;
-  margin-top: 16px;
+  margin-top: 0;
   height: var(--oams-embed-h);
   /* 作者自己写了高度时（脚本就地改 --oams-embed-h），最小高也跟着让开：
      否则 320 会被兜到 360，跟作者写的数对不上；默认高度下仍是 360 打底。 */

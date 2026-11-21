@@ -538,8 +538,8 @@ def test_record_filter_submit_sits_at_the_right_end():
         ".wh-toast.is-live",
         ".wh-btn-line",
         ".wh-embed",
-        ".wh-embed-head",
         ".wh-embed-open",
+        ".wh-embed-open-float",
         ".wh-embed-body",
         ".wh-embed-skeleton",
         ".wh-embed-fallback",
@@ -770,28 +770,35 @@ def test_the_embed_block_wears_the_module_surface():
     assert declaration(block, "border-radius") == "var(--oams-radius)"
 
 
-def test_the_embed_head_is_one_control_baseline_row():
-    head = only_rule(".wh-embed-head")
-    assert px(head, "height") == 30
-    assert declaration(head, "display") == "flex"
-    assert declaration(head, "align-items") == "center"
-    assert declaration(head, "justify-content") == "space-between"
-    assert declaration(head, "gap") == "var(--oams-gap)"
+def test_the_embed_opens_from_a_floating_button_in_its_corner():
+    """页头那行撤掉后「单独打开」浮在右上角：距边 12、30 大豆胶囊一颗。
+
+    层级要卡在中间：高过 iframe 与骨架，低过外壳底栏（30）与开发浮标（60）。
+    """
+    block = only_rule(".wh-embed")
+    assert declaration(block, "position") == "relative"
+    floated = only_rule(".wh-embed-open-float")
+    assert declaration(floated, "position") == "absolute"
+    assert px(floated, "top") == 12
+    assert px(floated, "right") == 12
+    assert declaration(floated, "z-index") == "20"
+    assert px(floated, "height") == 30
+    assert declaration(floated, "box-sizing") == "border-box"
+    assert declaration(floated, "border-radius") == "var(--oams-radius-pill)"
 
 
-def test_a_long_embed_title_shortens_instead_of_pushing_the_link_out():
-    """430 档标题不换行、不把「单独打开」挤出卡片，也不让整页横滚。"""
-    title = only_rule(".wh-embed-title")
-    assert declaration(title, "overflow") == "hidden"
-    assert declaration(title, "text-overflow") == "ellipsis"
-    assert declaration(title, "white-space") == "nowrap"
-    assert declaration(title, "min-width") == "0"
+def test_the_fallback_link_is_the_same_30_pill():
     opened = only_rule(".wh-embed-open")
     assert px(opened, "height") == 30
     # 30 里含 1px 描边，跟上传区那颗线框按钮同一条规矩，否则会多出 2px。
     assert declaration(opened, "box-sizing") == "border-box"
     assert declaration(opened, "border-radius") == "var(--oams-radius-pill)"
     assert declaration(opened, "flex") == "none"
+
+
+def test_the_embed_body_starts_at_the_block_edge_now_that_the_head_is_gone():
+    body = only_rule(".wh-embed-body")
+    assert declaration(body, "margin-top") == "0"
 
 
 def test_the_embed_frame_fills_its_body_without_a_frame_of_its_own():
