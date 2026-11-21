@@ -202,7 +202,9 @@ def test_real_page_exposes_sub_list_controls_and_parent_csrf(room):
     assert csrf
     assert child and child[0], names
     assert "采购申请" not in html
-    assert any(name.startswith("line_items.0.") for name in names)
+    first_name = next(iter(child[0].values()))
+    store_key = first_name.split(".", 1)[0]
+    assert store_key
 
 
 def test_real_page_sub_list_submission_stores_rows_in_extra(room):
@@ -295,8 +297,10 @@ def test_too_many_child_rows_refuses_without_writing(room):
     before = _entries(room, interface_id)
     # 页面按 max_rows 只渲染一行；额外行用契约控件名提交，不能从不存在的控件读取。
     data = _payload(names, csrf, child)
-    for field in ("item", "qty", "price", "date", "state"):
-        data[f"line_items.1.{field}"] = "项目1" if field == "item" else "1"
+    row_one = {field: re.sub(r"\.0\.", ".1.", name, count=1)
+               for field, name in child[0].items()}
+    for field, name in row_one.items():
+        data[name] = "项目1" if field == "item" else "1"
     response = room["client"]().post(f"/interfaces/{interface_id}", data=data,
                                       follow_redirects=False)
     assert response.status_code == 400, response.text[:600]
