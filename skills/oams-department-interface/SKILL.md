@@ -148,7 +148,7 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 | `metric_grid` | 指标网格 | 一组指标并排 | `metric_keys`（必填）、`columns`（默认 3） | 汇总区首选 |
 | `flow_strip` | 流程条 | 流程各段的计数 | `metrics`、`labels`、`title` | 只写标签也能把阶段摆出来，数字留空写「—」 |
 | `status_chart` | 状态分布 | 四态分布图 | `dimension`（默认 `status`）、`title` | 按 `planned / in_progress / blocked / done` 分 |
-| `rank_list` | 排行榜 | 按一个指标排 TOP N | `metric_key`（必填）、`limit`（默认 5）、`title` | 没有排名数据时这块空着，不会报错 |
+| `rank_list` | 排行榜 | 按一个指标排 TOP N | `metric_key`（必填）、`limit`（默认 5）、`title` | 只认 `rank.<指标>.<标签>` 形状的聚合键；部门自己 emit 的指标排不出来（2026-11-02 实测） |
 | `activity_feed` | 动态流 | 按上报时间倒序 | `limit`（默认 10）、`title` | |
 | `record_list` | 记录列表 | 把这一页已提交的记录列出来 | 见下 | 清单页就用它 |
 | `record_detail` | 记录详情 | 一条记录的全部字段 | `fields`、`title` | 从列表点一行整页打开 `?record=<id>`，它显示那一条 |
@@ -275,7 +275,7 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 | `METRIC_UNDEFINED` | 引了不存在的指标 | 本页 emit 一个 `dept.<CODE>.<名>`，或改成引用目录里有的平台指标 |
 | `CAPABILITY_ESCALATION` | 声明了词表外的能力 | 只用那七条 |
 | `CAPABILITY_NOT_IMPLEMENTED` | 写了当前版本还没实现的能力 | 删掉那个没实现的能力 |
-| `MODULE_NOT_WHITELISTED` | 模块名不在白名单 | 只用那 27 个（8 容器 / 7 录入 / 12 展示） |
+| `MODULE_NOT_WHITELISTED` | 模块名不在白名单 | 只用那 29 个（8 容器 / 7 录入 / 14 展示） |
 | `LAYOUT_TOO_DEEP` | 容器套太深 | 最多两层：容器里放容器，叶子在第二层 |
 | `DATA_RULE_VIOLATION` | 数据对不上 | 看它写的路径：部门码/岗位码不存在、字段重复、`display_only` 却 `aggregatable:true` |
 
