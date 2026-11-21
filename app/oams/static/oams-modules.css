@@ -1227,24 +1227,6 @@
 .wh-sub-list-table td { min-width: 120px; vertical-align: top; }
 .wh-sub-list-table .wh-input { width: 100%; }
 
-@media (max-width: 900px) {
-  .wh-sub-list-table,
-  .wh-sub-list-table tbody,
-  .wh-sub-list-table tr,
-  .wh-sub-list-table td { display: block; width: 100%; }
-  .wh-sub-list-table thead {
-    position: absolute; width: 1px; height: 1px; overflow: hidden;
-    clip: rect(0 0 0 0); white-space: nowrap;
-  }
-  .wh-sub-list-table tr { padding: 12px 0; border-bottom: 1px solid var(--oams-line); }
-  .wh-sub-list-table tr:last-child { border-bottom: 0; }
-  .wh-sub-list-table td { min-width: 0; padding: 8px 0; }
-  .wh-sub-list-table td::before {
-    content: attr(data-label); display: block; margin-bottom: 8px;
-    color: var(--oams-muted); font-size: 12px;
-  }
-}
-
 .wh-table-controls .wh-table {
   display: table;
   table-layout: fixed;
