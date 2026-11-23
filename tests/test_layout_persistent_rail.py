@@ -27,6 +27,7 @@ MEASURE_JS = """(() => {
   const top = document.querySelector('header.topbar');
   const b = top ? top.getBoundingClientRect() : { top: 0, width: 0, height: 0 };
   const wide = window.innerWidth >= 761;
+  const mainStyle = getComputedStyle(main);
   return {
     barLeft: Math.round(r.left), barRight: Math.round(r.right),
     barTop: Math.round(r.top), barBottom: Math.round(r.bottom),
@@ -50,6 +51,9 @@ MEASURE_JS = """(() => {
       || (document.documentElement.scrollHeight > window.innerHeight + 1),
     // 内容区不再被左栏占一列：从视口最左边开始。
     mainLeft: Math.round(m.left),
+    mainTopGap: Math.round(m.top - b.bottom),
+    mainTopPadding: mainStyle.paddingTop,
+    mainHeightMode: wide ? 'viewport-minus-statusbar' : 'document-flow',
     // ef101c5（≥761）：主区高度收到 100vh − 44、页底与底栏上沿齐平，
     // 页底与底栏上沿齐平（gap 0），不再靠 44px 内边距让位。
     mainHeight: Math.round(m.height),
@@ -126,6 +130,7 @@ def test_layout_persistent_rail(site, tmp_path) -> None:
               and before.get("band") is True
               and before.get("barGlass") is True
               and before.get("barFloatsOnTop") and before.get("barWideAtRest")
+              and before.get("mainTopPadding") == "80px"
               and narrowed and stays)
         print(("PASS " if ok else "FAIL ") + path +
               f"  bar={before.get('barRight')}x{before.get('barHeight')}"

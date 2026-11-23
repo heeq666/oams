@@ -780,20 +780,17 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .tabs a { background: var(--subtle); }
 
   /* ---- floating capsule shell -------------------------------------------
-     The bar has left the column layout: it floats over the frame, so content
-     scrolls underneath the glass and the narrowing reads as something moving.
-     The frame owns the whole viewport and the content column keeps a 72px
-     gutter at the top for the capsule. */
+     The bar floats over the frame, so content scrolls beneath its glass. Its
+     20px top offset, 40px height and 20px content gap give every page the same
+     20/40/20 geometry. */
   body { display: block; height: 100vh; overflow: hidden; }
   .app-frame { height: 100vh; }
-  .app-frame > main { position: relative; padding: 72px 32px 40px; }
+  .app-frame > main { position: relative; padding: 80px 32px 40px; }
 
-  /* 铺满页（2026-11-21）：这一页只摆一块嵌入的第三方系统时，内容区整块让给对方——
-     不垫白卡、不留内距、不圆角，从顶栏下沿铺到底栏上沿。顶栏是浮层胶囊（顶 20、
-     高 40，栏底 60），底栏固定贴底、总高 --statusbar-h：这两条
-     是量出来的上下沿，所以把内容区 fixed + inset 钉住，不再叠基础规则的 72/40 内距，
-     也不留给卡的内距（嵌入块原来那 186 的顶部保留量就是被这些内距撑出来的）。 */
-  :root { --bare-top: 60px; }
+  /* 铺满页（2026-11-21）：页面只摆嵌入系统时，内容区仍在全局顶栏下方留 20px；
+     内容不垫白卡、不留内部距、不圆角，并铺到底栏上沿。顶栏顶 20、高 40，内容从 80 开始；
+     fixed + inset 只负责钉住内容区上下沿，不再叠加基础规则内距。 */
+  :root { --bare-top: 80px; }
   .app-frame > main.is-bare {
     /* 下沿直接贴到底栏上沿，避免内容区与底栏之间出现空隙。 */
     position: fixed; inset: var(--bare-top) 0 var(--statusbar-h) 0;
@@ -866,7 +863,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     header.topbar .brand .wordmark { display: none; }
     header.topbar .bar-nav a { padding: 0 12px; }
     header.topbar .who .who-role { display: none; }
-    .app-frame > main { padding: 64px 16px 40px; }
+    .app-frame > main { padding: 80px 16px 40px; }
     /* 窄屏表格：表头保持单行（表头折成「类/型」很难看），单元格允许折行。
        nowrap 的单元格在 768 下会把六列表撑出 main，所以只放行 td。 */
     table th { white-space: nowrap; }
@@ -886,8 +883,8 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     body { height: auto; overflow: visible; }
     .app-frame { height: auto; }
     /* 窄屏这条侧栏得真的横过来：上面两条规则里 flex-direction 还是 column，
-       不覆盖就是内容顶上去被吃掉一截。框架整体下移 64（顶栏底边 60 + 4）。 */
-    .app-frame { margin-top: 64px; }
+       不覆盖就是内容顶上去被吃掉一截。框架从顶栏下方统一留 20px 后开始。 */
+    .app-frame { margin-top: 80px; }
     /* The marker must stay rendered: a display:none element never intersects, so
        the capsule would think the page had already scrolled on first paint. */
     .bar-sentinel { height: 1px; }

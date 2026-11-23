@@ -69,6 +69,15 @@ def test_page_tint_keeps_its_content_only_behaviour(source):
     assert "body.has-page-tint .bar-glass" not in clean
 
 
+def test_shell_content_starts_below_the_global_capsule(source):
+    clean = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    assert ".app-frame > main { position: relative; padding: 80px 32px 40px; }" in clean
+    assert ":root { --bare-top: 80px; }" in clean
+    assert "inset: var(--bare-top) 0 var(--statusbar-h) 0" in clean
+    assert ".app-frame > main { padding: 80px 16px 40px; }" in clean
+    assert ".app-frame { margin-top: 80px; }" in clean
+
+
 def test_the_bare_content_area_takes_the_same_colour(source):
     rule = _rule(source, "body.has-page-tint .app-frame > main.is-bare")
     assert "background: var(--page-tint)" in rule
