@@ -318,6 +318,11 @@ def test_list_modules_reads_the_module_registry(registry):
     assert all(pattern["modules"] for pattern in patterns)
     assert all(module["type"] in keys
                for pattern in patterns for module in pattern["modules"])
+    assert all(not modules_contract.validate_module_tree(pattern["modules"])
+               for pattern in patterns)
+    for pattern in patterns:
+        descriptor = good_descriptor(modules=pattern["modules"])
+        assert descriptor_contract.validate_descriptor(descriptor) == []
 
 
 def test_list_modules_layer_filter_and_bad_layer(registry):

@@ -476,7 +476,8 @@ def _module_composition_guide(modules: list[dict[str, Any]]) -> dict[str, Any]:
                 "key": "summary-dashboard",
                 "goal": "汇总本页已声明并计算的指标",
                 "modules": [
-                    {"key": "summary", "type": "metric_grid"},
+                    {"key": "summary", "type": "metric_grid",
+                     "params": {"metric_keys": ["dept.PRODUCTION.sample_done"]}},
                     {"key": "distribution", "type": "status_chart"},
                     {"key": "flow", "type": "flow_strip"},
                 ],
