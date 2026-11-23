@@ -79,6 +79,22 @@ def test_a_multiple_choice_without_options_is_refused():
     assert any("multi_enum 必须给 options" in str(problem) for problem in problems), problems
 
 
+def test_a_single_choice_without_options_is_refused():
+    field = {"key": "category", "label": "类别", "type": "enum",
+             "map_to": "display_only", "aggregatable": False, "example": "办公"}
+    problems = validate_descriptor(_descriptor(fields=[field]))
+    assert any("enum 必须给 options" in str(problem) for problem in problems), problems
+
+
+def test_choice_options_must_be_unique_non_empty_strings():
+    field = {"key": "category", "label": "类别", "type": "enum",
+             "map_to": "display_only", "aggregatable": False, "example": "办公",
+             "options": ["办公", "办公", ""]}
+    problems = validate_descriptor(_descriptor(fields=[field]))
+    assert any("非空字符串" in str(problem) for problem in problems), problems
+    assert any("重复" in str(problem) for problem in problems), problems
+
+
 def test_a_multiple_choice_option_with_a_comma_is_refused():
     fields = [dict(FIELDS[1], options=["红,橙", "蓝"])]
     problems = validate_descriptor(_descriptor(fields=fields))

@@ -100,11 +100,13 @@
 |---|---|---|
 | `key` | 是 | 字段标识 |
 | `label` | 是 | 显示名，用部门术语素材 |
-| `type` | 是 | text / number / percent / date / enum / link / file |
+| `type` | 是 | text / number / percent / date / enum / link / file / member / multi_enum / money / bool / email / phone / auto_no / relation |
 | `required` | 是 | 是否必填 |
 | `map_to` | 是 | 标准字段名，或 `display_only` |
 | `aggregatable` | 是 | 是否参与汇总；map_to 为 display_only 时必须 false |
 | `example` | 是 | 示例值，供试填与校验演示 |
+
+`enum` 与 `multi_enum` 都必须声明非空 `options`，选项必须是互不重复的非空字符串；`multi_enum` 的选项还不能包含逗号。`relation` 还需在 `params.target` 指定本部门已上线页面的 slug；`auto_no` 需在 `params.prefix` 声明编号前缀，可选 `seq_width` 为 1–10（默认 4）。
 
 **标准字段可选值：** work_item_id、title、org_unit_id、position_id、status、blocked_reason、needs_decision、progress_value、note、evidence、display_only。
 

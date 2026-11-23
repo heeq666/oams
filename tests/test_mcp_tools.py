@@ -97,7 +97,7 @@ def good_descriptor(**overrides):
             {"key": "title", "map_to": "title", "type": "text", "label": "标题",
              "aggregatable": False, "example": "AW26-001 羊毛混纺外套"},
             {"key": "status", "map_to": "status", "type": "enum", "label": "状态",
-             "aggregatable": True, "example": "生产"},
+             "aggregatable": True, "example": "生产", "options": ["生产"]},
             {"key": "evidence", "map_to": "evidence", "type": "text", "label": "证据",
              "aggregatable": False, "example": "https://example.invalid/a.png"},
         ],

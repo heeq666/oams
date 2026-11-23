@@ -90,7 +90,7 @@ def base(**overrides):
         ],
         "fields": [
             field("style_no", "title"),
-            field("stage", "status", "enum"),
+            field("stage", "status", "enum", options=["待排产", "打样中", "已完成"]),
             field("percent_done", "progress_value", "percent"),
             field("sample_sheet", "evidence"),
             field("fabric_note", "display_only", aggregatable=False),
@@ -564,7 +564,7 @@ def test_platform_derived_map_to_is_rejected(map_to):
 def test_platform_derived_reject_has_no_other_complaint(map_to):
     # One broken mapping must produce exactly one problem: no bogus vocab error.
     broken = base()
-    broken["fields"].append(field("platform_state", map_to, "enum"))
+    broken["fields"].append(field("platform_state", map_to, "enum", options=["状态"]))
     assert codes(validate_descriptor(broken)) == ["DATA_RULE_VIOLATION"]
 
 
@@ -579,7 +579,7 @@ def test_map_to_status_is_still_legal():
     descriptor = base()
     descriptor["fields"] = [
         field("style_no", "title"),
-        field("stage", "status", "enum"),
+        field("stage", "status", "enum", options=["待排产", "打样中", "已完成"]),
         field("percent_done", "progress_value", "percent"),
         field("sample_sheet", "evidence"),
     ]

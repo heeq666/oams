@@ -181,7 +181,6 @@ def test_declared_query_overrides_record_list_defaults(room):
     module = {"key": "list", "type": "record_list", "params": {"fields": [],
               "page_size": 5, "query_key": "all_titles"}}
     descriptor = _descriptor(module)
-    descriptor = _descriptor(module)
     descriptor["queries"] = {"all_titles": query}
     interface_id = _a_live_page(room, descriptor=descriptor)
     page_row = room["conn"].execute(

@@ -282,25 +282,25 @@ def _check_field_type(problems: _Problems, key: str, field: dict,
     """
     where = f"fields[{key}]"
     kind = field.get("type")
-    if kind == "multi_enum":
+    if kind in ("enum", "multi_enum"):
         options = field.get("options")
         if not isinstance(options, list) or not options:
             problems.add("DATA_RULE_VIOLATION", where,
-                         "multi_enum 必须给 options：多选要有可选项")
+                         f"{kind} 必须给 options：要有可选项")
             return
         seen: list[str] = []
         for option in options:
             if not isinstance(option, str) or not option.strip():
                 problems.add("DATA_RULE_VIOLATION", where,
-                             "multi_enum 的每个选项都要是非空字符串")
+                             f"{kind} 的每个选项都要是非空字符串")
                 continue
-            if "," in option or "，" in option:
+            if kind == "multi_enum" and ("," in option or "，" in option):
                 problems.add("DATA_RULE_VIOLATION", where,
                              f"多选选项「{option}」里不能有逗号：值用逗号分隔，"
                              "选项里再有逗号就拆不回来了")
             if option in seen:
                 problems.add("DATA_RULE_VIOLATION", where,
-                             f"多选选项「{option}」重复了：同一个词不能既当一次")
+                             f"{kind} 选项「{option}」重复了：同一个词不能既当一次")
             seen.append(option)
     elif kind == "money":
         params = field.get("params") or {}
