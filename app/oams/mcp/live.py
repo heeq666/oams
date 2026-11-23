@@ -790,7 +790,9 @@ def _record_action(context: Any, arguments: dict[str, Any]) -> ToolResult:
                interface_id=str(outcome.get("interface_id") or interface_id),
                entry_id=str(outcome.get("entry_id") or entry_id),
                action=outcome.get("action"), from_word=outcome.get("from_word"),
-               to_word=outcome.get("to_word"), status=outcome.get("status"))
+               to_word=outcome.get("to_word"), status=outcome.get("status"),
+               changed=outcome.get("changed", True), result=outcome.get("result"),
+               audit=outcome.get("audit"))
 
 
 @_guarded

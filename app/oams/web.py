@@ -3147,6 +3147,7 @@ def _apply_entry_action(conn, principal, page, entry, action: str, note: str) ->
     # 反过来，从阻塞移到别的状态时把旧原因清掉：留着会让人以为它还在被卡着。
     blocked_reason = reason if target_status == "blocked" else None
     clear_blocked = target_status != "blocked" and entry["status"] == "blocked"
+    changed_fields = ["status"] + ([status_field] if status_field else [])
     if status_field:
         conn.execute(
             """UPDATE oams.interface_entries
@@ -3155,24 +3156,34 @@ def _apply_entry_action(conn, principal, page, entry, action: str, note: str) ->
                                         %s::text[], to_jsonb(%s::text), true),
                       blocked_reason = COALESCE(%s, CASE WHEN %s THEN NULL
                                                          ELSE blocked_reason END)
-                WHERE entry_id = %s""",
+                WHERE entry_id = %s AND interface_id = %s AND status_entry = 'active'""",
             (target_status, [status_field], target_word, blocked_reason, clear_blocked,
-             entry["entry_id"]))
+             entry["entry_id"], entry["interface_id"]))
     else:
         conn.execute(
             """UPDATE oams.interface_entries
                   SET status = %s,
                       blocked_reason = COALESCE(%s, CASE WHEN %s THEN NULL
                                                          ELSE blocked_reason END)
-                WHERE entry_id = %s""",
-            (target_status, blocked_reason, clear_blocked, entry["entry_id"]))
-    api.audit(conn, principal["member_id"], "interface_entry.transitioned", "interface_entry",
+                WHERE entry_id = %s AND interface_id = %s AND status_entry = 'active'""",
+            (target_status, blocked_reason, clear_blocked, entry["entry_id"], entry["interface_id"]))
+    event_type = "interface_entry.transitioned"
+    api.audit(conn, principal["member_id"], event_type, "interface_entry",
               entry["entry_id"],
               f"把「{entry['title']}」从「{word}」改成「{target_word}」"
               + (f"｜{reason}" if reason else ""),
-              {"from": word, "to": target_word, "action": action})
+              {"from": word, "to": target_word, "action": action,
+               "changed_fields": changed_fields},
+              metadata={"interface_id": str(entry["interface_id"]),
+                        "changed_fields": changed_fields})
+    result = {"kind": "transitioned", "action": action, "from_word": word,
+              "to_word": target_word, "status": target_status,
+              "changed_fields": changed_fields}
     return {"entry_id": str(entry["entry_id"]), "action": action, "from_word": word,
-            "to_word": target_word, "status": target_status, "note": reason or None}
+            "to_word": target_word, "status": target_status, "note": reason or None,
+            "changed": True, "result": result,
+            "audit": {"event_type": event_type, "subject_type": "interface_entry",
+                      "subject_id": str(entry["entry_id"])}}
 
 
 def _return_to(raw: Any, fallback: str) -> str:

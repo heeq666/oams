@@ -431,6 +431,20 @@ def test_the_ai_presses_an_action_and_the_record_moves(world, monkeypatch, tmp_p
                                          "action": "collect"})
     assert moved.ok is True, moved.payload
     assert moved.payload["from_word"] == "待取" and moved.payload["to_word"] == "已取"
+    assert moved.payload["changed"] is True
+    assert moved.payload["result"] == {
+        "kind": "transitioned",
+        "action": "collect",
+        "from_word": "待取",
+        "to_word": "已取",
+        "status": "done",
+        "changed_fields": ["status", "state_word"],
+    }
+    assert moved.payload["audit"] == {
+        "event_type": "interface_entry.transitioned",
+        "subject_type": "interface_entry",
+        "subject_id": entry_id,
+    }
 
     read = _call("oams_read_entries", {"interface_id": interface_id})
     entry = read.payload["entries"][0]
