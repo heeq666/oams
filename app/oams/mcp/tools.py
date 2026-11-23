@@ -452,6 +452,37 @@ def _module_composition_guide(modules: list[dict[str, Any]]) -> dict[str, Any]:
             "容器最多嵌套两层，page_nav 和 tabs 只能放在页面最外层",
             "record_list 与 record_detail 配对时，列表行可打开对应详情",
         ],
+        "patterns": [
+            {
+                "key": "record-collection",
+                "goal": "收集一条进度记录并查看已提交内容",
+                "modules": [
+                    {"key": "entry", "type": "progress_row"},
+                    {"key": "records", "type": "record_list"},
+                    {"key": "detail", "type": "record_detail"},
+                ],
+                "notes": ["字段与状态仍需按部门需求声明", "记录列表与详情应使用同一页的字段定义"],
+            },
+            {
+                "key": "decision-board",
+                "goal": "按状态查看工作并打开记录详情",
+                "modules": [
+                    {"key": "work", "type": "board", "params": {"group_by": "status"}},
+                    {"key": "detail", "type": "record_detail"},
+                ],
+                "notes": ["group_by 必须改成页面实际声明的状态字段 key", "状态列由 status_map 决定"],
+            },
+            {
+                "key": "summary-dashboard",
+                "goal": "汇总本页已声明并计算的指标",
+                "modules": [
+                    {"key": "summary", "type": "metric_grid"},
+                    {"key": "distribution", "type": "status_chart"},
+                    {"key": "flow", "type": "flow_strip"},
+                ],
+                "notes": ["展示模块只能引用本页声明的指标", "没有可用指标时先移除对应展示模块"],
+            },
+        ],
     }
 
 

@@ -311,6 +311,13 @@ def test_list_modules_reads_the_module_registry(registry):
     assert set(guide["recommended"]["collect"]) <= keys
     assert {"record_list", "record_detail"} <= set(guide["recommended"]["review"])
     assert guide["rules"]
+    patterns = guide["patterns"]
+    assert {pattern["key"] for pattern in patterns} == {
+        "record-collection", "decision-board", "summary-dashboard"
+    }
+    assert all(pattern["modules"] for pattern in patterns)
+    assert all(module["type"] in keys
+               for pattern in patterns for module in pattern["modules"])
 
 
 def test_list_modules_layer_filter_and_bad_layer(registry):
