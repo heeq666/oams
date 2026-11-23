@@ -303,6 +303,14 @@ def test_list_modules_reads_the_module_registry(registry):
     assert result.payload["count"] == 30
     assert set(result.payload["by_layer"]) == {"container", "input", "display"}
     assert len(result.payload["by_layer"]["container"]) == 8
+    guide = result.payload["composition"]
+    keys = {module["key"] for module in modules}
+    assert guide["version"] == "1"
+    assert set(guide["recommended"]) == {"start", "collect", "review", "summarize"}
+    assert set(guide["recommended"]["start"]) <= keys
+    assert set(guide["recommended"]["collect"]) <= keys
+    assert {"record_list", "record_detail"} <= set(guide["recommended"]["review"])
+    assert guide["rules"]
 
 
 def test_list_modules_layer_filter_and_bad_layer(registry):
@@ -310,6 +318,14 @@ def test_list_modules_layer_filter_and_bad_layer(registry):
     assert container.ok is True
     assert {m["layer"] for m in container.payload["modules"]} == {"container"}
     assert container.payload["count"] == 8
+    # Filtering modules must not discard the full composition guidance.
+    guide_keys = container.payload["composition"]["recommended"]
+    assert "record_list" in guide_keys["review"]
+
+    display = registry.call("list_modules", {"layer": "display"}, session_id="s")
+    assert display.ok is True
+    assert display.payload["count"] == 14
+    assert "record_detail" in display.payload["composition"]["recommended"]["review"]
 
     bad = registry.call("list_modules", {"layer": "nope"}, session_id="s")
     assert bad.ok is False

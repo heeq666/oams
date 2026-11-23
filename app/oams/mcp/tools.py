@@ -425,6 +425,36 @@ def _aggregates_preview(descriptor: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # Read-only tools
 # --------------------------------------------------------------------------- #
+def _module_composition_guide(modules: list[dict[str, Any]]) -> dict[str, Any]:
+    """给目录调用方一份可直接照着拼的组合规则。
+
+    模块注册表回答“有哪些积木”，这里回答“先放什么、哪些能套”。规则只引用
+    当前目录里的 key，避免说明书与注册表分叉；目录筛选后仍返回完整指南，调用方
+    不会因为按 layer 过滤就失去组合边界。
+    """
+    keys = {str(module.get("key")) for module in modules}
+    return {
+        "version": "1",
+        "layers": {
+            "container": "只排版，放在页面根或其他容器里",
+            "input": "负责填写一条记录，可产生字段值",
+            "display": "只读展示记录、状态或汇总",
+        },
+        "recommended": {
+            "start": [key for key in ("rows", "columns", "card") if key in keys],
+            "collect": [key for key in ("progress_row", "table", "blocker_list") if key in keys],
+            "review": [key for key in ("record_list", "record_detail", "board") if key in keys],
+            "summarize": [key for key in ("metric_grid", "status_chart", "flow_strip") if key in keys],
+        },
+        "rules": [
+            "容器只排版，文字和数据放在录入块或展示块",
+            "录入块用于填报，展示块用于查看；不要把展示块当作输入控件",
+            "容器最多嵌套两层，page_nav 和 tabs 只能放在页面最外层",
+            "record_list 与 record_detail 配对时，列表行可打开对应详情",
+        ],
+    }
+
+
 def _t_list_modules(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     try:
         modules = _module_catalog(args.get("layer"))
@@ -435,7 +465,9 @@ def _t_list_modules(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     by_layer: dict[str, list[str]] = {}
     for module in modules:
         by_layer.setdefault(str(module.get("layer")), []).append(str(module.get("key")))
-    return _ok(modules=modules, count=len(modules), by_layer=by_layer)
+    all_modules = _module_catalog()
+    return _ok(modules=modules, count=len(modules), by_layer=by_layer,
+                composition=_module_composition_guide(all_modules))
 
 
 def _t_list_canonical_fields(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -784,8 +816,8 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="list_modules",
         description=(
-            "列出模块注册表（container/input/display 三层，21 个白名单模块）及其参数、"
-            "可消费/产出的标准字段、是否可汇总。descriptor 里的 modules[].type 只能取这里的 key。"
+            "列出模块注册表（container/input/display 三层）及其参数、可消费/产出的标准字段、"
+            "是否可汇总和推荐组合方式。descriptor 里的 modules[].type 只能取这里的 key。"
         ),
         input_schema=_schema({
             "layer": {"type": "string", "enum": ["container", "input", "display"],
