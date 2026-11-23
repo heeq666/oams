@@ -375,6 +375,7 @@ _register(
                         choices=("reported_at_desc", "reported_at_asc", "title_asc")),
          "page_size": _param("int", default=10, minimum=5, maximum=50),
          "show_mine": _param("bool", default=False),
+          "query_key": _param("str", default=""),
          # 允许筛选的字段 key：空列表＝不显示筛选条。只认这一页声明过的字段，
          # 写错一个在保存时就报 FIELD_UNKNOWN（否则那一栏永远是空的、也不报错）。
          "filter": _param("list[str]", default=[]),
@@ -393,7 +394,8 @@ _register(
         # group_by 不在这里标 required：缺它时要在校验器里报一句「看板要指定按哪个
         # 字段分列」——参数声明那句「是必填的，你没写」读的人不知道「按什么分」。
         {"group_by": _param("str", default=""),
-         "fields": _param("list[str]", default=[])},
+         "fields": _param("list[str]", default=[]),
+          "query_key": _param("str", default="")},
     ),
     # 条件提醒（2026-11-21 加，第 29 个键）：条件满足才出现的一条提醒，点开就是那
     # 几条记录。display 层、不产生字段值、不进录入块；aggregatable 默认 None——它是

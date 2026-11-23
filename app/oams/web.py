@@ -1615,6 +1615,10 @@ def _board_context(conn, *, descriptor: dict, fields: list[dict], member_id: Any
     的那一条只用来判断「还有更多」，不进页面。
     """
     params = params_of(node)
+    query_key = str(params.get("query_key") or "").strip()
+    query = (descriptor.get("queries") or {}).get(query_key, {}) if query_key else {}
+    if isinstance(query, dict):
+        params = {**params, **query}
     group_by = str(params.get("group_by") or "")
     fields_by_key = {field["key"]: field for field in fields if field.get("key")}
     if group_by not in fields_by_key:
@@ -1744,12 +1748,17 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
     choices = _field_choices(conn, descriptor, page.get("org_unit_id"))
     list_params = params_of(list_node) if list_node is not None else {}
     detail_params = params_of(detail_node) if detail_node is not None else {}
+    query_key = str(list_params.get("query_key") or "").strip()
+    query = (descriptor.get("queries") or {}).get(query_key, {}) if query_key else {}
+    if not isinstance(query, dict):
+        query = {}
+    effective = {**list_params, **query}
     # 首屏口径：作者在模块参数里写了只看本人时就按他写的，网址显式给了就听网址。
-    declared_mine = bool(list_params.get("show_mine"))
+    declared_mine = bool(effective.get("show_mine"))
     show_mine = declared_mine if args["show_mine"] is None else bool(args["show_mine"])
     # 排序同理：作者写 sort: "title_asc" 就是首屏按标题排；网址显式给了 sort 就听网址。
     # 模块参数写错名字在 descriptor 校验阶段就报（sort 声明带 choices），这里只兜网址。
-    declared_sort = str(list_params.get("sort") or "reported_at_desc")
+    declared_sort = str(effective.get("sort") or "reported_at_desc")
     if declared_sort not in RECORD_SORTS:
         # 校验阶段就该挡住（sort 的声明带 choices），这里只是不让旧数据把页面打 500。
         declared_sort = "reported_at_desc"
@@ -1761,10 +1770,10 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
     # 搜索与筛选：字段 key 只认这一页声明过、且模块 filter 里点名的（白名单取列名，
     # 不拼串）。名字不认识的参数当没写——页面照常出来，不因为它报 500。
     fields_by_key = {field["key"]: field for field in fields}
-    declared_filters = [str(key) for key in (list_params.get("filter") or [])
+    declared_filters = [str(key) for key in (effective.get("filter") or [])
                         if isinstance(key, str) and key in fields_by_key]
     wanted_filters = _records_filters(request, declared_filters)
-    q = args["q"] if list_params.get("search") else None
+    q = args["q"] if effective.get("search") else None
     declared_actions = entry_actions(descriptor) if list_params.get("action") else []
 
     rows: list[dict[str, Any]] = []
@@ -1772,10 +1781,10 @@ def _records_context(conn, *, request: Request, page: dict, descriptor: dict,
     pages = 1
     page_no = 1
     size = RECORD_PAGE_SIZE
-    list_fields = _record_fields(fields, list_params.get("fields"))
+    list_fields = _record_fields(fields, effective.get("fields"))
     if list_node is not None:
         try:
-            size = min(50, max(5, int(list_params.get("page_size") or RECORD_PAGE_SIZE)))
+            size = min(50, max(5, int(effective.get("page_size") or RECORD_PAGE_SIZE)))
         except (TypeError, ValueError):
             size = RECORD_PAGE_SIZE
         total = _record_count(conn, active_id=active_id, fields=fields_by_key,

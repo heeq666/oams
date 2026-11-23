@@ -605,6 +605,40 @@ def _t_get_plugin(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     return _ok(**row.to_dict(), versions=[v.summary() for v in ctx.store.versions(plugin_id)])
 
 
+def _t_copy_plugin(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    source_id = str(args.get("source_plugin_id") or "")
+    source = _resolve_version(ctx, source_id, args.get("version_no"))
+    if source is None:
+        return _fail(ERR_PLUGIN_NOT_FOUND, f"plugin {source_id!r} does not exist")
+    new_id = str(args.get("plugin_id") or "").strip()
+    if not new_id or new_id == source_id:
+        return _fail(ERR_INVALID_ARGUMENTS, "plugin_id must be a new, non-empty identifier")
+    descriptor = copy.deepcopy(source.descriptor)
+    descriptor.setdefault("meta", {})
+    if isinstance(descriptor["meta"], dict):
+        descriptor["meta"].pop("upgrade_report", None)
+    descriptor["interface_id"] = new_id
+    descriptor["name"] = str(args.get("name") or source.name).strip()
+    descriptor["org_unit_code"] = str(args.get("org_unit_code") or source.org_unit_code)
+    descriptor["meta"] = dict(descriptor.get("meta") or {})
+    descriptor["meta"]["based_on"] = {"plugin_id": source_id, "version_no": source.version_no}
+    try:
+        errors = _validate(ctx, descriptor)
+    except ContractError as error:
+        return _fail(ERR_CONTRACT_UNAVAILABLE, str(error))
+    try:
+        row = ctx.store.create_draft(plugin_id=new_id,
+                                     org_unit_code=descriptor["org_unit_code"],
+                                     name=descriptor["name"], descriptor=descriptor,
+                                     actor=ACTOR_AGENT)
+    except StoreError as error:
+        return _fail(error.code, str(error))
+    return _ok(plugin_id=row.plugin_id, version_no=row.version_no, status=row.status,
+               valid=not errors, errors=errors, descriptor=descriptor,
+               copied_from={"plugin_id": source_id, "version_no": source.version_no},
+               data_copied=False)
+
+
 def _t_list_plugins(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     rows = ctx.store.list_plugins(org_unit_code=args.get("org_unit_code"),
                                   status=args.get("status"))
@@ -900,6 +934,20 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         capability=CAP_PLUGIN_READ,
         handler=_t_get_plugin,
         read_only=True,
+    ),
+    ToolSpec(
+        name="copy_plugin",
+        description=("把指定版本的插件描述复制成新的部门草稿；只复制页面描述，不复制任何业务记录，"
+                     "并在 meta.based_on 记录来源版本。"),
+        input_schema=_schema({
+            "source_plugin_id": _PLUGIN_ID,
+            "version_no": {"type": "integer", "minimum": 1},
+            "plugin_id": _PLUGIN_ID,
+            "org_unit_code": {"type": "string"},
+            "name": {"type": "string", "minLength": 1, "maxLength": 120},
+        }, required=["source_plugin_id", "plugin_id"]),
+        capability=CAP_PLUGIN_WRITE_DRAFT,
+        handler=_t_copy_plugin,
     ),
     ToolSpec(
         name="list_plugins",

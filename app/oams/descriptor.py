@@ -135,7 +135,8 @@ REJECT_CODES: tuple[str, ...] = (
 )
 
 #: Top-level keys that only a v0.2 descriptor may carry.
-V02_ONLY_TOP_LEVEL_KEYS = ("capabilities", "metrics", "entry_edit")
+V02_ONLY_TOP_LEVEL_KEYS = ("capabilities", "metrics", "entry_edit", "queries")
+QUERY_SORTS = ("reported_at_desc", "reported_at_asc", "title_asc")
 ENTRY_EDIT_FIELDS = frozenset({"title", "blocked_reason", "needs_decision",
                                "progress_value", "note", "evidence", "extra"})
 
@@ -1028,7 +1029,8 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
                        field_keys: set[str], mapped_fields: set[str],
                        produced: set[str], strict_v02: bool,
                        org_unit_code: str = "", emitted: set[str] | None = None,
-                       status_words: set[str] | None = None) -> None:
+                       status_words: set[str] | None = None,
+                       queries: dict[str, Any] | None = None) -> None:
     """v0.2 module rules: registry whitelist, nesting, params, field consumption."""
     # Structural gate first (types, versions, container iron law, depth).
     for message in validate_module_tree(modules):
@@ -1036,6 +1038,7 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
     _check_page_nav(problems, modules)
     _check_tabs(problems, modules)
     _check_record_modules(problems, modules, field_keys)
+    _check_query_references(problems, modules, queries or {})
     _check_steps(problems, modules)
     _check_embeds(problems, modules)
     _check_board(problems, modules, fields)
@@ -1192,6 +1195,52 @@ def fields_by_key(fields: list[dict], key: str) -> dict | None:
         if isinstance(field, dict) and field.get("key") == key:
             return field
     return None
+
+
+def _check_query_references(problems: _Problems, modules: Any,
+                           queries: dict[str, Any]) -> None:
+    for module, path in _iter_modules(modules):
+        if module.get("type") not in {"record_list", "board"}:
+            continue
+        params = _module_params(module)
+        key = params.get("query_key")
+        if key and key not in queries:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.query_key",
+                         f"references unknown query {key!r}")
+
+
+def _check_queries(problems: _Problems, descriptor: dict, field_keys: set[str]) -> None:
+    queries = descriptor.get("queries")
+    if queries is None:
+        return
+    if not isinstance(queries, dict):
+        problems.add("DATA_RULE_VIOLATION", "queries", "queries must be an object keyed by query name")
+        return
+    for key, query in queries.items():
+        path = f"queries[{key}]"
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", key):
+            problems.add("DATA_RULE_VIOLATION", path, "query key must be a lowercase identifier")
+        if not isinstance(query, dict):
+            problems.add("DATA_RULE_VIOLATION", path, "query definition must be an object")
+            continue
+        unknown = set(query) - {"fields", "filter", "search", "sort", "page_size", "show_mine"}
+        if unknown:
+            problems.add("DATA_RULE_VIOLATION", path, f"unsupported query properties: {sorted(unknown)}")
+        fields = query.get("fields", [])
+        if not isinstance(fields, list) or any(not isinstance(item, str) or item not in field_keys for item in fields):
+            problems.add("FIELD_UNKNOWN", f"{path}.fields", "fields must list declared field keys")
+        filters = query.get("filter", [])
+        if not isinstance(filters, list) or any(not isinstance(item, str) or item not in field_keys for item in filters):
+            problems.add("FIELD_UNKNOWN", f"{path}.filter", "filter must list declared field keys")
+        sort = query.get("sort", "reported_at_desc")
+        if sort not in QUERY_SORTS:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.sort", f"sort must be one of {QUERY_SORTS}")
+        size = query.get("page_size", 10)
+        if isinstance(size, bool) or not isinstance(size, int) or not 5 <= size <= 50:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.page_size", "page_size must be an integer from 5 to 50")
+        for flag in ("search", "show_mine"):
+            if flag in query and not isinstance(query[flag], bool):
+                problems.add("DATA_RULE_VIOLATION", f"{path}.{flag}", f"{flag} must be boolean")
 
 
 def _check_v01_only_legacy(problems: _Problems, descriptor: dict, version: str) -> None:
@@ -1463,11 +1512,13 @@ def validate_descriptor(descriptor: dict[str, Any],
         _check_modules_legacy(problems, modules, fields, field_keys, mapped_fields, produced)
     else:
         # v0.2 lets the structural gate speak for itself (empty / non-list trees).
+        _check_queries(problems, descriptor, field_keys)
         _check_modules_v02(problems, modules, fields, field_keys, mapped_fields,
                            produced, strict_v02, _org_unit_code(descriptor),
                            emitted_metric_keys(descriptor),
                            status_words=(set((descriptor.get("status_map") or {}).keys())
-                                         | set(STANDARD_STATUSES)))
+                                         | set(STANDARD_STATUSES)),
+                           queries=(descriptor.get("queries") if isinstance(descriptor.get("queries"), dict) else {}))
 
     # No executable or credential material anywhere in the document.
     # _walk 收集 (path, key)，由这里决定文案：v0.1 保持原裸格式，v0.2 走

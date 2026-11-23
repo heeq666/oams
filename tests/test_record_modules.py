@@ -175,6 +175,25 @@ def test_someone_elses_entry_is_not_mine(room):
     assert records["rows"][0]["mine"] is False
 
 
+def test_declared_query_overrides_record_list_defaults(room):
+    query = {"fields": ["title"], "filter": [], "search": True,
+             "sort": "title_asc", "page_size": 20, "show_mine": False}
+    module = {"key": "list", "type": "record_list", "params": {"fields": [],
+              "page_size": 5, "query_key": "all_titles"}}
+    descriptor = _descriptor(module)
+    descriptor = _descriptor(module)
+    descriptor["queries"] = {"all_titles": query}
+    interface_id = _a_live_page(room, descriptor=descriptor)
+    page_row = room["conn"].execute(
+        "SELECT * FROM oams.interfaces WHERE interface_id = %s", (interface_id,)).fetchone()
+    for title in ("Z-last", "A-first", "M-middle"):
+        _entry(room, interface_id, title=title)
+    records = _records(room, page_row, descriptor)
+    assert records["page_size"] == 20
+    assert list(records["rows"][0]["values"]) == ["title"]
+    assert [row["values"]["title"] for row in records["rows"]] == ["A-first", "M-middle", "Z-last"]
+
+
 def test_selected_fields_and_their_labels_come_back_in_order(room):
     """选了两列就只给这两列，顺序照写的来；列头标签跟着走，模板不自己猜。"""
     interface_id, descriptor, page_row = _live(

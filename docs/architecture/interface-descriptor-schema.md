@@ -30,6 +30,7 @@
 | 键 | 必填 | 说明 |
 |---|---|---|
 | `schema_version` | 是 | 描述格式版本，底座据此校验 |
+| `queries` | 否（v0.2） | 可复用的记录查询声明；列表与看板用模块参数 `query_key` 引用 |
 | `interface_id` | 是 | 界面唯一标识，部门内可用 slug |
 | `name` | 是 | 界面名称，给人看 |
 | `org_unit_code` | 是 | 所属部门代码 |
@@ -40,6 +41,10 @@
 | `status_map` | 是 | 部门状态词 → 标准状态 |
 | `rules` | 是 | 校验规则 |
 | `meta` | 是 | 作者、版本、审核状态 |
+
+### 可复用查询（schema v0.2）
+
+`queries` 是只描述筛选和排序的声明，不包含 SQL、脚本或可执行表达式。每个名称对应 `{fields, filter, search, sort, page_size, show_mine}`，字段 key 必须来自本页 `fields`，`sort` 只能是 `reported_at_desc`、`reported_at_asc` 或 `title_asc`，`page_size` 为 5–50。`record_list` 和 `board` 用 `params.query_key` 引用；未写 `queries` 的旧页面继续使用模块自身参数。
 
 ## modules[]
 

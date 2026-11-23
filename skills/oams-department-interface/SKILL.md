@@ -168,6 +168,7 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 - `search`：`true` 就出一个搜索框，按**标题**搜。
 - `action`：`true` 才在每行给动作按钮——按钮来自页面顶层的 `actions`（谁当前状态落在动作的 `from` 里，谁就看得见那颗按钮）。**页面没配 `actions` 就没有按钮**，别只开这个开关。
 - 另外三个：`sort` 取 `reported_at_desc`（默认）/ `reported_at_asc` / `title_asc`；`page_size` 5–50（默认 10）；`show_mine` 给一个「只看我的」开关；`fields` 选要露哪几列。
+- 多个列表或看板要复用同一口径时，在页面顶层 `queries` 按名称声明 `{fields, filter, search, sort, page_size, show_mine}`，然后在 `record_list` 或 `board` 的 `params.query_key` 写这个名称。旧页面仍可直接在模块参数里声明。
 
 **`record_list` 与 `record_detail` 是一对**：列表里点一行，整页打开 `?record=<id>`；同一页放一块 `record_detail`，它就显示那一条的全部字段（`fields` 选露哪些）。没放 `record_detail`，点行就没有落点。
 

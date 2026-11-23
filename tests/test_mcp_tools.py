@@ -53,6 +53,7 @@ TOOL_NAMES = {
     "list_metric_catalog",
     "get_plugin",
     "list_plugins",
+    "copy_plugin",
     "preview_descriptor",
     "create_draft_plugin",
     "patch_draft_module",
@@ -180,7 +181,7 @@ def seed(registry, descriptor=None, plugin_id="prod-sample-board"):
 # --------------------------------------------------------------------------- #
 def test_registry_exposes_exactly_the_twelve_contract_tools():
     names = [spec.name for spec in TOOL_SPECS]
-    assert len(names) == 12
+    assert len(names) == 13
     assert set(names) == TOOL_NAMES
     assert len(names) == len(set(names)), "tool names must be unique"
     assert set(TOOLS_BY_NAME) == TOOL_NAMES
@@ -248,7 +249,7 @@ def test_sdk_adapter_accepts_every_schema():
     tools = [types.Tool(name=s["name"], description=s["description"],
                         input_schema=s["inputSchema"])
              for s in server.tool_schemas()]
-    assert len(tools) == 12
+    assert len(tools) == 13
     dumped = [tool.model_dump(by_alias=True, exclude_none=True) for tool in tools]
     assert all("inputSchema" in d for d in dumped)
     assert [d["name"] for d in dumped] == [spec.name for spec in TOOL_SPECS]
@@ -865,6 +866,22 @@ def test_get_plugin_can_read_one_version_or_the_head(registry):
     assert first.ok is True
     assert first.payload["version_no"] == 1
     assert "待办" not in (first.payload["descriptor"]["status_map"] or {})
+
+
+def test_copy_plugin_creates_valid_new_draft_without_business_data(registry):
+    source_id = seed(registry)
+    copied = registry.call("copy_plugin", {"source_plugin_id": source_id,
+                                           "plugin_id": "copied-board",
+                                           "org_unit_code": "PRODUCTION",
+                                           "name": "复制的看板"})
+    assert copied.ok is True, copied.to_dict()
+    assert copied.payload["status"] == "draft"
+    assert copied.payload["version_no"] == 1
+    assert copied.payload["data_copied"] is False
+    assert copied.payload["descriptor"]["interface_id"] == "copied-board"
+    assert copied.payload["descriptor"]["meta"]["based_on"] == {
+        "plugin_id": source_id, "version_no": 1}
+    assert registry.call("get_plugin", {"plugin_id": source_id}).payload["descriptor"]["interface_id"] == source_id
 
 
 def test_get_plugin_reports_unknown_plugins(registry):

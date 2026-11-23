@@ -199,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "upgrade":
         try:
             upgraded, hints = upgrade_file(args.path)
+            from oams.upgrade import upgrade_report
+            report = upgrade_report(load_descriptor(args.path))
         except PluginFileError as exc:
             print(str(exc), file=sys.stderr)
             return 2
@@ -214,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
                 "ok": not any(h.startswith("转换后仍有校验问题：") for h in hints),
                 "descriptor": upgraded,
                 "hints": hints,
+                "report": report,
             }
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:

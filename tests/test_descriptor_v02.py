@@ -32,6 +32,17 @@ from oams.descriptor import (  # noqa: E402
 KNOWN = {"known_org_unit_codes": {"PRODUCTION"}, "known_position_codes": {"PRODUCTION_LEAD"}}
 
 
+def test_declared_query_protocol_accepts_and_rejects_fields():
+    valid = base(queries={"open_items": {"fields": ["style_no"], "filter": ["stage"],
+                                      "search": True, "sort": "title_asc", "page_size": 20,
+                                      "show_mine": True}})
+    assert validate_descriptor(valid) == []
+    invalid = base(queries={"OpenItems": {"fields": ["missing"]}})
+    errors = validate_descriptor(invalid)
+    assert any("queries[OpenItems]" in error for error in errors)
+    assert any("queries[OpenItems].fields" in error for error in errors)
+
+
 def field(key, map_to, type_="text", aggregatable=True, **extra):
     payload = {
         "key": key,

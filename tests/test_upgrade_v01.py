@@ -67,6 +67,21 @@ def test_fixture_upgrades_to_schema_0_2():
     assert upgraded["schema_version"] == CURRENT_SCHEMA_VERSION
 
 
+def test_upgrade_report_is_machine_readable_and_does_not_mutate_source():
+    from oams.upgrade import upgrade_report
+
+    original = load_fixture()
+    snapshot = copy.deepcopy(original)
+    report = upgrade_report(original)
+    assert report["from_schema"] == LEGACY_SCHEMA_VERSION
+    assert report["to_schema"] == CURRENT_SCHEMA_VERSION
+    assert report["changed"] is True
+    assert report["module_count_before"] > 0
+    assert report["module_count_after"] > 0
+    assert report["manual_review_required"] is bool(report["hints"])
+    assert original == snapshot
+
+
 def test_upgraded_fixture_passes_validate_descriptor():
     upgraded, _hints = upgrade_descriptor(load_fixture())
     assert validate_descriptor(upgraded) == []
@@ -423,6 +438,9 @@ def test_plugin_cli_upgrade_json_outputs_hints(tmp_path, capsys):
     assert payload["ok"] is True
     assert payload["descriptor"]["schema_version"] == CURRENT_SCHEMA_VERSION
     assert payload["hints"]
+    assert payload["report"]["from_schema"] == LEGACY_SCHEMA_VERSION
+    assert payload["report"]["to_schema"] == CURRENT_SCHEMA_VERSION
+    assert payload["report"]["manual_review_required"] is True
 
 
 def test_plugin_cli_upgrade_reports_a_missing_file(capsys):
