@@ -54,7 +54,7 @@ from oams import (admin_labels, api, collab, files as evidence_files, metrics, r
                   security, sensitive_fields)
 from oams.config import settings
 from oams.db import connection
-from oams.descriptor import (STANDARD_STATUSES, action_applies, action_for,
+from oams.descriptor import (STANDARD_STATUSES, action_applies, action_for, declared_operations,
                              action_target_status, entry_actions,
                              recorded_approval_gaps, validate_descriptor)
 from oams.render import (EMBED_PROBE_TIMEOUT, RenderError, bare_page, display_text,
@@ -2638,14 +2638,15 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         # `rollup` above already holds the numbers this page declared (`dept.*`);
         # without handing them to the renderer every display module shows "—",
         # because a metric_card cannot compute anything by itself.
-        rendered = render_interface(descriptor, values=values, include_unbound=True,
-                                    aggregates=rollup.get("aggregates") or {},
-                                    lookup=lookup_html,
-                                    records=records, request=request,
-                                    choices=field_choices, embeds=embeds,
-                                    # 靠授权跨部门进来时，页面标题旁加一枚小图标，
-                                    # 这句话放进它的 title/aria-label——不再占一整行。
-                                    title_note=access_note or "")
+        render_args = dict(values=values, aggregates=rollup.get("aggregates") or {},
+                           lookup=lookup_html, records=records, request=request,
+                           choices=field_choices, embeds=embeds,
+                           title_note=access_note or "")
+        rendered = render_interface(descriptor, include_unbound=True, **render_args)
+        rendered_input = render_interface(descriptor, include_unbound=True,
+                                          module_filter="input", **render_args)
+        rendered_display = render_interface(descriptor, include_unbound=False,
+                                            module_filter="display", **render_args)
     except RenderError as exc:
         return _render_failed(request, page=page, exc=exc, org_name=unit["name"],
                               back_href=f"/departments/{org_unit_id}", back_label="返回部门")
@@ -2679,7 +2680,9 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         "can_build": unit_owned,
         # 靠授权跨部门进来时的一句话「谁开的」；本部门与系统管理员看自己的页时是 None。
         "access_note": access_note,
-        "current": page, "page": page, "rendered": rendered, "recent": recent,
+        "current": page, "page": page, "rendered": rendered,
+        "rendered_input": rendered_input, "rendered_display": rendered_display,
+        "recent": recent,
         "preview": page["status"] != "active", "draft_mode": page["status"] != "active",
         "page_status_label": {"draft": "待提交审核", "pending": "审核中"}.get(page["status"], page["status"]),
         "live_version": live_version,
@@ -2710,6 +2713,7 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         "file_csrf": _form_token(request, ENTRY_FILE_PURPOSE),
         "work_item_csrf": _form_token(request, "oams:work-item-form:v1"),
         "can_manage_work_items": can_manage_work_items,
+        "page_operations": declared_operations(descriptor),
         # The page holds two different forms (fill it in, submit it for review),
         # so it carries a token for each; a token minted for one must not pass the other.
         "csrf": _form_token(request, "oams:interface-form:v1"),

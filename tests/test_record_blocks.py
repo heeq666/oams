@@ -269,6 +269,8 @@ def test_the_filter_bar_is_one_get_form_that_comes_back_to_this_page():
     assert 'name="show_mine" value="0"' in html
     assert 'name="sort" value="reported_at_desc"' in html
     assert ">筛选<" in html
+    assert 'formmethod="get"' in html
+    assert 'formaction="/departments/DESIGN/page"' in html
 
 
 def test_a_page_that_did_not_ask_for_search_draws_no_search_box():

@@ -2116,6 +2116,8 @@ def _render(descriptor: dict, values: dict | None, aggregates: dict | None,
             embeds: dict | None = None) -> str:
     if mode not in MODES:
         raise RenderError(f"mode: 未知视角 {mode!r}")
+    if not nodes_of(descriptor.get("modules") or []):
+        return ""
     problems = _structural_problems(descriptor)
     if problems:
         raise RenderError("; ".join(problems))
@@ -2151,6 +2153,36 @@ def _render(descriptor: dict, values: dict | None, aggregates: dict | None,
             f'<div class="wh-interface-body">{blocks}</div></div>')
 
 
+def _filter_module_tree(nodes: list, mode: str | None) -> list:
+    """Keep input or display modules while preserving their container tree."""
+    if mode not in ("input", "display"):
+        return list(nodes)
+    kept = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        children = node.get("children")
+        if isinstance(children, list):
+            child_nodes = _filter_module_tree(children, mode)
+            if not child_nodes:
+                continue
+            copy = dict(node)
+            copy["children"] = child_nodes
+            kept.append(copy)
+            continue
+        key = str(node.get("type") or "")
+        spec = resolve_spec(key)
+        is_input = bool(spec is not None and spec.layer == "input" and spec.produces)
+        if mode == "input":
+            # 记录列表/详情只读模块必须离开录入 POST；其它展示块保留，
+            # 因为它们可能承载页面动作或为录入模块提供上下文。
+            if is_input or key not in {"record_list", "record_detail"}:
+                kept.append(node)
+        elif not is_input:
+            kept.append(node)
+    return kept
+
+
 def render_interface(descriptor: dict, values: dict | None = None,
                      aggregates: dict[str, float] | None = None,
                      lookup: str = "",
@@ -2159,7 +2191,8 @@ def render_interface(descriptor: dict, values: dict | None = None,
                      records: dict | None = None,
                      request: object | None = None,
                      choices: dict | None = None,
-                     embeds: dict | None = None) -> str:
+                     embeds: dict | None = None,
+                     module_filter: str | None = None) -> str:
     """Department viewpoint: input modules render widgets, display modules real numbers.
 
     ``lookup`` is the already-rendered result block a lookup box should show on a
@@ -2167,7 +2200,11 @@ def render_interface(descriptor: dict, values: dict | None = None,
     has asked yet", which is the box's own prompt -- so the renderer never talks to
     the database and never decides what a query means.
     """
-    return _render(descriptor, values, aggregates, mode="edit", lookup=lookup,
+    selected = descriptor
+    if module_filter in ("input", "display"):
+        selected = dict(descriptor)
+        selected["modules"] = _filter_module_tree(nodes_of(descriptor), module_filter)
+    return _render(selected, values, aggregates, mode="edit", lookup=lookup,
                    include_unbound=include_unbound, title_note=title_note,
                    records=records, request=request, choices=choices, embeds=embeds)
 

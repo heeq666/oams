@@ -307,4 +307,4 @@ def test_switching_pages_decides_whether_the_form_is_drawn(room):
     assert "提交汇报" not in on_list.text
     assert "本页只用于查看" in on_list.text
     assert "提交汇报" in on_fill.text
-    assert 'name="title"' in on_fill.text
+    assert f'<form method="post" action="{path}">' in on_fill.text

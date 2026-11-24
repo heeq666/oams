@@ -1,6 +1,18 @@
 {% extends "base.html" %}
 {% block title %}{{ unit.name }} · OAMS{% endblock %}
 {% block content %}
+{% from "modules/partials/components.html" import drawer, drawer_button %}
+{% if page %}
+{% set create_work_item_operation = (page_operations | selectattr("type", "equalto", "create_work_item") | first) %}
+<div class="wh-page-head">
+  <h1>{{ page.name }}</h1>
+  {% if can_manage_work_items and create_work_item_operation %}
+  <div class="wh-page-actions">
+    {{ drawer_button("create-work-item", create_work_item_operation.label, fallback_href="/admin/work-items") }}
+  </div>
+  {% endif %}
+</div>
+{% else %}<h1>{{ unit.name }}</h1>{% endif %}
 {# 这一页谁能看：一枚小徽章跟在页面标题后面，浮在标题行右端。
    用页面列表、填写页上已有的说法（公开 = 全公司公共模板），不另造词；只在当前这一页标一次。
    只显示——改的地方在「页面设置」，权限判据不往模板里复制一份。
@@ -75,10 +87,11 @@
       {% if can_fill and has_entry_modules %}
       <form method="post" action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <div class="card{% if bare_page %} is-bare{% endif %}">{{ page_visibility() }}{{ rendered | safe }}</div>
+        <div class="card{% if bare_page %} is-bare{% endif %}">{{ page_visibility() }}{{ rendered_input | safe }}</div>
         <p class="sub">提交后由填报岗位负责；AI 整理的文字请先核对事实。</p>
         <button type="submit">{{ '保存试填' if page.status != 'active' else '提交汇报' }}</button>
       </form>
+      <div class="card{% if bare_page %} is-bare{% endif %}">{{ rendered_display | safe }}</div>
       {% else %}
       {# 不画表单的两种情形：别的部门共享过来的人（只能看），以及这一页本来就没有
          录入型模块、只有查看块（没有可填的东西，页面自己会说一句「本页只用于查看」）。
@@ -263,36 +276,26 @@
       </div>
       {% endif %}
 
-      {% if can_manage_work_items %}
-      {# Without a work item there is nothing to link to, so the department page
-         also carries the creation form -- otherwise the chain is uncompletable. #}
-      <div class="card" style="margin-top:16px">
-        <div class="row1">
-          <strong>新建工作项</strong>
-          <span class="pos">先有工作项，条目才能进公司汇总</span>
-        </div>
+      {% if can_manage_work_items and create_work_item_operation %}
+      {% call drawer("create-work-item", create_work_item_operation.title) %}
+        <p class="sub">先有工作项，条目才能进公司汇总。</p>
+        {% if link_positions %}
         <form method="post" action="/admin/work-items" class="field">
           <input type="hidden" name="csrf" value="{{ work_item_csrf }}">
           <label for="new-wi-title">事项名称</label>
-          <input id="new-wi-title" name="title" maxlength="300" required
-                 placeholder="例如 AW24 针织外套打样">
+          <input id="new-wi-title" name="title" maxlength="300" required placeholder="例如 AW24 针织外套打样">
           <label for="new-wi-position">负责岗位</label>
-          <select id="new-wi-position" name="position_id">
-            {% for pos in link_positions %}
-            <option value="{{ pos.position_id }}">{{ pos.position_code }} · {{ pos.title }}</option>
-            {% endfor %}
+          <select id="new-wi-position" name="position_id" required>
+            {% for pos in link_positions %}<option value="{{ pos.position_id }}">{{ pos.position_code }} · {{ pos.title }}</option>{% endfor %}
           </select>
           <label for="new-wi-kind">类型</label>
-          <select id="new-wi-kind" name="kind">
-            <option value="project">project</option>
-            <option value="routine">routine</option>
-            <option value="adhoc">adhoc</option>
-          </select>
+          <select id="new-wi-kind" name="kind"><option value="project">项目</option><option value="routine">常规</option><option value="adhoc">临时</option></select>
           <button type="submit">新建</button>
-          {% if not link_positions %}<span class="pos">本部门尚无岗位，请先在「岗位目录」建立岗位。</span>{% endif %}
         </form>
-      </div>
+        {% else %}<p>本部门尚无岗位，请先在「岗位目录」建立岗位。</p>{% endif %}
+      {% endcall %}
       {% endif %}
+
     {% else %}
       <div class="card">
         <h2 style="margin-top:0">{{ unit.name }}</h2>

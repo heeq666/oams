@@ -32,6 +32,16 @@ from oams.descriptor import (  # noqa: E402
 KNOWN = {"known_org_unit_codes": {"PRODUCTION"}, "known_position_codes": {"PRODUCTION_LEAD"}}
 
 
+def test_declared_page_operation_is_whitelisted_and_has_no_arbitrary_target():
+    valid = base(operations=[{"key": "create_work_item", "label": "新建工作项",
+                             "title": "新建工作项", "type": "create_work_item"}])
+    assert validate_descriptor(valid) == []
+    invalid = base(operations=[{"key": "create_work_item", "label": "任意操作", "title": "任意操作",
+                                "type": "create_work_item", "url": "/danger"}])
+    errors = validate_descriptor(invalid)
+    assert any("operations[0]" in error and "unsupported" in error for error in errors)
+
+
 def test_declared_query_protocol_accepts_and_rejects_fields():
     valid = base(queries={"open_items": {"fields": ["style_no"], "filter": ["stage"],
                                       "search": True, "sort": "title_asc", "page_size": 20,
@@ -124,6 +134,7 @@ def test_constants_are_frozen():
         "CAPABILITY_NOT_IMPLEMENTED",
         "MODULE_NOT_WHITELISTED", "LAYOUT_TOO_DEEP", "DATA_RULE_VIOLATION",
         "ACTION_UNKNOWN_STATE", "ACTION_DUPLICATE_KEY", "ACTION_TOO_MANY",
+        "OPERATION_INVALID_SHAPE", "OPERATION_DUPLICATE_KEY", "OPERATION_TOO_MANY",
     )
     # Whatever is marked unimplemented must still be a *declared* capability:
     # otherwise the mark points at nothing, and a later removal from the frozen

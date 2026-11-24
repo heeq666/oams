@@ -30,9 +30,14 @@
   的打开动作，重复引入只跑一次。
 #}
 
-{% macro drawer_button(id, label, variant="wh-btn-sm") %}
+{% macro drawer_button(id, label, variant="wh-btn-sm", fallback_href="") %}
+{% if fallback_href %}
+<a class="{{ variant }}" href="{{ fallback_href }}" commandfor="{{ id }}" command="show-modal"
+   data-wh-drawer-open="{{ id }}" data-wh-drawer-fallback>{{ label }}</a>
+{% else %}
 <button type="button" class="{{ variant }}" commandfor="{{ id }}" command="show-modal"
         data-wh-drawer-open="{{ id }}">{{ label }}</button>
+{% endif %}
 {% endmacro %}
 
 {% macro drawer(id, title) %}
@@ -135,8 +140,11 @@
   document.addEventListener("click", function (event) {
     var trigger = event.target.closest("[data-wh-drawer-open]");
     if (trigger) {
-      event.preventDefault();
-      open(trigger.getAttribute("data-wh-drawer-open"));
+      var target = document.getElementById(trigger.getAttribute("data-wh-drawer-open"));
+      if (target && target.showModal) {
+        event.preventDefault();
+        open(trigger.getAttribute("data-wh-drawer-open"));
+      }
       return;
     }
     var closer = event.target.closest("[data-wh-drawer-close]");

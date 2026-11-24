@@ -35,6 +35,13 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   main { margin: 0; padding: 24px 24px 64px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
   h2 { font-size: 16px; margin: 24px 0 12px; }
+  .wh-page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+  .wh-page-head h1 { margin: 0; }
+  .wh-page-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+  .wh-page-actions a, .wh-page-actions button { height: 30px; }
+  @media (max-width: 560px) {
+    .wh-page-head { align-items: flex-start; flex-direction: column; }
+  }
   .sub { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); padding: 16px; }
   /* 权限弹窗：容器圆角走卡片档 26，内距 16；宽度夹在视口里，窄屏也不许横滚。 */

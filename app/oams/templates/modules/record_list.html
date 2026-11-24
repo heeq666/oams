@@ -50,7 +50,8 @@
     {#- 开关与排序是这一页的现状，随筛选一起提交；不带它们，搜一下就等于把开关关了。 -#}
     <input type="hidden" name="show_mine" value="{{ '1' if data.get('show_mine') else '0' }}">
     <input type="hidden" name="sort" value="{{ data.get('sort') or '' }}">
-    <button class="wh-btn-sm" type="submit">筛选</button>
+    {# 记录列表可能和录入模块同在一个外层表单；覆盖为 GET，不能触发录入 POST。 #}
+    <button class="wh-btn-sm" type="submit" formmethod="get" formaction="{{ form_action }}">筛选</button>
   </form>
   {% endif %}
   {% if data %}

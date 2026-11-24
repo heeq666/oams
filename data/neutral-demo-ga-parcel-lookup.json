@@ -11,6 +11,14 @@
     "entries:read:dept",
     "aggregate:read:dept"
   ],
+  "operations": [
+    {
+      "key": "create_work_item",
+      "label": "新建工作项",
+      "title": "新建工作项",
+      "type": "create_work_item"
+    }
+  ],
   "modules": [
     {
       "key": "layout",

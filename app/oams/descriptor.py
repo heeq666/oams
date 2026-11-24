@@ -132,11 +132,17 @@ REJECT_CODES: tuple[str, ...] = (
     "ACTION_UNKNOWN_STATE",
     "ACTION_DUPLICATE_KEY",
     "ACTION_TOO_MANY",
+    "OPERATION_INVALID_SHAPE",
+    "OPERATION_DUPLICATE_KEY",
+    "OPERATION_TOO_MANY",
 )
 
 #: Top-level keys that only a v0.2 descriptor may carry.
-V02_ONLY_TOP_LEVEL_KEYS = ("capabilities", "metrics", "entry_edit", "queries")
+V02_ONLY_TOP_LEVEL_KEYS = ("capabilities", "metrics", "entry_edit", "queries", "operations")
 QUERY_SORTS = ("reported_at_desc", "reported_at_asc", "title_asc")
+OPERATION_LIMIT = 8
+OPERATION_TYPES = frozenset({"create_work_item"})
+OPERATION_INPUT_TYPES = frozenset({"title", "position_id", "kind"})
 ENTRY_EDIT_FIELDS = frozenset({"title", "blocked_reason", "needs_decision",
                                "progress_value", "note", "evidence", "extra"})
 
@@ -403,6 +409,51 @@ def _check_status_map(problems: _Problems, descriptor: dict) -> None:
         if target not in STANDARD_STATUSES:
             problems.add("STATUS_UNMAPPED", f"status_map[{word}]",
                          f"{target!r} is not one of {STANDARD_STATUSES}")
+
+
+def _check_operations(problems: _Problems, descriptor: dict) -> None:
+    raw = descriptor.get("operations")
+    if raw is None:
+        return
+    if not isinstance(raw, list):
+        problems.add("OPERATION_INVALID_SHAPE", "operations", "must be a list")
+        return
+    if len(raw) > OPERATION_LIMIT:
+        problems.add("OPERATION_TOO_MANY", "operations", f"at most {OPERATION_LIMIT} operations")
+    seen = set()
+    for index, operation in enumerate(raw):
+        path = f"operations[{index}]"
+        if not isinstance(operation, dict):
+            problems.add("OPERATION_INVALID_SHAPE", path, "must be an object")
+            continue
+        unknown = sorted(set(operation) - {"key", "label", "title", "type"})
+        if unknown:
+            problems.add("OPERATION_INVALID_SHAPE", path, f"unsupported properties: {unknown}")
+        key = operation.get("key")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", key):
+            problems.add("OPERATION_INVALID_SHAPE", f"{path}.key", "must be a lowercase identifier")
+        elif key in seen:
+            problems.add("OPERATION_DUPLICATE_KEY", f"{path}.key", f"{key!r} is declared twice")
+        else:
+            seen.add(key)
+        for name in ("label", "title"):
+            if not isinstance(operation.get(name), str) or not operation[name].strip():
+                problems.add("OPERATION_INVALID_SHAPE", f"{path}.{name}", "must be a non-empty string")
+        if operation.get("type") not in OPERATION_TYPES:
+            problems.add("OPERATION_INVALID_SHAPE", f"{path}.type", "must be a registered operation type")
+        elif operation.get("type") in OPERATION_TYPES and key != operation.get("type"):
+            problems.add("OPERATION_INVALID_SHAPE", f"{path}.key",
+                         "key must match the registered operation type")
+        if "inputs" in operation:
+            problems.add("OPERATION_INVALID_SHAPE", f"{path}.inputs",
+                         "inputs are fixed by the registered operation type")
+
+
+def declared_operations(descriptor: dict[str, Any] | None) -> list[dict[str, Any]]:
+    raw = descriptor.get("operations") if isinstance(descriptor, dict) else None
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict) and item.get("type") in OPERATION_TYPES]
 
 
 def _check_entry_edit(problems: _Problems, descriptor: dict, fields: list[dict]) -> None:
@@ -1498,6 +1549,7 @@ def validate_descriptor(descriptor: dict[str, Any],
 
     _check_status_map(problems, descriptor)
     _check_actions(problems, descriptor)
+    _check_operations(problems, descriptor)
     _check_entry_edit(problems, descriptor, fields)
 
     _check_v01_only_legacy(problems, descriptor, version)

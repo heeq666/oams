@@ -1,0 +1,36 @@
+"""工作台统一操作入口与弹窗样例的模板契约。"""
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATES = ROOT / "app" / "oams" / "templates"
+
+
+def test_work_item_action_uses_the_shared_drawer_and_permission_gate():
+    page = (TEMPLATES / "department_workbench.html").read_text(encoding="utf-8")
+    components = (TEMPLATES / "modules" / "partials" / "components.html").read_text(encoding="utf-8")
+
+    assert '{% from "modules/partials/components.html" import drawer, drawer_button %}' in page
+    assert "if can_manage_work_items and create_work_item_operation" in page
+    assert 'drawer_button("create-work-item", create_work_item_operation.label, fallback_href="/admin/work-items")' in page
+    assert '{% call drawer("create-work-item", create_work_item_operation.title) %}' in page
+    assert 'action="/admin/work-items"' in page
+    assert 'data-wh-drawer-open="{{ id }}"' in components
+    demo = (ROOT / "data" / "neutral-demo-ga-parcel-lookup.json").read_text(encoding="utf-8")
+    assert '"type": "create_work_item"' in demo
+
+
+def test_work_item_form_is_not_left_as_a_second_bottom_card():
+    page = (TEMPLATES / "department_workbench.html").read_text(encoding="utf-8")
+
+    assert page.count('drawer("create-work-item", create_work_item_operation.title)') == 1
+    assert page.count('action="/admin/work-items"') == 1
+    assert "<strong>新建工作项</strong>" not in page
+
+
+def test_drawer_button_keeps_a_real_link_when_the_dialog_is_unavailable():
+    components = (TEMPLATES / "modules" / "partials" / "components.html").read_text(encoding="utf-8")
+
+    assert 'href="{{ fallback_href }}"' in components
+    assert "if (target && target.showModal)" in components
+    assert "event.preventDefault();" in components
