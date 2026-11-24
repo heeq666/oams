@@ -40,13 +40,38 @@
 {% endif %}
 {% endmacro %}
 
+{% macro modal_button(id, label, variant="wh-btn-line", fallback_href="") %}
+{% if fallback_href %}
+<a class="{{ variant }}" href="{{ fallback_href }}" commandfor="{{ id }}" command="show-modal"
+   data-wh-drawer-open="{{ id }}" data-wh-drawer-fallback>{{ label }}</a>
+{% else %}
+<button type="button" class="{{ variant }}" commandfor="{{ id }}" command="show-modal"
+         data-wh-drawer-open="{{ id }}">{{ label }}</button>
+{% endif %}
+{% endmacro %}
+
 {% macro drawer(id, title) %}
 <dialog class="wh-ui wh-drawer" id="{{ id }}" aria-labelledby="{{ id }}-title" data-wh-drawer>
   <header class="wh-drawer-head">
     <h3 class="wh-drawer-title" id="{{ id }}-title">{{ title }}</h3>
     <button type="button" class="wh-drawer-close" data-wh-drawer-close aria-label="关闭">
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        <path d="M4 4l8 8M12 4l-8-8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      </svg>
+    </button>
+  </header>
+  <div class="wh-drawer-body">{{ caller() if caller is defined else "" }}</div>
+</dialog>
+{{ components_script() }}
+{% endmacro %}
+
+{% macro modal(id, title) %}
+<dialog class="wh-ui wh-modal" id="{{ id }}" aria-labelledby="{{ id }}-title" data-wh-drawer>
+  <header class="wh-drawer-head">
+    <h3 class="wh-drawer-title" id="{{ id }}-title">{{ title }}</h3>
+    <button type="button" class="wh-drawer-close" data-wh-drawer-close aria-label="关闭">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M4 4l8 8M12 4l-8-8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
       </svg>
     </button>
   </header>

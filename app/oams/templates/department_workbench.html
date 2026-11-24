@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 {% block title %}{{ unit.name }} · OAMS{% endblock %}
 {% block content %}
-{% from "modules/partials/components.html" import drawer, drawer_button %}
+{% from "modules/partials/components.html" import modal, modal_button %}
 {% if page %}
 {% set create_work_item_operation = (page_operations | selectattr("type", "equalto", "create_work_item") | first) %}
 <div class="wh-page-head">
   <h1>{{ page.name }}</h1>
   {% if can_manage_work_items and create_work_item_operation %}
   <div class="wh-page-actions">
-    {{ drawer_button("create-work-item", create_work_item_operation.label, fallback_href="/admin/work-items") }}
+    {{ modal_button("create-work-item", create_work_item_operation.label, fallback_href="/admin/work-items") }}
   </div>
   {% endif %}
 </div>
@@ -277,7 +277,7 @@
       {% endif %}
 
       {% if can_manage_work_items and create_work_item_operation %}
-      {% call drawer("create-work-item", create_work_item_operation.title) %}
+      {% call modal("create-work-item", create_work_item_operation.title) %}
         <p class="sub">先有工作项，条目才能进公司汇总。</p>
         {% if link_positions %}
         <form method="post" action="/admin/work-items" class="field">

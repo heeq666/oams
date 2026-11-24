@@ -600,10 +600,17 @@ def test_the_drawer_hangs_on_the_right_edge_and_takes_one_width_tier():
     assert declaration(drawer, "position") == "fixed"
     assert declaration(drawer, "inset") == "0 0 0 auto"
     assert declaration(drawer, "width") == "min(var(--oams-drawer-w), 100%)"
-    # 浮层档圆角：只圆靠内容区的两角，贴边那侧是直角。
     assert declaration(drawer, "border-radius") == (
         "var(--oams-radius-card) 0 0 var(--oams-radius-card)"
     )
+
+
+def test_the_modal_is_centered_and_respects_viewport_gutters():
+    modal = only_rule(".wh-modal")
+    assert declaration(modal, "position") == "fixed"
+    assert declaration(modal, "inset") == "50% auto auto 50%"
+    assert declaration(modal, "width") == "min(var(--oams-drawer-w), calc(100vw - 32px))"
+    assert declaration(modal, "border-radius") == "var(--oams-radius-card)"
 
 
 def test_the_drawer_body_scrolls_inside_the_panel():
@@ -619,6 +626,14 @@ def test_a_closed_drawer_is_hidden_and_an_open_one_slides_in():
     opened = only_rule(".wh-drawer[open]")
     assert declaration(opened, "display") == "flex"
     assert declaration(opened, "animation").startswith("wh-drawer-in var(--oams-float-ms)")
+
+
+def test_an_open_modal_uses_the_centered_entry_animation():
+    closed = only_rule(".wh-modal:not([open])")
+    assert declaration(closed, "display") == "none"
+    opened = only_rule(".wh-modal[open]")
+    assert declaration(opened, "display") == "flex"
+    assert declaration(opened, "animation").startswith("wh-modal-in var(--oams-float-ms)")
 
 
 def test_the_scrim_uses_the_token_not_a_hand_written_grey():
