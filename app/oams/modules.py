@@ -478,6 +478,14 @@ _register(
 # --------------------------------------------------------------------------- #
 
 
+_register(_spec(
+    "external_lookup", "外部查询", "display",
+    "按关键词查询管理员登记的数据源，按声明顺序展示分区。",
+    {"source": _param("str", required=True), "sections": _param("list[str]", required=True),
+     "label": _param("str", default="关键词")},
+))
+
+
 def get_module(key: str) -> ModuleSpec | None:
     """Return the spec for `key`, or None when the key is not registered."""
     if not isinstance(key, str):

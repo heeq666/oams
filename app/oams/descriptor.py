@@ -1190,6 +1190,17 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
         # 查件框按一个标准字段查本页条目：那个字段必须真的被这一页的某个字段映射到，
         # 否则输入框问的是一个这页根本不记录的字段——查不到不是「本页没有这个单号」，
         # 是配置错了。只查映射关系，不查数据（渲染器那侧也不许查库）。
+        if spec.key == "external_lookup":
+            source = params.get("source")
+            sections = params.get("sections")
+            def valid_key(value):
+                return isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,47}", value)
+            if not valid_key(source):
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.source", "填写已登记的数据源名称")
+            if (not isinstance(sections, list) or not 1 <= len(sections) <= 6
+                    or not all(valid_key(key) for key in sections) or len(set(sections)) != len(sections)):
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.sections", "填写 1 至 6 个不同的分区名称")
+
         if spec.key == "lookup_box":
             raw_key_field = params.get("key_field")
             named = raw_key_field.strip() if isinstance(raw_key_field, str) else ""

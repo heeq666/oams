@@ -41,7 +41,7 @@ INPUT_KEYS = {
 }
 DISPLAY_KEYS = {
     "metric_card", "metric_grid", "flow_strip", "status_chart", "rank_list",
-    "activity_feed", "note_block", "lookup_box", "record_list", "record_detail",
+    "activity_feed", "note_block", "lookup_box", "record_list", "record_detail", "external_lookup",
     "steps", "embed_frame", "board", "notice_rule",
 }
 
@@ -152,6 +152,7 @@ MODULES: dict[str, dict] = {
     "rank_list": {"type": "rank_list", "params": {"metric_key": "dept.DESIGN.qty", "limit": 2}},
     "activity_feed": {"type": "activity_feed", "params": {"limit": 1}},
     "note_block": {"type": "note_block", "params": {"text": "这一页说明打样口径。"}},
+    "external_lookup": {"type": "external_lookup", "key": "catalog", "params": {"source": "catalog", "sections": ["stock"]}},
     "lookup_box": {"type": "lookup_box", "params": {"key_field": "order_no"}},
     "image_block": {"type": "image_block",
                     "params": {"src": "https://example.com/style-aw26-001.jpg",
@@ -204,7 +205,7 @@ BY_LAYER = [(key, get_module(key).layer) for key in ALL_KEYS]
 
 
 def test_registry_is_the_frozen_table():
-    assert len(MODULE_REGISTRY) == 30
+    assert len(MODULE_REGISTRY) == 31
     assert set(MODULE_REGISTRY) == CONTAINER_KEYS | INPUT_KEYS | DISPLAY_KEYS
     assert set(known_module_keys()) == set(MODULE_REGISTRY)
 

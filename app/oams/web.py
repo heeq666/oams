@@ -52,6 +52,7 @@ from pydantic import ValidationError
 
 from oams import (admin_labels, api, collab, files as evidence_files, metrics, review as review_rules,
                   security, sensitive_fields)
+from oams import external_sources
 from oams.config import settings
 from oams.db import connection
 from oams.descriptor import (STANDARD_STATUSES, action_applies, action_for, declared_operations,
@@ -2508,6 +2509,35 @@ def department_lookup(request: Request, org_unit_id: UUID, interface_id: UUID,
     return HTMLResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
 
+def _external_queries(request, descriptor, page, unit, unit_owned):
+    """只在通用工作台读取当前启用页的登记来源。"""
+    output = {}
+    selected = request.query_params.get("source_block")
+    query = request.query_params.get("source_q", "")
+
+    def walk(nodes):
+        for node in nodes:
+            if node.get("type") != "external_lookup":
+                yield from walk(node.get("children") or [])
+            else:
+                yield node
+
+    for node in walk(descriptor.get("modules") or []):
+        params = params_of(node)
+        source = settings.external_sources.get(params.get("source"))
+        key = node.get("key")
+        sections = params.get("sections") or []
+        address = f"{unit['org_code']}/{page['slug']}"
+        if (page["status"] != "active" or not unit_owned or not source or address not in source.pages
+                or not sections or any(section not in source.sections for section in sections)):
+            output[key] = {"state": "disabled", "query": ""}
+        elif selected == key:
+            output[key] = {**external_sources.search(source, query, sections), "query": query[:100]}
+        else:
+            output[key] = {"state": "idle", "query": ""}
+    return output
+
+
 def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UUID,
                     interface_id: UUID, *, saved: str | None = None, error: str | None = None,
                     archived: str | None = None,
@@ -2627,6 +2657,9 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         # 成员名单与关联记录候选都要在 with 里查好：连接一关，渲染时的任何查询都会炸成 500。
         field_choices = _field_choices(conn, descriptor, page["org_unit_id"])
     descriptor = page["descriptor"]
+    external = _external_queries(request, descriptor, page, unit, unit_owned)
+    if external:
+        records = {**(records or {}), "external": external}
     fields = [f for f in descriptor.get("fields", []) if isinstance(f, dict) and f.get("key")]
     if values is None:
         values = _interface_values(fields, latest)
@@ -2717,7 +2750,8 @@ def _workbench_page(request: Request, principal: dict[str, Any], org_unit_id: UU
         # The page holds two different forms (fill it in, submit it for review),
         # so it carries a token for each; a token minted for one must not pass the other.
         "csrf": _form_token(request, "oams:interface-form:v1"),
-        "review_csrf": _form_token(request, "oams:page-form:v1")}, status_code=status_code)
+        "review_csrf": _form_token(request, "oams:page-form:v1")}, status_code=status_code,
+        headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"} if external else None)
 
 
 @router.post("/departments/{org_unit_id}/{interface_id}")

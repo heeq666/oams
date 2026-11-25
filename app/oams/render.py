@@ -1675,6 +1675,9 @@ _ENV.globals.update({
     "tabs_uid": tabs_uid,
     "uid_for": uid_for,
     "lookup_result": lookup_result,
+    "requested_tab": requested_tab,
+    "external_result": lambda module: (_state().records or {}).get("external", {}).get(
+        module.get("key"), {"state": "preview", "query": ""}),
     "display_time": display_time,
     "page_records": page_records,
     "sub_list_state": sub_list_state,
@@ -2176,7 +2179,7 @@ def _filter_module_tree(nodes: list, mode: str | None) -> list:
         if mode == "input":
             # 记录列表/详情只读模块必须离开录入 POST；其它展示块保留，
             # 因为它们可能承载页面动作或为录入模块提供上下文。
-            if is_input or key not in {"record_list", "record_detail"}:
+            if is_input or key not in {"record_list", "record_detail", "external_lookup"}:
                 kept.append(node)
         elif not is_input:
             kept.append(node)

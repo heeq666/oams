@@ -1,3 +1,4 @@
+from oams.external_sources import Source
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -37,6 +38,8 @@ class Settings(BaseSettings):
     # stale the moment the season rolls over, and reporting on every wave at once
     # would mix a live season with last year's leftovers.
     default_wave: str | None = None
+
+    external_sources: dict[str, Source] = {}
 
     model_config = SettingsConfigDict(env_prefix="OAMS_", env_file=".env", extra="ignore")
 
