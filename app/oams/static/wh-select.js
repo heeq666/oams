@@ -29,10 +29,10 @@
     return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   }
 
-  // 原生对话框可能在顶层，挂到 body 的自定义面板无法在里面操作。
   function isEnhanceable(el) {
     return el && el.tagName === 'SELECT' && !el.multiple && el.size <= 1 && !el.disabled &&
-      !coarsePointer() && !el.closest('dialog[open]');
+      !coarsePointer() && !!window.whPopover &&
+      (!el.closest('dialog[open]') || typeof HTMLElement.prototype.showPopover === 'function');
   }
 
   function optionsOf(select) {
@@ -177,11 +177,13 @@
       gap: 6,
       minWidth: 168,
       matchTrigger: true,
+      dialog: select.closest('dialog[open]'),
       manual: true,          // 开关由下面的委托管
       onClose: teardown
     });
     if (!inst) return;
     inst.open();
+    if (!inst) return;
     select.classList.add('is-open');
     select.setAttribute('aria-controls', list.id);
     if (active >= 0) {
@@ -196,6 +198,9 @@
 
   // 点一下原生 select：拦掉系统弹出层，改用我们的面板。
   document.addEventListener('mousedown', function (event) {
+    var row = event.target.closest ? event.target.closest('.wh-opt') : null;
+    // 点选项时焦点留在 select，避免在 mouseup 选值前触发关闭。
+    if (inst && row && inst.panel.contains(row)) { event.preventDefault(); return; }
     var select = event.target.closest ? event.target.closest('select') : null;
     if (!isEnhanceable(select)) return;
     event.preventDefault();

@@ -158,12 +158,21 @@ def test_the_select_delegates_to_the_carrier():
     )
 
 
-def test_dialog_select_keeps_native_mouse_and_keyboard_interaction():
+def test_dialog_select_uses_anchored_top_layer_with_native_fallback():
     script = (STATIC / "wh-select.js").read_text(encoding="utf-8")
-    assert "!el.closest('dialog[open]')" in script
+    assert "dialog: select.closest('dialog[open]')" in script
+    assert "typeof HTMLElement.prototype.showPopover === 'function'" in script
+    carrier = (STATIC / "wh-popover.js").read_text(encoding="utf-8")
+    assert "var host = dialog || document.body" in carrier
+    assert "inst.panel.showPopover()" in carrier
+    assert "inst.panel.hidePopover()" in carrier
+    assert "rect.top - panelHeight - inst.gap : below" in carrier
+    assert "var roomDown = window.innerHeight - below - MARGIN" in carrier
+    assert "row && inst.panel.contains(row)" in script
     for event in ("mousedown", "keydown"):
         listener = script.split(f"document.addEventListener('{event}', function (event) {{", 1)[1]
-        assert listener.index("if (!isEnhanceable(select)) return;") < listener.index("event.preventDefault();")
+        select_path = listener.split("var select =", 1)[1]
+        assert select_path.index("if (!isEnhanceable(select)) return;") < select_path.index("event.preventDefault();")
     assert "function open(select) {\n    if (!isEnhanceable(select)) return;" in script
 
 
