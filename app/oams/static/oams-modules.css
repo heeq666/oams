@@ -1537,6 +1537,10 @@
 .wh-modal .wh-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px;
   flex: none; padding: 16px; border-bottom: 1px solid var(--oams-line); }
 .wh-modal .wh-drawer-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px; }
+.wh-work-item-modal .wh-drawer-head { border-bottom: 0; padding-bottom: 8px; }
+.wh-work-item-modal .wh-drawer-body { padding-top: 8px; }
+.wh-work-item-modal .sub { margin-bottom: 8px; }
+.wh-work-item-modal .wh-work-item-form > .wh-work-item-submit { margin-top: 12px; }
 @keyframes wh-modal-in {
   from { transform: translate(-50%, calc(-50% + 8px)); opacity: 0; }
   to { transform: translate(-50%, -50%); opacity: 1; }

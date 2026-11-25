@@ -277,7 +277,7 @@
       {% endif %}
 
       {% if can_manage_work_items and create_work_item_operation %}
-      {% call modal("create-work-item", create_work_item_operation.title, compact=true) %}
+      {% call modal("create-work-item", create_work_item_operation.title, compact=true, class_name="wh-work-item-modal") %}
         <p class="sub">先有工作项，条目才能进公司汇总。</p>
         {% if link_positions %}
         <form method="post" action="/admin/work-items" class="field wh-work-item-form">
