@@ -70,8 +70,11 @@
   <header class="wh-drawer-head">
     <h3 class="wh-drawer-title" id="{{ id }}-title">{{ title }}</h3>
     <button type="button" class="wh-drawer-close" data-wh-drawer-close aria-label="关闭">
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M4 4l8 8M12 4l-8-8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      {# Lucide x：保留上游几何，只缩放显示尺寸。 #}
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M18 6 6 18"/>
+        <path d="m6 6 12 12"/>
       </svg>
     </button>
   </header>

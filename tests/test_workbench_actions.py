@@ -12,10 +12,12 @@ def test_work_item_action_uses_the_shared_modal_and_permission_gate():
 
     assert '{% from "modules/partials/components.html" import modal, modal_button %}' in page
     assert "if can_manage_work_items and create_work_item_operation" in page
-    assert 'modal_button("create-work-item", create_work_item_operation.label, fallback_href="/admin/work-items")' in page
+    assert 'modal_button("create-work-item", create_work_item_operation.label, variant="btn", fallback_href="/admin/work-items")' in page
     assert '{% call modal("create-work-item", create_work_item_operation.title) %}' in page
     assert 'action="/admin/work-items"' in page
     assert 'data-wh-drawer-open="{{ id }}"' in components
+    assert '<path d="M18 6 6 18"/>' in components
+    assert '<path d="m6 6 12 12"/>' in components
     assert 'macro modal_button(id, label, variant="wh-btn-line"' in components
     demo = (ROOT / "data" / "neutral-demo-ga-parcel-lookup.json").read_text(encoding="utf-8")
     assert '"type": "create_work_item"' in demo

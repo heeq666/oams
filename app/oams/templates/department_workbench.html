@@ -8,7 +8,7 @@
   <h1>{{ page.name }}</h1>
   {% if can_manage_work_items and create_work_item_operation %}
   <div class="wh-page-actions">
-    {{ modal_button("create-work-item", create_work_item_operation.label, fallback_href="/admin/work-items") }}
+    {{ modal_button("create-work-item", create_work_item_operation.label, variant="btn", fallback_href="/admin/work-items") }}
   </div>
   {% endif %}
 </div>
