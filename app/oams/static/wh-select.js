@@ -29,8 +29,10 @@
     return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   }
 
+  // 原生对话框可能在顶层，挂到 body 的自定义面板无法在里面操作。
   function isEnhanceable(el) {
-    return el && el.tagName === 'SELECT' && !el.multiple && el.size <= 1 && !el.disabled && !coarsePointer();
+    return el && el.tagName === 'SELECT' && !el.multiple && el.size <= 1 && !el.disabled &&
+      !coarsePointer() && !el.closest('dialog[open]');
   }
 
   function optionsOf(select) {
@@ -126,6 +128,7 @@
   }
 
   function open(select) {
+    if (!isEnhanceable(select)) return;
     close(false);
     var options = optionsOf(select);
     if (!options.length) return;

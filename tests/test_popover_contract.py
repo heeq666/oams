@@ -158,6 +158,15 @@ def test_the_select_delegates_to_the_carrier():
     )
 
 
+def test_dialog_select_keeps_native_mouse_and_keyboard_interaction():
+    script = (STATIC / "wh-select.js").read_text(encoding="utf-8")
+    assert "!el.closest('dialog[open]')" in script
+    for event in ("mousedown", "keydown"):
+        listener = script.split(f"document.addEventListener('{event}', function (event) {{", 1)[1]
+        assert listener.index("if (!isEnhanceable(select)) return;") < listener.index("event.preventDefault();")
+    assert "function open(select) {\n    if (!isEnhanceable(select)) return;" in script
+
+
 def test_the_select_panel_highlights_the_row_under_the_pointer():
     """鼠标停在哪个选项上，哪个选项就得亮（2026-11-12 老大指出「下拉框选项没有随
     鼠标滑动高亮」）。

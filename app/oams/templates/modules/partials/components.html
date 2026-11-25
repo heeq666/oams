@@ -65,8 +65,8 @@
 {{ components_script() }}
 {% endmacro %}
 
-{% macro modal(id, title) %}
-<dialog class="wh-ui wh-modal" id="{{ id }}" aria-labelledby="{{ id }}-title" data-wh-drawer>
+{% macro modal(id, title, compact=false) %}
+<dialog class="wh-ui wh-modal{% if compact %} wh-modal-compact{% endif %}" id="{{ id }}" aria-labelledby="{{ id }}-title" data-wh-drawer>
   <header class="wh-drawer-head">
     <h3 class="wh-drawer-title" id="{{ id }}-title">{{ title }}</h3>
     <button type="button" class="wh-drawer-close" data-wh-drawer-close aria-label="关闭">

@@ -277,10 +277,10 @@
       {% endif %}
 
       {% if can_manage_work_items and create_work_item_operation %}
-      {% call modal("create-work-item", create_work_item_operation.title) %}
+      {% call modal("create-work-item", create_work_item_operation.title, compact=true) %}
         <p class="sub">先有工作项，条目才能进公司汇总。</p>
         {% if link_positions %}
-        <form method="post" action="/admin/work-items" class="field">
+        <form method="post" action="/admin/work-items" class="field wh-work-item-form">
           <input type="hidden" name="csrf" value="{{ work_item_csrf }}">
           <label for="new-wi-title">事项名称</label>
           <input id="new-wi-title" name="title" maxlength="300" required placeholder="例如 AW24 针织外套打样">
@@ -290,7 +290,7 @@
           </select>
           <label for="new-wi-kind">类型</label>
           <select id="new-wi-kind" name="kind"><option value="project">项目</option><option value="routine">常规</option><option value="adhoc">临时</option></select>
-          <button type="submit">新建</button>
+          <button type="submit" class="wh-work-item-submit">新建</button>
         </form>
         {% else %}<p>本部门尚无岗位，请先在「岗位目录」建立岗位。</p>{% endif %}
       {% endcall %}
