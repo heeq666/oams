@@ -50,8 +50,8 @@ def test_work_item_compact_layout_is_opt_in():
     assert 'class="wh-work-item-submit"' in page
     assert '.wh-modal-compact { height: auto; }' in css
     assert '.wh-work-item-form > .wh-work-item-submit { align-self: flex-end; }' in css
-    assert '.wh-work-item-modal .wh-drawer-head { border-bottom: 0; padding-bottom: 8px; }' in css
-    assert '.wh-work-item-modal .wh-drawer-body { padding-top: 8px; }' in css
-    assert '.wh-work-item-modal .sub { margin-bottom: 8px; }' in css
+    assert '.wh-work-item-modal .wh-drawer-head { border-bottom: 0; padding-bottom: 0; }' in css
+    assert '.wh-work-item-modal .wh-drawer-body { padding-top: 0; }' in css
+    assert '.wh-work-item-modal .sub { margin-top: 0; margin-bottom: 8px; }' in css
     assert '.wh-work-item-modal .wh-work-item-form > .wh-work-item-submit { margin-top: 12px; }' in css
     assert '.wh-modal .wh-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px;\n  flex: none; padding: 16px; border-bottom: 1px solid var(--oams-line); }' in css
