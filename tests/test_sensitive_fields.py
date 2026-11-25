@@ -466,6 +466,7 @@ PERSONNEL_ACCESS_POINTS: dict[str, tuple[int, str]] = {
     "security.py::<module>": (2, "开发模式的取身份 SQL，token_version 只做会话比对，不进响应"),
     # ---- Web 层：服务端渲染，模板只读公开列 ----
     "web.py::setup": (1, "初始化页成员表，只选公开列"),
+    "web.py::api_list_entries": (2, "列表和详情联表只取填报人显示名；返回值按页面声明字段投影，不返回人员内部字段"),
     "web.py::dev_switch_identity": (1, "开发模式切身份，只取 employee_code"),
     "web.py::_employee_code_of": (1, "只取 employee_code"),
     "web.py::_member_id_for_code": (1, "只取 member_id"),

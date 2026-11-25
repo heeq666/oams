@@ -6843,31 +6843,139 @@ def api_list_entries(request: Request, interface_id: UUID, limit: int = 200):
             raise HTTPException(status_code=403, detail="读条目需要 workforce.reports 读权限")
         api.require_app_scope(principal, "entries:read:dept")
         page = _page_for_app(conn, principal, interface_id)
-        rows = conn.execute(
-            """SELECT e.entry_id, e.interface_id, e.title, e.status, e.note, e.evidence,
-                      e.progress_value, e.reported_at, e.status_entry, e.entry_mode, e.extra,
-                      e.revision,
-                      v.version_no
-                 FROM oams.interface_entries e JOIN oams.interfaces v USING (interface_id)
-                WHERE v.org_unit_id = %s AND v.slug = %s AND e.status_entry = 'active'
-                ORDER BY e.reported_at DESC LIMIT %s""",
-            (page["org_unit_id"], page["slug"], limit)).fetchall()
+        initial_nodes = _record_nodes(page["descriptor"] or {})
+        active_id = _current_version_id(conn, page["org_unit_id"], page["slug"])
+        if active_id is None and (initial_nodes["record_list"] is not None
+                                  or initial_nodes["record_detail"] is not None):
+            return {"interface_id": str(interface_id), "slug": page["slug"],
+                    "count": 0, "total": 0, "page": 1, "pages": 1, "entries": [],
+                    "detail": None}
+        if active_id is None:
+            active_id = page["interface_id"]
+        active_page = conn.execute(
+            "SELECT * FROM oams.interfaces WHERE interface_id = %s", (active_id,)).fetchone()
+        descriptor = active_page["descriptor"] or {}
+        nodes = _record_nodes(descriptor)
+        list_node, detail_node = nodes["record_list"], nodes["record_detail"]
+        params = params_of(list_node) if list_node else {}
+        query_key = str(params.get("query_key") or "").strip()
+        query = (descriptor.get("queries") or {}).get(query_key, {}) if query_key else {}
+        if not isinstance(query, dict):
+            query = {}
+        effective = {**params, **query}
+        fields = [field for field in descriptor.get("fields") or []
+                  if isinstance(field, dict) and field.get("key")]
+        fields_by_key = {field["key"]: field for field in fields}
+        declared_filters = [str(key) for key in (effective.get("filter") or [])
+                            if isinstance(key, str) and key in fields_by_key]
+        picked: dict[str, str] = {}
+        filters_json = request.query_params.get("filters")
+        if filters_json:
+            try:
+                parsed = json.loads(filters_json)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="filters 必须是 JSON 对象") from None
+            if not isinstance(parsed, dict):
+                raise HTTPException(status_code=400, detail="filters 必须是 JSON 对象")
+            picked = {str(key): str(value).strip() for key, value in parsed.items()
+                      if key in declared_filters and isinstance(value, (str, int, float, bool))
+                      and str(value).strip()}
+        if not filters_json:
+            for key in declared_filters:
+                value = (request.query_params.get("f_" + key)
+                         or request.query_params.get(key) or "").strip()
+                if value:
+                    picked[key] = value
+        for pair in request.query_params.getlist("filter"):
+            key, separator, value = pair.partition("=")
+            if separator and key in declared_filters and value.strip():
+                picked[key] = value.strip()
+        q = (request.query_params.get("q") or "").strip()[:RECORD_SEARCH_MAX]
+        if not effective.get("search"):
+            q = ""
+        declared_sort = str(effective.get("sort") or "reported_at_desc")
+        sort = request.query_params.get("sort") or declared_sort
+        if sort not in RECORD_SORTS:
+            sort = declared_sort if declared_sort in RECORD_SORTS else "reported_at_desc"
+        try:
+            page_no = max(1, int(request.query_params.get("page") or 1))
+            requested_size = int(request.query_params.get(
+                "page_size") or effective.get("page_size") or RECORD_PAGE_SIZE)
+            if list_node is not None:
+                declared_size = min(50, max(5, int(effective.get("page_size") or RECORD_PAGE_SIZE)))
+                page_size = min(limit, declared_size, max(5, requested_size))
+            else:
+                page_size = min(limit, 500, max(1, requested_size))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="page、page_size 和 limit 必须是数字") from None
+        show_mine = str(request.query_params.get("show_mine") or "").lower() in (
+            "1", "true", "yes", "on") if "show_mine" in request.query_params else bool(
+                effective.get("show_mine"))
+        if list_node is not None:
+            total = _record_count(conn, active_id=active_id, fields=fields_by_key,
+                                  member_id=principal["member_id"], show_mine=show_mine,
+                                  q=q or None, filters=picked)
+        else:
+            total = conn.execute(
+                "SELECT count(*) AS n FROM oams.interface_entries "
+                "WHERE interface_id = %s AND status_entry = 'active'",
+                (str(active_id),)).fetchone()["n"]
+        pages = max(1, (total + page_size - 1) // page_size)
+        page_no = min(page_no, pages)
+        rows = (_record_entries(conn, active_id=active_id, fields=fields_by_key,
+                                member_id=principal["member_id"], show_mine=show_mine,
+                                q=q or None, filters=picked, sort=sort, limit=page_size,
+                                offset=(page_no - 1) * page_size)
+                if list_node is not None else conn.execute(
+                    "SELECT " + RECORD_COLUMNS + ", m.display_name AS reporter_name, "
+                    "e.revision, %s AS version_no "
+                    "FROM oams.interface_entries e LEFT JOIN oams.workforce_members m "
+                    "ON m.member_id = e.reported_by "
+                    "WHERE e.interface_id = %s AND e.status_entry = 'active' "
+                    "ORDER BY e.reported_at DESC LIMIT %s OFFSET %s",
+                    (active_page["version_no"], str(active_id), page_size,
+                     (page_no - 1) * page_size)).fetchall())
+        choices = _field_choices(conn, descriptor, page.get("org_unit_id"))
+        detail = None
+        entry_arg = (request.query_params.get("entry_id") or "").strip()
+        if entry_arg:
+            if detail_node is None:
+                raise HTTPException(status_code=400, detail="此页面没有声明记录详情")
+            try:
+                wanted_entry = UUID(entry_arg)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="entry_id 格式不正确") from None
+            detail_row = conn.execute(
+                "SELECT " + RECORD_COLUMNS + ", m.display_name AS reporter_name, "
+                "e.revision, %s AS version_no "
+                "FROM oams.interface_entries e LEFT JOIN oams.workforce_members m "
+                "ON m.member_id = e.reported_by "
+                "WHERE e.entry_id = %s AND e.interface_id = %s AND e.status_entry = 'active'",
+                (active_page["version_no"], wanted_entry, str(active_id))).fetchone()
+            if detail_row is not None:
+                detail_fields = _record_fields(fields, params_of(detail_node).get("fields"))
+                detail = _record_row(detail_row, detail_fields, principal["member_id"],
+                                     choices=choices)
         # 每条记录挂着的凭证：一次查完，别一条一条问——清单一动就是上百条。
         files_by_entry = evidence_files.for_entries(conn, [row["entry_id"] for row in rows])
-    status_map = (page["descriptor"] or {}).get("status_map", {})
-    status_field = next((f.get("key") for f in (page["descriptor"] or {}).get("fields", [])
-                         if isinstance(f, dict) and f.get("map_to") == "status"), None)
+    status_map = descriptor.get("status_map", {})
+    status_field = next((f.get("key") for f in fields if f.get("map_to") == "status"), None)
     entries = []
     for row in rows:
+        rendered = _record_row(row, _record_fields(fields, effective.get("fields")),
+                               principal["member_id"], choices=choices)
         item = {key: (str(row[key]) if key == "entry_id" else row[key])
-                for key in ("entry_id", "interface_id", "title", "note", "evidence",
-                            "progress_value", "status_entry", "entry_mode")}
+                for key in ("entry_id", "title", "note", "evidence", "progress_value")}
+        item["interface_id"] = str(active_id)
+        item["status_entry"] = row.get("status_entry") or "active"
+        item["entry_mode"] = row.get("entry_mode") or "live"
+        item["values"] = rendered["values"]
         item["status"] = row["status"]
         item["status_word"] = ((row["extra"] or {}).get(status_field) if status_field else None) \
             or next((word for word, state in status_map.items() if state == row["status"]), None) \
             or row["status"]
-        item["version_no"] = row["version_no"]
-        item["revision"] = row["revision"]
+        item["version_no"] = active_page.get("version_no")
+        item["revision"] = row.get("revision")
         item["reported_at"] = row["reported_at"].isoformat() if row["reported_at"] else None
         item["extra"] = row["extra"] or {}
         # 凭证文件（2026-11-13）：AI 挂上去的图片/PDF。`url` 是站内地址，
@@ -6875,11 +6983,13 @@ def api_list_entries(request: Request, interface_id: UUID, limit: int = 200):
         item["files"] = files_by_entry.get(item["entry_id"], [])
         # 这条记录现在能做哪几个动作：AI 读完就知道下一步能调什么，不必猜动作名。
         # 与工作台同一个口径（`entry_actions` + `action_applies`），不另写一套。
-        item["actions"] = [action.get("key") for action in entry_actions(page["descriptor"] or {})
+        item["actions"] = [action.get("key") for action in entry_actions(descriptor)
                            if action_applies(action, item["status_word"])]
         entries.append(item)
-    return {"interface_id": str(interface_id), "slug": page["slug"], "count": len(entries),
-            "entries": entries}
+    return {"interface_id": str(active_id), "slug": page["slug"], "count": len(entries),
+            "total": total, "page": page_no, "pages": pages, "page_size": page_size,
+            "sort": sort, "filters": picked, "q": q, "entries": entries,
+            "detail": detail}
 
 
 @router.post("/v1/interfaces/{interface_id}/entries", status_code=201)

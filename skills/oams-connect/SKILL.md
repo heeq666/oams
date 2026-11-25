@@ -51,7 +51,7 @@ Content-Type: application/json
 | 想干什么 | 请求 |
 | --- | --- |
 | 看一个部门里有哪些页（拿 `interface_id`） | `GET {base}/v1/pages?org_code=GA` → 每页带 `interface_id`、`slug`、`name`、`status`、`version_no`、`entry_count`（草稿也在内；只列自己部门范围内的页） |
-| 读本部门条目 | `GET {base}/v1/interfaces/{interface_id}/entries` → 每条带 `entry_id`、`title`、`status_word`、`actions`（这条现在能做哪几个动作） |
+| 读本部门条目 | `GET {base}/v1/interfaces/{interface_id}/entries` → 兼容回传条目字段、`status_word`、`actions`；支持页面声明的筛选/搜索/排序/分页，也可用 `entry_id` 读取声明的详情 |
 | 往页面里填报条目 | `POST {base}/v1/interfaces/{interface_id}/entries`，体是 `{"values": {字段: 值}}` |
 | 新建草稿页面 | `POST {base}/v1/interfaces`，体是 `{"slug": ..., "name": ..., "descriptor": {...}}` |
 | 把草稿送审 | `POST {base}/v1/interfaces/{interface_id}/submit`，不需要请求体（只有草稿能送） |
@@ -102,7 +102,7 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 | `oams_submit_page` | 建草稿并送审一步到位；只给 `interface_id` 就是给已有草稿补送审 |
 | `oams_page_definition` | 看某一页现在的定义（字段、模块、版式、指标）；别的部门开给你「可作参考」的页也能看 |
 | `oams_department_pages` | 看一个部门里有哪些页（草稿/待审核/已启用都在内），拿 `interface_id`——别等人从页面上抄编号给你 |
-| `oams_read_entries` | 读一页现在的条目：标题、状态、凭据，以及**每条现在能做哪几个动作** |
+| `oams_read_entries` | 按页面声明筛选、搜索、排序、分页读取条目；传 `entry_id` 可读页面已声明的单条详情 |
 | `oams_submit_entry` | 替这个人往一页里填一条记录；`values` 的键用这一页字段的 `key`，别自己造 |
 | `oams_record_action` | 按一下记录上的动作（如通过、驳回），只改这一条的状态 |
 | `oams_attach_evidence` | 给一条记录挂一份真凭证：本机的图片或 PDF（跑 MCP 的那台机器上的路径，单份 ≤ 8 MB） |
@@ -115,7 +115,7 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 
 顺序：`oams_departments` → 写 descriptor → `oams_check_descriptor` 到通过 → `oams_submit_page`。
 
-**替人干活的那一半，顺序不一样**：`oams_department_pages` 拿编号 →（要填就）`oams_read_entries` 先看现在有什么、别重复填 → `oams_submit_entry` 填 → `oams_read_entries` 回读确认 → 该动的用 `oams_record_action`。**回读到的才算数**：填完不读一遍，等于没确认。
+**替人干活的那一半，顺序不一样**：`oams_department_pages` 拿编号 →（要填就）`oams_read_entries` 先看现在有什么、别重复填 → `oams_submit_entry` 填 → `oams_read_entries` 回读确认 → 该动的用 `oams_record_action`。**回读到的才算数**：填完不读一遍，等于没确认。读取时可给 `q` 搜标题、`filters` 按页面声明的字段精确筛选、`sort` 选受控排序方式（`reported_at_desc` / `reported_at_asc` / `title_asc`），并用 `page` / `page_size` 分页；列表页每页数量按页面声明限制（5–50）。要看一条详情，传 `entry_id`，前提是页面声明了 `record_detail`。未声明的筛选字段会被忽略。
 
 **凭证要真文件，不要链接**：理由写在纸上的事，用 `oams_attach_evidence` 把那张照片或 PDF 挂上去（`interface_id` + `entry_id` + 本机路径）——人在页面上看到缩略图，点开就是原文件。挂完 `oams_read_entries` 回读这条的 `files` 确认。只收图片和 PDF：不要把聊天记录、压缩包、可执行文件当证据传。
 

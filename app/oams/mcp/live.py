@@ -225,8 +225,13 @@ class OamsLive:
     def department_pages(self, org_code: str) -> dict[str, Any]:
         return self.request("GET", f"/v1/pages?org_code={urllib.parse.quote(org_code, safe='')}")
 
-    def list_entries(self, interface_id: str, limit: int = 200) -> dict[str, Any]:
-        return self.request("GET", f"/v1/interfaces/{interface_id}/entries?limit={int(limit)}")
+    def list_entries(self, interface_id: str, limit: int = 200, *,
+                     query: dict[str, Any] | None = None) -> dict[str, Any]:
+        params = {"limit": int(limit)}
+        params.update(query or {})
+        encoded = urllib.parse.urlencode(params, doseq=True)
+        return self.request(
+            "GET", f"/v1/interfaces/{urllib.parse.quote(interface_id, safe='')}/entries?{encoded}")
 
     def create_entry(self, interface_id: str, body: dict[str, Any]) -> dict[str, Any]:
         return self.request("POST", f"/v1/interfaces/{interface_id}/entries", body)
@@ -725,25 +730,56 @@ def _read_entries(context: Any, arguments: dict[str, Any]) -> ToolResult:
     raw_limit = arguments.get("limit")
     try:
         limit = int(raw_limit) if raw_limit is not None else 200
+        page = max(1, int(arguments.get("page") or 1))
+        page_size = int(arguments.get("page_size") or limit)
     except (TypeError, ValueError):
-        return _fail(ERR_INVALID_ARGUMENTS, "limit 要给一个数字（1-500）。")
-    payload = _client().list_entries(interface_id, max(1, min(limit, 500)))
+        return _fail(ERR_INVALID_ARGUMENTS, "limit、page 和 page_size 必须是数字。")
+    filters = arguments.get("filters") or {}
+    if not isinstance(filters, dict) or any(
+            not isinstance(key, str) or not isinstance(value, (str, int, float, bool))
+            for key, value in filters.items()):
+        return _fail(ERR_INVALID_ARGUMENTS, "filters 必须是字段 key 到文本筛选值的对象。")
+    query: dict[str, Any] = {"page": page, "page_size": max(1, min(page_size, 500))}
+    if arguments.get("q"):
+        query["q"] = str(arguments["q"])
+    if filters:
+        query["filters"] = json.dumps(filters, ensure_ascii=False, separators=(",", ":"))
+    for key in ("sort", "show_mine", "entry_id"):
+        if arguments.get(key) is not None:
+            query[key] = str(arguments[key]).lower() if key == "show_mine" else str(arguments[key])
+    payload = _client().list_entries(interface_id, max(1, min(limit, 500)), query=query)
     entries = payload.get("entries") or []
+    detail = payload.get("detail")
     slug = payload.get("slug") or ""
+    if arguments.get("entry_id"):
+        if detail is None:
+            return _ok(summary=f"「{slug}」里没有这条记录，或它尚未在当前页面启用版中。",
+                       entries=[], detail=None, count=0, slug=slug)
+        values = detail.get("values") or {}
+        rendered = "；".join(f"{key}: {value}" for key, value in values.items() if value)
+        title = values.get("title") or "未填写标题"
+        return _ok(summary=f"「{slug}」的记录详情：{title}。{rendered}",
+                   detail=detail, entries=[], count=0, slug=slug)
+    total = int(payload.get("total", len(entries)))
     if not entries:
-        return _ok(summary=f"「{slug}」这一页现在没有条目。", entries=[], count=0, slug=slug)
-    lines = [f"「{slug}」现在有 {len(entries)} 条（新的在前）："]
+        return _ok(summary=f"「{slug}」没有符合条件的条目。", entries=[], detail=None,
+                   count=0, total=total, page=payload.get("page", page),
+                   pages=payload.get("pages", 1), slug=slug)
+    lines = [f"「{slug}」符合条件的条目共 {total} 条，第 {payload.get('page', page)} 页："]
     for item in entries[:20]:
         actions = "、".join(item.get("actions") or []) or "现在没有能做的动作"
         attached = item.get("files") or []
-        # 有凭证就在这一行说出来：AI 回读时能看见「这条已经挂过图了」，别重挂。
         tail = f"｜凭证 {len(attached)} 份" if attached else ""
         lines.append(f"- {item.get('title')}｜{item.get('status_word')}｜"
                      f"{item.get('reported_at') or '没写时间'}｜能做：{actions}｜"
                      f"entry_id {item.get('entry_id')}{tail}")
     if len(entries) > 20:
-        lines.append(f"……其余 {len(entries) - 20} 条在返回值的 entries 里。")
-    return _ok(summary="\n".join(lines), entries=entries, count=len(entries), slug=slug)
+        lines.append(f"……本页其余 {len(entries) - 20} 条在返回值的 entries 里。")
+    return _ok(summary="\n".join(lines), entries=entries, detail=detail,
+                count=len(entries), total=total, page=payload.get("page", page),
+                pages=payload.get("pages", 1), page_size=payload.get("page_size", page_size),
+                sort=payload.get("sort"), filters=payload.get("filters") or {},
+                q=payload.get("q") or "", slug=slug)
 
 
 @_guarded
@@ -1072,14 +1108,25 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="oams_read_entries",
         description=(
-            "读一页现在的条目：标题、状态、时间、凭据、挂着的凭证文件（files），"
-            "以及**每条现在能做哪几个动作**。填之前先读一遍，别重复填；改状态之前也用它的"
-            " entry_id 与 actions；挂凭证之前先看这条有没有挂过。"),
+            "读取页面当前启用版本的条目：支持页面声明的筛选、标题搜索、排序与分页；"
+            "传 entry_id 可读取页面声明的 record_detail 字段。结果含时间、凭证文件和每条可执行动作。"
+            "填之前先读一遍，别重复填；改状态之前用 entry_id 与 actions；挂凭证之前先看是否已有凭证。"),
         input_schema=_schema({
             "interface_id": {"type": "string",
                              "description": "哪一页，从 oams_department_pages 取"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 500,
-                      "description": "最多取多少条，默认 200（新的在前）"},
+                      "description": "每次最多取多少条，默认 200"},
+            "page": {"type": "integer", "minimum": 1,
+                     "description": "页码，从 1 开始，默认第 1 页"},
+            "page_size": {"type": "integer", "minimum": 1, "maximum": 500,
+                          "description": "每页条数；有 record_list 时依页面声明限制（5–50）"},
+            "q": {"type": "string", "description": "搜索标题；仅页面声明搜索时生效"},
+            "filters": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]},
+                        "description": "字段 key 到精确筛选值的映射；只认页面 record_list 声明的筛选字段"},
+            "sort": {"type": "string", "enum": ["reported_at_desc", "reported_at_asc", "title_asc"],
+                     "description": "按受控排序方式排序；未填写时沿用页面默认"},
+            "show_mine": {"type": "boolean", "description": "是否只看本人提交；默认沿用页面声明"},
+            "entry_id": {"type": "string", "description": "查看单条详情；页面需声明 record_detail"},
         }, required=["interface_id"]),
         capability="",
         handler=_read_entries,

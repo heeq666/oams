@@ -348,9 +348,21 @@ GA_ACTIONS = [
 ]
 
 
-def _descriptor_with_actions() -> dict:
+def _descriptor_with_actions(*, records: bool = False) -> dict:
     descriptor = json.loads(json.dumps(GA_DESCRIPTOR))
     descriptor["actions"] = GA_ACTIONS
+    if records:
+        descriptor["queries"] = {"work-items": {"sort": "reported_at_desc", "page_size": 5}}
+        descriptor["modules"] = [
+            {"key": "rows", "type": "rows", "children": [
+                {"key": "list", "type": "record_list", "params": {
+                    "fields": ["title", "state_word"], "filter": ["state_word"],
+                    "search": True, "sort": "title_asc", "page_size": 5,
+                    "query_key": "work-items"}},
+                {"key": "detail", "type": "record_detail", "params": {
+                    "fields": ["title", "parcel_no", "state_word"]}},
+            ]},
+        ]
     return descriptor
 
 
@@ -363,13 +375,18 @@ def _ticket_tools(world, monkeypatch, tmp_path, scopes: list[str] | None = None)
     return ticket
 
 
-def _a_page_via_tool(descriptor: dict | None = None) -> tuple[str, str]:
-    """用工具建一页并送审，回 (interface_id, slug)。"""
+def _a_page_via_tool(descriptor: dict | None = None, *, active: bool = False) -> tuple[str, str]:
+    """用工具建一页并送审；可选由测试授权签为 active。"""
     slug = "mcp-act-" + uuid.uuid4().hex[:6]
     result = _call("oams_submit_page", {"slug": slug, "name": "有动作的页",
                                         "descriptor": descriptor or _descriptor_with_actions()})
     assert result.ok is True, result.payload
-    return result.payload["interface_id"], slug
+    interface_id = result.payload["interface_id"]
+    if active:
+        reviewed = _call("oams_review_page", {"interface_id": interface_id, "decision": "approve"})
+        assert reviewed.ok is True, reviewed.payload
+        assert reviewed.payload["status"] == "active"
+    return interface_id, slug
 
 
 def test_the_ai_finds_the_pages_of_a_department_instead_of_asking_for_ids(world, monkeypatch,
@@ -392,7 +409,7 @@ def test_the_ai_finds_the_pages_of_a_department_instead_of_asking_for_ids(world,
 
 def test_the_ai_fills_a_record_and_reads_it_back(world, monkeypatch, tmp_path):
     _ticket_tools(world, monkeypatch, tmp_path)
-    interface_id, _ = _a_page_via_tool()
+    interface_id, _ = _a_page_via_tool(_descriptor_with_actions(records=True), active=True)
 
     written = _call("oams_submit_entry", {
         "interface_id": interface_id,
@@ -409,12 +426,58 @@ def test_the_ai_fills_a_record_and_reads_it_back(world, monkeypatch, tmp_path):
     assert entry["entry_id"] == entry_id
     assert entry["status_word"] == "待取"
     assert set(entry["actions"]) == {"collect", "return"}, entry["actions"]
+    assert entry["entry_mode"] == "live" and entry["status_entry"] == "active"
     assert "能做：" in read.payload["summary"]
+    assert read.payload["entries"][0]["version_no"] == 1
+    assert read.payload["total"] == 1 and read.payload["page"] == 1
+
+    detail = _call("oams_read_entries", {"interface_id": interface_id, "entry_id": entry_id})
+    assert detail.ok is True, detail.payload
+    assert detail.payload["detail"]["entry_id"] == entry_id
+    assert detail.payload["detail"]["values"] == {
+        "title": "打印机卡纸", "parcel_no": "OA-2026-88", "state_word": "待取"}
+    assert "" not in detail.payload["detail"]["values"]
+
+    filtered = _call("oams_read_entries", {"interface_id": interface_id,
+                                           "filters": {"state_word": "已取"}})
+    assert filtered.ok is True and filtered.payload["count"] == 0
+    ignored = _call("oams_read_entries", {"interface_id": interface_id,
+                                          "filters": {"unlisted": "anything"}})
+    assert ignored.ok is True and ignored.payload["count"] == 1
+    searched = _call("oams_read_entries", {"interface_id": interface_id, "q": "打印机"})
+    assert searched.ok is True and searched.payload["count"] == 1
+    sorted_titles = _call("oams_read_entries", {"interface_id": interface_id,
+                                                "sort": "title_asc"})
+    assert sorted_titles.ok is True and sorted_titles.payload["sort"] == "title_asc"
+    assert sorted_titles.payload["entries"][0]["title"] == "打印机卡纸"
+    not_found = _call("oams_read_entries", {"interface_id": interface_id,
+                                            "entry_id": str(uuid.uuid4())})
+    assert not_found.ok is True and not_found.payload["detail"] is None
+
+    for index in range(1, 6):
+        added = _call("oams_submit_entry", {
+            "interface_id": interface_id,
+            "values": {"title": f"扫描仪耗材{index}", "parcel_no": f"OA-2026-{89 + index}",
+                       "state_word": "已取"},
+        })
+        assert added.ok is True, added.payload
+    first_page = _call("oams_read_entries", {"interface_id": interface_id,
+                                              "page_size": 5, "page": 1})
+    second_page = _call("oams_read_entries", {"interface_id": interface_id,
+                                               "page_size": 5, "page": 2})
+    assert first_page.ok is True and second_page.ok is True
+    assert first_page.payload["total"] == 6 and first_page.payload["pages"] == 2, first_page.payload
+    assert len(first_page.payload["entries"]) == 5
+    assert len(second_page.payload["entries"]) == 1
+    assert first_page.payload["entries"][0]["entry_id"] != second_page.payload["entries"][0]["entry_id"]
+    filtered_match = _call("oams_read_entries", {"interface_id": interface_id,
+                                                 "filters": {"state_word": "已取"}})
+    assert filtered_match.ok is True and filtered_match.payload["count"] == 5
 
 
 def test_the_ai_presses_an_action_and_the_record_moves(world, monkeypatch, tmp_path):
     _ticket_tools(world, monkeypatch, tmp_path)
-    interface_id, _ = _a_page_via_tool()
+    interface_id, _ = _a_page_via_tool(active=True)
     written = _call("oams_submit_entry", {
         "interface_id": interface_id,
         "values": {"title": "退回的件", "parcel_no": "OA-2026-89", "state_word": "待取"},
@@ -524,7 +587,7 @@ def test_the_ai_attaches_a_real_picture_and_a_person_can_open_it(world, monkeypa
 
     ticket = _ticket_tools(world, monkeypatch, tmp_path)
     monkeypatch.setenv("OAMS_UPLOAD_DIR", str(tmp_path / "uploads"))
-    interface_id, _ = _a_page_via_tool()
+    interface_id, _ = _a_page_via_tool(active=True)
     written = _call("oams_submit_entry", {
         "interface_id": interface_id,
         "values": {"title": "快递已代收", "parcel_no": "OA-2026-90", "state_word": "待取"},
