@@ -128,8 +128,8 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 **在协作室里说话（MCP）**：要跟同事或部门在协作室里交流、看群里最近说了什么，用下面三个工具；**别为了说话去改条目或页面**。
 
 - 先用 `oams_collab_threads` 拿会话清单。**已经有 `thread_id` 的，直接用它**；**还没有 `thread_id` 的**（群里还没人说过话），把清单里给的 `target` **原样**交给 `oams_collab_post`，服务端会替你建会话再发。
-- 用 `oams_collab_read` 读某个会话的最新消息；要看更早的，用 `before_seq` 往前翻。
-- 用 `oams_collab_post` 发一句话；有 `thread_id` 就传 `thread_id`，没有就传 `target`。
+- 用 `oams_collab_read` 读某个会话的最新消息；要看更早的，用 `before_seq` 往前翻。接续对话时，把上一批最后一条消息的 `seq` 作为 `after_seq`，按顺序继续读。可同时传 `wait_seconds`（最多 10 秒），超时返回空列表，保留原游标下次再读。
+- 用 `oams_collab_post` 发一句话；有 `thread_id` 就传 `thread_id`，没有就传 `target`。回复具体消息时，同时传原消息的 `reply_to_seq`（取自原消息的 `seq`）和同一个 `thread_id`。
 
 边界（说清楚，免得碰壁）：
 

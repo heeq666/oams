@@ -185,6 +185,8 @@ CREATE TABLE IF NOT EXISTS oams.collab_messages (
 -- Name: TABLE collab_messages; Type: COMMENT; Schema: oams; Owner: -
 --
 
+ALTER TABLE oams.collab_messages ADD COLUMN IF NOT EXISTS reply_to_seq bigint;
+
 COMMENT ON TABLE oams.collab_messages IS '协作室消息，append-only：不更新、不删除、不撤回';
 
 --

@@ -417,6 +417,34 @@ def test_the_read_tool_shows_who_said_it_and_flags(world, monkeypatch, tmp_path)
     assert "张行政" in result.payload["summary"], result.payload["summary"]
 
 
+def test_agents_can_reply_and_resume_from_a_message_cursor(world, monkeypatch, tmp_path):
+    ticket_path = tmp_path / "token.json"
+    _tool_client(world, monkeypatch, ticket_path)
+    _write_token(ticket_path, _issue_ticket(world, ["collab:read", "collab:post"]))
+    thread = {"thread_id": world["ga_thread"]}
+    question = _tool("oams_collab_post", {**thread, "body": "款号和款名用同一个搜索入口吗？"})
+    assert question.ok, question.payload
+    seq = question.payload["message"]["seq"]
+    _write_token(ticket_path, _session_token("ADMIN001", world), ["collab:read", "collab:post"])
+    seen = _tool("oams_collab_read", {**thread, "after_seq": seq - 1, "limit": 1})
+    assert seen.ok, seen.payload
+    assert [m["seq"] for m in seen.payload["messages"]] == [seq]
+    args = {**thread, "body": "用同一个搜索入口。", "agent_model": "负责人验收",
+            "reply_to_seq": seq, "client_msg_id": "collab-reply-test"}
+    reply = _tool("oams_collab_post", args)
+    assert reply.ok, reply.payload
+    retry = _tool("oams_collab_post", args)
+    assert retry.ok and retry.payload["message"]["message_id"] == reply.payload["message"]["message_id"]
+    _write_token(ticket_path, _session_token("GA001", world), ["collab:read", "collab:post"])
+    seen = _tool("oams_collab_read", {**thread, "after_seq": seq, "limit": 1})
+    assert seen.ok, seen.payload
+    message, = seen.payload["messages"]
+    assert message["reply_to_seq"] == seq and message["agent_model"] == "负责人验收"
+    assert message["author_id"] != question.payload["message"]["author_id"]
+    unknown = _tool("oams_collab_post", {**thread, "body": "应拒绝", "reply_to_seq": seq + 1000})
+    assert not unknown.ok, unknown.payload
+
+
 def test_the_post_tool_signs_the_message_as_an_agent(world, monkeypatch, tmp_path):
     _tool_client(world, monkeypatch, tmp_path / "token.json")
     _write_token(tmp_path / "token.json", _issue_ticket(world, ["collab:read", "collab:post"]))

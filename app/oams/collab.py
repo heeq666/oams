@@ -544,34 +544,36 @@ def _member_count(conn, thread: dict[str, Any]) -> int:
 # --------------------------------------------------------------------------- #
 
 def list_messages(conn, thread_id: Any, *, before_seq: int | None = None,
-                  limit: int = 30) -> list[dict[str, Any]]:
-    """最近一批消息，按 seq 升序返回（贴输入框的是最新的一条）。
-
-    `before_seq` 从第一天就收：界面上「加载更早」已经画好，只是这一版不接。
-    现在留着一个参数是零成本的，以后补分页时不用改调用方。
-    """
+                  after_seq: int | None = None, limit: int = 30) -> list[dict[str, Any]]:
+    """旧消息取最近一批；增量读取取游标后的第一批，避免漏过消息。"""
     params: list[Any] = [thread_id]
     clause = ""
+    order = "DESC"
     if before_seq is not None:
         clause = " AND m.seq < %s"
         params.append(before_seq)
+    elif after_seq is not None:
+        clause = " AND m.seq > %s"
+        params.append(after_seq)
+        order = "ASC"
     params.append(limit)
     rows = conn.execute(
         f"""SELECT m.message_id, m.seq, m.body, m.created_at,
-                   m.author_id, m.author_kind, m.agent_model, m.mentions,
+                   m.author_id, m.author_kind, m.agent_model, m.mentions, m.reply_to_seq,
                    w.display_name AS author_name
               FROM oams.collab_messages m
               LEFT JOIN oams.workforce_members w ON w.member_id = m.author_id
              WHERE m.thread_id = %s{clause}
-             ORDER BY m.seq DESC LIMIT %s""", params).fetchall()
-    return list(reversed(rows))
+             ORDER BY m.seq {order} LIMIT %s""", params).fetchall()
+    return rows if order == "ASC" else list(reversed(rows))
 
 
 def post_message(conn, thread: dict[str, Any], member_id: Any, body: str, *,
                  client_msg_id: str | None = None,
                  author_kind: str = "human",
                  agent_model: str | None = None,
-                 mentions: list[Any] | None = None) -> dict[str, Any]:
+                 mentions: list[Any] | None = None,
+                 reply_to_seq: int | None = None) -> dict[str, Any]:
     """写一条消息。返回落库的那条。
 
     `client_msg_id` 是断网重发的幂等键：同一个 id 只落一条，第二次进来直接
@@ -588,27 +590,36 @@ def post_message(conn, thread: dict[str, Any], member_id: Any, body: str, *,
     if author_kind == "agent" and not agent_model:
         raise CollabError("AI 代发必须写明是哪个模型。")
 
+    # 先锁线程，再查重和取序号，避免并发重发绕过查重。
+    conn.execute("SELECT 1 FROM oams.collab_threads WHERE thread_id = %s FOR UPDATE",
+                 (thread["thread_id"],))
     if client_msg_id:
         existing = conn.execute(
-            """SELECT message_id, seq, body, created_at FROM oams.collab_messages
+            """SELECT message_id, seq, body, created_at, author_id, author_kind,
+                      agent_model, mentions, reply_to_seq
+                 FROM oams.collab_messages
                 WHERE thread_id = %s AND client_msg_id = %s""",
             (thread["thread_id"], client_msg_id)).fetchone()
         if existing is not None:
+            if existing["author_id"] != member_id:
+                raise CollabError("这条消息的重发编号已被使用。")
             return dict(existing)
 
-    # 锁住线程行再取 seq：两个并发写入拿不到同一个号，也不需要序列。
-    conn.execute("SELECT 1 FROM oams.collab_threads WHERE thread_id = %s FOR UPDATE",
-                 (thread["thread_id"],))
+    if reply_to_seq is not None and conn.execute(
+        "SELECT 1 FROM oams.collab_messages WHERE thread_id = %s AND seq = %s",
+        (thread["thread_id"], reply_to_seq),
+    ).fetchone() is None:
+        raise CollabError("找不到要回复的消息。")
     seq = conn.execute(
         "SELECT coalesce(max(seq), 0) + 1 AS next FROM oams.collab_messages WHERE thread_id = %s",
         (thread["thread_id"],)).fetchone()["next"]
     row = conn.execute(
         """INSERT INTO oams.collab_messages
-               (thread_id, seq, author_id, author_kind, agent_model, body, mentions, client_msg_id)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-           RETURNING message_id, seq, body, created_at""",
+               (thread_id, seq, author_id, author_kind, agent_model, body, mentions, client_msg_id, reply_to_seq)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+           RETURNING message_id, seq, body, created_at, mentions, reply_to_seq""",
         (thread["thread_id"], seq, member_id, author_kind, agent_model, body,
-         [str(m) for m in (mentions or [])], client_msg_id)).fetchone()
+         [str(m) for m in (mentions or [])], client_msg_id, reply_to_seq)).fetchone()
     out = dict(row)
     out["author_id"] = member_id
     out["author_kind"] = author_kind

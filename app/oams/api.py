@@ -5,7 +5,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+import asyncio
 import secrets
+from time import monotonic
+
+from starlette.concurrency import run_in_threadpool
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -2823,6 +2827,7 @@ def _collab_message_row(message: dict[str, Any], thread_id: Any) -> dict[str, An
             "agent_model": message.get("agent_model"),
             "body": message.get("body"),
             "mentions": list(message.get("mentions") or []),
+            "reply_to_seq": message.get("reply_to_seq"),
             "created_at": message.get("created_at")}
 
 
@@ -2870,14 +2875,27 @@ def _collab_target_of(row: dict, member_id: Any) -> dict:
 
 
 @app.get("/v1/collab/threads/{thread_id}/messages")
-def read_collab_messages(thread_id: UUID, before_seq: int | None = None, limit: int = 30,
-                         principal: dict = Depends(current_principal)):
-    """读一个会话最新的一批消息（`before_seq` 往回翻页），按时间正序返回。
-
-    只读不标已读：AI 扫一眼不等于这个人看过，未读数得留给本人点开时才清。
-    """
+async def read_collab_messages(thread_id: UUID, before_seq: int | None = None, limit: int = 30,
+                               after_seq: int | None = None, wait_seconds: int = 0,
+                               principal: dict = Depends(current_principal)):
+    """按序读取；等待只对增量游标开放，不标已读。"""
     require_app_scope(principal, "collab:read")
-    limit = min(max(int(limit), 1), 100)
+    if ((before_seq is not None and after_seq is not None)
+            or any(n is not None and not 0 <= n < 2**63 for n in (before_seq, after_seq))
+            or not 0 <= wait_seconds <= 10 or (wait_seconds and after_seq is None)):
+        raise HTTPException(status_code=422, detail="游标或等待时间无效。")
+    limit = min(max(limit, 1), 100)
+    deadline = monotonic() + wait_seconds
+    while True:
+        result = await run_in_threadpool(_read_collab_batch, thread_id, principal,
+                                         before_seq, after_seq, limit)
+        remaining = deadline - monotonic()
+        if result["messages"] or remaining <= 0:
+            return result
+        await asyncio.sleep(min(remaining, 1))
+
+
+def _read_collab_batch(thread_id, principal, before_seq, after_seq, limit):
     with connection() as conn:
         thread = collab.get_thread(conn, thread_id)
         if thread is None or thread["status"] != "active":
@@ -2885,7 +2903,7 @@ def read_collab_messages(thread_id: UUID, before_seq: int | None = None, limit: 
         if not collab.can_see(conn, principal["member_id"], thread):
             raise HTTPException(status_code=403, detail="该会话未获授权访问")
         header = collab.thread_header(conn, principal["member_id"], thread)
-        messages = collab.list_messages(conn, thread_id, before_seq=before_seq, limit=limit)
+        messages = collab.list_messages(conn, thread_id, before_seq=before_seq, after_seq=after_seq, limit=limit)
     return {"thread": {"thread_id": str(thread_id), "kind": header["kind"],
                        "kind_label": header["kind_label"], "title": header["title"],
                        "subtitle": header.get("subtitle"),
@@ -2909,7 +2927,7 @@ def _send_into_thread(conn, thread: dict, principal: dict, payload: CollabMessag
             conn, thread, principal["member_id"], payload.body,
             client_msg_id=payload.client_msg_id,
             author_kind="agent" if agent_model else "human",
-            agent_model=agent_model, mentions=mentions)
+            agent_model=agent_model, mentions=mentions, reply_to_seq=payload.reply_to_seq)
     except collab.CollabError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     # 幂等命中时 post_message 只回四个字段：这一条本来就属于这个会话、这个人。

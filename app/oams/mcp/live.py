@@ -260,18 +260,22 @@ class OamsLive:
         return rooms if isinstance(rooms, list) else []
 
     def collab_messages(self, thread_id: str, *, limit: int = 30,
-                        before_seq: int | None = None) -> dict[str, Any]:
-        query = f"?limit={int(limit)}"
-        if before_seq:
-            query += f"&before_seq={int(before_seq)}"
+                        before_seq: int | None = None, after_seq: int | None = None,
+                        wait_seconds: int = 0) -> dict[str, Any]:
+        params = {"limit": limit, "before_seq": before_seq, "after_seq": after_seq,
+                  "wait_seconds": wait_seconds}
+        query = "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         return self.request(
             "GET", f"/v1/collab/threads/{urllib.parse.quote(thread_id, safe='')}/messages{query}")
 
     def collab_post(self, thread_id: str, body: str, *, agent_model: str,
                     mentions: list[str] | None = None,
-                    client_msg_id: str | None = None) -> dict[str, Any]:
+                    client_msg_id: str | None = None,
+                    reply_to_seq: int | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {"body": body, "agent_model": agent_model,
                                    "mentions": list(mentions or [])}
+        if reply_to_seq is not None:
+            payload["reply_to_seq"] = reply_to_seq
         if client_msg_id:
             payload["client_msg_id"] = client_msg_id
         return self.request(
@@ -961,16 +965,18 @@ def _collab_read(context: Any, arguments: dict[str, Any]) -> ToolResult:
         limit = int(arguments.get("limit") or 30)
     except (TypeError, ValueError):
         limit = 30
-    before_seq = arguments.get("before_seq")
     try:
-        before = int(before_seq) if before_seq not in (None, "") else None
+        before = int(arguments["before_seq"]) if arguments.get("before_seq") is not None else None
+        after = int(arguments["after_seq"]) if arguments.get("after_seq") is not None else None
+        wait = int(arguments.get("wait_seconds", 0))
     except (TypeError, ValueError):
-        return _fail(ERR_INVALID_ARGUMENTS, "before_seq 要给整数：从哪一条往前翻。")
+        return _fail(ERR_INVALID_ARGUMENTS, "消息游标和等待秒数必须为整数。")
     client = _client()
     gap = _collab_scope_gap(client, "collab:read")
     if gap:
         return _fail(ERR_LIVE_CONFIG, gap)
-    payload = client.collab_messages(thread_id, limit=limit, before_seq=before)
+    payload = client.collab_messages(thread_id, limit=limit, before_seq=before,
+                                     after_seq=after, wait_seconds=wait)
     thread = payload.get("thread") or {}
     messages = payload.get("messages") or []
     head = f"「{thread.get('title')}」（{thread.get('kind_label')}）"
@@ -1019,9 +1025,13 @@ def _collab_post(context: Any, arguments: dict[str, Any]) -> ToolResult:
     if thread_id and isinstance(target, dict):
         return _fail(ERR_INVALID_ARGUMENTS,
                      "thread_id 和 target 只给一个：有会话给 thread_id，还没建会话才给 target。")
+    reply_to_seq = arguments.get("reply_to_seq")
+    if reply_to_seq is not None and not thread_id:
+        return _fail(ERR_INVALID_ARGUMENTS, "引用回复需要已有会话的 thread_id。")
     if thread_id:
         payload = client.collab_post(thread_id, body, agent_model=agent_model,
-                                     mentions=mentions, client_msg_id=client_msg_id)
+                                     mentions=mentions, client_msg_id=client_msg_id,
+                                     reply_to_seq=reply_to_seq)
     else:
         payload = client.collab_send(target, body, agent_model=agent_model,
                                      mentions=mentions, client_msg_id=client_msg_id)
@@ -1246,7 +1256,11 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
             "limit": {"type": "integer", "minimum": 1, "maximum": 100,
                       "description": "最多取多少条，默认 30（最新的那一批）"},
             "before_seq": {"type": "integer", "minimum": 1,
-                           "description": "可选：从哪一条之前往前翻，翻更早的消息时给"},
+                           "description": "可选：从哪一条之前往前翻，与 after_seq 互斥"},
+            "after_seq": {"type": "integer", "minimum": 0,
+                          "description": "只取这条之后的消息，按顺序从最早未取的一条开始"},
+            "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 10,
+                              "description": "带 after_seq 时可等待新消息，超时返回空列表"},
         }, required=["thread_id"]),
         capability="",
         handler=_collab_read,
@@ -1275,6 +1289,8 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
                             "description": "可选：喊话的客户端标识，默认 opencode"},
             "client_msg_id": {"type": "string",
                               "description": "可选：断网重发的幂等键，同一个 id 只落一条"},
+            "reply_to_seq": {"type": "integer", "minimum": 1,
+                             "description": "可选：引用同一会话中原消息的序号，须提供 thread_id"},
         }, required=["body"]),
         capability="",
         handler=_collab_post,

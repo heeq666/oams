@@ -157,6 +157,7 @@ class CollabMessageIn(BaseModel):
     agent_model: str | None = Field(default=None, max_length=60)
     mentions: list[str] = Field(default_factory=list, max_length=50)
     client_msg_id: str | None = Field(default=None, max_length=80)
+    reply_to_seq: int | None = Field(default=None, ge=1, le=2**63 - 1)
 
 
 class CollabTarget(BaseModel):
