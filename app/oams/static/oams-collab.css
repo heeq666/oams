@@ -482,6 +482,7 @@ body.collab-open .collab-panel { transform: translateY(0); }
 /* @ 出来的候选人：贴在输入框上沿，不挤走消息区——它是输入时的临时层，
    关掉时一点痕迹都不留。行高 30 跟控件基准线一档。 */
 .collab-composer { position: relative; }
+.collab-mention-pop[hidden] { display: none; }
 .collab-mention-pop {
   position: absolute;
   left: 20px;

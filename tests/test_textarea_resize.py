@@ -70,6 +70,19 @@ def test_nothing_opts_back_into_sideways_resize():
     )
 
 
+def test_collab_mention_popup_honors_hidden_attribute():
+    css = _blank_comments((STATIC_DIR / "oams-collab.css").read_text(encoding="utf-8"))
+    hidden_rules = _rules_for(css, ".collab-mention-pop[hidden]")
+    visible_rules = _rules_for(css, ".collab-mention-pop")
+    assert hidden_rules and hidden_rules[-1].get("display") == "none"
+    assert visible_rules and visible_rules[-1].get("display") == "flex"
+
+    template = (REPO_ROOT / "app" / "oams" / "templates" / "collab" / "composer.html").read_text(encoding="utf-8")
+    assert 'id="collab-mention-pop"' in template
+    assert 'aria-label="选择要提醒的人" hidden' in template
+    assert "host.hidden = false" in template
+
+
 def test_the_shell_still_keeps_the_collab_composer_lock():
     """协作室那条 `resize: none` 是另一处有意为之（一句话输入框），别被上面的规则冲掉。"""
     css = _blank_comments((STATIC_DIR / "oams-collab.css").read_text(encoding="utf-8"))

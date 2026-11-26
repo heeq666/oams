@@ -94,7 +94,7 @@
       <div class="card{% if bare_page %} is-bare{% endif %}">{{ rendered_display | safe }}</div>
       {% else %}
       {# 不画表单的两种情形：别的部门共享过来的人（只能看），以及这一页本来就没有
-         录入型模块、只有查看块（没有可填的东西，页面自己会说一句「本页只用于查看」）。
+         录入型模块、只有查看块（页面不显示填报表单）。
          两种情况都不该把表单画出来再拒一次或再被必填拦一次。 #}
       <div class="card{% if bare_page %} is-bare{% endif %}">{{ page_visibility() }}{{ rendered | safe }}</div>
       {# 页头已经有「这是谁的页面、开给谁查看」那条时，这里不再叠第二条：两句说的是同一件事，
@@ -105,8 +105,6 @@
         本页<strong>仅可查看</strong>：内容与条目均可见，不可编辑。
         需在本页提交数据时，请联系{{ unit.name }}——该页权限由其在「页面设置」中调整。
       </p>
-      {% elif not has_entry_modules %}
-      <p class="sub">本页只用于查看，没有需要填写的内容。</p>
       {% endif %}
       {% endif %}
 
@@ -242,13 +240,12 @@
          not they are linked: 计入本部门 = counted + counted_unlinked, and only
          `counted` also reaches the company. Zero-counted states are left out so the
          line stays one sentence. #}
-      {% if rollup and rollup.available %}
+      {% if rollup and rollup.available and rollup.metrics %}
       <div class="card" style="margin-top:16px">
         <div class="row1">
           <strong>{{ unit.name }}的汇总</strong>
           <span class="pos">本部门计入 {{ (rollup_counts.counted or 0) + (rollup_counts.counted_unlinked or 0) }} 条（{{ rollup_counts.counted or 0 }} 条进公司汇总）{% if rollup_counts.draft %} · {{ rollup_counts.draft }} 条草稿{% endif %}{% if rollup_counts.retracted %} · {{ rollup_counts.retracted }} 条已撤回{% endif %}</span>
         </div>
-        {% if rollup.metrics %}
         <ul class="items">
           {% for m in rollup.metrics %}
           <li>
@@ -266,9 +263,6 @@
           </li>
           {% endfor %}
         </ul>
-        {% else %}
-        <p class="empty" style="margin:0">该页面没有可统计的指标。如需在此显示指标，可由 AI 助手按公司规则补充统计项后重新提交。</p>
-        {% endif %}
       </div>
       {% elif rollup %}
       <div class="card" style="margin-top:16px">

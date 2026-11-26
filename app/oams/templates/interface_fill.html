@@ -12,15 +12,13 @@
 {% if saved %}<div class="flash">已提交，这条汇报已经记进本部门。要进公司汇总，还要把它关联到一个工作项。<a href="/departments/{{ interface.org_unit_id }}">去关联工作项 →</a></div>{% endif %}
 {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
 
+{# 提交记录提示和表单都只适用于有录入模块的页面。 #}
+{% if has_entry_modules %}
 {% if latest %}
 <p class="meta">上次提交：{{ latest.reported_at | dt }}</p>
 {% else %}
 <p class="meta">该页面尚无提交记录。首次填写将作为第一条记录。</p>
 {% endif %}
-
-{# 这一页没有录入型模块（只有记录列表/详情这类查看块）时不画表单：页面上一个
-   输入框都没有，点「提交」只会被必填拦回来。页面正文自己会说一句「本页只用于查看」。 #}
-{% if has_entry_modules %}
 <form method="post" action="/interfaces/{{ interface.interface_id }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <div class="card">
@@ -33,6 +31,5 @@
 <div class="card">
   {{ rendered | safe }}
 </div>
-<p class="sub">本页只用于查看，没有需要填写的内容。</p>
 {% endif %}
 {% endblock %}

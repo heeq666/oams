@@ -305,6 +305,8 @@ def test_switching_pages_decides_whether_the_form_is_drawn(room):
     assert on_list.status_code == 200, on_list.text[:400]
     assert on_fill.status_code == 200, on_fill.text[:400]
     assert "提交汇报" not in on_list.text
-    assert "本页只用于查看" in on_list.text
+    assert "本页只用于查看" not in on_list.text
+    assert "没有可统计的指标" not in on_list.text
+    assert "该页面尚无提交记录" not in on_list.text
     assert "提交汇报" in on_fill.text
     assert f'<form method="post" action="{path}">' in on_fill.text

@@ -25,7 +25,7 @@ import uuid
 import pytest
 
 from test_record_modules import _descriptor as _module_descriptor, _entry
-from test_review_preview import _a_live_page, _fill_entry
+from test_review_preview import METRIC_DESCRIPTOR, _a_live_page, _fill_entry
 from test_review_stages import (  # noqa: F401  (fixture 由 pytest 收集)
     DESIGN_AUTHOR,
     DESIGN_REVIEWER,
@@ -307,8 +307,8 @@ def records_owner_name(room) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def test_a_view_only_page_draws_no_form_and_says_so(room):
-    """一页只有记录列表与详情时，没有可填的东西：不给表单、不给提交按钮，说一句。
+def test_a_view_only_page_draws_no_entry_chrome(room):
+    """一页只有记录列表与详情时，省去表单、提交提示和没有指标的汇总卡。
 
     这一条盯的是「点下去才被拒」的那种死胡同：表单画出来、人点「提交」、页面上
     根本没有那个输入框，只能收到一句「…必填」。
@@ -320,7 +320,8 @@ def test_a_view_only_page_draws_no_form_and_says_so(room):
     assert seen.status_code == 200, seen.text[:400]
     assert f'action="/interfaces/{page}"' not in seen.text
     assert "提交这次汇报" not in seen.text
-    assert "本页只用于查看，没有需要填写的内容。" in seen.text
+    assert "本页只用于查看，没有需要填写的内容。" not in seen.text
+    assert "首次填写将作为第一条记录" not in seen.text
 
     # 正向对照：同一个人打一页带录入块（进度行）的页面，表单与按钮都在——
     # 否则上面那三条可能只是页面坏了、什么都没画。
@@ -330,6 +331,7 @@ def test_a_view_only_page_draws_no_form_and_says_so(room):
     assert again.status_code == 200, again.text[:400]
     assert f'action="/interfaces/{filled}"' in again.text
     assert "提交这次汇报" in again.text
+    assert "该页面尚无提交记录。首次填写将作为第一条记录。" in again.text
     assert "本页只用于查看" not in again.text
 
     # 部门工作台那一屏走的是另一条渲染路径（另一处 include_unbound），同样不许画表单：
@@ -338,13 +340,23 @@ def test_a_view_only_page_draws_no_form_and_says_so(room):
     assert bench.status_code == 200, bench.text[:400]
     assert f'action="/departments/{room["design"]}/{page}"' not in bench.text
     assert "提交汇报" not in bench.text
-    assert "本页只用于查看，没有需要填写的内容。" in bench.text
+    assert "本页只用于查看，没有需要填写的内容。" not in bench.text
+    assert "本部门计入" not in bench.text
+    assert "没有可统计的指标" not in bench.text
+
+    # 已声明指标的只读页仍显示汇总，避免将查询页收敛误伤真实看板。
+    metric_page = _a_live_page(room, descriptor=METRIC_DESCRIPTOR)
+    metric_bench = room["client"]().get(f"/departments/{room['design']}/{metric_page}")
+    assert metric_bench.status_code == 200, metric_bench.text[:400]
+    assert "本部门计入" in metric_bench.text
+    assert "没有可统计的指标" not in metric_bench.text
 
     # 正控同一屏：带录入块的那页，工作台上的表单在。
     worked = room["client"]().get(f"/departments/{room['design']}/{filled}")
     assert worked.status_code == 200, worked.text[:400]
     assert f'action="/departments/{room["design"]}/{filled}"' in worked.text
     assert "提交汇报" in worked.text
+    assert "本页只用于查看，没有需要填写的内容。" not in worked.text
 
     # 后台那条 POST 还在（接入方与人手搓的请求走它），只是表单不再画：
     # 没有可通过的入口，不是把路由删了。
