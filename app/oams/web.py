@@ -5841,7 +5841,7 @@ COLLAB_PAGE_LIMIT = 30
 
 COLLAB_PLACEHOLDER = {
     collab.KIND_MANAGE: "向该部门发言…",
-    collab.KIND_FILL: "就该页填报口径发言…",
+    collab.KIND_FILL: "围绕本页内容交流…",
 }
 
 #: 发言表单的 CSRF 用途串。跟其它表单一样，令牌绑在会话 cookie 上。

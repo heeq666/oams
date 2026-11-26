@@ -2833,7 +2833,7 @@ def _collab_message_row(message: dict[str, Any], thread_id: Any) -> dict[str, An
 
 @app.get("/v1/collab/threads")
 def list_collab_threads(principal: dict = Depends(current_principal)):
-    """我进得去的会话：管理群、汇报群、私聊，最近有人说话的排在前面。
+    """我进得去的会话：管理群、交流群、私聊，最近有人说话的排在前面。
 
     **还没人说过话的群也列出来**，但 `thread_id` 是 null——会话是在第一次发消息时
     才建的（`collab.visible_objects` 的 docstring 写着这个约定：点进去才会建）。
@@ -2961,7 +2961,7 @@ def post_collab_message_by_target(payload: CollabSendIn,
     """还没建会话的群也能说话：按 `target` 建好会话再发（建会话的判权在 collab 里）。
 
     `target` 抄 `GET /v1/collab/threads` 里那一项，别自己拼。管理群要部门管理员、
-    汇报群要能填这一页、私聊不能跟自己聊——这几条 `collab.ensure_thread` 原本就在判，
+    交流群要能访问这一页、私聊不能跟自己聊——这几条 `collab.ensure_thread` 原本就在判，
     这里不重写。
     """
     require_app_scope(principal, "collab:post")

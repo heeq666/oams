@@ -229,7 +229,7 @@ CREATE TABLE IF NOT EXISTS oams.collab_threads (
 -- Name: TABLE collab_threads; Type: COMMENT; Schema: oams; Owner: -
 --
 
-COMMENT ON TABLE oams.collab_threads IS '协作室会话：manage 部门管理群 / fill 页面汇报群 / dm 私聊';
+COMMENT ON TABLE oams.collab_threads IS '协作室会话：manage 部门管理群 / fill 页面交流群 / dm 私聊';
 
 --
 -- Name: interface_access; Type: TABLE; Schema: oams; Owner: -

@@ -39,7 +39,7 @@ KIND_MANAGE = "manage"
 KIND_FILL = "fill"
 KIND_DM = "dm"
 KIND_ORDER = (KIND_MANAGE, KIND_FILL, KIND_DM)
-KIND_LABELS = {KIND_MANAGE: "管理群", KIND_FILL: "汇报群", KIND_DM: "私聊"}
+KIND_LABELS = {KIND_MANAGE: "管理群", KIND_FILL: "交流群", KIND_DM: "私聊"}
 
 #: 通讯录的两段。管理员在前——找人时先问的是「这事该谁定」，不是「谁在」。
 DIRECTORY_ADMINS = "admins"
@@ -60,7 +60,7 @@ class CollabError(Exception):
 # --------------------------------------------------------------------------- #
 
 def visible_objects(conn, member_id: Any) -> list[dict[str, Any]]:
-    """这个人在协作室里能看见的全部对象，按「管理群 / 汇报群 / 私聊」分组。
+    """这个人在协作室里能看见的全部对象，按「管理群 / 交流群 / 私聊」分组。
 
     返回的是**对象**不是线程：`thread_id` 有值说明已经有人说过话，
     为 None 说明点进去才会建。左栏两种都列——管理群只有一两个，让管理员
@@ -95,7 +95,7 @@ def visible_objects(conn, member_id: Any) -> list[dict[str, Any]]:
                 "thread_id": row["thread_id"] if row["thread_status"] == "active" else None,
             })
 
-    # --- 汇报群：一个页面一个，成员是这页的填报岗位 + 该部门管理员 ---
+    # --- 交流群：一个页面一个，成员是这页的填报岗位 + 该部门管理员 ---
     scope_sql, scope_params = _fill_scope_sql(conn, member_id)
     if scope_sql is not None:
         for row in conn.execute(
@@ -111,7 +111,7 @@ def visible_objects(conn, member_id: Any) -> list[dict[str, Any]]:
                 "kind": KIND_FILL,
                 "org_unit_id": None,
                 "interface_id": row["interface_id"],
-                "title": f"{row['name']} · 汇报群",
+                "title": f"{row['name']} · 交流群",
                 "thread_id": row["thread_id"] if row["thread_status"] == "active" else None,
             })
 
@@ -120,9 +120,9 @@ def visible_objects(conn, member_id: Any) -> list[dict[str, Any]]:
 
 
 def _fill_scope_sql(conn, member_id: Any) -> tuple[str | None, list[Any]]:
-    """汇报群的可见范围：我的岗位填的页面，或我是这个部门的管理员。
+    """交流群的可见范围：我的岗位填的页面，或我是这个部门的管理员。
 
-    返回 (SQL 片段, 参数)。片段为 None 表示一个汇报群都看不见。
+    返回 (SQL 片段, 参数)。片段为 None 表示一个交流群都看不见。
     """
     parts: list[str] = []
     params: list[Any] = []
@@ -411,7 +411,7 @@ def ensure_thread(conn, member_id: Any, *, kind: str,
         row = _fetch_thread(conn, kind=kind, org_unit_id=org_unit_id)
     elif kind == KIND_FILL:
         if interface_id is None:
-            raise CollabError("汇报群需要指定页面。")
+            raise CollabError("交流群需要指定页面。")
         conn.execute(
             """INSERT INTO oams.collab_threads (kind, interface_id, title)
                VALUES ('fill', %s, %s)
@@ -448,7 +448,7 @@ def _manage_title(conn, org_unit_id: Any) -> str:
 def _fill_title(conn, interface_id: Any) -> str:
     row = conn.execute("SELECT name FROM oams.interfaces WHERE interface_id = %s",
                        (interface_id,)).fetchone()
-    return f"{row['name'] if row else '页面'} · 汇报群"
+    return f"{row['name'] if row else '页面'} · 交流群"
 
 
 def _fetch_thread(conn, **keys: Any) -> dict[str, Any] | None:
@@ -463,15 +463,19 @@ def _fetch_thread(conn, **keys: Any) -> dict[str, Any] | None:
 def get_thread(conn, thread_id: Any) -> dict[str, Any] | None:
     return conn.execute(
         """SELECT thread_id, kind, org_unit_id, interface_id, member_a, member_b,
-                  status, title, created_at
+                  status,
+                  CASE WHEN kind = 'fill' AND title LIKE '%% · 汇报群'
+                    THEN left(title, length(title) - length(' · 汇报群')) || ' · 交流群'
+                    ELSE title END AS title,
+                  created_at
              FROM oams.collab_threads WHERE thread_id = %s""", (thread_id,)).fetchone()
 
 
 def thread_header(conn, member_id: Any, thread: dict[str, Any]) -> dict[str, Any]:
     """群头顶上那几行字：群名（不带类型后缀）+ 类型徽章 + 副标题 + 成员数。
 
-    群名里不再带「· 管理群 / · 汇报群」：类型由旁边那枚徽章说，标题里再说一遍
-    就是同一行写两次。左栏的会话行不挂徽章，所以那边的标题仍带后缀。
+    群名里不再带「· 管理群 / · 交流群」：类型由旁边那枚徽章说，标题里再说一遍
+    就是同一行写两次。左栏的会话行不挂徽章，所以那边的标题仍带后缀；旧线程标题不作显示依据。
 
     私聊没有成员数（就两个人），群有。这个差别在界面上是「有没有那枚 4 人字样」，
     所以在这里就算好，不让模板自己判断。
@@ -491,7 +495,7 @@ def thread_header(conn, member_id: Any, thread: dict[str, Any]) -> dict[str, Any
             header["title"] = row["name"]
             header["subtitle"] = row["org_name"]
         else:
-            header["title"] = "汇报群"
+            header["title"] = "交流群"
     else:
         peer_id = thread["member_b"] if thread["member_a"] == member_id else thread["member_a"]
         row = conn.execute(
@@ -510,7 +514,7 @@ def thread_header(conn, member_id: Any, thread: dict[str, Any]) -> dict[str, Any
 
 
 def _member_count(conn, thread: dict[str, Any]) -> int:
-    """群里有几个人。管理群 = 部门管理员；汇报群 = 填报岗位的人 + 部门管理员。
+    """群里有几个人。管理群 = 部门管理员；交流群 = 填报岗位的人 + 部门管理员。
 
     只是个数字，用来给群头一枚「N 人」——不参与任何可见性判断。
     """
@@ -527,7 +531,7 @@ def _member_count(conn, thread: dict[str, Any]) -> int:
         (thread["interface_id"],)).fetchone()
     if row is None:
         return 0
-    # 汇报群的人数 = 这页的填报岗位的人 + 该部门的管理员。部门没有任何岗位绑定时
+    # 交流群的人数 = 这页的填报岗位的人 + 该部门的管理员。部门没有任何岗位绑定时
     # 退回「整个部门」——宁可能看见的人数偏多，也不要显示 0 人。
     return conn.execute(
         """SELECT count(DISTINCT a.member_id) AS n

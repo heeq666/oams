@@ -921,7 +921,7 @@ def _collab_scope_gap(client: OamsLive, scope: str) -> str | None:
 
 @_guarded
 def _collab_threads(context: Any, arguments: dict[str, Any]) -> ToolResult:
-    """列出这张票代表的人进得去的会话（管理群、汇报群、私聊）。"""
+    """列出这张票代表的人进得去的会话（管理群、交流群、私聊）。"""
 
     client = _client()
     gap = _collab_scope_gap(client, "collab:read")
@@ -929,7 +929,7 @@ def _collab_threads(context: Any, arguments: dict[str, Any]) -> ToolResult:
         return _fail(ERR_LIVE_CONFIG, gap)
     threads = client.collab_threads()
     if not threads:
-        return _ok(summary="你现在没有开着的会话。管理群要有部门、汇报群要有一页已启用的页面、"
+        return _ok(summary="你现在没有开着的会话。管理群要有部门、交流群要有一页已启用的页面、"
                            "私聊要有人先来找你说话——这几样都不是这个工具能替你建的。",
                    threads=[])
     lines = [f"你进得去 {len(threads)} 个会话，最近有人说话的排在前面："]
@@ -1237,7 +1237,7 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="oams_collab_threads",
         description=(
-            "看你进得去哪些会话（管理群、汇报群、私聊），带 thread_id、标题和未读数。"
+            "看你进得去哪些会话（管理群、交流群、私聊），带 thread_id、标题和未读数。"
             "进哪个群由这个人的岗位与页面审核权决定，票不会替他扩大；"
             "要读或发言之前先调它拿 thread_id，别猜。"),
         input_schema=_schema({}),

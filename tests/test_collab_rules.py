@@ -288,6 +288,32 @@ def test_the_left_column_lists_the_page_my_position_fills(room):
     mine = [row for row in collab.visible_objects(room.conn, room.uid(DESIGN_LEAD))
             if row["kind"] == collab.KIND_FILL]
     assert [row["thread_id"] for row in mine] == [thread["thread_id"]]
+    assert mine[0]["title"].endswith(" · 交流群")
+
+
+def test_collaboration_group_labels_change_only_for_page_threads():
+    assert collab.KIND_LABELS == {
+        collab.KIND_MANAGE: "管理群",
+        collab.KIND_FILL: "交流群",
+        collab.KIND_DM: "私聊",
+    }
+
+
+def test_existing_fill_thread_title_is_normalized_when_read(room):
+    thread = room.fill()
+    old_title = thread["title"].replace(" · 交流群", " · 汇报群")
+    room.conn.execute(
+        "UPDATE oams.collab_threads SET title = %s WHERE thread_id = %s",
+        (old_title, thread["thread_id"]),
+    )
+    assert room.thread(thread["thread_id"])["title"] == thread["title"]
+
+    unusual_title = "人事部 · 管理群"
+    room.conn.execute(
+        "UPDATE oams.collab_threads SET title = %s WHERE thread_id = %s",
+        (unusual_title, thread["thread_id"]),
+    )
+    assert room.thread(thread["thread_id"])["title"] == unusual_title
 
 
 def test_the_left_column_hides_a_page_i_do_not_fill(room):
@@ -623,7 +649,7 @@ def test_unread_total_does_not_query_once_per_thread(room):
     with_two = queries()
 
     sales = room.manage("SALES")  # 公司级管理员看得见所有部门管理群
-    page = room.fill()            # 加上唯一那个 active 页面的汇报群
+    page = room.fill()            # 加上唯一那个 active 页面的交流群
     room.post(sales, SALES_LEAD, "业务部这边也有话")
     room.post(page, DESIGN_LEAD, "页面上也有话")
     with_four = queries()

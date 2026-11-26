@@ -161,7 +161,7 @@ body.collab-open .collab-panel { transform: translateY(0); }
 .collab-panel-unread { margin-left: auto; font-size: 11px; color: var(--muted); }
 .collab-panel-unread:empty { display: none; }
 
-/* 会话列表的三段：管理群 / 汇报群 / 私聊 */
+/* 会话列表的三段：管理群 / 交流群 / 私聊 */
 .collab-group + .collab-group { margin-top: 12px; }
 .collab-group-head { padding: 4px 8px; }
 .collab-group-label { display: block; font-size: 11px; font-weight: 500; color: var(--muted); }
