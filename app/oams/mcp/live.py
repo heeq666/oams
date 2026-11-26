@@ -1237,6 +1237,7 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="oams_collab_threads",
         description=(
+            "协作室只用于项目参与方之间的文字讨论，不是工具调用入口；双方在各自的 Agent 工具环境执行开发与验证，再回会话同步结果。"
             "看你进得去哪些会话（管理群、交流群、私聊），带 thread_id、标题和未读数。"
             "进哪个群由这个人的岗位与页面审核权决定，票不会替他扩大；"
             "要读或发言之前先调它拿 thread_id，别猜。"),

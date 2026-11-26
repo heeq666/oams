@@ -599,3 +599,30 @@ def test_the_post_tool_asks_where_to_send_instead_of_guessing(world, monkeypatch
     assert result.ok is False, result.payload
     assert result.error_code == "INVALID_ARGUMENTS", result.payload
     assert "target" in result.payload["message"], result.payload["message"]
+
+
+def test_collab_tool_descriptions_keep_the_room_as_a_discussion_channel():
+    from oams.mcp.live import LIVE_TOOL_SPECS
+
+    descriptions = " ".join(
+        spec.description for spec in LIVE_TOOL_SPECS
+        if spec.name in {"oams_collab_threads", "oams_collab_read", "oams_collab_post"}
+    )
+    assert "讨论" in descriptions or "交流" in descriptions
+    assert "工具调用入口" in descriptions
+    assert "各自的 Agent 工具环境" in descriptions
+
+
+def test_collab_connect_skill_defines_discussion_only_boundary():
+    skill = Path(__file__).resolve().parents[1] / "skills/oams-connect/SKILL.md"
+    text = skill.read_text(encoding="utf-8")
+    start = text.index("**协作室的用途与边界**")
+    end = text.index("## 范围对照表", start)
+    section = text[start:end]
+    assert "用于项目参与方之间的文字讨论" in section
+    assert "图片只在客户端提供相应发送与查看能力时交流" in section
+    assert "当前 OAMS MCP 协作工具只支持文字消息，不支持图片附件" in section
+    assert "不是工具调用入口" in section
+    assert "都在各自的 Agent 工具环境中" in section
+    assert "回同一会话" in section
+    assert "协作室里的“已完成”也不能替代页面、接口或测试证据" in section
