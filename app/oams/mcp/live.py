@@ -225,6 +225,15 @@ class OamsLive:
     def department_pages(self, org_code: str) -> dict[str, Any]:
         return self.request("GET", f"/v1/pages?org_code={urllib.parse.quote(org_code, safe='')}")
 
+    def execute_declared_query(self, interface_id: str, module_key: str,
+                               arguments: dict[str, Any]) -> dict[str, Any]:
+        return self.request(
+            "POST",
+            f"/v1/interfaces/{urllib.parse.quote(interface_id, safe='')}/queries/"
+            f"{urllib.parse.quote(module_key, safe='')}",
+            arguments,
+        )
+
     def list_entries(self, interface_id: str, limit: int = 200, *,
                      query: dict[str, Any] | None = None) -> dict[str, Any]:
         params = {"limit": int(limit)}
@@ -730,6 +739,35 @@ def _department_pages(context: Any, arguments: dict[str, Any]) -> ToolResult:
 
 
 @_guarded
+def _execute_declared_query(context: Any, arguments: dict[str, Any]) -> ToolResult:
+    interface_id = str(arguments.get("interface_id") or "").strip()
+    module_key = str(arguments.get("module_key") or "").strip()
+    query = arguments.get("query", "")
+    filters = arguments.get("filters", {})
+    if (not interface_id or not module_key or not isinstance(query, str)
+            or not isinstance(filters, dict)
+            or any(not isinstance(key, str) or not isinstance(value, (str, int, float, bool))
+                   for key, value in filters.items())):
+        return _fail(ERR_INVALID_ARGUMENTS,
+                     "需要 interface_id、module_key、文本 query 和字段筛选对象；模块键从页面定义中取。")
+    client = _client()
+    scopes = tuple(client.config.scopes or ())
+    if scopes and "queries:execute" not in scopes and "entries:read:dept" not in scopes:
+        return _fail(ERR_LIVE_CONFIG, "需要「执行页面已声明的只读查询」或「读本部门条目」范围。")
+    payload = client.execute_declared_query(
+        interface_id, module_key,
+        {key: arguments[key] for key in ("query", "filters", "sort", "page", "page_size")
+         if key in arguments})
+    rows = payload.get("rows") or payload.get("entries") or []
+    return _ok(summary=f"页面查询状态：{payload.get('state')}，返回 {len(rows)} 条。",
+               interface_id=payload.get("interface_id"), module_key=payload.get("module_key"),
+               query_type=payload.get("query_type"), state=payload.get("state"), rows=rows,
+               total=payload.get("total"), page=payload.get("page"),
+               page_size=payload.get("page_size"), pages=payload.get("pages"),
+               filters=payload.get("filters"), q=payload.get("q"))
+
+
+@_guarded
 def _read_entries(context: Any, arguments: dict[str, Any]) -> ToolResult:
     """Read the live records of one page -- the same rows the workbench shows."""
 
@@ -905,7 +943,9 @@ def _review_page(context: Any, arguments: dict[str, Any]) -> ToolResult:
 
 
 #: 协作室的两个范围 -> 中文名。与站点 `api.APP_SCOPE_LABELS` 同一套说法。
-COLLAB_SCOPE_LABELS = {"collab:read": "读协作室", "collab:post": "代为发言"}
+COLLAB_SCOPE_LABELS = {"collab:read": "读协作室", "collab:post": "代为发言",
+                       "queries:execute": "执行页面已声明的只读查询",
+                       "entries:read:dept": "读本部门条目"}
 
 
 def _collab_scope_gap(client: OamsLive, scope: str) -> str | None:
@@ -1134,6 +1174,26 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
         }, required=["org_code"]),
         capability="",
         handler=_department_pages,
+        read_only=True,
+    ),
+    ToolSpec(
+        name="oams_execute_declared_query",
+        description=(
+            "执行已启用页面中声明的只读查询：external_lookup 用已登记来源；record_list 用页面已声明的条目列表，board 暂不支持。"
+            "调用时传页面编号和模块键；外查可传关键词，内部列表可传关键词、已声明筛选和分页。"
+            "来源、工具、字段、可筛选项和排序均由页面及管理员配置决定。"),
+        input_schema=_schema({
+            "interface_id": {"type": "string", "description": "已启用页面编号"},
+            "module_key": {"type": "string", "description": "页面定义中 external_lookup 或 record_list 模块的 key"},
+            "query": {"type": "string", "maxLength": 200, "description": "关键词；record_list 作为标题搜索词，external_lookup 最多100字"},
+            "filters": {"type": "object", "additionalProperties": {"type": "string"},
+                        "description": "record_list中页面已声明的精确筛选字段和值"},
+            "sort": {"type": "string", "enum": ["reported_at_desc", "reported_at_asc", "title_asc"]},
+            "page": {"type": "integer", "minimum": 1},
+            "page_size": {"type": "integer", "minimum": 1, "maximum": 50},
+        }, required=["interface_id", "module_key"]),
+        capability="",
+        handler=_execute_declared_query,
         read_only=True,
     ),
     ToolSpec(

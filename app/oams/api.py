@@ -2218,6 +2218,7 @@ APP_SCOPE_LABELS = {
     # 「看群」和「以我的名义说话」不应当一次勾选绑在一起。
     "collab:read": "读协作室",
     "collab:post": "代为发言",
+    "queries:execute": "执行页面已声明的只读查询",
 }
 
 
@@ -2325,6 +2326,8 @@ APP_ROUTE_WHITELIST: tuple[tuple[str, str], ...] = (
     ("GET", "/v1/collab/threads/{thread_id}/messages"),
     ("POST", "/v1/collab/threads/{thread_id}/messages"),
     ("POST", "/v1/collab/messages"),
+    # 页面声明式查询：外部来源与内部条目分别再检查 queries:execute / entries:read:dept，且均要求页面查看权。
+    ("POST", "/v1/interfaces/{interface_id}/queries/{module_key}"),
     # 工作台表单那六个出口：历史上就是应用票能走的（也各自 require_app_scope）。
     # 票若被塞进 cookie 去开页面，能到的地方与这里一模一样，不多一分。
     ("POST", "/departments/{org_unit_id}/new"),

@@ -2,6 +2,8 @@
 
 页面用 `external_lookup` 声明查询块，`params.source` 填运维登记的来源名称，`params.sections` 按顺序填写 1–6 个已登记分区，`params.label` 可指定输入框标签。页面作者无权指定连接地址、工具、固定参数或展示字段。
 
+已获授权的 AI 可通过通用工具 `oams_execute_declared_query` 执行已启用页面上的该模块。调用只提供页面编号、模块键和关键词；服务端重新验证页面查看权、部门访问范围、页面状态、运维登记来源、页面绑定及分区白名单，再复用同一查询与字段投影。应用票需另获 `queries:execute`；该范围不替代页面查看权，也不授予内部填报条目读取权。调用方不能指定上游地址、工具、参数或返回字段。
+
 运维通过 `OAMS_EXTERNAL_SOURCES` 配置 JSON 对象。每个来源指定 Streamable HTTP MCP 地址和已确认只读的工具，并把来源限于明确的「部门编码/页面标识」。工具返回的记录数组由 `items_key` 指定，展示字段由 `sections` 逐列列出。例如：
 
 ```json

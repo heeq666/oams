@@ -44,7 +44,7 @@
 
 ### 可复用查询（schema v0.2）
 
-`queries` 是只描述筛选和排序的声明，不包含 SQL、脚本或可执行表达式。每个名称对应 `{fields, filter, search, sort, page_size, show_mine}`，字段 key 必须来自本页 `fields`，`sort` 只能是 `reported_at_desc`、`reported_at_asc` 或 `title_asc`，`page_size` 为 5–50。`record_list` 和 `board` 用 `params.query_key` 引用；未写 `queries` 的旧页面继续使用模块自身参数。
+`queries` 是只描述筛选和排序的声明，不包含 SQL、脚本或可执行表达式。每个名称对应 `{fields, filter, search, sort, page_size, show_mine}`，字段 key 必须来自本页 `fields`，`sort` 只能是 `reported_at_desc`、`reported_at_asc` 或 `title_asc`，`page_size` 为 5–50。`record_list` 和 `board` 用 `params.query_key` 引用；未写 `queries` 的旧页面继续使用模块自身参数。AI也可用通用 `oams_execute_declared_query` 调用启用页中的 `record_list`，按模块key传查询词、声明筛选和分页；服务端仍按页面查看权、应用票范围与模块声明过滤并投影，不提供SQL或任意字段读取。`board` 当前不作为该工具入口，以免把看板分组规则误当普通列表。
 
 ## modules[]
 

@@ -6916,6 +6916,128 @@ def _one_page(conn, interface_id):
     return page
 
 
+def _declared_entry_query(conn, principal, page, node, payload):
+    descriptor = page["descriptor"] or {}
+    params = params_of(node)
+    query_key = str(params.get("query_key") or "").strip()
+    declared = (descriptor.get("queries") or {}).get(query_key, {}) if query_key else {}
+    effective = {**params, **(declared if isinstance(declared, dict) else {})}
+    fields = [field for field in descriptor.get("fields") or []
+              if isinstance(field, dict) and field.get("key")]
+    fields_by_key = {field["key"]: field for field in fields}
+    allowed_filters = {key for key in effective.get("filter", []) if key in fields_by_key}
+    if effective.get("search") and "title" in fields_by_key:
+        allowed_filters.add("title")
+    raw_filters = payload.get("filters", {})
+    if not isinstance(raw_filters, dict):
+        raise HTTPException(status_code=422, detail="filters 必须是对象")
+    if any(not isinstance(value, (str, int, float, bool)) for value in raw_filters.values()):
+        raise HTTPException(status_code=422, detail="筛选值必须是文本或数字")
+    filters = {key: str(value).strip() for key, value in raw_filters.items()
+               if key in allowed_filters and str(value).strip()}
+    search = payload.get("query", "").strip()[:RECORD_SEARCH_MAX]
+    if not effective.get("search"):
+        search = ""
+    declared_sort = str(effective.get("sort") or "reported_at_desc")
+    sort = payload.get("sort") or declared_sort
+    if sort not in RECORD_SORTS:
+        sort = declared_sort if declared_sort in RECORD_SORTS else "reported_at_desc"
+    elif payload.get("sort") and sort != declared_sort:
+        raise HTTPException(status_code=422, detail="排序方式须按页面声明使用")
+    try:
+        declared_page_size = int(effective.get("page_size") or RECORD_PAGE_SIZE)
+        page_size = int(payload.get("page_size") or declared_page_size)
+        if not 5 <= declared_page_size <= 50 or page_size > declared_page_size:
+            raise HTTPException(status_code=422, detail="每页数量不能超过页面声明")
+        page_size = min(declared_page_size, max(5, page_size))
+        page_no = max(1, int(payload.get("page") or 1))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="页码和每页数量必须是整数") from None
+    show_mine = bool(effective.get("show_mine"))
+    active_id = page["interface_id"]
+    total = _record_count(conn, active_id=active_id, fields=fields_by_key,
+                          member_id=principal["member_id"], show_mine=show_mine,
+                          q=search or None, filters=filters)
+    pages = max(1, (total + page_size - 1) // page_size)
+    page_no = min(page_no, pages)
+    rows = _record_entries(conn, active_id=active_id, fields=fields_by_key,
+                           member_id=principal["member_id"], show_mine=show_mine,
+                           q=search or None, filters=filters, sort=sort, limit=page_size,
+                           offset=(page_no - 1) * page_size)
+    projection = _record_fields(fields, effective.get("fields"))
+    entries = []
+    for row in rows:
+        rendered = _record_row(row, projection, principal["member_id"])
+        entries.append({"entry_id": str(row["entry_id"]), "title": row["title"],
+                        "status": row["status"], "reported_at": row["reported_at"].isoformat()
+                        if row["reported_at"] else None, "values": rendered["values"]})
+    return {"state": "ready" if entries else "empty", "count": len(entries),
+            "total": total, "page": page_no, "page_size": page_size,
+            "pages": pages, "sort": sort, "filters": filters, "q": search,
+            "entries": entries}
+
+
+@router.post("/v1/interfaces/{interface_id}/queries/{module_key}")
+async def api_execute_declared_query(request: Request, interface_id: UUID, module_key: str):
+    """Run one declared query against the active page using its allowlisted projection."""
+    principal = _api_principal(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON") from None
+    allowed_input = {"query", "filters", "sort", "page", "page_size"}
+    if not isinstance(payload, dict) or set(payload) - allowed_input:
+        raise HTTPException(status_code=422, detail="只能提供查询词和页面声明的筛选条件")
+    query = payload.get("query", "")
+    if not isinstance(query, str) or len(query) > 200:
+        raise HTTPException(status_code=422, detail="查询词须为不超过 200 字的文本")
+    if not isinstance(payload.get("filters", {}), dict):
+        raise HTTPException(status_code=422, detail="filters 必须是对象")
+    with connection() as conn:
+        page = _one_page(conn, interface_id)
+        if not can_access_org_unit(conn, principal["member_id"], page["org_unit_id"]):
+            raise HTTPException(status_code=403, detail="执行页面查询需要所属部门访问范围")
+        if not security.can_view_interface(conn, principal["member_id"],
+                                           page["org_unit_id"], page["slug"]):
+            raise HTTPException(status_code=403, detail="没有查看此页面的权限")
+        active_id = _current_version_id(conn, page["org_unit_id"], page["slug"])
+        if active_id is None or str(active_id) != str(interface_id):
+            raise HTTPException(status_code=404, detail="页面没有已启用版本")
+        descriptor = page["descriptor"] or {}
+        pending = list(descriptor.get("modules") or [])
+        node = None
+        while pending:
+            candidate = pending.pop(0)
+            if not isinstance(candidate, dict):
+                continue
+            if candidate.get("key") == module_key and candidate.get("type") in {
+                    "external_lookup", "record_list"}:
+                node = candidate
+                break
+            pending.extend(candidate.get("children") or [])
+        if node is None:
+            raise HTTPException(status_code=404, detail="页面没有这项已声明查询")
+        api.require_app_scope(principal, "entries:read:dept" if node["type"] ==
+                               "record_list" else "queries:execute")
+        params = params_of(node)
+        if node["type"] == "record_list":
+            result = _declared_entry_query(conn, principal, page, node, payload)
+            return {"interface_id": str(interface_id), "module_key": module_key,
+                    "query_type": "entries", **result}
+        source = settings.external_sources.get(params.get("source"))
+        unit = _department_row(conn, page["org_unit_id"])
+        sections = params.get("sections") or []
+        address = f"{unit['org_code']}/{page['slug']}" if unit else ""
+        if (not source or address not in source.pages or not sections
+                or any(section not in source.sections for section in sections)):
+            raise HTTPException(status_code=403, detail="此页面查询来源未获配置")
+    result = external_sources.search(source, query, sections)
+    if result.get("state") == "invalid":
+        raise HTTPException(status_code=422, detail="查询词须为 1 至 100 字")
+    return {"interface_id": str(interface_id), "module_key": module_key,
+            "query_type": "external", **result}
+
+
 @router.get("/v1/interfaces/{interface_id}/entries")
 def api_list_entries(request: Request, interface_id: UUID, limit: int = 200):
     principal = _api_principal(request)

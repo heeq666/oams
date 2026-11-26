@@ -144,7 +144,7 @@ class ReportRetract(BaseModel):
 # 的任职决定，应用只是替这个人动手。所以这里没有「全公司」这种范围。
 APP_SCOPES = ("entries:read:dept", "interfaces:draft", "entries:write",
               "interfaces:review", "work_items:read:dept", "reports:submit",
-              "collab:read", "collab:post")
+              "collab:read", "collab:post", "queries:execute")
 
 
 class CollabImageIn(BaseModel):

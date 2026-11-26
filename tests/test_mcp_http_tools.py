@@ -352,13 +352,15 @@ def _descriptor_with_actions(*, records: bool = False) -> dict:
     descriptor = json.loads(json.dumps(GA_DESCRIPTOR))
     descriptor["actions"] = GA_ACTIONS
     if records:
-        descriptor["queries"] = {"work-items": {"sort": "reported_at_desc", "page_size": 5}}
+        descriptor["queries"] = {"work-items": {"sort": "reported_at_desc", "page_size": 10}}
         descriptor["modules"] = [
             {"key": "rows", "type": "rows", "children": [
                 {"key": "list", "type": "record_list", "params": {
                     "fields": ["title", "state_word"], "filter": ["state_word"],
-                    "search": True, "sort": "title_asc", "page_size": 5,
+                    "search": True, "sort": "reported_at_desc", "page_size": 10,
                     "query_key": "work-items"}},
+                {"key": "external", "type": "external_lookup", "params": {
+                    "source": "catalog", "sections": ["stock"]}},
                 {"key": "detail", "type": "record_detail", "params": {
                     "fields": ["title", "parcel_no", "state_word"]}},
             ]},
@@ -369,7 +371,7 @@ def _descriptor_with_actions(*, records: bool = False) -> dict:
 def _ticket_tools(world, monkeypatch, tmp_path, scopes: list[str] | None = None) -> dict:
     """一张能建页、能填、能读、能签的票，装到工具的环境里。"""
     scopes = scopes or ["interfaces:draft", "entries:read:dept", "entries:write",
-                        "interfaces:review"]
+                        "interfaces:review", "queries:execute"]
     ticket = _app_ticket(world, scopes)
     _tool_client(world, monkeypatch, _write_token(tmp_path / "token.json", ticket["token"]))
     return ticket
@@ -405,6 +407,72 @@ def test_the_ai_finds_the_pages_of_a_department_instead_of_asking_for_ids(world,
     missing = _call("oams_department_pages", {"org_code": "NOPE"})
     assert missing.ok is False and missing.error_code == "LIVE_API_ERROR"
     assert "部门不存在" in missing.payload["message"]
+
+
+def test_declared_query_executes_internal_record_list_through_live_tool(world, monkeypatch, tmp_path):
+    _ticket_tools(world, monkeypatch, tmp_path)
+    interface_id, _ = _a_page_via_tool(_descriptor_with_actions(records=True), active=True)
+    submitted = _call("oams_submit_entry", {
+        "interface_id": interface_id,
+        "values": {"title": "查询验收条目", "parcel_no": "OA-QUERY-1", "state_word": "待取"},
+    })
+    assert submitted.ok is True, submitted.payload
+
+    result = _call("oams_execute_declared_query", {
+        "interface_id": interface_id, "module_key": "list", "query": "查询验收",
+        "filters": {"state_word": "待取", "parcel_no": "越权字段"},
+        "sort": "reported_at_desc", "page_size": 10,
+    })
+    assert result.ok is True, result.payload
+    assert result.payload["query_type"] == "entries"
+    assert result.payload["total"] == 1
+    assert result.payload["rows"][0]["entry_id"] == submitted.payload["entry_id"]
+    assert set(result.payload["rows"][0]["values"]) <= {"title", "state_word"}
+    assert "actions" not in result.payload["rows"][0]
+
+
+def test_declared_query_tool_is_registered_read_only():
+    from oams.mcp.live import LIVE_TOOLS_BY_NAME
+
+    tool = LIVE_TOOLS_BY_NAME["oams_execute_declared_query"]
+    assert tool.read_only is True
+    assert set(tool.input_schema["properties"]) == {
+        "interface_id", "module_key", "query", "filters", "sort", "page", "page_size"}
+    assert "interface_id" in tool.input_schema["required"]
+    assert "module_key" in tool.input_schema["required"]
+
+
+def test_declared_query_needs_separate_scope_for_external_lookup(world, monkeypatch, tmp_path):
+    _ticket_tools(world, monkeypatch, tmp_path,
+                  ["interfaces:draft", "interfaces:review"])
+    interface_id, _ = _a_page_via_tool(_descriptor_with_actions(records=True), active=True)
+    result = _call("oams_execute_declared_query", {
+        "interface_id": interface_id, "module_key": "external", "query": "x"})
+    assert result.ok is False and result.error_code == "LIVE_API_ERROR"
+    assert "执行页面已声明的只读查询" in result.payload["message"]
+
+
+def test_declared_external_query_uses_admin_source_and_page_projection(world, monkeypatch, tmp_path):
+    from oams import external_sources
+
+    ticket = _ticket_tools(world, monkeypatch, tmp_path,
+                           ["interfaces:draft", "interfaces:review", "queries:execute"])
+    interface_id, slug = _a_page_via_tool(_descriptor_with_actions(records=True), active=True)
+    source = external_sources.Source(
+        endpoint="https://example.invalid/mcp", tool="search", pages={f"GA/{slug}"},
+        title_key="name", identifier_key="code",
+        sections={"stock": {"label": "库存", "columns": [
+            {"key": "available", "label": "可用量", "kind": "number"}]}})
+    monkeypatch.setattr("oams.web.settings.external_sources", {"catalog": source})
+    monkeypatch.setattr(external_sources, "search", lambda config, query, keys: {
+        "state": "ready", "rows": [{"title": "样品", "code": "P-1",
+                                      "sections": [{"label": "库存", "fields": [
+                                          {"label": "可用量", "value": "0", "kind": "number"}]}]}]})
+    result = _call("oams_execute_declared_query", {
+        "interface_id": interface_id, "module_key": "external", "query": "样品"})
+    assert result.ok is True, result.payload
+    assert result.payload["query_type"] == "external"
+    assert result.payload["rows"][0]["code"] == "P-1"
 
 
 def test_the_ai_fills_a_record_and_reads_it_back(world, monkeypatch, tmp_path):
