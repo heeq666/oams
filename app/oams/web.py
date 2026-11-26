@@ -6153,8 +6153,9 @@ def collab_earlier(request: Request, thread_id: UUID, before_seq: int):
 
 
 @router.post("/collab/threads/{thread_id}/messages", response_class=HTMLResponse)
-def collab_post_message(request: Request, thread_id: UUID, body: str = Form(""),
-                        csrf: str = Form(""), client_msg_id: str = Form("")):
+async def collab_post_message(request: Request, thread_id: UUID, body: str = Form(""),
+                              csrf: str = Form(""), client_msg_id: str = Form(""),
+                              image: UploadFile | None = File(None)):
     """发一条。失败时把正文原样退回输入框，输入框上方给一句原因。
 
     表单令牌跟其它写入表单同一套：绑在会话 cookie 上，转发别人的链接发不出去。
@@ -6169,6 +6170,23 @@ def collab_post_message(request: Request, thread_id: UUID, body: str = Form(""),
     _check_form_token(request, csrf, COLLAB_FORM_PURPOSE)
     member_id = member["member_id"]
     idempotency_key = (client_msg_id or "").strip()[:100] or None
+    try:
+        form = await request.form()
+        image_data = None
+        if image is not None:
+            data = await image.read(5 * 1024 * 1024 + 1)
+            image_data = (str(getattr(image, "filename", "") or "image"), data)
+            evidence_files.check_collab_image(data)
+    except evidence_files.FileRefused as refused:
+        with connection() as conn:
+            thread = collab.get_thread(conn, thread_id)
+            if thread is None or not collab.can_see(conn, member_id, thread):
+                return _collab_error(request, member, "该会话不存在，或未获授权访问。")
+            payload = _collab_thread_payload(conn, member_id, thread, error=str(refused),
+                                             draft=body, csrf=_form_token(request, COLLAB_FORM_PURPOSE))
+            payload.update(_collab_columns(conn, member_id))
+        return TEMPLATES.TemplateResponse(request, "collab/thread.html",
+                                          {"member": member, **payload})
     with connection() as conn:
         thread = collab.get_thread(conn, thread_id)
         if thread is None or thread["status"] != "active" or not collab.can_see(conn, member_id, thread):
@@ -6176,7 +6194,7 @@ def collab_post_message(request: Request, thread_id: UUID, body: str = Form(""),
         error = None
         try:
             collab.post_message(conn, thread, member_id, body,
-                                client_msg_id=idempotency_key)
+                                client_msg_id=idempotency_key, image=image_data)
         except collab.CollabError as exc:
             error = str(exc)
         collab.mark_read(conn, thread_id, member_id)
@@ -6186,6 +6204,36 @@ def collab_post_message(request: Request, thread_id: UUID, body: str = Form(""),
         payload.update(_collab_columns(conn, member_id))
     return TEMPLATES.TemplateResponse(request, "collab/thread.html",
                                       {"member": member, **payload})
+
+
+@router.get("/collab/images/{file_id}")
+def collab_image(request: Request, file_id: UUID):
+    """只允许能看见图片所属会话的成员读取协作图片。"""
+    member = _member(request)
+    if member is None:
+        raise HTTPException(status_code=401, detail="需要登录")
+    with connection() as conn:
+        stored = conn.execute(
+            """SELECT f.file_id, f.message_id, f.filename, f.content_type, f.thread_id
+                 FROM oams.collab_message_files f
+                 JOIN oams.collab_threads t ON t.thread_id = f.thread_id
+                WHERE f.file_id = %s AND t.status = 'active'""",
+            (file_id,),
+        ).fetchone()
+        if stored is None:
+            raise HTTPException(status_code=404, detail="没有这张图片")
+        thread = collab.get_thread(conn, stored["thread_id"])
+        if thread is None or not collab.can_see(conn, member["member_id"], thread):
+            raise HTTPException(status_code=403, detail="该图片未获授权访问")
+        target = evidence_files.path_for(file_id)
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="图片文件不存在")
+    return FileResponse(
+        target, media_type=stored["content_type"],
+        headers={"Content-Disposition": "inline; filename*=UTF-8''"
+                                      + urllib.parse.quote(stored["filename"]),
+                 "X-Content-Type-Options": "nosniff",
+                 "Cache-Control": "private, no-store"})
 
 
 @router.get("/collab/unread.json")

@@ -93,6 +93,53 @@ def check(data: bytes) -> str:
     return content_type
 
 
+MAX_COLLAB_IMAGE_BYTES = 5 * 1024 * 1024
+
+
+def check_collab_image(data: bytes) -> str:
+    """Collaboration attachments are limited to one 5 MB PNG/JPG/WebP image."""
+
+    if not data:
+        raise FileRefused("图片是空的，请换一张。")
+    if len(data) > MAX_COLLAB_IMAGE_BYTES:
+        raise FileRefused("协作室图片不能超过 5 MB。")
+    content_type = sniff_type(data)
+    if content_type not in IMAGE_TYPES:
+        raise FileRefused("协作室只收 PNG、JPG 或 WebP 图片。")
+    return content_type
+
+
+def save_collab(conn, *, message_id, filename, data: bytes) -> dict[str, Any]:
+    """Persist one image attachment for an already inserted collaboration message."""
+
+    content_type = check_collab_image(data)
+    name = clean_name(filename, content_type)
+    file_id = uuid.uuid4()
+    target = path_for(file_id)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp_name = tempfile.mkstemp(dir=target.parent, prefix=".incoming-")
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+        os.replace(temp_name, target)
+        row = conn.execute(
+            """INSERT INTO oams.collab_message_files
+                   (file_id, message_id, thread_id, filename, content_type, byte_size, sha256)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)
+               RETURNING file_id, message_id, filename, content_type, byte_size, sha256,
+                         uploaded_at""",
+            (file_id, message_id,
+             conn.execute("SELECT thread_id FROM oams.collab_messages WHERE message_id = %s",
+                          (message_id,)).fetchone()["thread_id"],
+             name, content_type, len(data), hashlib.sha256(data).hexdigest())).fetchone()
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        target.unlink(missing_ok=True)
+        raise
+    return dict(row, file_id=str(row["file_id"]), message_id=str(row["message_id"]),
+                byte_size=int(row["byte_size"]), url=f"/collab/images/{row['file_id']}")
+
+
 def check_image(data: bytes) -> str:
     """Picture-only check: by header, PNG/JPG/WebP only; returns the sniffed type.
 

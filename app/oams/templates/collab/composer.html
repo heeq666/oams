@@ -1,6 +1,7 @@
 {% if error %}<div class="collab-alert collab-alert-danger" role="alert">{{ error }}</div>{% endif %}
 <form class="collab-composer" hx-post="/collab/threads/{{ thread.thread_id }}/messages"
-      hx-target="#collab-main" hx-swap="innerHTML" hx-disabled-elt="find button">
+      hx-target="#collab-main" hx-swap="innerHTML" hx-disabled-elt="find button"
+      hx-encoding="multipart/form-data" enctype="multipart/form-data">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {# 断网重发的幂等键。发之前由下面的脚本填一个 uuid，同一条消息重发时复用同一个：
      后端按它去重，所以「点两次重发」只落一条。空着表示还没填，服务端当没带。 #}
@@ -18,6 +19,13 @@
   {# 打到 @ 时冒出来的候选人。内容由下面的脚本填，这里只留壳。 #}
   <div class="collab-mention-pop" id="collab-mention-pop" role="listbox"
        aria-label="选择要提醒的人" hidden></div>
+  <div class="collab-composer-image">
+    <label class="collab-image-pick" title="添加图片">
+      <input type="file" name="image" accept="image/png,image/jpeg,image/webp">
+      <span>图片</span>
+    </label>
+    <span class="collab-image-name" aria-live="polite"></span>
+  </div>
   <p class="collab-composer-hint">以「{{ member.display_name }}」的身份发言</p>
 </form>
 {# 发送失败的气泡：脚本克隆它、填上正文，挂在消息区末尾。 #}
@@ -73,6 +81,13 @@
     if (status >= 500) return "服务器出错了（" + status + "）";
     return status ? "没发出去（" + status + "）" : "没发出去";
   }
+
+  document.addEventListener("change", function (evt) {
+    var input = evt.target;
+    if (!input || !input.matches || !input.matches('.collab-composer input[type="file"][name="image"]')) return;
+    var label = input.closest(".collab-composer-image").querySelector(".collab-image-name");
+    if (label) label.textContent = input.files && input.files[0] ? input.files[0].name : "";
+  });
 
   document.addEventListener("htmx:configRequest", function (evt) {
     var form = formOf(evt.detail.elt);

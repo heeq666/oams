@@ -271,20 +271,24 @@ class OamsLive:
     def collab_post(self, thread_id: str, body: str, *, agent_model: str,
                     mentions: list[str] | None = None,
                     client_msg_id: str | None = None,
-                    reply_to_seq: int | None = None) -> dict[str, Any]:
+                    reply_to_seq: int | None = None,
+                    image: dict[str, str] | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {"body": body, "agent_model": agent_model,
                                    "mentions": list(mentions or [])}
         if reply_to_seq is not None:
             payload["reply_to_seq"] = reply_to_seq
         if client_msg_id:
             payload["client_msg_id"] = client_msg_id
+        if image is not None:
+            payload["image"] = image
         return self.request(
             "POST", f"/v1/collab/threads/{urllib.parse.quote(thread_id, safe='')}/messages",
             payload)
 
     def collab_send(self, target: dict[str, Any], body: str, *, agent_model: str,
                     mentions: list[str] | None = None,
-                    client_msg_id: str | None = None) -> dict[str, Any]:
+                    client_msg_id: str | None = None,
+                    image: dict[str, str] | None = None) -> dict[str, Any]:
         """按 target 发：会话还没建过时，服务端在发这一条时建出来。"""
 
         payload: dict[str, Any] = {"target": target, "body": body,
@@ -292,6 +296,8 @@ class OamsLive:
                                    "mentions": list(mentions or [])}
         if client_msg_id:
             payload["client_msg_id"] = client_msg_id
+        if image is not None:
+            payload["image"] = image
         return self.request("POST", "/v1/collab/messages", payload)
 
 
@@ -1002,12 +1008,26 @@ def _collab_post(context: Any, arguments: dict[str, Any]) -> ToolResult:
     thread_id = str(arguments.get("thread_id") or "").strip()
     target = arguments.get("target")
     body = str(arguments.get("body") or "").strip()
+    image = arguments.get("image")
+    if image is not None:
+        import base64
+        try:
+            encoded = image["content_base64"]
+            decoded = base64.b64decode(encoded, validate=True)
+            image = {"filename": image["filename"],
+                     "content_base64": base64.b64encode(decoded).decode("ascii")}
+        except (KeyError, ValueError, TypeError):
+            return _fail(ERR_INVALID_ARGUMENTS, "图片内容不是有效的 Base64。")
     if not thread_id and not isinstance(target, dict):
         return _fail(ERR_INVALID_ARGUMENTS,
                      "要发到哪个会话？从 oams_collab_threads 的清单里抄一个："
                      "已经有 thread_id 就给它，还没建会话（thread_id 为空）就把那一项的 target 原样交回。")
-    if not body:
-        return _fail(ERR_INVALID_ARGUMENTS, "要说什么？body 不能是空的。")
+    if not body and image is None:
+        return _fail(ERR_INVALID_ARGUMENTS, "要说什么？请写正文或附上一张图片。")
+    if image is not None and (not isinstance(image, dict)
+                              or not isinstance(image.get("filename"), str)
+                              or not isinstance(image.get("content_base64"), str)):
+        return _fail(ERR_INVALID_ARGUMENTS, "图片需要 filename 和 content_base64。")
     if len(body) > 4000:
         return _fail(ERR_INVALID_ARGUMENTS,
                      f"太长了：一条最多 4000 字，现在 {len(body)} 字。拆成两条说。")
@@ -1031,10 +1051,11 @@ def _collab_post(context: Any, arguments: dict[str, Any]) -> ToolResult:
     if thread_id:
         payload = client.collab_post(thread_id, body, agent_model=agent_model,
                                      mentions=mentions, client_msg_id=client_msg_id,
-                                     reply_to_seq=reply_to_seq)
+                                     reply_to_seq=reply_to_seq, image=image)
     else:
         payload = client.collab_send(target, body, agent_model=agent_model,
-                                     mentions=mentions, client_msg_id=client_msg_id)
+                                     mentions=mentions, client_msg_id=client_msg_id,
+                                     image=image)
     message = payload.get("message") or {}
     at = f"，@了 {len(message.get('mentions') or [])} 人" if message.get("mentions") else ""
     return _ok(summary=f"发出去了（第 {message.get('seq')} 条{at}），署名是 {agent_model}。"
@@ -1281,8 +1302,13 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
             "target": {"type": "object",
                        "description": "可选：清单里那一项的 target 原样交回，"
                                       "服务端按它把会话建出来再发（与 thread_id 二选一）"},
-            "body": {"type": "string", "minLength": 1, "maxLength": 4000,
-                     "description": "要说的话；一条最多 4000 字"},
+            "body": {"type": "string", "maxLength": 4000,
+                     "description": "可选：要说的话；一条最多 4000 字，可只发图片"},
+            "image": {"type": "object", "properties": {
+                "filename": {"type": "string", "minLength": 1, "maxLength": 120},
+                "content_base64": {"type": "string", "minLength": 1, "maxLength": 7000000},
+            }, "required": ["filename", "content_base64"], "additionalProperties": False,
+                "description": "可选：一张 PNG/JPG/WebP 图片，内容使用标准 Base64，最大 5 MB"},
             "mentions": {"type": "array", "items": {"type": "string"},
                          "description": "可选：要 @ 的人，给 member_id 或工号；"
                                         "认不出的会报错，不会悄悄丢掉"},
@@ -1292,7 +1318,7 @@ LIVE_TOOL_SPECS: tuple[ToolSpec, ...] = (
                               "description": "可选：断网重发的幂等键，同一个 id 只落一条"},
             "reply_to_seq": {"type": "integer", "minimum": 1,
                              "description": "可选：引用同一会话中原消息的序号，须提供 thread_id"},
-        }, required=["body"]),
+        }),
         capability="",
         handler=_collab_post,
     ),

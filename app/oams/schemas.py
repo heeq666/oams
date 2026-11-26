@@ -147,13 +147,19 @@ APP_SCOPES = ("entries:read:dept", "interfaces:draft", "entries:write",
               "collab:read", "collab:post")
 
 
+class CollabImageIn(BaseModel):
+    filename: str = Field(min_length=1, max_length=120)
+    content_base64: str = Field(min_length=1, max_length=7_000_000)
+
+
 class CollabMessageIn(BaseModel):
     """往协作室发一句。`agent_model` 是 AI 代发的署名：给了就落 `author_kind='agent'`。
 
     正文上限与 `collab.MAX_BODY` 对齐（4000）：在这里截住，比让数据库或站点报错清楚。
     """
 
-    body: str = Field(min_length=1, max_length=4000)
+    body: str = Field(default="", max_length=4000)
+    image: CollabImageIn | None = None
     agent_model: str | None = Field(default=None, max_length=60)
     mentions: list[str] = Field(default_factory=list, max_length=50)
     client_msg_id: str | None = Field(default=None, max_length=80)

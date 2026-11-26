@@ -569,7 +569,24 @@ def list_messages(conn, thread_id: Any, *, before_seq: int | None = None,
               LEFT JOIN oams.workforce_members w ON w.member_id = m.author_id
              WHERE m.thread_id = %s{clause}
              ORDER BY m.seq {order} LIMIT %s""", params).fetchall()
-    return rows if order == "ASC" else list(reversed(rows))
+    messages = rows if order == "ASC" else list(reversed(rows))
+    if messages:
+        attachments = conn.execute(
+            """SELECT file_id, message_id, filename, content_type, byte_size, uploaded_at
+                 FROM oams.collab_message_files
+                WHERE message_id = ANY(%s::uuid[]) ORDER BY uploaded_at, file_id""",
+            ([row["message_id"] for row in messages],)).fetchall()
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for attachment in attachments:
+            item = dict(attachment)
+            item["file_id"] = str(item["file_id"])
+            item["message_id"] = str(item["message_id"])
+            item["byte_size"] = int(item["byte_size"])
+            item["url"] = f"/collab/images/{item['file_id']}"
+            grouped.setdefault(item["message_id"], []).append(item)
+        for message in messages:
+            message["attachments"] = grouped.get(str(message["message_id"]), [])
+    return messages
 
 
 def post_message(conn, thread: dict[str, Any], member_id: Any, body: str, *,
@@ -577,7 +594,8 @@ def post_message(conn, thread: dict[str, Any], member_id: Any, body: str, *,
                  author_kind: str = "human",
                  agent_model: str | None = None,
                  mentions: list[Any] | None = None,
-                 reply_to_seq: int | None = None) -> dict[str, Any]:
+                 reply_to_seq: int | None = None,
+                 image: tuple[str, bytes] | None = None) -> dict[str, Any]:
     """写一条消息。返回落库的那条。
 
     `client_msg_id` 是断网重发的幂等键：同一个 id 只落一条，第二次进来直接
@@ -585,12 +603,18 @@ def post_message(conn, thread: dict[str, Any], member_id: Any, body: str, *,
     重发不是「再发一条」，是「把这一条发成功」。
     """
     body = (body or "").strip()
-    if not body:
-        raise CollabError("消息不能是空的。")
+    if not body and image is None:
+        raise CollabError("消息不能是空的，请写点内容或附上一张图片。")
     if len(body) > MAX_BODY:
         raise CollabError(f"消息太长了，最多 {MAX_BODY} 个字。")
     if author_kind not in ("human", "agent"):
         raise CollabError(f"未知的发言身份：{author_kind}")
+    if image is not None:
+        from oams import files as collab_files
+        try:
+            collab_files.check_collab_image(image[1])
+        except collab_files.FileRefused as error:
+            raise CollabError(str(error)) from error
     if author_kind == "agent" and not agent_model:
         raise CollabError("AI 代发必须写明是哪个模型。")
 
@@ -607,7 +631,16 @@ def post_message(conn, thread: dict[str, Any], member_id: Any, body: str, *,
         if existing is not None:
             if existing["author_id"] != member_id:
                 raise CollabError("这条消息的重发编号已被使用。")
-            return dict(existing)
+            existing = dict(existing)
+            existing["attachments"] = [dict(row, file_id=str(row["file_id"]),
+                                             message_id=str(row["message_id"]),
+                                             byte_size=int(row["byte_size"]),
+                                             url=f"/collab/images/{row['file_id']}")
+                                       for row in conn.execute(
+                """SELECT file_id, message_id, filename, content_type, byte_size, uploaded_at
+                     FROM oams.collab_message_files WHERE message_id = %s""",
+                (existing["message_id"],)).fetchall()]
+            return existing
 
     if reply_to_seq is not None and conn.execute(
         "SELECT 1 FROM oams.collab_messages WHERE thread_id = %s AND seq = %s",
@@ -631,6 +664,12 @@ def post_message(conn, thread: dict[str, Any], member_id: Any, body: str, *,
     out["author_name"] = conn.execute(
         "SELECT display_name FROM oams.workforce_members WHERE member_id = %s",
         (member_id,)).fetchone()["display_name"]
+    if image is not None:
+        from oams import files as collab_files
+        out["attachments"] = [collab_files.save_collab(
+            conn, message_id=out["message_id"], filename=image[0], data=image[1])]
+    else:
+        out["attachments"] = []
     return out
 
 

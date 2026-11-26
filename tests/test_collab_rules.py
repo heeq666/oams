@@ -429,6 +429,33 @@ def _bodies(room, thread, body: str) -> int:
     return row["n"]
 
 
+def test_collaboration_image_upload_and_private_read(monkeypatch, room, tmp_path):
+    thread = room.manage("HR")
+    image_bytes = b"\x89PNG\r\n\x1a\n" + b"test-image"
+    monkeypatch.setenv("OAMS_UPLOAD_DIR", str(tmp_path))
+    with _served_as(monkeypatch, room, HR_MANAGER) as client:
+        token = _composer_token(client, thread["thread_id"])
+        page = client.get(f"/collab/threads/{thread['thread_id']}")
+        assert 'hx-encoding="multipart/form-data"' in page.text
+        sent = client.post(
+            f"/collab/threads/{thread['thread_id']}/messages",
+            data={"csrf": token, "body": "截图"},
+            files={"image": ("说明.png", image_bytes, "image/png")})
+        assert sent.status_code == 200
+        assert "说明.png" in sent.text
+        row = room.conn.execute(
+            "SELECT file_id FROM oams.collab_message_files ORDER BY uploaded_at DESC LIMIT 1"
+        ).fetchone()
+        image_url = f"/collab/images/{row['file_id']}"
+        opened = client.get(image_url)
+        assert opened.status_code == 200
+        assert opened.content == image_bytes
+
+    with _served_as(monkeypatch, room, SALES_LEAD) as client:
+        denied = client.get(image_url)
+        assert denied.status_code == 403
+
+
 def test_resending_with_the_same_key_lands_the_message_once(monkeypatch, room):
     """断网重发：同一个 id 打两遍，库里只有一条。
 
@@ -456,6 +483,20 @@ def test_two_sends_without_a_key_are_two_messages(monkeypatch, room):
         _send(client, thread["thread_id"], body)
         _send(client, thread["thread_id"], body)
     assert _bodies(room, thread, body) == 2
+
+
+def test_an_invalid_collaboration_image_is_not_stored(monkeypatch, room, tmp_path):
+    thread = room.manage("HR")
+    monkeypatch.setenv("OAMS_UPLOAD_DIR", str(tmp_path))
+    with _served_as(monkeypatch, room, HR_MANAGER) as client:
+        response = client.post(
+            f"/collab/threads/{thread['thread_id']}/messages",
+            data={"csrf": _composer_token(client, thread["thread_id"]), "body": "坏图"},
+            files={"image": ("bad.png", b"not an image", "image/png")})
+    assert response.status_code == 200
+    assert "PNG、JPG 或 WebP" in response.text
+    assert _bodies(room, thread, "坏图") == 0
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_stale_form_token_cannot_post(monkeypatch, room):

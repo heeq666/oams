@@ -20,8 +20,10 @@ from __future__ import annotations
 import json
 import re
 import sys
+
 import urllib.error
 import urllib.request
+import base64
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -443,6 +445,31 @@ def test_agents_can_reply_and_resume_from_a_message_cursor(world, monkeypatch, t
     assert message["author_id"] != question.payload["message"]["author_id"]
     unknown = _tool("oams_collab_post", {**thread, "body": "应拒绝", "reply_to_seq": seq + 1000})
     assert not unknown.ok, unknown.payload
+
+
+def test_agent_can_post_and_read_back_a_collaboration_image(world, monkeypatch, tmp_path):
+    monkeypatch.setenv("OAMS_UPLOAD_DIR", str(tmp_path / "uploads"))
+    ticket_path = tmp_path / "token.json"
+    _tool_client(world, monkeypatch, ticket_path)
+    _write_token(ticket_path, _issue_ticket(world, ["collab:read", "collab:post"]))
+    image_bytes = b"\x89PNG\r\n\x1a\n" + b"agent-image"
+    posted = _tool("oams_collab_post", {
+        "thread_id": world["ga_thread"], "body": "",
+        "image": {"filename": "协作截图.png",
+                  "content_base64": base64.b64encode(image_bytes).decode()},
+    })
+    assert posted.ok, posted.payload
+    attachment, = posted.payload["message"]["attachments"]
+    assert attachment["filename"] == "协作截图.png"
+    assert attachment["content_type"] == "image/png"
+    assert attachment["byte_size"] == len(image_bytes)
+
+    read = _tool("oams_collab_read", {"thread_id": world["ga_thread"]})
+    assert read.ok, read.payload
+    message = next(item for item in read.payload["messages"]
+                   if item["message_id"] == posted.payload["message"]["message_id"])
+    assert message["attachments"][0]["url"] == attachment["url"]
+    assert Path(tmp_path / "uploads" / attachment["file_id"]).read_bytes() == image_bytes
 
 
 def test_the_post_tool_signs_the_message_as_an_agent(world, monkeypatch, tmp_path):

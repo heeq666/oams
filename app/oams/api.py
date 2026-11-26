@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 import asyncio
+import base64
+import binascii
 import secrets
 from time import monotonic
 
@@ -2828,7 +2830,8 @@ def _collab_message_row(message: dict[str, Any], thread_id: Any) -> dict[str, An
             "body": message.get("body"),
             "mentions": list(message.get("mentions") or []),
             "reply_to_seq": message.get("reply_to_seq"),
-            "created_at": message.get("created_at")}
+            "created_at": message.get("created_at"),
+            "attachments": list(message.get("attachments") or [])}
 
 
 @app.get("/v1/collab/threads")
@@ -2915,6 +2918,21 @@ def _send_into_thread(conn, thread: dict, principal: dict, payload: CollabMessag
     """把一句发进这个会话；两个 POST 入口共用这一条路径，判据不写两遍。"""
 
     agent_model = (payload.agent_model or "").strip() or None
+    image = None
+    if payload.image is not None:
+        try:
+            image = (payload.image.filename, base64.b64decode(
+                payload.image.content_base64, validate=True))
+        except (ValueError, binascii.Error) as error:
+            raise HTTPException(status_code=422, detail="图片内容不是有效的标准 Base64。") from error
+    if not (payload.body or "").strip() and image is None:
+        raise HTTPException(status_code=422, detail="消息不能是空的，请写点内容或附上一张图片。")
+    if image is not None:
+        from oams import files as collab_files
+        try:
+            collab_files.check_collab_image(image[1])
+        except collab_files.FileRefused as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
     if app_id_of(principal) is not None and agent_model is None:
         raise HTTPException(
             status_code=422,
@@ -2927,7 +2945,8 @@ def _send_into_thread(conn, thread: dict, principal: dict, payload: CollabMessag
             conn, thread, principal["member_id"], payload.body,
             client_msg_id=payload.client_msg_id,
             author_kind="agent" if agent_model else "human",
-            agent_model=agent_model, mentions=mentions, reply_to_seq=payload.reply_to_seq)
+            agent_model=agent_model, mentions=mentions, reply_to_seq=payload.reply_to_seq,
+            image=image)
     except collab.CollabError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     # 幂等命中时 post_message 只回四个字段：这一条本来就属于这个会话、这个人。

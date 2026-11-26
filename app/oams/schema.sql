@@ -178,8 +178,28 @@ CREATE TABLE IF NOT EXISTS oams.collab_messages (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT collab_messages_agent_has_model CHECK (((author_kind <> 'agent'::text) OR (agent_model IS NOT NULL))),
     CONSTRAINT collab_messages_author_kind_check CHECK ((author_kind = ANY (ARRAY['human'::text, 'agent'::text]))),
-    CONSTRAINT collab_messages_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000)))
+    CONSTRAINT collab_messages_body_check CHECK (((char_length(body) >= 0) AND (char_length(body) <= 4000)))
 );
+
+ALTER TABLE oams.collab_messages DROP CONSTRAINT IF EXISTS collab_messages_body_check;
+ALTER TABLE oams.collab_messages ADD CONSTRAINT collab_messages_body_check
+    CHECK (char_length(body) <= 4000);
+
+CREATE TABLE IF NOT EXISTS oams.collab_message_files (
+    file_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    message_id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    filename text NOT NULL,
+    content_type text NOT NULL CHECK (content_type = ANY (ARRAY['image/png'::text, 'image/jpeg'::text, 'image/webp'::text])),
+    byte_size integer NOT NULL CHECK (byte_size > 0 AND byte_size <= 5242880),
+    sha256 text NOT NULL CHECK (length(sha256) = 64),
+    uploaded_at timestamptz DEFAULT now() NOT NULL,
+    CONSTRAINT collab_message_files_pkey PRIMARY KEY (file_id),
+    CONSTRAINT collab_message_files_message_uq UNIQUE (message_id)
+);
+
+CREATE INDEX IF NOT EXISTS collab_message_files_message_idx
+    ON oams.collab_message_files(message_id);
 
 --
 -- Name: TABLE collab_messages; Type: COMMENT; Schema: oams; Owner: -
@@ -1494,6 +1514,18 @@ BEGIN
         ADD CONSTRAINT collab_reads_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES oams.collab_threads(thread_id) ON DELETE CASCADE;
 EXCEPTION
         WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.collab_message_files
+        ADD CONSTRAINT collab_message_files_message_id_fkey
+        FOREIGN KEY (message_id) REFERENCES oams.collab_messages(message_id) ON DELETE CASCADE;
+    ALTER TABLE ONLY oams.collab_message_files
+        ADD CONSTRAINT collab_message_files_thread_id_fkey
+        FOREIGN KEY (thread_id) REFERENCES oams.collab_threads(thread_id) ON DELETE CASCADE;
+EXCEPTION
+    WHEN duplicate_object OR duplicate_table THEN NULL;
 END $$;
 
 --
