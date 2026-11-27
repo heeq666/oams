@@ -2083,7 +2083,7 @@ def _shell_rail(path, nav, departments, dept_active, caps):
         add("待审核", "/reviews", path in ("/reviews", "/reviews/"))
         add("页面设置", "/reviews/settings", path.startswith("/reviews/settings"))
         add("最近决定", "/reviews/decided", path.startswith("/reviews/decided"))
-    elif head in ("settings", "admin", "setup"):
+    elif head in ("settings", "admin", "setup", "apps"):
         # 左栏是二级菜单，只放「点开栏目就能直接看到的那几屏」。「组织与成员」是从
         # 「部门与岗位」上的按钮点进去的**第三级**（URL /setup 也挂在它下面），所以
         # 不在左栏占位置——放进来的话，读起来就像它与父页平起平坐（用户原话：
@@ -2101,6 +2101,8 @@ def _shell_rail(path, nav, departments, dept_active, caps):
         # 收进向导里会让只有授权权的人永远找不到它。
         if caps.get("settings"):
             add("成员与权限", "/admin/grants", path.startswith("/admin/grants"))
+        add("连接 AI", "/apps", head == "apps", icon_key="monitor")
+        add("使用文档", "/settings/help", path.rstrip("/") == "/settings/help", icon_key="files")
     return items
 
 

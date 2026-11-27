@@ -1239,7 +1239,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     {% if caps.progress %}<a href="/progress"{% if path.startswith('/progress') %} class="on"{% endif %}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/></svg>主页</a>{% endif %}
     {% if caps.progress %}<a href="/interfaces/board"{% if path.startswith('/interfaces') %} class="on"{% endif %}>汇报中心</a>{% endif %}
     {% if caps.review %}<a href="/reviews"{% if path.startswith('/reviews') %} class="on"{% endif %}>页面管理</a>{% endif %}
-    {% if caps.admin %}<a href="/settings"{% if path.startswith('/settings') or path.startswith('/admin') or path.startswith('/setup') %} class="on"{% endif %}>设置</a>{% endif %}
+    {% if caps.admin %}<a href="/settings"{% if path.startswith('/settings') or path.startswith('/admin') or path.startswith('/setup') or path.rstrip('/') == '/apps' %} class="on"{% endif %}>设置</a>{% endif %}
   </nav>
   <div class="who">
     {% if member %}

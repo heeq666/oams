@@ -111,7 +111,14 @@ def _script() -> None:
     # 越级来二级」）；「成员与权限」自己是一棵子树的根，留在左栏。
     check("the settings column lists its own views",
           has_rail and names == ["部门与岗位", "岗位目录", "工作项管理",
-                                 "审计记录", "成员与权限"], names)
+                                 "审计记录", "成员与权限", "连接 AI", "使用文档"], names)
+    for path in ("/apps", "/settings/help"):
+        status, html, _ = admin_call(path)
+        _, current_names, current_links = shell(html)
+        check(path + " is a selected settings item with the same top bar",
+              status == 200 and current_names == names and current_links == links
+              and f'href="{path}" aria-current="page"' in _rail_block(html)
+              and '<a href="/settings" class="on">设置</a>' in html)
 
     # 第三级页面上，左栏照旧是这一组，加亮的是父项——人退得回去，也不会以为
     # 自己还在二级页上。
