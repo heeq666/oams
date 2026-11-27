@@ -452,6 +452,44 @@ def test_the_person_can_disconnect_from_my_authorizations(world):
         assert error.code == 401
 
 
+def test_member_can_start_connection_from_the_web_page(world):
+    member, = _sql(world, """INSERT INTO oams.workforce_members
+        (employee_code, display_name, employment_status) VALUES ('CONNECT001', '接入试用成员', 'active')
+        RETURNING member_id""")
+    human = _signed_in_as(world, member["member_id"])
+    status, html = human.get("/apps")
+    assert status == 200 and "复制给 AI 的指令" in html and world["base"] in html
+    assert "entries:read:dept" in html and "interfaces:review" not in html
+    status, help_page = human.get("/settings/help")
+    assert status == 200 and all(x in help_page for x in ("日常使用", "部门建页与送审", "AI 接入"))
+
+    csrf = re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+    assert human.post("/apps/connect", {"code": "001234", "csrf": "wrong"}) == 403
+    assert human.post("/apps/connect", {"code": "not-a-code", "csrf": csrf}) == 303
+    assert "请输入 AI 返回的六位数字连接码" in human.get("/apps?invalid_code=1")[1]
+
+    status, issued = _post_json(world["base"], "/api/apps/codes", {
+        "name": "设置页接入验收", "scopes": ["entries:read:dept", "interfaces:draft"],
+        "purpose": "核对接入用途",
+    })
+    assert status == 201
+    code = issued["code"]
+    assert human.post("/apps/connect", {"code": code, "csrf": csrf}) == 303
+    assert _exchange(world, code)[0] == 409
+    path = f"/connect/{code}"
+    status, confirmation = human.get(path)
+    assert status == 200 and "核对接入用途" in confirmation and "授权有效期" in confirmation
+    allow_csrf = re.search(r'name="csrf" value="([^"]+)"', confirmation).group(1)
+    assert human.post(path, {"csrf": allow_csrf, "scope": ["entries:read:dept"], "days": "1"}) == 303
+    assert "等待 AI 完成连接" in human.get("/apps")[1]
+    admin = _signed_in(world)
+    status, used = admin.get(path)
+    assert status == 200 and "此码已由其他成员使用" in used and 'name="csrf"' not in used
+    assert human.post(path, {"csrf": allow_csrf, "scope": ["interfaces:draft"]}) == 303
+    status, ticket = _exchange(world, code)
+    assert status == 200 and ticket["scopes"] == ["entries:read:dept"]
+
+
 # ---------------------------------------------------------------------------
 # ⑧ 审计里那几行是中文，而且写清了是哪个应用动的手
 # ---------------------------------------------------------------------------

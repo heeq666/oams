@@ -15,13 +15,13 @@
       <h1>这次连接不能继续</h1>
       <p class="auth-error" role="alert">{{ reason }}</p>
       <p class="auth-help">由发起连接的应用重新发起连接后再打开。</p>
-      <p><a class="btn" href="/board">← 返回看板</a></p>
+      <p><a class="btn" href="/apps">返回连接 AI</a></p>
     </div>
     {% elif authorization and app.approved_at %}
     <div class="auth-card">
       <h1>已允许 {{ app.app_name }} 连接</h1>
       <p class="sub">本次授权以成员 <strong>{{ member.display_name }}</strong> 的名义生效，有效期至
-        <strong>{{ authorization.valid_until.strftime('%Y-%m-%d %H:%M') }}</strong>。</p>
+        <strong>{{ authorization.valid_until | dt }}</strong>。</p>
       <ul class="connect-scopes">
         {% for scope in authorization.scopes %}
         <li>{{ labels.get(scope, scope) }}</li>
@@ -32,17 +32,18 @@
       {% if authorization.revoked_at %}
       <p class="auth-error" role="alert">本次授权已撤销，该应用持有的授权同时失效。</p>
       {% else %}
-      <p class="auth-help">应用凭此连接码完成连接。需提前撤销时，由管理员在审计记录中按应用名撤销。</p>
+      <p class="auth-help">回到与 AI 的原对话，让它完成连接。可随时在「连接 AI」页断开。</p>
       {% endif %}
-      <p><a class="btn" href="/board">← 返回看板</a></p>
+      <p><a class="btn" href="/apps">返回连接 AI</a></p>
     </div>
     {% else %}
     <form method="post" action="/connect/{{ code }}" class="auth-card">
       <h1>允许 {{ app.app_name }} 代为操作？</h1>
       <p class="sub">
         该名称由应用 <strong>{{ app.app_name }}</strong> 自行申报，并非 OAMS 签发的证书；确认名称无误后再授权。
-        本次连接码于 {{ app.expires_at.strftime('%H:%M') }} 前有效。
+        本次连接码于 {{ app.expires_at | dt }} 前有效。
       </p>
+      {% if app.purpose and app.purpose != 'connect' %}<p>申请用途：{{ app.purpose }}</p>{% endif %}
       {% if error %}<p class="auth-error" role="alert">{{ error }}</p>{% endif %}
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <fieldset class="field">
@@ -58,7 +59,7 @@
         {% endfor %}
       </fieldset>
       <div class="field">
-        <label for="days">有效期至</label>
+        <label for="days">授权有效期</label>
         <select id="days" name="days">
           {% for day in days_options %}
           <option value="{{ day }}"{% if day == default_days %} selected{% endif %}>

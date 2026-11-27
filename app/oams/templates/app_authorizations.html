@@ -1,14 +1,37 @@
 {% extends "base.html" %}
-{% block title %}我的授权 · OAMS{% endblock %}
+{% block title %}连接 AI · OAMS{% endblock %}
 {% block content %}
 <div class="pagehead">
   <div>
-    <h1>我的授权</h1>
-    <p class="sub">以下应用可以代表成员在 OAMS 中执行操作。断开后授权立即失效；重新连接需成员再次授权。</p>
+    <h1>连接 AI</h1>
   </div>
-  <span class="pill neutral">{{ authorizations | length }} 项授权</span>
+  <a class="btn btn-ghost" href="/settings/help#ai">接入指南</a>
 </div>
 
+<div class="grid-12">
+  <section class="card span-6">
+    <h2>1. 将指令发送给 AI</h2>
+    <p>这条指令只请 AI 申请查看本部门记录。</p>
+    {% if local_address %}<p class="meta">当前是本机地址。AI 必须能从自己的运行环境访问此站；云端 AI 通常无法访问。</p>{% endif %}
+    <button type="button" id="copy-ai-prompt" class="btn" hidden>复制给 AI 的指令</button>
+    <p role="status" id="copy-ai-status"></p>
+    <textarea id="ai-prompt" aria-label="给 AI 的连接指令" readonly rows="7" style="width:100%">{{ prompt }}</textarea>
+  </section>
+  <section class="card span-6">
+    <h2>2. 输入 AI 返回的连接码</h2>
+    <form method="post" action="/apps/connect">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if invalid_code %}<p role="alert">请输入 AI 返回的六位数字连接码。</p>{% endif %}
+      <div class="field">
+        <label for="connect-code">连接码</label>
+        <input id="connect-code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required>
+      </div>
+      <p><button type="submit" class="btn ghost">核对授权</button></p>
+    </form>
+  </section>
+</div>
+
+<div class="pagehead"><h2>我的授权</h2><span class="pill neutral">{{ authorizations | length }} 项授权</span></div>
 {% if disconnected is not none %}
 <div class="flash" role="status">已断开，相关授权同时失效{% if disconnected and disconnected != '0' %}（{{ disconnected }} 项）{% endif %}。</div>
 {% endif %}
@@ -26,7 +49,7 @@
       <span class="title-line">{{ a.app_name }}</span>
       <p class="meta">
         授权于 {{ a.approved_at | dt }} · 有效期至 {{ a.valid_until | dt }}
-        {% if a.last_token_issued_at %}· 最近一次授权{% endif %}
+        {% if not a.last_token_issued_at or a.last_token_issued_at < a.approved_at %}· 等待 AI 完成连接{% endif %}
       </p>
     </div>
     <span class="spacer"></span>
@@ -46,4 +69,24 @@
 {% endfor %}
 </div>
 {% endif %}
+{% endblock %}
+{% block tail %}
+<script>
+  const aiPrompt = document.getElementById('ai-prompt');
+  const copyPrompt = document.getElementById('copy-ai-prompt');
+  const copyStatus = document.getElementById('copy-ai-status');
+  aiPrompt.hidden = true;
+  copyPrompt.hidden = false;
+  copyPrompt.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(aiPrompt.value);
+      copyStatus.textContent = '已复制，粘贴到你和 AI 的对话里。';
+    } catch {
+      aiPrompt.hidden = false;
+      aiPrompt.focus();
+      aiPrompt.select();
+      copyStatus.textContent = '浏览器无法自动复制，请复制已选中的指令。';
+    }
+  });
+</script>
 {% endblock %}

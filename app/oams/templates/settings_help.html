@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}使用文档 · OAMS{% endblock %}
+{% block content %}
+<div class="pagehead"><h1>使用文档</h1></div>
+<div class="grid-12">
+  <section class="card span-12" id="daily">
+    <h2>日常使用</h2>
+    <p>从「开始」选择部门，再从底栏打开要填报或查询的页面。汇报时写明进展和依据；标记阻塞时写清卡在哪、需要谁决定。</p>
+    <p>在「汇报中心」查看部门进展；点进相应部门核对原始记录。找不到页面时，请向部门负责人确认查看权限。</p>
+  </section>
+  <section class="card span-12" id="pages">
+    <h2>部门建页与送审</h2>
+    <ol>
+      <li>先确认页面的适用部门、岗位与记录内容。</li>
+      <li>建立草稿，先用示例数据试填和回读，确认字段、筛选和状态符合需求。</li>
+      <li>提交给有权审核的负责人。送审后仍需等页面启用；退回时按审核意见修改再提交。</li>
+    </ol>
+  </section>
+  <section class="card span-12" id="ai">
+    <h2>AI 接入</h2>
+    <p>在「连接 AI」复制指令并发给 AI。将返回的六位连接码填回 OAMS，再核对应用名称、申请权限与有效期。</p>
+    <p>只批准需要的权限。授权后回到原对话，让 AI 完成连接；不再使用时，在「我的授权」断开。</p>
+    <p>如果 AI 连不上站点，先确认它能从自己的运行环境访问 OAMS。本机地址通常不能从云端访问；码已过期时，请 AI 重新生成。</p>
+    <a class="btn btn-ghost" href="/apps">打开连接 AI</a>
+  </section>
+</div>
+{% endblock %}

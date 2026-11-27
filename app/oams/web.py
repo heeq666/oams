@@ -29,6 +29,7 @@ import html as html_text
 import io
 import json
 import logging
+import os
 import re
 import ssl
 import urllib.error
@@ -6339,7 +6340,8 @@ def connect_app_page(request: Request, code: str, error: str | None = None):
                  FROM oams.app_codes c JOIN oams.connected_apps p USING (app_id)
                 WHERE c.code = %s""", (code.strip(),)).fetchone()
         authorization = None
-        if row is not None and row["authorization_id"] is not None:
+        if (row is not None and row["authorization_id"] is not None
+                and row["approved_member_id"] == member["member_id"]):
             authorization = conn.execute(
                 "SELECT * FROM oams.app_authorizations WHERE authorization_id = %s",
                 (row["authorization_id"],)).fetchone()
@@ -6349,6 +6351,8 @@ def connect_app_page(request: Request, code: str, error: str | None = None):
         reason = "此码不存在。"
     elif row["app_status"] != "active":
         reason = "该应用已停用。"
+    elif row["approved_at"] is not None and row["approved_member_id"] != member["member_id"]:
+        reason = "此码已由其他成员使用，请让 AI 重新生成。"
     elif row["approved_at"] is None and row["expires_at"] <= now:
         reason = "此码已过期，请重新获取。"
     return TEMPLATES.TemplateResponse(request, "connect_app.html", {
@@ -6387,7 +6391,9 @@ def connect_app_approve(request: Request, code: str, csrf: str = Form(...),
         if row["app_status"] != "active":
             return RedirectResponse(url=back + "?error=" + urllib.parse.quote("该应用已停用"),
                                     status_code=303)
-        if row["approved_at"] is None and row["expires_at"] <= now:
+        if row["approved_at"] is not None:
+            return RedirectResponse(url=back, status_code=303)
+        if row["expires_at"] <= now:
             return RedirectResponse(url=back + "?error=" + urllib.parse.quote("此码已过期，请重新获取"),
                                     status_code=303)
         requested = list(row["requested_scopes"] or [])
@@ -6446,7 +6452,8 @@ APPS_PAGE_PURPOSE = "oams:apps-page:v1"
 
 
 @router.get("/apps", response_class=HTMLResponse)
-def my_app_authorizations(request: Request, disconnected: str | None = None):
+def my_app_authorizations(request: Request, disconnected: str | None = None,
+                          invalid_code: bool = False):
     """我允许过的应用：范围用人话写、有效期写日期，每条一个「断开」。"""
 
     member = _member(request)
@@ -6459,13 +6466,47 @@ def my_app_authorizations(request: Request, disconnected: str | None = None):
                  FROM oams.app_authorizations a JOIN oams.connected_apps p USING (app_id)
                 WHERE a.member_id = %s AND a.revoked_at IS NULL AND a.valid_until > now()
                 ORDER BY a.approved_at DESC""", (member["member_id"],)).fetchall()
+    base_url = (os.environ.get("OAMS_BASE_URL", "").strip() or str(request.base_url)).rstrip("/")
+    parsed = urllib.parse.urlsplit(base_url)
+    local_address = parsed.hostname in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+    prompt = (
+        f"请连接我们的 OAMS（{base_url}），只申请查看本部门填报记录。\n"
+        f"请从 AI 客户端向 {base_url}/api/apps/codes 发送 POST 请求，Content-Type: application/json，请求体：\n"
+        '{"name":"<客户端名称>","scopes":["entries:read:dept"],'
+        '"purpose":"查看本部门填报记录"}\n'
+        "请回复返回的六位连接码。我确认授权后，再向同一站点的 /api/apps/token "
+        'POST {"code":"<该连接码>"} 换取授权。令牌只存到客户端本地配置，不得发到聊天。\n'
+        "如果无法访问站点，请说明原因，不要猜测或伪造连接码。"
+    )
     return TEMPLATES.TemplateResponse(request, "app_authorizations.html", {
         "member": member,
         "authorizations": rows,
         "labels": api.APP_SCOPE_LABELS,
         "csrf": _form_token(request, APPS_PAGE_PURPOSE),
         "disconnected": disconnected,
+        "invalid_code": invalid_code,
+        "prompt": prompt,
+        "local_address": local_address,
     })
+
+
+@router.post("/apps/connect")
+def my_app_connect(request: Request, code: str = Form(""), csrf: str = Form("")):
+    if _member(request) is None:
+        return RedirectResponse(url="/login?next=/apps", status_code=303)
+    _check_form_token(request, csrf, APPS_PAGE_PURPOSE)
+    code = code.strip()
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return RedirectResponse(url="/apps?invalid_code=1", status_code=303)
+    return RedirectResponse(url=f"/connect/{code}", status_code=303)
+
+
+@router.get("/settings/help", response_class=HTMLResponse)
+def settings_help(request: Request):
+    member = _member(request)
+    if member is None:
+        return RedirectResponse(url="/login?next=/settings/help", status_code=302)
+    return TEMPLATES.TemplateResponse(request, "settings_help.html", {"member": member})
 
 
 @router.post("/apps/{authorization_id}/revoke")
