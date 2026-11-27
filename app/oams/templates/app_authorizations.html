@@ -10,8 +10,8 @@
 
 <div class="grid-12">
   <section class="card span-6">
-    <h2>1. 将指令发送给 AI</h2>
-    <p>AI 返回连接码后，由账号本人一次确认全部可委托权限。</p>
+    <h2>1. 给 AI 发一条新消息</h2>
+    <p>复制下方指令，在 AI 中新开对话，粘贴并发送。</p>
     {% if local_address %}<p class="meta">当前是本机地址。AI 必须能从自己的运行环境访问此站；云端 AI 通常无法访问。</p>{% endif %}
     <button type="button" id="copy-ai-prompt" class="btn">复制给 AI 的指令</button>
     <p role="status" id="copy-ai-status"></p>
@@ -79,7 +79,7 @@
   copyPrompt.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(aiPrompt.value);
-      copyStatus.textContent = '已复制，粘贴到你和 AI 的对话里。';
+      copyStatus.textContent = '已复制。打开 AI 新对话，粘贴并发送。';
     } catch {
       aiPrompt.hidden = false;
       aiPrompt.focus();

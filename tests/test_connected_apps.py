@@ -466,6 +466,8 @@ def test_member_can_start_connection_from_the_web_page(world):
     human = _signed_in_as(world, member["member_id"])
     status, html = human.get("/apps")
     assert status == 200 and "复制给 AI 的指令" in html and world["base"] in html
+    assert "给 AI 发一条新消息" in html
+    assert "已复制。打开 AI 新对话，粘贴并发送。" in html
     assert 'name="scope"' not in html
     prompt = re.search(r'<textarea id="ai-prompt"[^>]*>(.*?)</textarea>', html, re.S).group(1)
     assert prompt.startswith("请帮我连接 OAMS。")
