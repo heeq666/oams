@@ -509,6 +509,8 @@ def test_ai_can_read_the_connect_guide_before_obtaining_authorization(world):
         assert response.headers.get_content_type() == "text/plain"
         guide = response.read().decode()
     assert "先了解任务，再推荐权限" in guide
+    assert "第一条回复只用一两句日常中文问想做什么" in guide
+    assert "不展示权限编号或完整清单" in guide
     assert "仅需了解用法时，无需接入" in guide
     assert guide.index("成员同意后连接") < guide.index("POST /api/apps/codes")
     assert "POST /api/apps/token" in guide
