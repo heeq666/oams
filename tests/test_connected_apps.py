@@ -456,10 +456,22 @@ def test_member_can_start_connection_from_the_web_page(world):
     member, = _sql(world, """INSERT INTO oams.workforce_members
         (employee_code, display_name, employment_status) VALUES ('CONNECT001', '接入试用成员', 'active')
         RETURNING member_id""")
+    _sql(world, """INSERT INTO oams.permission_grants
+        (subject_type, member_id, resource, action, scope_type, scope_org_unit_id,
+         valid_from, valid_until, reason, approved_by, approved_at)
+        SELECT 'member', %s, 'workforce.reports', 'read', 'org_unit', org_unit_id,
+               now(), now() + interval '1 day', '测试只读权限', %s, now()
+          FROM oams.org_units WHERE org_code = 'GA'""",
+         (member["member_id"], world["admin_member_id"]))
     human = _signed_in_as(world, member["member_id"])
     status, html = human.get("/apps")
     assert status == 200 and "复制给 AI 的指令" in html and world["base"] in html
-    assert "entries:read:dept" in html and "interfaces:review" not in html
+    assert set(re.findall(r'name="scope" value="([^"]+)"', html)) == {
+        "entries:read:dept", "collab:read", "collab:post", "queries:execute",
+    }
+    admin = _signed_in(world)
+    from oams.api import APP_SCOPE_LABELS
+    assert set(re.findall(r'name="scope" value="([^"]+)"', admin.get("/apps")[1])) == set(APP_SCOPE_LABELS)
     status, help_page = human.get("/settings/help")
     assert status == 200 and all(x in help_page for x in ("日常使用", "部门建页与送审", "AI 接入"))
 
@@ -480,14 +492,26 @@ def test_member_can_start_connection_from_the_web_page(world):
     status, confirmation = human.get(path)
     assert status == 200 and "核对接入用途" in confirmation and "授权有效期" in confirmation
     allow_csrf = re.search(r'name="csrf" value="([^"]+)"', confirmation).group(1)
-    assert human.post(path, {"csrf": allow_csrf, "scope": ["entries:read:dept"], "days": "1"}) == 303
+    assert 'value="interfaces:draft"' not in confirmation
+    assert 'value="entries:read:dept" checked' not in confirmation
+    assert human.post(path, {"csrf": allow_csrf, "scope": ["entries:read:dept", "interfaces:draft"], "days": "1"}) == 303
     assert "等待 AI 完成连接" in human.get("/apps")[1]
-    admin = _signed_in(world)
     status, used = admin.get(path)
     assert status == 200 and "此码已由其他成员使用" in used and 'name="csrf"' not in used
     assert human.post(path, {"csrf": allow_csrf, "scope": ["interfaces:draft"]}) == 303
     status, ticket = _exchange(world, code)
     assert status == 200 and ticket["scopes"] == ["entries:read:dept"]
+
+
+def test_ai_can_read_the_connect_guide_before_obtaining_authorization(world):
+    with urllib.request.urlopen(world["base"] + "/connect-guide", timeout=10) as response:
+        assert response.status == 200
+        assert response.headers.get_content_type() == "text/plain"
+        guide = response.read().decode()
+    assert "先了解任务，再推荐权限" in guide
+    assert "仅需了解用法时，无需接入" in guide
+    assert guide.index("成员同意后连接") < guide.index("POST /api/apps/codes")
+    assert "POST /api/apps/token" in guide
 
 
 # ---------------------------------------------------------------------------

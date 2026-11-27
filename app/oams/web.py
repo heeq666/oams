@@ -6339,6 +6339,7 @@ def connect_app_page(request: Request, code: str, error: str | None = None):
             """SELECT c.*, p.name AS app_name, p.status AS app_status
                  FROM oams.app_codes c JOIN oams.connected_apps p USING (app_id)
                 WHERE c.code = %s""", (code.strip(),)).fetchone()
+        selectable = _selectable_app_scopes(conn, member) if row and row["approved_at"] is None else {}
         authorization = None
         if (row is not None and row["authorization_id"] is not None
                 and row["approved_member_id"] == member["member_id"]):
@@ -6358,7 +6359,7 @@ def connect_app_page(request: Request, code: str, error: str | None = None):
     return TEMPLATES.TemplateResponse(request, "connect_app.html", {
         "member": member, "code": code, "app": row, "authorization": authorization,
         "reason": reason, "error": error, "now": now,
-        "scopes": list(row["requested_scopes"] or []) if row is not None else [],
+        "scopes": [scope for scope in (row["requested_scopes"] or []) if scope in selectable] if row else [],
         "labels": api.APP_SCOPE_LABELS,
         "days_options": (1, 7, 30),
         "default_days": api.APP_DEFAULT_AUTH_DAYS,
@@ -6397,7 +6398,8 @@ def connect_app_approve(request: Request, code: str, csrf: str = Form(...),
             return RedirectResponse(url=back + "?error=" + urllib.parse.quote("此码已过期，请重新获取"),
                                     status_code=303)
         requested = list(row["requested_scopes"] or [])
-        chosen = [item for item in dict.fromkeys(scope or []) if item in requested and item in api.APP_SCOPES]
+        selectable = _selectable_app_scopes(conn, member)
+        chosen = [item for item in dict.fromkeys(scope or []) if item in requested and item in selectable]
         valid_until = now + timedelta(days=want_days)
         existing = conn.execute(
             """SELECT * FROM oams.app_authorizations
@@ -6451,6 +6453,26 @@ def connect_app_approve(request: Request, code: str, csrf: str = Form(...),
 APPS_PAGE_PURPOSE = "oams:apps-page:v1"
 
 
+def _selectable_app_scopes(conn, member):
+    member_id = member["member_id"]
+    report_read = has_permission(conn, member_id, "workforce.reports", "read")
+    report_submit = has_permission(conn, member_id, "workforce.reports", "submit")
+    review = _review_powers(conn, member)
+    available = {
+        "entries:read:dept": report_read,
+        "interfaces:draft": report_read and report_submit and (review["system_admin"] or bool(review["units"])),
+        "entries:write": report_read and report_submit,
+        "interfaces:review": (review["system_admin"] or review["company"]
+                              or (review["department"] and bool(review["units"]))),
+        "work_items:read:dept": has_permission(conn, member_id, "workforce.work_items", "read"),
+        "reports:submit": report_submit,
+        "collab:read": True,
+        "collab:post": True,
+        "queries:execute": review["system_admin"] or bool(review["units"]),
+    }
+    return {scope: label for scope, label in api.APP_SCOPE_LABELS.items() if available.get(scope)}
+
+
 @router.get("/apps", response_class=HTMLResponse)
 def my_app_authorizations(request: Request, disconnected: str | None = None,
                           invalid_code: bool = False):
@@ -6466,18 +6488,10 @@ def my_app_authorizations(request: Request, disconnected: str | None = None,
                  FROM oams.app_authorizations a JOIN oams.connected_apps p USING (app_id)
                 WHERE a.member_id = %s AND a.revoked_at IS NULL AND a.valid_until > now()
                 ORDER BY a.approved_at DESC""", (member["member_id"],)).fetchall()
+        selectable_scopes = _selectable_app_scopes(conn, member)
     base_url = (os.environ.get("OAMS_BASE_URL", "").strip() or str(request.base_url)).rstrip("/")
     parsed = urllib.parse.urlsplit(base_url)
     local_address = parsed.hostname in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
-    prompt = (
-        f"请连接我们的 OAMS（{base_url}），只申请查看本部门填报记录。\n"
-        f"请从 AI 客户端向 {base_url}/api/apps/codes 发送 POST 请求，Content-Type: application/json，请求体：\n"
-        '{"name":"<客户端名称>","scopes":["entries:read:dept"],'
-        '"purpose":"查看本部门填报记录"}\n'
-        "请回复返回的六位连接码。我确认授权后，再向同一站点的 /api/apps/token "
-        'POST {"code":"<该连接码>"} 换取授权。令牌只存到客户端本地配置，不得发到聊天。\n'
-        "如果无法访问站点，请说明原因，不要猜测或伪造连接码。"
-    )
     return TEMPLATES.TemplateResponse(request, "app_authorizations.html", {
         "member": member,
         "authorizations": rows,
@@ -6485,7 +6499,8 @@ def my_app_authorizations(request: Request, disconnected: str | None = None,
         "csrf": _form_token(request, APPS_PAGE_PURPOSE),
         "disconnected": disconnected,
         "invalid_code": invalid_code,
-        "prompt": prompt,
+        "base_url": base_url,
+        "selectable_scopes": selectable_scopes,
         "local_address": local_address,
     })
 
@@ -6507,6 +6522,38 @@ def settings_help(request: Request):
     if member is None:
         return RedirectResponse(url="/login?next=/settings/help", status_code=302)
     return TEMPLATES.TemplateResponse(request, "settings_help.html", {"member": member})
+
+
+@router.get("/connect-guide", response_class=PlainTextResponse, include_in_schema=False)
+def connect_guide():
+    """不含组织数据，供尚未取得授权的 AI 阅读。"""
+    scopes = "\n".join(f"- {scope}：{label}" for scope, label in api.APP_SCOPE_LABELS.items())
+    return (
+        "# OAMS AI 接入指南\n\n"
+        "OAMS 是组织应用中台。各部门用页面录入、查询和处理业务记录，也可用工作项汇报进度、"
+        "在协作室交流。部门页面可以由 AI 按约定制作并送审，由有权人员审核后启用。"
+        "AI 代表当前成员工作，操作范围同时受授权项、成员权限、部门和页面规则限制。\n\n"
+        "## 先了解任务，再推荐权限\n\n"
+        "先了解成员要做的事、涉及的部门或页面。需求不清时先提问；仅需了解用法时，无需接入。"
+        "按任务推荐最少的权限，并用中文说明每项用途。查看填报记录、执行页面的外部只读查询是两项不同权限；"
+        "查工作项与替成员报进度也是两项；读协作室与代发消息分别授权。做页面通常只需建草稿并送审，"
+        "不需要代为审核。组织管理等操作不向 AI 授权。\n\n"
+        f"{scopes}\n\n"
+        "## 成员同意后连接\n\n"
+        "1. 用同一站点的 POST /api/apps/codes 申请连接码。请求类型为 application/json，"
+        '正文示例：{"name":"客户端名称","scopes":["entries:read:dept"],"purpose":"查看本部门填报条目"}。'
+        "请按成员确认的任务替换用途和权限，不自行扩大范围。\n"
+        "2. 将返回的六位连接码交给成员，并请成员在 OAMS 的「连接 AI」页输入。"
+        "连接码十分钟有效；成员核对应用、用途、权限和有效期后在 OAMS 本人确认。\n"
+        '3. 确认后向同一站点 POST /api/apps/token，正文为 {"code":"该连接码"}。'
+        "只在客户端本地保存令牌，用它调用获准的 OAMS 工具；不要索要登录密码或把令牌发到聊天。"
+        "先用 GET /v1/me 核对身份，再根据任务操作。成员可在「连接 AI」页断开。\n\n"
+        "## 接入后从哪里开始\n\n"
+        "查找部门页面：GET /v1/pages；读填报记录：GET /v1/interfaces/{interface_id}/entries；"
+        "查本人工作项：GET /v1/work-items?mine=true&open_only=true；读协作室会话：GET /v1/collab/threads。"
+        "支持 MCP 的客户端可先列出 OAMS 工具，按各工具说明操作；涉及写入时核对目标，操作后回读结果。\n\n"
+        "无法访问站点时说明网络问题。回环地址仅对能访问该地址的运行环境有效。\n"
+    )
 
 
 @router.post("/apps/{authorization_id}/revoke")

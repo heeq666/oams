@@ -50,12 +50,11 @@
         <legend>申请的权限项（可部分勾选）</legend>
         {% for scope in scopes %}
         <label class="connect-scope">
-          <input type="checkbox" name="scope" value="{{ scope }}"
-                 {% if scope == 'entries:read:dept' %}checked{% endif %}>
+          <input type="checkbox" name="scope" value="{{ scope }}">
           <span>{{ labels.get(scope, scope) }}</span>
         </label>
         {% else %}
-        <p class="auth-help">该应用未申请任何权限项。</p>
+        <p class="auth-help">没有可授权的申请权限。</p>
         {% endfor %}
       </fieldset>
       <div class="field">

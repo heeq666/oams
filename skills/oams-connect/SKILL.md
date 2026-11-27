@@ -14,6 +14,8 @@ description: 让一个外部 AI 助手接入 OAMS（组织应用中台）：取�
 
 ## 1. 取码
 
+用户从「连接 AI」复制指令时，先阅读站点的 `/connect-guide`，询问任务并解释最少所需权限。勾选项是候选范围；待用户确认任务、权限及接入意愿后再取码，不自行加项。仅咨询用法无需取码。
+
 ```http
 POST {base}/api/apps/codes
 Content-Type: application/json
