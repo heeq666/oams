@@ -466,12 +466,10 @@ def test_member_can_start_connection_from_the_web_page(world):
     human = _signed_in_as(world, member["member_id"])
     status, html = human.get("/apps")
     assert status == 200 and "复制给 AI 的指令" in html and world["base"] in html
-    assert set(re.findall(r'name="scope" value="([^"]+)"', html)) == {
-        "entries:read:dept", "collab:read", "collab:post", "queries:execute",
-    }
+    assert 'name="scope"' not in html
+    assert "不询问任务、不逐项确认权限" in html
     admin = _signed_in(world)
     from oams.api import APP_SCOPE_LABELS
-    assert set(re.findall(r'name="scope" value="([^"]+)"', admin.get("/apps")[1])) == set(APP_SCOPE_LABELS)
     status, help_page = human.get("/settings/help")
     assert status == 200 and all(x in help_page for x in ("日常使用", "部门建页与送审", "AI 接入"))
 
@@ -502,17 +500,36 @@ def test_member_can_start_connection_from_the_web_page(world):
     status, ticket = _exchange(world, code)
     assert status == 200 and ticket["scopes"] == ["entries:read:dept"]
 
+    full_code = _issue_code(world, list(APP_SCOPE_LABELS), name="一次确认验收")["code"]
+    full_path = f"/connect/{full_code}"
+    status, full_page = human.get(full_path)
+    assert status == 200 and 'name="approve_all" value="true"' in full_page
+    assert 'name="scope"' not in full_page
+    assert _exchange(world, full_code)[0] == 409
+    assert human.post(full_path, {"csrf": "wrong", "approve_all": "true"}) == 403
+    full_csrf = re.search(r'name="csrf" value="([^"]+)"', full_page).group(1)
+    assert human.post(full_path, {"csrf": full_csrf, "approve_all": "true"}) == 303
+    status, ticket = _exchange(world, full_code)
+    assert status == 200 and set(ticket["scopes"]) == {
+        "entries:read:dept", "collab:read", "collab:post", "queries:execute",
+    }
+    admin_code = _issue_code(world, list(APP_SCOPE_LABELS), name="全范围管理员验收")["code"]
+    admin_path = f"/connect/{admin_code}"
+    admin_csrf = re.search(r'name="csrf" value="([^"]+)"', admin.get(admin_path)[1]).group(1)
+    assert admin.post(admin_path, {"csrf": admin_csrf, "approve_all": "true"}) == 303
+    status, ticket = _exchange(world, admin_code)
+    assert status == 200 and set(ticket["scopes"]) == set(APP_SCOPE_LABELS)
+
 
 def test_ai_can_read_the_connect_guide_before_obtaining_authorization(world):
     with urllib.request.urlopen(world["base"] + "/connect-guide", timeout=10) as response:
         assert response.status == 200
         assert response.headers.get_content_type() == "text/plain"
         guide = response.read().decode()
-    assert "先了解任务，再推荐权限" in guide
-    assert "第一条回复只用一两句日常中文问想做什么" in guide
-    assert "不展示权限编号或完整清单" in guide
-    assert "仅需了解用法时，无需接入" in guide
-    assert guide.index("成员同意后连接") < guide.index("POST /api/apps/codes")
+    assert "直接申请下列全部范围，不先问任务" in guide
+    assert "申请连接码不授予任何权限" in guide
+    assert "在 OAMS 确认一次" in guide
+    assert "POST /api/apps/codes" in guide
     assert "POST /api/apps/token" in guide
 
 
