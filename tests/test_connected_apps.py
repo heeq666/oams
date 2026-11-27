@@ -467,7 +467,12 @@ def test_member_can_start_connection_from_the_web_page(world):
     status, html = human.get("/apps")
     assert status == 200 and "复制给 AI 的指令" in html and world["base"] in html
     assert 'name="scope"' not in html
-    assert "不询问任务、不逐项确认权限" in html
+    prompt = re.search(r'<textarea id="ai-prompt"[^>]*>(.*?)</textarea>', html, re.S).group(1)
+    assert prompt.startswith("请帮我连接 OAMS。")
+    assert f'{world["base"]}/connect-guide' in prompt
+    assert "我账号能授予你的全部权限" in prompt
+    assert "六位连接码和确认链接" in prompt
+    assert "等我在 OAMS 点「允许连接」后再完成连接" in prompt
     admin = _signed_in(world)
     from oams.api import APP_SCOPE_LABELS
     status, help_page = human.get("/settings/help")
