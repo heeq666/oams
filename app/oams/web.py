@@ -43,6 +43,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse,
                                RedirectResponse)
 from fastapi.templating import Jinja2Templates
@@ -7031,7 +7032,7 @@ async def api_execute_declared_query(request: Request, interface_id: UUID, modul
         if (not source or address not in source.pages or not sections
                 or any(section not in source.sections for section in sections)):
             raise HTTPException(status_code=403, detail="此页面查询来源未获配置")
-    result = external_sources.search(source, query, sections)
+    result = await run_in_threadpool(external_sources.search, source, query, sections)
     if result.get("state") == "invalid":
         raise HTTPException(status_code=422, detail="查询词须为 1 至 100 字")
     return {"interface_id": str(interface_id), "module_key": module_key,

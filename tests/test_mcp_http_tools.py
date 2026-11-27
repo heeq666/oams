@@ -453,10 +453,13 @@ def test_declared_query_needs_separate_scope_for_external_lookup(world, monkeypa
 
 
 def test_declared_external_query_uses_admin_source_and_page_projection(world, monkeypatch, tmp_path):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
     from oams import external_sources
 
-    ticket = _ticket_tools(world, monkeypatch, tmp_path,
-                           ["interfaces:draft", "interfaces:review", "queries:execute"])
+    _ticket_tools(world, monkeypatch, tmp_path,
+                  ["interfaces:draft", "interfaces:review", "queries:execute"])
     interface_id, slug = _a_page_via_tool(_descriptor_with_actions(records=True), active=True)
     source = external_sources.Source(
         endpoint="https://example.invalid/mcp", tool="search", pages={f"GA/{slug}"},
@@ -464,15 +467,42 @@ def test_declared_external_query_uses_admin_source_and_page_projection(world, mo
         sections={"stock": {"label": "库存", "columns": [
             {"key": "available", "label": "可用量", "kind": "number"}]}})
     monkeypatch.setattr("oams.web.settings.external_sources", {"catalog": source})
-    monkeypatch.setattr(external_sources, "search", lambda config, query, keys: {
-        "state": "ready", "rows": [{"title": "样品", "code": "P-1",
-                                      "sections": [{"label": "库存", "fields": [
-                                          {"label": "可用量", "value": "0", "kind": "number"}]}]}]})
+    calls = []
+
+    @asynccontextmanager
+    async def transport(endpoint):
+        assert endpoint == source.endpoint
+        yield None, None
+
+    class Session:
+        def __init__(self, incoming, outgoing):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        async def initialize(self):
+            pass
+
+        async def call_tool(self, tool, arguments):
+            calls.append((tool, arguments))
+            return SimpleNamespace(is_error=False, structured_content={"items": [
+                {"name": "样品", "code": "P-1", "available": 0, "private": "不应返回"},
+            ]})
+
+    monkeypatch.setattr(external_sources, "streamable_http_client", transport)
+    monkeypatch.setattr(external_sources, "ClientSession", Session)
     result = _call("oams_execute_declared_query", {
         "interface_id": interface_id, "module_key": "external", "query": "样品"})
     assert result.ok is True, result.payload
     assert result.payload["query_type"] == "external"
-    assert result.payload["rows"][0]["code"] == "P-1"
+    assert result.payload["rows"] == [{"title": "样品", "code": "P-1", "sections": [
+        {"label": "库存", "fields": [{"label": "可用量", "value": "0", "kind": "number"}]},
+    ]}]
+    assert calls == [("search", {"q": "样品"})]
 
 
 def test_the_ai_fills_a_record_and_reads_it_back(world, monkeypatch, tmp_path):
