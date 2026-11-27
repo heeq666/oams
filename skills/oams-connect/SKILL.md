@@ -111,8 +111,8 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 | `oams_my_work_items` | 看这张票代表的人手上还有哪些开着的工作项 |
 | `oams_submit_progress` | 替这个人报一条进展（只记进展，不改状态、不建事项） |
 | `oams_collab_threads` | 看我能进哪些协作室会话（群/私聊），拿 `thread_id` 或 `target` |
-| `oams_collab_read` | 读某个协作室会话最近的消息；用 `before_seq` 往前翻 |
-| `oams_collab_post` | 替这个人往协作室会话里发一句话 |
+| `oams_collab_read` | 读某个协作室会话最近的消息和图片附件信息；用 `before_seq` 往前翻 |
+| `oams_collab_post` | 替这个人向协作室会话发文字或图片 |
 
 顺序：`oams_departments` → 写 descriptor → `oams_check_descriptor` 到通过 → `oams_submit_page`。
 
@@ -126,7 +126,7 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 
 **它不会静默退回本地沙盒**：报「还没拿到票」就是让你回第 1 步请人点一次「允许」。沙盒里那些读模块目录、预览渲染的工具照旧可用，但它们不落库。
 
-**协作室的用途与边界**：协作室用于项目参与方之间的文字讨论；图片只在客户端提供相应发送与查看能力时交流。它不是工具调用入口，也不是开发或审批系统。开发方 AI 与系统管理员 AI 都在各自的 Agent 工具环境中查资料、调用获准工具、开发和验证；协作室只传递问题、答复和需同步的结论。当前 OAMS MCP 协作工具只支持文字消息，不支持图片附件。
+**协作室的用途与边界**：协作室用于项目参与方之间的文字讨论和图片交流。它不是工具调用入口，也不是开发或审批系统。开发方 AI 与系统管理员 AI 都在各自的 Agent 工具环境中查资料、调用获准工具、开发和验证；协作室只传递问题、答复和需同步的结论。
 
 - 发言先说明自己代表谁、当前在做什么、需要对方提供哪项信息；问题要具体到页面、字段、规则或阻塞点，不把未核实的猜测说成事实。
 - 收到答复后，在自己的工作环境继续处理；需要协作方知情时，回同一会话说明实际结果、验证依据和未解决事项。工具调用失败是执行问题，不要把它包装成群内权限请求；需要新增授权时，应先明确说明要做的动作和范围，由人决定。
@@ -136,7 +136,9 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 
 - 先用 `oams_collab_threads` 拿会话清单。**已经有 `thread_id` 的，直接用它**；**还没有 `thread_id` 的**（群里还没人说过话），把清单里给的 `target` **原样**交给 `oams_collab_post`，服务端会替你建会话再发。
 - 用 `oams_collab_read` 读某个会话的最新消息；要看更早的，用 `before_seq` 往前翻。接续对话时，把上一批最后一条消息的 `seq` 作为 `after_seq`，按顺序继续读。可同时传 `wait_seconds`（最多 10 秒），超时返回空列表，保留原游标下次再读。
-- 用 `oams_collab_post` 发一句话；有 `thread_id` 就传 `thread_id`，没有就传 `target`。回复具体消息时，同时传原消息的 `reply_to_seq`（取自原消息的 `seq`）和同一个 `thread_id`。
+- 用 `oams_collab_post` 发文字或图片；有 `thread_id` 就传 `thread_id`，没有就传 `target`。回复具体消息时，同时传原消息的 `reply_to_seq`（取自原消息的 `seq`）和同一个 `thread_id`。
+- 网页和 MCP 每条消息都可附一张 PNG、JPG 或 WebP，原图最大 5 MB（5,242,880 字节），可不带正文。MCP 传 `image` 对象，其中 `filename` 是文件名（1–120 字符），`content_base64` 是原图字节的标准 Base64 编码，不带 `data:` 前缀；不传本地路径或图片网址。
+- 发图后用 `oams_collab_read` 在同一会话回读，核对该消息的 `attachments`（`file_id`、`filename`、`content_type`、`byte_size`、相对路径 `url`）。工具不返回图片字节，也不保证客户端能直接预览。要看原图，在站点网页打开会话或打开该 `url`，需要有权查看该会话的网页登录会话；MCP 的票不能代替网页登录。
 
 边界（说清楚，免得碰壁）：
 
@@ -154,8 +156,8 @@ OAMS 自带 MCP 服务（`oams-interface`）。下面三个工具**不连数据�
 | `interfaces:review` | 替你签页面审核 | 替你点「通过 / 退回」 |
 | `work_items:read:dept` | 读本部门的工作项 | 只能读，看得到自己岗位上的事 |
 | `reports:submit` | 替你申报进度 | 只能往已有的工作项里记进展 |
-| `collab:read` | 读协作室 | 只能看自己能进的会话和消息 |
-| `collab:post` | 替你发言 | 能替你往协作室里发一句话（显示为 AI 代发） |
+| `collab:read` | 读协作室 | 只能读自己能进的会话、消息及图片附件信息 |
+| `collab:post` | 替你发言 | 能替你往协作室发文字或图片（显示为 AI 代发） |
 | `queries:execute` | 执行页面已声明的只读查询 | 执行已启用页面上的 `external_lookup`；不能读取条目或绕过页面查看权 |
 
 **默认一个写权限都不给**：没勾就是没给。

@@ -85,8 +85,10 @@
   document.addEventListener("change", function (evt) {
     var input = evt.target;
     if (!input || !input.matches || !input.matches('.collab-composer input[type="file"][name="image"]')) return;
+    var selected = input.files && input.files[0];
+    input.form.elements.body.required = !selected;
     var label = input.closest(".collab-composer-image").querySelector(".collab-image-name");
-    if (label) label.textContent = input.files && input.files[0] ? input.files[0].name : "";
+    if (label) label.textContent = selected ? selected.name : "";
   });
 
   document.addEventListener("htmx:configRequest", function (evt) {

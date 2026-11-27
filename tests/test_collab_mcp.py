@@ -646,9 +646,11 @@ def test_collab_connect_skill_defines_discussion_only_boundary():
     start = text.index("**协作室的用途与边界**")
     end = text.index("## 范围对照表", start)
     section = text[start:end]
-    assert "用于项目参与方之间的文字讨论" in section
-    assert "图片只在客户端提供相应发送与查看能力时交流" in section
-    assert "当前 OAMS MCP 协作工具只支持文字消息，不支持图片附件" in section
+    assert "用于项目参与方之间的文字讨论和图片交流" in section
+    assert "`content_base64`" in section
+    assert "`attachments`" in section
+    assert "工具不返回图片字节" in section
+    assert "需要有权查看该会话的网页登录会话" in section
     assert "不是工具调用入口" in section
     assert "都在各自的 Agent 工具环境中" in section
     assert "回同一会话" in section

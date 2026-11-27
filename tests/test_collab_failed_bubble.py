@@ -127,6 +127,16 @@ def test_the_bubble_offers_a_resend_button():
 # --------------------------------------------------------------------------- #
 
 
+def test_the_composer_requires_text_only_without_an_image():
+    html = composer()
+    parsed = tags(html)
+    body, = parsed.find("textarea", name="body")
+    image, = parsed.find("input", name="image", type="file")
+    assert "required" in body and "required" not in image
+    assert 'document.addEventListener("change"' in html
+    assert "input.form.elements.body.required = !selected;" in html
+
+
 def test_the_composer_ships_an_empty_idempotency_key():
     """空着表示「还没生成」；由脚本在第一次发送前填上，服务端当没带。"""
 
