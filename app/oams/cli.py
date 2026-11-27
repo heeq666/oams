@@ -48,10 +48,10 @@ def runtime_role(args):
     from psycopg import sql
 
     role = (args.role or "").strip()
-    password = os.environ.get("OAMS_RUNTIME_PASSWORD", "")
+    role_secret = os.environ.get("OAMS_RUNTIME_PASSWORD", "")
     if not role:
         raise SystemExit("缺少角色名：oams db runtime-role --role <名字>")
-    if not password:
+    if not role_secret:
         raise SystemExit(
             "缺少口令：先设环境变量 OAMS_RUNTIME_PASSWORD 再跑（不要写进命令行，会留 shell 历史）"
         )
@@ -66,13 +66,13 @@ def runtime_role(args):
         if exists:
             conn.execute(
                 sql.SQL("ALTER ROLE {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS LOGIN PASSWORD {}").format(
-                    sql.Identifier(role), sql.Literal(password)
+                    sql.Identifier(role), sql.Literal(role_secret)
                 )
             )
         else:
             conn.execute(
                 sql.SQL("CREATE ROLE {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS LOGIN PASSWORD {}").format(
-                    sql.Identifier(role), sql.Literal(password)
+                    sql.Identifier(role), sql.Literal(role_secret)
                 )
             )
         dbname = conn.execute("SELECT current_database() AS name").fetchone()["name"]

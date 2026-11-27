@@ -51,7 +51,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Company OAMS API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="OAMS API", version="0.2.0", lifespan=lifespan)
 
 
 def audit(conn, actor_id: UUID, event_type: str, subject_type: str, subject_id: UUID, reason: str,

@@ -41,7 +41,8 @@ BIG_FILE_BYTES=204800   # 200KB
 # 只写源码单文件：二进制、媒体、打包产物一律不许进这张表——它们要么别跟踪，要么真的移出仓库。
 # 现状：app/oams/web.py 是路由与页面渲染的主文件，2026-11-04 越过 200KB；
 # 它该拆，但「该拆」不是「不该发布」，所以这里确认发布，拆分另记技术债。
-BIG_FILE_OK="app/oams/web.py"
+# uv.lock 记录跨平台运行依赖的下载校验值，随源码发布。
+BIG_FILE_OK="app/oams/web.py uv.lock"
 HISTORY_PREFIX='docs/reports/'
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
