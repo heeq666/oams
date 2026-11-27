@@ -1,0 +1,185 @@
+{% extends "base.html" %}
+{% block title %}{{ activity.title }} · 控制台 · OAMS{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_url('oams-activity.css') }}">{% endblock %}
+{% block content %}
+{# 主持人控制台（桌面）：先定会期，再排项、切项，右边一列实时计数。
+   计数每 3 秒自己换一次，只有这块换（htmx 轮询），项列表与按钮不动。 #}
+<div class="activity wide" id="activity-page"
+     data-activity="{{ activity.activity_id }}" data-csrf="{{ csrf }}">
+  <div class="activity-head">
+    <h1>{{ activity.title }}</h1>
+    <div class="activity-meta">
+      <span class="activity-chip">
+        {% if activity.status == 'draft' %}未开始{% elif activity.status == 'live' %}进行中{% else %}已结束{% endif %}
+      </span>
+      {# 参与人这颗既是计数也是入口：点开就地加人或移出，换的是名单那一块。 #}
+      <details class="activity-people">
+        <summary class="activity-chip activity-chip-btn" aria-label="调整参与人"
+                 hx-get="/activities/{{ activity.activity_id }}/people"
+                 hx-target="#activity-people-panel" hx-swap="innerHTML"
+                 >参与 <span id="activity-people-count">{{ participants }}</span> 人</summary>
+        <div class="activity-people-panel" id="activity-people-panel" aria-live="polite"></div>
+      </details>
+      <span class="activity-chip">共 {{ rows | length }} 项</span>
+    </div>
+  </div>
+
+  {% if error %}<p class="activity-note" role="status">{{ error }}</p>{% endif %}
+  <div class="activity-toolbar">
+    {% if activity.status == 'draft' %}
+    <form method="post" action="/activities/{{ activity.activity_id }}/start">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit">开始活动</button>
+    </form>
+    {% elif activity.status == 'live' %}
+    <form method="post" action="/activities/{{ activity.activity_id }}/end"
+          onsubmit="return confirm('结束这场活动？结束后不能再改票。')">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="danger">结束活动</button>
+    </form>
+    {% else %}
+    <form method="post" action="/activities/{{ activity.activity_id }}/resume"
+          onsubmit="return confirm('恢复这场活动？当前项会回到第 1 项，已投的票都留着。')">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit">恢复活动</button>
+    </form>
+    {% endif %}
+    <a class="btn-ghost" href="/activities/{{ activity.activity_id }}/items">只读清单</a>
+  </div>
+  {# 拖动换位置的结果就地报：失败整列还原，并在这里说一句为什么。 #}
+  <p class="activity-note" id="activity-order-note" role="status" hidden></p>
+
+  <form method="post" action="/activities/{{ activity.activity_id }}/items" class="card">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="field">
+      <label for="item-title">项名</label>
+      <input id="item-title" name="title" required maxlength="80" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="item-subtitle">说明</label>
+      <input id="item-subtitle" name="subtitle" maxlength="120" autocomplete="off">
+    </div>
+    <button type="submit">加一项</button>
+  </form>
+
+  <div id="activity-host-body"
+       hx-get="/activities/{{ activity.activity_id }}/host/body"
+       hx-trigger="every 3s" hx-swap="innerHTML">
+    {% include "activity_host_body.html" %}
+  </div>
+</div>
+
+{# 拖动换位置：原生 HTML5 drag，不引库。桌面鼠标拖这一条路；触摸屏与键盘
+   仍用行内的上移/下移按钮——那不是冗余，是没有拖拽的设备的唯一入口。
+   拖完把整份新顺序交给已有的排序路由（带 X-Oams-Order 头要 JSON 回来），
+   成功就按新顺序摆一遍 DOM，失败整列还原并说出原因。 #}
+<script>
+(function () {
+  var page = document.getElementById("activity-page");
+  if (!page) { return; }
+  var box = document.getElementById("activity-host-body");
+  var note = document.getElementById("activity-order-note");
+  if (!box || !note) { return; }
+  var activityId = page.dataset.activity;
+  var csrf = page.dataset.csrf;
+  var dragged = null;
+
+  function rows() {
+    return Array.prototype.slice.call(box.querySelectorAll("tbody tr[data-item-id]"));
+  }
+
+  function clearMarks() {
+    rows().forEach(function (row) {
+      row.classList.remove("drop-before");
+      row.classList.remove("drop-after");
+    });
+  }
+
+  function say(message) {
+    note.textContent = message || "";
+    note.hidden = !message;
+  }
+
+  function paint(order) {
+    var body = box.querySelector("tbody");
+    if (!body) { return; }
+    order.forEach(function (id) {
+      var row = box.querySelector('tr[data-item-id="' + id + '"]');
+      if (row) { body.appendChild(row); }
+    });
+    rows().forEach(function (row, index) {
+      var cell = row.querySelector("td.num");
+      if (cell) { cell.textContent = String(index + 1); }
+    });
+  }
+
+  box.addEventListener("dragstart", function (event) {
+    var row = event.target.closest ? event.target.closest("tr[data-item-id]") : null;
+    if (!row) { return; }
+    dragged = row;
+    row.classList.add("dragging");
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", row.dataset.itemId);
+  });
+
+  box.addEventListener("dragend", function () {
+    if (dragged) { dragged.classList.remove("dragging"); }
+    dragged = null;
+    clearMarks();
+  });
+
+  box.addEventListener("dragover", function (event) {
+    if (!dragged) { return; }
+    var over = event.target.closest ? event.target.closest("tr[data-item-id]") : null;
+    if (!over || over === dragged) { return; }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    var top = over.getBoundingClientRect().top;
+    var before = event.clientY < top + over.offsetHeight / 2;
+    clearMarks();
+    over.classList.add(before ? "drop-before" : "drop-after");
+  });
+
+  box.addEventListener("drop", function (event) {
+    if (!dragged) { return; }
+    var over = event.target.closest ? event.target.closest("tr[data-item-id]") : null;
+    if (!over || over === dragged) { return; }
+    event.preventDefault();
+    var top = over.getBoundingClientRect().top;
+    var before = event.clientY < top + over.offsetHeight / 2;
+    var moved = dragged.dataset.itemId;
+    var beforeOrder = rows().map(function (row) { return row.dataset.itemId; });
+    var next = beforeOrder.filter(function (id) { return id !== moved; });
+    var at = next.indexOf(over.dataset.itemId) + (before ? 0 : 1);
+    next.splice(at, 0, moved);
+    clearMarks();
+    paint(next);
+    save(moved, next, beforeOrder);
+  });
+
+  function save(moved, next, beforeOrder) {
+    var body = new FormData();
+    body.set("csrf", csrf);
+    body.set("order", next.join(","));
+    var url = "/activities/" + activityId + "/items/" + encodeURIComponent(moved) + "/move";
+    fetch(url, {
+      method: "POST", body: body, credentials: "same-origin",
+      headers: {"X-Oams-Order": "1"}
+    }).then(function (response) {
+      return response.json().then(function (data) { return {ok: response.ok, data: data}; });
+    }).then(function (result) {
+      if (result.ok) {
+        say("已换好位置。");
+        window.setTimeout(function () { say(""); }, 2500);
+        return;
+      }
+      paint(beforeOrder);
+      say((result.data && result.data.error) || "没能保存新顺序，请刷新后再试。");
+    }).catch(function () {
+      paint(beforeOrder);
+      say("没能保存新顺序，请检查网络后再试。");
+    });
+  }
+})();
+</script>
+{% endblock %}

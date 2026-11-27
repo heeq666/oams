@@ -6,6 +6,7 @@
 {% set drawn_rows = row_count if inline_widgets() else 1 %}
 {% if cols %}
 <section class="wh-m wh-input wh-table-module{% if inline_widgets() %} wh-table-controls{% endif %}" data-type="table">
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
   {% if inline_widgets() or table_has_values(module) %}
   <table class="wh-table">
     <thead>
@@ -15,21 +16,27 @@
     </thead>
     <tbody>
       {% for row in range(drawn_rows) %}
-      <tr>
+      <tr data-row="{{ row }}">
         {% for col in cols %}
         {#- data-label 给窄档用：表格按自己有多宽换行时，字段名靠 ::before 回显
             （见 docs/design/design-system-v1.md §6.1）。宽档不读它。 -#}
         <td data-label="{{ col.get('label') or col.get('key') }}">
           {% set key = col.get('key') %}
-          {% if inline_widgets() %}{{ input_for_key(key, labelled=False, prefill=(row == 0)) or static_for(key) }}{% else %}{{ static_for(key) }}{% endif %}
+          {% if inline_widgets() %}{{ input_for_key(key, labelled=False, prefill=(row == 0), row=row) or static_for(key) }}{% else %}{{ static_for(key) }}{% endif %}
         </td>
         {% endfor %}
       </tr>
       {% endfor %}
     </tbody>
   </table>
-  {% if row_count >= 5 and inline_widgets() %}
-  <p class="wh-table-hint">行数已到上限 5，超过请拆成多个表。</p>
+  {% if inline_widgets() %}
+  {#- 一次能交多条（2026-11-11）：每一行就是一条记录，服务端按行分开存。
+      「再加一行」复制最后一行并清空，「这一行不要了」撤掉本地这一行；
+      已存下来的记录要撤，去页面下面的「最近记录」（那里记审计）。 -#}
+  <div class="wh-table-actions">
+    <button type="button" class="wh-btn-sm" data-table-add>再加一行</button>
+    <span class="wh-table-hint">每一行单独存成一条。</span>
+  </div>
   {% endif %}
   {% else %}
   {#- 有列但一条都没记过：说一句人话，别摆一张全是横线的空表（B2）。 -#}
@@ -40,5 +47,5 @@
 {% elif mode == 'preview' %}
 {#- 没有列是「这页的定义缺一块」，只有审这版页面的人该看到；
     填表的人和只读的人看见它只会以为自己点坏了（B2）。 -#}
-<p class="wh-empty wh-config-error">这个表还没声明列，配页时补上列才能填。</p>
+<p class="wh-empty wh-config-error">该表格尚未声明列，配置页面时补充列后方可填写。</p>
 {% endif %}

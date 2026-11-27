@@ -2,12 +2,12 @@
 {% block title %}新建页面 · OAMS{% endblock %}
 {% block content %}
 {# 这一屏是「部门页面」上的动作，不是左栏里的一格：给了退路，人不会困在这里。 #}
-<p class="sub" style="margin-bottom:8px"><a href="/interfaces">← 部门页面</a></p>
+<p class="sub" style="margin-bottom:8px"><a href="/interfaces">← 返回部门页面</a></p>
 <h1>新建页面</h1>
-<p class="sub">把 AI 按公司规则产出的「页面描述」贴进来。底座会先校验映射和安全性，通过后才会启用；不通过会直接告诉你要改哪里。</p>
+<p class="sub">粘贴 AI 按公司规则产出的「页面描述」。底座先校验映射与安全性，通过后启用；未通过时会指出需修改的内容。</p>
 
 {% if saved %}<div class="flash">页面已启用。部门负责人现在可以打开填写。</div>{% endif %}
-{% if error == 'json' %}<div class="flash error">描述不是合法的 JSON，请检查括号和引号。</div>
+{% if error == 'json' %}<div class="flash error">页面描述格式不正确，请检查括号与引号。</div>
 {% elif error %}<div class="flash error">描述未通过校验：{{ error }}</div>{% endif %}
 
 <section class="card">

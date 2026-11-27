@@ -66,6 +66,22 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 
 规矩：`status` 字段 `options` 里出现的每一个词都必须在这张表里；`blocked` 那一档要能写清卡在哪、在等谁（`blocked_reason` / `needs_decision` 两个字段）。
 
+**记录上要能按一下就走**（可选，但只要这条记录有「通过 / 驳回 / 取走」这种动作就该给）：在 descriptor 顶层加 `actions`，动作一律说部门的词，不许另造一套：
+
+```json
+{
+  "actions": [
+    {"key": "collect", "label": "已取走", "from": ["待取"], "to": "已取"},
+    {"key": "return",  "label": "退回",   "from": ["待取"], "to": "退回", "note": true}
+  ]
+}
+```
+
+- `from` / `to` 必须是 `status_map` 里已有的词（`from` 是列表，可多起点头）；`to` 不能同时出现在 `from` 里——动作得让记录真的往前走。
+- `"note": true` = 按这个动作必须写一句原因（驳回、退回一律加）。
+- 最多 8 个；一个都不写就照旧，记录只能靠人改状态。
+- 人在这条记录上能看到几个动作，取决于它当前状态落在哪个 `from` 里——AI 也是照这个读（`oams_read_entries` 每条都会带 `actions`）。
+
 ## 第五步：拼版面——用默认组合，不要问他选哪个模块
 
 默认三块就够，绝大多数部门页照这个做：
@@ -74,9 +90,88 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 - 卡点：`blocker_list`
 - 汇总：`metric_grid` 或 `status_chart`，加 `note_block` 写一句怎么填
 
+要放图就用 `image_block`（图片块）：一张图配一句说明。地址有两个来源——你写死的 `src`（只认 http/https 外链），或本页有字段映射到 `image_url` 时用那条记录自己的图；`fit` 取 `cover`（默认，裁切填满）或 `contain`（整图不出框）。取不到时页面显示「图片暂时取不到」的占位、不印地址。**别自己写 `<img>`，也别把图片地址塞进 `note_block`**。用法与硬规矩见 `docs/architecture/media-modules.md`。
+
 有参考页时：**直接照抄它的模块结构**，只换字段、状态、文案、指标前缀，别自己重新设计。
 
 两条死规矩：容器（`columns`/`rows`/`grid`/`card`/`tabs`/`divider`/`spacer`）只排版，**里头一个字都不能直接写**——要写话用 `note_block`；容器最多套两层（`columns` 里放 `card` 里再放叶子就是三层，会被拒）。
+
+### 页面要分几段？用 `page_nav`（页内导航）
+
+页面长了、想让人一眼看见有哪几段，就在最外层放一条 `page_nav`：**它下面写两到八张卡片，卡片标题就是左边栏里的项名，卡片内容就是那一段**——哪些段进导航由你定，框架不替你挑。
+
+```json
+{"key": "nav", "type": "page_nav", "children": [
+  {"key": "todo", "type": "card", "params": {"title": "待处理"},
+   "children": [{"key": "p1", "type": "progress_row"}]},
+  {"key": "done", "type": "card", "params": {"title": "已处理"},
+   "children": [{"key": "n1", "type": "note_block", "params": {"text": "这一段写一句说明。"}}]}
+]}
+```
+
+规矩：整页只能有一条、只能放在最外层、每一项必须是一张卡片（2–8 项）；所有段落都在页面上（点栏里的名字是跳到那一段，不是切换），窄屏会把左边栏收掉、内容照样读完。`page_nav` 不占嵌套层级，所以「导航 > 卡片 > 行」仍是两层，不会被拒。
+
+## 模块清单：31 个全在这（照着挑，别自己造）
+
+先用 MCP 的 `list_modules` 读取当前目录、`composition` 组合指南和 `patterns` 页面范例，再按下面的清单写页面。组合指南会告诉你从哪一层开始、哪些模块适合录入/查看/汇总，以及不能怎样嵌套；范例展示常见模块组合，但字段、状态和指标仍要按部门需求声明。按某一层筛选时，组合指南和范例仍然完整返回。
+
+分三层：**容器**只排版、不承载数据（里头一个字都不能直接写）；**录入块**会让页面出现填单区（一条记录里能填的部分）；**展示块**只读，画汇总、清单、详情、嵌入。嵌套最多两层，`columns > card > 叶子` 就三层、会被拒。
+
+### 容器（8 个，只排版）
+
+| `type` | 界面上叫什么 | 什么时候用 | 参数 | 注意 |
+|---|---|---|---|---|
+| `rows` | 行 | 从上到下堆几块 | `gap`（默认 `md`） | 最常用的外层 |
+| `columns` | 分栏 | 并列放两三块 | `columns`（默认 2）、`gap` | 窄屏会并成一列 |
+| `grid` | 网格 | 一组卡片等宽铺开 | `columns`（默认 3）、`gap` | 卡片多时用它 |
+| `card` | 卡片 | 一块内容要个标题 | `title`（必填） | 标题只能来自参数，卡片里不能直接写话 |
+| `tabs` | 标签页 | 一屏放不下、按标签分几页 | `labels`（必填）、`keys`（可选） | 切页整页刷新，地址记着 `?tab=` |
+| `divider` | 分隔线 | 两段之间划一道 | `label`（可选） | 带字的线 |
+| `spacer` | 留白 | 故意空一段 | `size`（默认 `md`） | 不承载任何数据 |
+| `page_nav` | 页内导航 | 页面长、要一条左栏目录 | 无 | 子节点只能是 `card`，2–8 项；整页一条、放最外层 |
+
+### 录入块（8 个，会让页面出现填单区）
+
+| `type` | 界面上叫什么 | 什么时候用 | 参数 | 注意 |
+|---|---|---|---|---|
+| `progress_row` | 进度行 | 一件事的推进：标题、状态、进度值、备注、依据 | `title`（可选） | 默认组合里的主力 |
+| `table` | 明细表 | 多行明细，列由你定 | `columns`（必填，`[{"key","label"}]`）、`rows`（1–5，默认 1）、`title` | 一屏最多 5 行 |
+| `timeline` | 里程碑 | 一件事的几个节点 | `title` | 节点显示记录自己的 `due_at`，没填写「未排期」；下面带「加一个节点」的入口 |
+| `blocker_list` | 阻塞清单 | 卡点与要拍板的事 | `title` | 卡住要能写清卡在哪、在等谁 |
+| `metric_input` | 数值录入 | 一个带单位的数，进部门汇总 | `unit`（必填）、`title` | 单位写参数，别写进标题 |
+| `evidence_gallery` | 证据区 | 图片 / 附件证据 | `title` | 不进公司汇总；只读视角照旧显示 |
+| `image_block` | 图片块 | 一张图配一句说明 | `src`、`caption`、`fit`（`cover` 默认 / `contain`） | 地址只认 `http(s)://` 外链与本站相对地址（如 `/images/<id>`）；取不到显示占位、不印地址；别自己写 `<img>` |
+| `sub_list` | 子表 | 一条主记录里的多行明细，整张表一次提交 | `store_key`（必填）、`fields`（必填，2–6 列 `{key,label,type}`；`type` 为 `text` / `number` / `money` / `date` / `enum`）、`max_rows`（默认 20，1–50）、`columns`（省略时按 fields 数夹至 2–6；显式 2–6 且不超过 fields 数） | 存入本页 `display_only` 字段；每行必填；`enum` 必须有非空 `options`；全表先校验再写入，任一行不合格整次不落库；不进汇总与条件提醒；详见契约 §1 的 `sub_list` 说明 |
+
+### 展示块（15 个，只读）
+
+| `type` | 界面上叫什么 | 什么时候用 | 参数 | 注意 |
+|---|---|---|---|---|
+| `metric_card` | 指标卡 | 一个平台指标的真实数字 | `metric_key`（必填）、`span`（默认 1） | 指标前缀由页面 `metrics` 定 |
+| `metric_grid` | 指标网格 | 一组指标并排 | `metric_keys`（必填）、`columns`（默认 3） | 汇总区首选 |
+| `flow_strip` | 流程条 | 流程各段的计数 | `metrics`、`labels`、`title` | 只写标签也能把阶段摆出来，数字留空写「—」 |
+| `status_chart` | 状态分布 | 四态分布图 | `dimension`（默认 `status`）、`title` | 按 `planned / in_progress / blocked / done` 分 |
+| `rank_list` | 排行榜 | 按一个指标排 TOP N | `metric_key`（必填）、`limit`（默认 5）、`title` | 只认 `rank.<指标>.<标签>` 形状的聚合键；部门自己 emit 的指标排不出来（2026-11-02 实测） |
+| `activity_feed` | 动态流 | 按上报时间倒序 | `limit`（默认 10）、`title` | |
+| `record_list` | 记录列表 | 把这一页已提交的记录列出来 | 见下 | 清单页就用它 |
+| `record_detail` | 记录详情 | 一条记录的全部字段 | `fields`、`title` | 从列表点一行整页打开 `?record=<id>`，它显示那一条 |
+| `note_block` | 说明块 | 纯文字说明 | `text`（必填） | 容器里要写字就靠它 |
+| `steps` | 步骤条 | 这一页的流程走到哪一步 | `steps`（必填，2–6 项）、`current`（从 1 数起，默认 1） | 纯声明、不读记录数据 |
+| `board` | 看板 | 把这一页的记录按一个字段分列排开，一列一种状态 | `group_by`（必填：状态字段或选项字段的 key）、`fields`（卡片上留哪几个字段，默认只留标题） | 空列也画出来（列里写「没有」）；最多排最近 200 条，超了页尾写一句；整张卡可点，点开看详情 |
+| `notice_rule` | 条件提醒 | 条件满足才出现的一条提醒，点开就是那几条 | `field`（数字/金额/日期字段 key，与 `age_hours` 二选一）、`age_hours`（距上报超过多少小时）、`op`（`gt`/`lt`/`eq`/`ne`）、`value`（比多少）、`status_in`（只在这些状态里算）、`text`（必填，含 `{count}`）、`tone`（`warn` 默认 / `info`）、`limit`（默认 3） | 条数为 0 时整块不画；条数是全量、名单只列 `limit` 条；取数与记录列表同一处，只看本人的视图也跟着算 |
+| `lookup_box` | 查件框 | 输单号就地查出这一页的那条 | `key_field`（默认 `order_no`）、`label`、`title` | 只查本页，不跨页不跨部门；不进汇总、只读视角整块不画 |
+| `external_lookup` | 外部查询 | 按关键词查运维已登记的只读数据 | `source`、`sections`（1–6 个不同分区，按顺序显示）、`label`（可选） | 先向运维确认来源、分区和适用页面。启用后由服务端查询，页面不能指定地址、方法或凭据。 |
+| `embed_frame` | 嵌入系统 | 把部门已有的系统整块挂进来 | `url`（必填）、`title`（最多 40 字）、`height`（最小 320，不写就撑满） | 只认完整的 `https://` 地址；本站页面不许这样嵌 |
+
+### `record_list` 的三个开关（清单页全靠它）
+
+- `filter`：填**字段 key 的列表**，比如 `["dept", "kind"]`——每个字段出一个下拉，选项取库里这个字段真出现过的值（最多 20 个）。字段 key 必须是这一页 `fields` 里声明过的。
+- `search`：`true` 就出一个搜索框，按**标题**搜。
+- `action`：`true` 才在每行给动作按钮——按钮来自页面顶层的 `actions`（谁当前状态落在动作的 `from` 里，谁就看得见那颗按钮）。**页面没配 `actions` 就没有按钮**，别只开这个开关。
+- 另外三个：`sort` 取 `reported_at_desc`（默认）/ `reported_at_asc` / `title_asc`；`page_size` 5–50（默认 10）；`show_mine` 给一个「只看我的」开关；`fields` 选要露哪几列。
+- 多个列表或看板要复用同一口径时，在页面顶层 `queries` 按名称声明 `{fields, filter, search, sort, page_size, show_mine}`，然后在 `record_list` 或 `board` 的 `params.query_key` 写这个名称。旧页面仍可直接在模块参数里声明。
+
+**`record_list` 与 `record_detail` 是一对**：列表里点一行，整页打开 `?record=<id>`；同一页放一块 `record_detail`，它就显示那一条的全部字段（`fields` 选露哪些）。没放 `record_detail`，点行就没有落点。
 
 ## 第六步：写成 JSON（别写 YAML）
 
@@ -133,11 +228,37 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 
 必须换成你自己的：`interface_id`（新页编号）、`name`、`org_unit_code`、`position_codes`、`meta.author_position_code`——这四个是「这一页属于谁」的印记，照抄别人的等于做出一页挂错部门的残页。
 
+## 字段类型一览（`fields[].type`，写错要在保存时被拒）
+
+| type | 值 | 录入 | 只读 |
+|---|---|---|---|
+| `text` | 任意文本 | 文本框 | 原文 |
+| `number` | 数字串 | 数字框 | 原文 |
+| `percent` | 0–100 整数串 | 数字框（不超过 100） | 原文 |
+| `date` | `YYYY-MM-DD` | 日期框 | 原文 |
+| `enum` | 选项之一 | 下拉（`options`） | 原文 |
+| `link` | http/https/mailto 地址 | 地址框 | 链接 |
+| `file` | 文件说明 | 文本框 | 原文 |
+| `member` | `member_id`（系统给，不是编号） | 在岗成员下拉，显示「名字（编号）」 | 成员名；查不到画 `—`，不印编号 |
+| `multi_enum` | 逗号分隔的选项串（`红,蓝`） | 一组复选框（`options` 必填） | 每个值一枚标签 |
+| `money` | 非负数字串、最多两位小数；`params.currency` 缺省 `CNY` | 数字框（0.01 步进） | `¥1,200.00` |
+| `bool` | `"true"` / `"false"` | 开关 | 是／否 |
+| `email` | 邮箱地址 | 邮箱框 | 原文 |
+| `phone` | 电话（数字、空格、+、-、括号） | 电话框 | 原文 |
+| `auto_no` | 系统自动编号 | 提交后生成，不显示输入框 | 原文 |
+| `relation` | 目标页记录 ID | 目标页记录下拉 | 目标记录标题；找不到显示「—」 |
+
+三条容易踩的：
+
+- `multi_enum` 的选项里**不能有逗号**（值用逗号分隔，拆不回来），也不能重名；不过这两条在保存时就会报错。
+- `money` 的币种只收三位大写代码（`CNY/USD/EUR/JPY/HKD/GBP`），写 `rmb` 会被拒。
+- 成员、多选、金额这些值交上来时服务端会校验，报错是一句人话（例如「「负责人」要选一位在岗成员」）；你不用在前端做校验，也没有前端可写。
+
 ## 第七步：能力与指标
 
-`capabilities` 没声明就没有权限。能写的只有六条：`entries:write`（填数据）、`entries:read:dept`（看本部门条目）、`entries:read:self`（只看自己填的）、`aggregate:read:dept`（本部门汇总）、`aggregate:read:company`（进公司汇总）、`entries:link:work_item`（挂到工作项）。常见组合就是示例里那三条。
+`capabilities` 没声明就没有权限。能写的只有七条：`entries:write`（填数据）、`entries:read:dept`（看本部门条目）、`entries:read:self`（只看自己填的）、`aggregate:read:dept`（本部门汇总）、`aggregate:read:company`（进公司汇总）、`entries:link:work_item`（挂到工作项）、`export:dept`（导出本部门条目）。常见组合是前三条；要导出入口就额外声明 `export:dept`。
 
-**`export:dept` 别写**：词表里有这个名字，但 v1 没有实现，写了直接被拒（`CAPABILITY_NOT_IMPLEMENTED`）。
+**`export:dept` 可以声明**，声明了才有导出入口。边界：只能导自己部门、只导在册条目；页面含敏感字段会整页拒绝导出；每次导出会留审计。
 
 要指标就自己 emit，命名必须是 `dept.<本部门CODE>.<名字>`：
 
@@ -159,9 +280,9 @@ description: 你来把部门这一页做出来——问清几件事、自己查�
 | `FIELD_UNMAPPED` | 字段没定去处 | 给 `map_to`；对不上标准名就用 `display_only` + `aggregatable:false` |
 | `STATUS_UNMAPPED` | 有状态词没映射 | 补进 `status_map`，或从 `options` 里删掉这个词 |
 | `METRIC_UNDEFINED` | 引了不存在的指标 | 本页 emit 一个 `dept.<CODE>.<名>`，或改成引用目录里有的平台指标 |
-| `CAPABILITY_ESCALATION` | 声明了词表外的能力 | 只用那六条 |
-| `CAPABILITY_NOT_IMPLEMENTED` | 写了 v1 没实现的能力 | 删掉 `export:dept` |
-| `MODULE_NOT_WHITELISTED` | 模块名不在白名单 | 只用那 21 个（7 容器 / 6 录入 / 8 展示） |
+| `CAPABILITY_ESCALATION` | 声明了词表外的能力 | 只用那七条 |
+| `CAPABILITY_NOT_IMPLEMENTED` | 写了当前版本还没实现的能力 | 删掉那个没实现的能力 |
+| `MODULE_NOT_WHITELISTED` | 模块名不在白名单 | 只用那 31 个（8 容器 / 8 录入 / 15 展示） |
 | `LAYOUT_TOO_DEEP` | 容器套太深 | 最多两层：容器里放容器，叶子在第二层 |
 | `DATA_RULE_VIOLATION` | 数据对不上 | 看它写的路径：部门码/岗位码不存在、字段重复、`display_only` 却 `aggregatable:true` |
 

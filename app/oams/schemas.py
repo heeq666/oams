@@ -143,7 +143,42 @@ class ReportRetract(BaseModel):
 # 范围是**动作**（能做什么），不是**数据**（能看到几个部门）：部门边界永远由人
 # 的任职决定，应用只是替这个人动手。所以这里没有「全公司」这种范围。
 APP_SCOPES = ("entries:read:dept", "interfaces:draft", "entries:write",
-              "interfaces:review", "work_items:read:dept", "reports:submit")
+              "interfaces:review", "work_items:read:dept", "reports:submit",
+              "collab:read", "collab:post", "queries:execute")
+
+
+class CollabImageIn(BaseModel):
+    filename: str = Field(min_length=1, max_length=120)
+    content_base64: str = Field(min_length=1, max_length=7_000_000)
+
+
+class CollabMessageIn(BaseModel):
+    """往协作室发一句。`agent_model` 是 AI 代发的署名：给了就落 `author_kind='agent'`。
+
+    正文上限与 `collab.MAX_BODY` 对齐（4000）：在这里截住，比让数据库或站点报错清楚。
+    """
+
+    body: str = Field(default="", max_length=4000)
+    image: CollabImageIn | None = None
+    agent_model: str | None = Field(default=None, max_length=60)
+    mentions: list[str] = Field(default_factory=list, max_length=50)
+    client_msg_id: str | None = Field(default=None, max_length=80)
+    reply_to_seq: int | None = Field(default=None, ge=1, le=2**63 - 1)
+
+
+class CollabTarget(BaseModel):
+    """还没建会话时「怎么进这个群」：抄清单里那一项，别自己拼。"""
+
+    kind: Literal["manage", "fill", "dm"]
+    org_unit_id: str | None = None
+    interface_id: str | None = None
+    peer_member_id: str | None = None
+
+
+class CollabSendIn(CollabMessageIn):
+    """按 target 发一句：会话在发第一条时建出来（读清单不会建）。"""
+
+    target: CollabTarget
 
 
 class AppCodeCreate(BaseModel):
@@ -158,3 +193,10 @@ class AppTokenRequest(BaseModel):
 
 class AppRevokeRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
+
+
+class AppStatusUpdate(BaseModel):
+    """停用 / 启用一个已连接应用：只认这两个状态，理由必填（在出口里判空）。"""
+
+    status: Literal["active", "disabled"]
+    reason: str = Field(default="", max_length=500)

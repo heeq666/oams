@@ -1,0 +1,200 @@
+{#
+  组件层：抽屉与轻提示（2026-11-20）。
+
+  作者这么用：
+
+    {% import "partials/components.html" as ui %}
+    {{ ui.drawer_button("leave", "看这条请假") }}
+    {% call ui.drawer("leave", "请假详情") %}
+      <p>这里放内容，随便什么块。</p>
+    {% endcall %}
+    {{ ui.toast("已经保存。") }}
+    {{ ui.toast("没保存上：这一页停用了。", tone="bad") }}
+
+  第二批（文件上传区、空状态、步骤条）：
+
+    {{ ui.file_upload(hint="支持 PDF 与图片，一次一个。",
+                      files=[{"name": "请假单.pdf", "size": "1.2 MB"}]) }}
+    {{ ui.empty_state("这个月还没有汇报。", action_label="写第一条", action_href="/interfaces") }}
+    {{ ui.steps([{"label": "提交", "state": "done"},
+                 {"label": "初审", "state": "current"},
+                 {"label": "复核", "state": "todo"},
+                 {"label": "归档", "state": "todo"}]) }}
+
+  两件都照顾到「没有脚本」的场合：
+  - 抽屉内容始终在页面里（收着的时候由浏览器藏起来，不是空白）；
+  - 轻提示在脚本没起来时就是一段普通文字，不会凭空消失。
+
+  抽屉用原生 <dialog>：Esc 关、焦点回收、顶层托盘都交给浏览器；打开按钮带
+  command/commandfor，现代浏览器不靠脚本就能开。脚本只补「点遮罩关」和旧浏览器
+  的打开动作，重复引入只跑一次。
+#}
+
+{% macro drawer_button(id, label, variant="wh-btn-sm", fallback_href="") %}
+{% if fallback_href %}
+<a class="{{ variant }}" href="{{ fallback_href }}" commandfor="{{ id }}" command="show-modal"
+   data-wh-drawer-open="{{ id }}" data-wh-drawer-fallback>{{ label }}</a>
+{% else %}
+<button type="button" class="{{ variant }}" commandfor="{{ id }}" command="show-modal"
+        data-wh-drawer-open="{{ id }}">{{ label }}</button>
+{% endif %}
+{% endmacro %}
+
+{% macro modal_button(id, label, variant="wh-btn-line", fallback_href="") %}
+{% if fallback_href %}
+<a class="{{ variant }}" href="{{ fallback_href }}" commandfor="{{ id }}" command="show-modal"
+   data-wh-drawer-open="{{ id }}" data-wh-drawer-fallback>{{ label }}</a>
+{% else %}
+<button type="button" class="{{ variant }}" commandfor="{{ id }}" command="show-modal"
+         data-wh-drawer-open="{{ id }}">{{ label }}</button>
+{% endif %}
+{% endmacro %}
+
+{% macro drawer(id, title) %}
+<dialog class="wh-ui wh-drawer" id="{{ id }}" aria-labelledby="{{ id }}-title" data-wh-drawer>
+  <header class="wh-drawer-head">
+    <h3 class="wh-drawer-title" id="{{ id }}-title">{{ title }}</h3>
+    <button type="button" class="wh-drawer-close" data-wh-drawer-close aria-label="关闭">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M4 4l8 8M12 4l-8-8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      </svg>
+    </button>
+  </header>
+  <div class="wh-drawer-body">{{ caller() if caller is defined else "" }}</div>
+</dialog>
+{{ components_script() }}
+{% endmacro %}
+
+{% macro modal(id, title, compact=false, class_name="") %}
+<dialog class="wh-ui wh-modal{% if compact %} wh-modal-compact{% endif %}{% if class_name %} {{ class_name }}{% endif %}" id="{{ id }}" aria-labelledby="{{ id }}-title" data-wh-drawer>
+  <header class="wh-drawer-head">
+    <h3 class="wh-drawer-title" id="{{ id }}-title">{{ title }}</h3>
+    <button type="button" class="wh-drawer-close" data-wh-drawer-close aria-label="关闭">
+      {# Lucide x：保留上游几何，只缩放显示尺寸。 #}
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M18 6 6 18"/>
+        <path d="m6 6 12 12"/>
+      </svg>
+    </button>
+  </header>
+  <div class="wh-drawer-body">{{ caller() if caller is defined else "" }}</div>
+</dialog>
+{{ components_script() }}
+{% endmacro %}
+
+{% macro toast(text, tone="ok") %}
+<div class="wh-toast{{ ' is-bad' if tone == 'bad' else '' }}" role="status" aria-live="polite">{{ text }}</div>
+{{ components_script() }}
+{% endmacro %}
+
+{% macro file_upload(label="选择文件", hint="", files=None, accept="", multiple=False, name="file") %}
+{# 只用原生 input：没有脚本也能选文件、也能把文件跟着表单交上去（这轮不做上传交互）。 #}
+<div class="wh-upload">
+  <label class="wh-btn-line">
+    <input class="wh-file-input" type="file" name="{{ name }}"{% if accept %} accept="{{ accept }}"{% endif %}{% if multiple %} multiple{% endif %}>
+    {{ label }}
+  </label>
+  {% if hint %}<p class="wh-upload-hint">{{ hint }}</p>{% endif %}
+  {% if files %}
+  <ul class="wh-upload-list">
+    {% for item in files %}
+    <li class="wh-upload-row">
+      <span class="wh-upload-name" title="{{ item.name }}">{{ item.name }}</span>
+      {% if item.size %}<span class="wh-upload-size">{{ item.size }}</span>{% endif %}
+      <button type="button" class="wh-upload-remove">移除</button>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro empty_state(text, action_label="", action_href="") %}
+{# 一句灰字，一颗可选的线框按钮；高度克制，不撑满屏。 #}
+<div class="wh-empty-block">
+  <p class="wh-empty-text">{{ text }}</p>
+  {% if action_label %}
+    {% if action_href %}
+    <a class="wh-btn-line" href="{{ action_href }}">{{ action_label }}</a>
+    {% else %}
+    <button type="button" class="wh-btn-line">{{ action_label }}</button>
+    {% endif %}
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro steps(items) %}
+{# 一行横向步骤：已完成=实心点，正在这一步=描边点且名字加粗，未开始=浅色点。
+   窄屏由 CSS 折成两行，模板不用分支。 #}
+<ol class="wh-steps">
+  {% for item in items %}
+  <li class="wh-step is-{{ item.state or 'todo' }}"{% if item.state == 'current' %} aria-current="step"{% endif %}>
+    <span class="wh-step-dot" aria-hidden="true"></span>
+    <span class="wh-step-name">{{ item.label }}</span>
+  </li>
+  {% endfor %}
+</ol>
+{% endmacro %}
+
+{% macro components_script() %}
+<script>
+(function () {
+  if (window.whComponentsReady) return;
+  window.whComponentsReady = true;
+
+  function open(id) {
+    var drawer = document.getElementById(id);
+    if (drawer && drawer.showModal && !drawer.open) drawer.showModal();
+  }
+
+  function toastLifeMs(toast) {
+    var raw = getComputedStyle(toast).getPropertyValue("--oams-toast-life").trim();
+    var value = parseFloat(raw);
+    if (isNaN(value)) value = 2000;
+    return /ms$/.test(raw) ? value : value * 1000;
+  }
+
+  function armToasts() {
+    document.querySelectorAll(".wh-toast:not(.is-live)").forEach(function (toast) {
+      toast.classList.add("is-live");
+      /* 到点就撤掉节点，别让一页攒下一串看不见的句子。按动画结束撤最准，
+         但「减少动效」时动画是关的（结束事件不会来），所以同时按令牌兜一个定时器。 */
+      toast.addEventListener("animationend", function () { toast.remove(); }, { once: true });
+      setTimeout(function () { toast.remove(); }, toastLifeMs(toast));
+    });
+  }
+
+  document.addEventListener("click", function (event) {
+    var trigger = event.target.closest("[data-wh-drawer-open]");
+    if (trigger) {
+      var target = document.getElementById(trigger.getAttribute("data-wh-drawer-open"));
+      if (target && target.showModal) {
+        event.preventDefault();
+        open(trigger.getAttribute("data-wh-drawer-open"));
+      }
+      return;
+    }
+    var closer = event.target.closest("[data-wh-drawer-close]");
+    if (closer) {
+      var drawer = closer.closest("dialog");
+      if (drawer) drawer.close();
+      return;
+    }
+    /* 点遮罩：那块就是 dialog 自己（内容都在子节点里），点内容不关。 */
+    if (event.target instanceof HTMLDialogElement &&
+        event.target.classList.contains("wh-drawer")) {
+      event.target.close();
+    }
+  });
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", armToasts);
+  } else {
+    armToasts();
+  }
+  /* htmx 换块之后新来的提示也要接管。 */
+  document.addEventListener("htmx:afterSwap", armToasts);
+})();
+</script>
+{% endmacro %}

@@ -56,25 +56,59 @@ def validate_module_tree(modules: list[dict]) -> list[str]        # 全部结构
 | `rows` | container | `gap: str = "md"` | — | — | — |
 | `grid` | container | `columns: int = 3`、`gap: str = "md"` | — | — | — |
 | `card` | container | `title: str` | — | — | — |
-| `tabs` | container | `labels: list[str]` | — | — | — |
+| `tabs` | container | `labels: list[str]`、`keys: list[str] = []` | — | — | — |
 | `divider` | container | `label: str = ""` | — | — | — |
 | `spacer` | container | `size: str = "md"` | — | — | — |
-| `progress_row` | input | — | title, status, progress_value, note, evidence | status, progress_value, note, evidence | True |
-| `table` | input | `columns: list[{key,label}]`、`rows: int = 1`（1–5） | title, status, note | status, note | True |
-| `timeline` | input | — | title, due_at, status | due_at, status | True |
-| `blocker_list` | input | — | title, blocked_reason, needs_decision, status | blocked_reason, needs_decision | True |
-| `metric_input` | input | `unit: str` | title, metric_value | metric_value | True |
-| `evidence_gallery` | input | — | title, evidence_url, note | evidence_url | False |
+| `page_nav` | container | — | — | — | — |
+| `progress_row` | input | `title: str = ""` | title, status, progress_value, note, evidence | status, progress_value, note, evidence | True |
+| `table` | input | `columns: list[{key,label}]`、`rows: int = 1`（1–5）、`title: str = ""` | title, status, note | status, note | True |
+| `timeline` | input | `title: str = ""` | title, due_at, status | due_at, status | True |
+| `blocker_list` | input | `title: str = ""` | title, blocked_reason, needs_decision, status | blocked_reason, needs_decision | True |
+| `metric_input` | input | `unit: str`、`title: str = ""` | title, metric_value | metric_value | True |
+| `evidence_gallery` | input | `title: str = ""` | title, evidence_url, note | evidence_url | False |
+| `image_block` | input | `src: str = ""`、`caption: str = ""`、`fit: str = "cover"`（`cover` / `contain`） | image_url | — | False |
 | `metric_card` | display | `metric_key: str`、`span: int = 1` | — | — | None |
 | `metric_grid` | display | `metric_keys: list[str]`、`columns: int = 3` | — | — | None |
-| `flow_strip` | display | `metrics: list[str]`、`labels: list[str]` | — | — | None |
-| `status_chart` | display | `dimension: str = "status"` | — | — | None |
-| `rank_list` | display | `metric_key: str`、`limit: int = 5` | — | — | None |
-| `activity_feed` | display | `limit: int = 10` | — | — | None |
+| `flow_strip` | display | `metrics: list[str] = []`、`labels: list[str] = []`、`title: str = ""` | — | — | None |
+| `status_chart` | display | `dimension: str = "status"`、`title: str = ""` | — | — | None |
+| `rank_list` | display | `metric_key: str`、`limit: int = 5`、`title: str = ""` | — | — | None |
+| `activity_feed` | display | `limit: int = 10`、`title: str = ""` | — | — | None |
 | `note_block` | display | `text: str` | — | — | None |
-| `lookup_box` | display | `key_field: str = "order_no"`、`label: str = ""` | — | — | False |
+| `lookup_box` | display | `key_field: str = "order_no"`、`label: str = ""`、`title: str = ""` | — | — | False |
+| `record_list` | display | `fields: list[str] = []`、`sort: str = "reported_at_desc"`（`reported_at_desc` / `reported_at_asc` / `title_asc`）、`page_size: int = 10`（5–50）、`show_mine: bool = false`、`filter: list[str] = []`（允许筛选的字段 key，空＝不显示筛选条）、`search: bool = false`、`action: bool = false`、`title: str = ""` | — | — | None |
+| `record_detail` | display | `fields: list[str] = []`、`title: str = ""` | — | — | None |
+| `steps` | display | `steps: list[str]`（2–6 项）、`current: int = 1` | — | — | None |
+| `embed_frame` | display | `url: str`、`title: str = ""`、`height: int = 0`、`probe: bool = true`、`tint: str = "light"` | — | — | None |
+| `board` | display | `group_by: str`（必填）、`fields: list[str] = []` | — | — | None |
+| `notice_rule` | display | `field: str = ""`、`age_hours: int = 0`、`op: str`（`gt` / `lt` / `eq` / `ne`）、`value: number`、`status_in: list[str] = []`、`text: str`（必填，要含 `{count}`）、`tone: str = "warn"`（`warn` / `info`）、`limit: int = 3`（1–10） | — | — | None |
+| `sub_list` | input | `store_key: str`（必填）、`fields: list[{key,label,type}]`（2–6；type 为 text/number/money/date/enum）、`max_rows: int = 20`（1–50）、`columns: int`（省略时按 fields 数夹至 2–6；显式 2–6 且不超过 fields 数） | — | — | None |
+
+> **每块积木可以给自己起名字（2026-11-12 加）**：`progress_row`、`table`、`timeline`、`blocker_list`、`metric_input`、`evidence_gallery`、`flow_strip`、`status_chart`、`rank_list`、`activity_feed`、`lookup_box` 都接受可选的 `title`，写了就画在块头（`.wh-module-title`），不写就与从前一样不画。名字是给读的人看的，不改变任何取值、不参与汇总。`rank_list` 写了 `title` 就不再拼「〈指标名〉排行」。同一个理由让 `flow_strip` 的 `metrics`、`labels` 都变成可选：阶段已经定了、数字还没接的页面也要能存下来（只写 `labels` 时值显示「—」）。
+
+> **`page_nav`（页内导航，2026-11-18 加，注册表第 22 个键）**：左侧一条竖栏，右侧是页面上全部段落，点栏里的名字跳到那一段——**不是切换器，所有段落都在页面上**。导航项和内容都由作者给：`children` 只能是 `card`，卡片标题就是项名、卡片内容就是那一段（框架不猜哪些段落该进导航）。整页只能有一条、只能放在页面最外层、项数 2–8。它**不占嵌套层级**（`page_nav > card > rows` 仍是两层），否则「卡片里放一行」一上来就顶到三层上限。窄屏（≤1024）收掉竖栏，段落本来就在页面上，内容照样读得完。
+>
+> **`tabs`（标签页／多页容器）只能放在页面最外层，且同样不占嵌套层级**（2026-11-20 定）：它是页面级的壳，一个子页一屏，跟页面根同性质。所以 `tabs > columns > card > 行` 是两层、合法——子页里要能直接放完整布局，否则最常见的「一页两列卡片」一上来就顶到三层上限。壳不占层不等于放开闸门：`columns > columns > columns` 照旧报 `LAYOUT_TOO_DEEP`。
 
 > **`lookup_box` 是唯一一个 `aggregatable=False` 的 display 模块**（2026-11-01 加，注册表第 21 个键）：它按 `key_field` 查**这一页整页口径**的条目（与列表、数字、状态统计同一口径 `PAGE_ENTRY_SCOPE_SQL`：记在更早那一版的条目，仍然是这一页的条目），只看本页、不跨页跨部门、不参与公司汇总；命中落在更早版本上时，结果卡注明「这条记在更早的那一版上」。只读视角整块剔除它。形态与三态文案见 `docs/design/lookup-box.md`。
+
+> **`record_list` / `record_detail`（记录列表 / 记录详情，2026-11-19 加，注册表第 24、25 个键）**：把这一页**生效版**已经提交的记录列出来——选哪几列、怎么排序、一页几条、首屏是不是只看本人；点一行，详情块里显示那一条的全部字段。两块都是 display，`aggregatable` 是默认的 `None`：既不进公司汇总，也不因为「不进汇总」被只读视角整块剔除（看这一页的人本来就该看见这些记录）。数据由 `web.py` 算好再交给模板，模板不查库、不拼地址，见 §6.5。
+
+> **`image_block`（图片块，2026-11-19 加，注册表第 23 个键）**：一张图配一句说明——地址用 http/https 外链，或本页字段里那张图（`image_url`）。`fit` 取 `cover`（默认，裁切填满）/ `contain`（整图不出框）。只认 http/https（`javascript:` / `data:` 不出图）；取不到时降级成「图片暂时取不到」的占位，不印地址，框架不代理不缓存外链。与 `evidence_gallery` 一样 `aggregatable=False`，但只读视角照旧渲染。形态与硬规矩见 `docs/architecture/media-modules.md`。
+
+> **`steps`（步骤条，2026-11-20 加，注册表第 26 个键）**：把这一页的流程画成一行——「提交 → 初审 → 发布」，2–6 步，`current` 指出走到第几步（1 起算，不写就是第 1 步）。已过的是实心点，当前这一步描边且名字加粗，未到的浅色；窄屏折行，不横滚。它是 **display 层、`aggregatable` 默认的 `None`**：既不进公司汇总，也不因为「不进汇总」被只读视角整块剔除。**纯声明，不读记录数据**——第一版不跟某条记录的状态自动走（那要渲染层去查「哪条记录走到哪一步」，口径另有归属）。步数不在 2–6 之间、某一步是空字符串，发布期报 `DATA_RULE_VIOLATION`；`current` 不是整数按参数声明报错。为了让页面作者写 JSON 就能用，它被注册成模块而不是只留组件层的 Jinja 宏——宏只有改框架模板的人 import 得到。
+
+> **`embed_frame`（嵌入系统，2026-11-20 加，注册表第 27 个键）**：部门已经有自己的系统（工单、报表、看板），不想搬家，就把那套整块挂进这一页——外壳照旧（顶栏、左栏、底栏都在），内容区让给对方，页头一行写名字（`title`，不写就用页面名）+ 一个「单独打开」的出口（新标签、`rel="noopener noreferrer"`）。`url` 必填、只收完整的 `https://` 网址：`http://`、`javascript:`、`data:`、`//host` 这类协议相对地址、没写协议的、地址里带空格或换行的，发布期报 `DATA_RULE_VIOLATION`（「嵌入地址要以 https:// 开头」等）。`title` 最多 40 字，超了在发布期拒（页头一行，再长就挤掉「单独打开」）。`height` 是内容区的像素高，最小 320——写得更小在渲染时夹到 320，不写（或写 0）就撑满内容区（CSS 用一屏减外壳算）。它是 **display 层、`aggregatable` 默认的 `None`**：不产生任何字段值、不进录入块、不进公司汇总、不被只读视角剔除。
+> **探活（2026-11-21 加，参数 `probe`）**：渲染这一页时，服务端会先对地址发一次 `HEAD`（对方回 405/501 才退 `GET`），**硬超时 3 秒**；不带 cookie、不带 referer、不读响应体。连不上、DNS 解析不了、握手/读超时、5xx 一律当「打不开」——那时不画 iframe、也不画骨架，只画一句「这个地址打不开，可以单独打开查看」和一颗「单独打开」的图标按钮，别让人对着空白框等 8 秒。2xx/3xx/4xx 算能打开（要登录的站常回 401/403，框里仍能显示它自己的登录页）。同一页多块嵌入**并行**探，同一地址一次请求里只探一次。作者确认那个地址只在浏览器里可用（要登录、走内网代理）时可写 `probe: false` 跳过探活，直接画 iframe。
+> **底色 `tint`（2026-11-21 加，顶栏与内容区同色）**：铺满页里我们的顶栏和内容区涂成同一个颜色，上下连成一整块。跨域读不到对方系统的颜色，所以只能由作者在这一页写一次：`light`（白，缺省）/ `subtle`（浅灰）/ `dark`（深色），或一个 `#` 加六位十六进制色值（如 `#1f2933`）。别的写法（`rgb()`、`var()`、三位、八位、带分号或花括号的）发布期报 `DATA_RULE_VIOLATION`——它要写进 CSS，不能开后门。外壳拿到的上下文是两个**已经解析好的色值**：`page_tint`（背景）与 `page_tint_ink`（配这个背景的字色，按背景相对亮度算：浅底深字、深底白字）。两个变量只在铺满页出现该色，非铺满页永远是缺省（`#ffffff`）；三档解析到的实际色值取外壳令牌那一档（白 `#ffffff`、浅灰 `#f5f5f5`、深色 `#0a0a0a`），界面不要自己再映射。
+> **铺满页（2026-11-21 加，嵌入系统的形态）**：当前子页的模块**正好一块、且是 `embed_frame`**（也没有录入块）时，这一页是「铺满页」：外壳（顶栏、左栏、底栏）照旧，但内容区不画白卡、不圆角、不留白，对方系统从顶栏下沿一直铺到底栏上沿；顶上那行「页名 + 单独打开」不再出现，「单独打开」是右上角一颗浮动按钮。多摆一块（说明、清单、表格）就还是普通页面——白卡的边与内距正是把两块分开的东西。判定只有一处：`render.bare_page(descriptor, tab)`，外壳拿到的上下文变量 `bare_page` 就是它的结果（默认 `False`）；模板不要自己数模块。
+
+> **`board`（看板，2026-11-20 加，注册表第 28 个键）**：把这一页的记录按一个字段分成几列——「待接单 / 处理中 / 已完成」一眼看全，卡片按上报时间倒序排。`group_by` 只能是状态字段（`map_to: "status"`，列＝`status_map` 的词、按声明顺序）或选项字段（`type: "enum"`，列＝`options` 顺序）；`fields` 点卡片上要显示哪些字段（标题永远显示）。没记录的列也出（空列），值不在列里或没填的落进尾部「其他 / 未填写」两个桶（有记录才出）。它是 **display 层、`aggregatable` 默认的 `None`**：不进录入块、不进公司汇总、不被只读视角剔除。取数与`record_list` 同一处、权限同一套，最多排最近 200 条（超了页尾说明），见 §6.8。
+
+> **`notice_rule`（条件提醒，2026-11-21 加，注册表第 29 个键）**：**条件满足才出现**的一条提醒——「3 张单超过 24 小时没接」，点开就是那 3 条。条件两种写法，**只能选一种**：`field` 按本页某个**数字 / 金额 / 日期**字段跟 `value` 比（`op` 写 `gt` / `lt` / `eq` / `ne`），或 `age_hours` 按**上报时间**距今超过多少小时算（按「还没处理」的单算）。可再收窄 `status_in`（只在某几个状态词里算）。`text` 必填、要含 `{count}`（框架把条数填进去），`tone` 只有 `warn`（默认，提醒色）/ `info`（普通色），`limit` 是点开后最多列几条（默认 3）。条数为 0 时**返回 `None`、整块不画**——这是它的正常状态，不是没配好。取数与 `record_list` 完全同一处（本页生效版、同一条行级策略、同一当前子页、「只看本人」也跟着当前视图走），所以不会出现「提示说有 3 条、点进去只看到 1 条」。**它不定时、不推送、不做表达式**：你打开这一页时算一次。见 §6.9。
+
+> **嵌入的安全面（三条一起做，缺一条就有洞）**：① **本站自己的页面不许这样嵌**——同源 iframe 加上 `allow-same-origin` + `allow-scripts` 能爬到外层页面改 DOM、读会话。渲染期判 `scheme+host+port` 是否与本服务一致，判中就不画 iframe，只给一句「本站页面不能这样嵌入，请直接打开」（「单独打开」链接留着，人自己在新标签里打开是安全的）；发布期不判（那时没有请求上下文，不知道本站是哪个域）。② iframe 的 `sandbox` 只给 `allow-scripts allow-forms allow-same-origin allow-popups allow-downloads`，**不给** `allow-top-navigation`（能把整页导航走）、`allow-modals`、`allow-pointer-lock`；另带 `referrerpolicy="no-referrer"`。③ 反过来我们也禁止被外面嵌：所有响应带 `X-Frame-Options: SAMEORIGIN`（`api.py` 那条中间件，注册得最晚所以在最外层，403/404 也带得上）。**不做域名白名单**（2026-11-20 定）：地址随页面走审核——谁审这页谁看得到地址，改地址就是新版本、要重审。
+
+> **嵌入的加载兜底**：先画骨架（与内容区同高、一道扫光），iframe 的 `load` 到了就撤掉；**8 秒没有 `load`** 就换成一句「这个地址没能加载，可以单独打开查看」+ 一颗「单独打开」。跨域拿不到真实失败原因，所以文案写「没能加载」而不是「加载失败」；也**不写「试试」这类口语**（`docs/design/ui-copy.md` 的规矩，`tests/test_ui_copy.py` 会判红）。**注意浏览器自己画错误页也算 `load`**：DNS 解析不了、证书不对、目标站点回错时，浏览器会在框里画它自己的错误页并触发 `load`，于是骨架照常撤掉、我们那句兜底不出现——框里「无法访问此网站」是浏览器给的，不是这一块没做对；只有 `load` 迟迟不来（连得上但不应答，或解析被代理挂住）才落到 8 秒兜底。所以**兜底出不出现取决于浏览器与网络环境，别按「一定有兜底」写用例，也别把它当 bug 修**（2026-11-20 定，直连 DNS 失败实测不出现、挂住的地址实测出现）。
 
 **参数写法（2026-10-30 补）**：声明过的参数可以写在 `params` 里，也可以平铺在节点上（`rows: 3` 与 `params: {rows: 3}` 等价；两处都写时以 `params` 为准）。两种写法都按声明校验：`table` 的 `rows` 只能是 1–5 的整数，越界或写错类型**明确报错**（`DATA_RULE_VIOLATION`），不再静默忽略。节点上出现既不是声明参数、也不在节点固定键（`key`/`type`/`order`/`params`/`module_version`/`children`/`source_fields`/`aggregatable`）里的键，同样报错。
 
@@ -241,9 +275,7 @@ aggregate:read:dept      aggregate:read:company  entries:link:work_item
 export:dept
 ```
 
-**`export:dept` 在本集合里，但 v1 没有实现，声明即拒。** 集合是冻结的（第三方 AI 照着它认识词汇），实现状态是另一件事：没有导出接口、没有对应范围、没有任何一行代码读它。留成「可声明、不可用」比不留更糟——页面会告诉部门负责人「可以导出本部门明细」，而这个承诺要等人真去点才发现是空的。
-
-`app/oams/descriptor.py:104` 的 `UNIMPLEMENTED_CAPABILITIES` 记着这份名单，校验时命中即报 `CAPABILITY_NOT_IMPLEMENTED`（`_check_capabilities`）。**将来谁真做出导出，就在同一笔里把它从 `UNIMPLEMENTED_CAPABILITIES` 删掉**——用例 `tests/test_descriptor_v02.py` 会盯着「名单里写的东西必须真在冻结集合里」，删反了会红。
+**`export:dept` 已实现**（`GET /departments/{org}/pages/{slug}/export`，59a6965），声明了才开放导出入口。仅部门管理员或公司级可导，按 `readable_org_unit_ids` 收范围、只导在册条目；页面声明了敏感字段则整页拒绝导出（不脱敏）。每次导出写一条 `interface.entries_exported` 审计记录。该能力已从 `app/oams/descriptor.py` 的 `UNIMPLEMENTED_CAPABILITIES` 移除（当前为空），不再以 `CAPABILITY_NOT_IMPLEMENTED` 拒绝。
 
 公司终审只看**三条判据**（`app/oams/review.py:207` `needs_company_review()`），满足任一条就不能由部门自己签完：
 
@@ -317,6 +349,43 @@ blocked_reason needs_decision progress_value
 
 > 修订记录（Lead，本轮）：G 组三个字段是第一版冻结时漏掉的。概念稿第 80 行写明「标准字段 = 数据中心词汇表 + 汇报必需的过程字段（status / progress / note / evidence / needs_decision）」，而 `blocked_reason` / `progress_value` 是 `progress_row` 与 `blocker_list` 两个录入模块的实际产出列。已加入冻结集。
 
+### 5.1 字段类型（`fields[].type`，2026-11-20 第一批扩到 13 种）
+
+`fields[].type` 决定这一格怎么填、怎么念；**值一律存字符串**，落在 `extra`（JSONB）里，
+不改表结构。发布期（`descriptor.validate_descriptor`）只查「这类字段能不能这么声明」，
+提交期（`web.py:_read_one_record`）才查「这次交上来的值对不对」，展示期（`render.py`）负责念成
+人话。
+
+| type | 值是什么 | 录入长什么样 | 只读念成什么 | 发布期/提交期各查什么 |
+|---|---|---|---|---|
+| `text` | 任意文本 | 文本框 | 原文 | — |
+| `number` | 数字串 | 数字框（`min=0`） | 原文 | — |
+| `percent` | 0–100 的整数串 | 数字框（`min=0 max=100`） | 原文 | 映射到 `progress_value` 时查 0–100 |
+| `date` | `YYYY-MM-DD` | 日期框 | 原文 | — |
+| `enum` | 选项之一 | 下拉 | 原文 | — |
+| `link` | http/https/mailto 地址 | 地址框 | 原文 | 出图/出链接时另判 scheme |
+| `file` | 文件描述 | 文本框 | 原文 | — |
+| `member` | **`member_id`** | 下拉：在岗成员，显示「名字（编号）」 | 成员名；名单里查不到就画 `—`，**绝不印 UUID** | 提交期：必须是在岗成员（查 `workforce_members`） |
+| `multi_enum` | **逗号分隔的选项串**（`红,蓝`） | 一组复选框 | 每个值一枚标签 | 发布期：必须给 `options`、每项非空且不许带逗号、不许重复；提交期：每一项都得在 `options` 里 |
+| `money` | 非负数字串，最多两位小数；币种在 `field.params.currency`（缺省 `CNY`） | 数字框（`min=0 step=0.01`） | `¥1,200.00`（按币种配符号，不认识的币种印代码） | 发布期：币种是三位大写代码（`CNY/USD/EUR/JPY/HKD/GBP`）；提交期：可解析、非负、最多两位小数 |
+| `bool` | `"true"` / `"false"` | 开关 | 「是」/「否」 | 提交期：只能是这两个值（渲染层会先摆一个隐藏的 `false`，未勾选也存得下「否」） |
+| `email` | 邮箱地址 | 邮箱框 | 原文 | 提交期：一个 `@`、域名里有圆点 |
+| `phone` | 电话 | 电话框 | 原文 | 提交期：可选 `+`、数字开头，允许空格/横线/括号，总长 6–20 |
+| `auto_no` | **前缀 + 本页递增序号**（`IT-0001`），服务端生成，人填什么都会被忽略 | 不画输入框，只印一句「提交后自动生成编号」 | 原文 | 发布期：`params.prefix` 必填（非空，最长 20 字）、`params.seq_width` 是 1–10 的整数（默认 4）；提交期：人填的值不算，按本页同前缀最大值 +1 生成 |
+| `relation` | **目标记录的 `entry_id`** | 下拉：目标页当前记录，按上报时间倒序最多 200 条，显示标题 | 目标记录的标题；查不到画 `—` | 发布期：`params.target` 必填，且必须是本部门**已经上线**的页面 slug；提交期：这个 id 得是目标页现存的记录 |
+
+三条口径：
+
+1. **成员、多选、金额这些类型的选项与校验都不写在模板里**：模板只拿 `page_records()` 与字段值，
+   名单与选项一面由服务端给、值一面由服务端判。渲染层不认识数据库。
+2. **错值一律给中文原因**，别把 Python 的异常或字段 key 丢到页面上，例如
+   「「负责人」要选一位在岗成员：名单里没有这个编号」「「金额」要写成金额：不能是负数，最多两位小数」。
+3. **新类型要进 `descriptor.FIELD_TYPES` 与本表**，`FIELD_TYPES` 是公开常量，使用方按它列清单。
+4. **`auto_no` 只在本页内递增**：序号取这一页同前缀的最大值 +1，换一页就重新从 1 开始；
+   页面上了量以后再谈跨页共号，别现在就假设它是全局唯一编号。
+5. **`relation` 的目标页必须是同一部门**：跨部门关联这轮不做（权限口径还没定），
+   发布期就按「本部门已上线页面」的 slug 列表校验，写错名字页面直接存不下来。
+
 ---
 
 ## 6. 渲染器契约（B 实现）
@@ -350,12 +419,13 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
 
 ### 6.2 只读视角剔除「不进公司汇总」的模块
 
-只读是**公司层看数**的视角，不是审核视角。规则：`aggregatable=False` 的模块在 `readonly` 下**整块不渲染**——不是「渲染出来但不给控件」。
+只读是**公司层看数**的视角，不是审核视角。规则：`aggregatable=False` 的模块在 `readonly` 下**整块不渲染**——不是「渲染出来但不给控件」；但证据类与图片块有豁免，见下。
 
-- **为什么**：只读的产物要进公司汇总，进不了汇总的模块留着只占地方；证据区的链接是部门私有的、不出楼，给公司层看既无汇总意义，又多一层外泄面。
-- **现在只有一个**：`evidence_gallery`，`MODULE_REGISTRY` 里唯一的 `aggregatable=False`（`app/oams/modules.py:249`）。
+- **为什么**：只读的产物要进公司汇总，进不了汇总的模块留着只占地方；`lookup_box` 是查询工具、不是这部门的数据，公司视图里留着没有意义。
+- **两个 `False` 不剔除**：`evidence_gallery` 与 `image_block` 都是 `aggregatable=False`，但两者**不**按本规则剔除——只读视角照旧渲染（`app/oams/render.py:1035` 的豁免，2026-11-10 定：看别的部门那一页时，一张图、一份凭证正是「这页做了什么」的证据）。
+- **真正被剔除的是 `lookup_box`**：`aggregatable=False` 且无豁免，只读下整块不渲染。
 - **审核要看证据，走 `preview`**：真实控件 `disabled`、证据区照常渲染。两个视角分工清楚，不冲突。
-- 代码：`render.py:18-20` 的 docstring 写明 "skipped entirely"、`:732` 的 `state.mode == "readonly" and _hidden_in_readonly(...)`、`:755` `_hidden_in_readonly`；测试 `tests/test_render_modules.py:327` 断言只读下不出现 `data-type="evidence_gallery"`。
+- 代码：`render.py:18-20` 的 docstring 写明 "skipped entirely"、`render.py:1002` 的 `state.mode == "readonly" and _hidden_in_readonly(...)`、`render.py:1025` 的 `_hidden_in_readonly`；测试 `tests/test_render_modules.py` 的 `test_readonly_renders_static_fields_only` 按 `INPUT_KEYS` 逐个断言只读没有字段控件，`test_the_lookup_box_is_the_one_display_module_that_takes_typing` 钉 `lookup_box` 只读整块不出现。
 
 ### 6.3 一条条目算不算数：部门一面、公司一面（2026-11-02 定）
 
@@ -398,7 +468,215 @@ def render_preview(descriptor: dict, sample: bool = True) -> str
   一列。
 - 版本行仍然有用：审核、启用、归档、`based_on` 都按版本走；只有「读条目」这一件事按页面。
 
+### 6.5 记录列表与详情：数据由框架算好，模板只画（2026-11-19 定）
+
+两块记录模块的数据源只有一处：**本页生效版**（`status_entry='active'` 且 `entry_mode='live'` 的
+条目）。草稿版页面列的是公司现在看得到的那一版；这一页还没上线过（没有生效版）时给 `None`，
+模板画「还没有上线版本」的兜底，不抛异常。权限不在这一层另判——能走到这里的请求，路由已经判过
+这一页能不能看。
+
+**已经拍平的数据，模板不许自己再查库。** 行、列头、标题、链接全都随数据给到：模板不写 SQL、
+不碰 request、不拼 `?page=` 这类 query，也不依赖 htmx。
+
+`page_records()` 返回的字典（没有这两块模块的页面是 `None`）：
+
+| 键 | 类型 | 含义 |
+|---|---|---|
+| `rows` | list | 本页的行：`{entry_id: str, mine: bool, reported_at: 原时间戳, reporter: str, values: {字段 key: str}}`；`values` 里是**给人看的展示串**、一律字符串，空值给 `""`：成员出名字（名单里查不到这个人画 `—`，**绝不印 UUID**）、金额带币种符号（`¥1,200.50`）、开关「是」／「否」、多选按顿号连成一串（`红、蓝`）。清单与详情都只读，不拿它回填表单——回填那条路走原值。`reported_at` 是库里那枚 UTC 时间戳，**模板用 `display_time()`（或过滤器 `| dt`）排成时辰，别自己截字符串**——`[:16]` 截出来是 UTC，上海差 8 小时 |
+| `total` | int | 符合条件的总条数（不是本页条数） |
+| `page` | int | 当前页，已收敛到 `1..pages` |
+| `pages` | int | 总页数，至少 1 |
+| `page_size` | int | 每页条数（5–50，默认 10） |
+| `sort` | str | 实际生效的排序（**生效值**：网址没说时按模块参数的声明） |
+| `sort_default` | str | 这一页声明的首屏排序：省掉 `sort` 等于什么，由模块参数 `sort` 决定；模板不读这个键，链接由 `record_href()` / `records_page_href()` 算 |
+| `show_mine` | bool | 这一屏是不是只看本人（**生效值**：网址没说时按模块参数的声明） |
+| `show_mine_default` | bool | 这一页声明的首屏口径：省掉 `show_mine` 等于什么，由模块参数 `show_mine` 决定；模板不读这个键，链接由 `records_mine_href()` 算 |
+| `detail` | dict 或 None | 详情那一条，形状同 `rows` 的一行 |
+| `columns` | list | **列表用哪几列**：`[{key, label}]`，作者点名的顺序；没点名就是本页字段顺序。`label` 取字段的 `label`，没写就用 `key` |
+| `detail_columns` | list | **详情用哪几列**，形状同上 |
+| `titles` | dict | `{list: str, detail: str}`：两块各自的标题（模块的 `title` 参数），空串表示不画 |
+| `q` | str | 当前生效的搜索词（`?q=`）；这一页没写 `search: true` 时永远是空串 |
+| `filters` | dict | 当前生效的筛选：`{字段 key: 值}`；只有模块 `filter` 里点名的字段会进来 |
+| `filter_fields` | list | 筛选条要画哪几栏：`[{key, label, value, options: [{value, label, selected}]}]`；`options` 是库里这个字段真出现过的值（最多 20 个、按值排序），`value` 是当前选中的那一个 |
+| `action_base` | str | 行上动作的地址前缀（`/departments/<部门>/<页面>`）；模板不自己拼，用 `record_action_href()` |
+| `action_csrf` | str | 行上动作表单要的令牌：绑在会话上，模板自己造不出来，画 `<input type="hidden" name="csrf" value="{{ records.action_csrf }}">`；预览/只读视角是空串 |
+
+`rows` 的每一行另外带 `actions`：`[{key, label}]`，**只列这条记录按它现在的状态真能执行的动作**
+（页面 `actions` 里 `from` 与它当前状态词相符的那几个）；页面没写 `action: true` 时是空列表。
+
+**省掉 `sort` 同理**：省掉等于「按这一页模块参数里的 `sort`」，默认 `reported_at_desc`（最新在前）。
+想「这页默认按标题排」就写 `sort: title_asc`；临时换一种就在地址上显式写 `?sort=`。参数写了三个
+值以外的名字，在 descriptor 校验阶段就报错（`sort` 的声明带 `choices`），不会静默回落。
+
+**省掉 `show_mine` 是什么意思，必须让作者知道**：省掉等于「按这一页模块参数里的 `show_mine`」，
+默认 `false`（看全部）。所以想「这页默认只看我提交的」就写 `show_mine: true`；想临时看全部就在地址上
+显式写 `show_mine=0`——什么都不写不会被读成看全部。
+
+整页地址参数（普通 GET，没有脚本也能用）：`?page=<n>`（1 起，越界收敛到最后一页）、
+`?sort=`（三个值之一，不认识的回这一页声明的默认排序）、`?show_mine=1`（`1/true/on/yes` 为真，其余为假；
+**网址显式给了就以网址为准**，没给才用模块参数的声明）、`?q=<搜索词>`（只搜标题；这一页没写
+`search: true` 时忽略）、`?f_<字段 key>=<值>`（按该字段筛选，精确匹配；字段只认这一页声明过、
+且模块 `filter` 里点名的那几个，别的当没写）、`?record=<entry_id>`（打开那一行的详情；
+不是 UUID 或不属于本页生效版时详情为空，不报错）。搜索与筛选都从第 1 页算起，并且会跟着
+`record_href()` / `records_page_href()` 的链接走——翻页、点详情时条件不丢。
+
+**模板可用的 helper（jinja globals，和 `static_for` 同一路）**
+
+| helper | 返回 | 说明 |
+|---|---|---|
+| `page_records()` | dict 或 None | 上面那张表的整份数据 |
+| `record_href(entry_id)` | str | 点一行看详情的整页地址，带着当前页码、排序与「只看本人」 |
+| `records_page_href(page)` | str | 翻页地址：页码换掉，排序与「只看本人」照旧；第 1 页会把 `page` 去掉 |
+| `records_mine_href()` | str | 「只看我提交的」开关的地址：同页把开关取反、页码回第 1 页。声明默认只看本人的页面上，这条链接会显式写 `show_mine=0` |
+| `records_form_action()` | str | 搜索框与筛选条**提交到哪**：当前地址的 path + `?tab=`（没有 tab 就裸 path）。表单只带 `q` 与 `f_<字段>`；页码与排序由服务端回到第 1 页 |
+| `record_action_href(entry_id)` | str | 行上动作按钮提交到哪：`/departments/<部门>/<页面>/entries/<id>/transition?next=<当前整页地址>`（含子页、页码、搜索词与筛选）。动作做完**成功失败都回原地** |
+
+带地址的 helper（`record_href` / `records_page_href` / `records_mine_href` / `records_form_action` /
+`record_action_href`）都有一条兜底：没有整页请求（预览、只读视角）或参数不合法时返回空串，模板画成
+纯文字即可。
+
+**`next` 只回本站这一段**：动作页回来的地址是请求给的，所以只接受以 `/departments/` 开头的相对
+路径；绝对地址、`//host/…`、反斜杠、换行/制表、以及别的站内路径（如 `/board`）一律忽略，回到这一页
+的裸地址——否则这颗按钮就成了一个开放跳转。成功补 `saved=transitioned`、被拒补 `error=<原因>`，
+两个参数都盖在原地址的参数上（`tab`、`page`、`q`、`f_*` 照旧留着）。另外两个排版助手：`display_time(value, fmt="%m-%d %H:%M")` 与模板过滤器 `| dt`，UTC 转
+上海时区，`None` 给 `—`。
+
+### 6.6 多页容器：地址记着当前在第几页（2026-11-20 定）
+
+`tabs` 是一个页面里的几个子页（比如「清单」「登记」）：**一个标签一页，一页装自己的块**，
+切换是整页 GET，刷新、收藏、前进后退都还在那一页上。
+
+- **哪个子页**由整页地址的 `?tab=<key>` 决定。`keys` 是每页在地址里的名字（`list`、`fill`…），
+  与 `labels` 一一对应；作者不写 `keys` 就用序号 `1`、`2`…（旧描述符一行都不用改）。
+- **没写或写错**都回第 1 页；序号与 key 都认（`?tab=2` 与 `?tab=fill` 等价）。
+- **只渲染当前那一页**：别的子页的模块不出现在 HTML 里——它们的输入框不会被算成本页画到的
+  字段，也不会被只会看这一页的人看到。
+- **`labels` 必须与子页一一对应**：多写一个标签等于多一个点进去是空的按钮，保存时就报错。
+- **只能放在页面最外层**（`modules` 的第一层）：`?tab=` 与「按当前子页算表单」都只认
+  顶层那一个，套在 `columns` / `card` 里就会出现「切了页、表单却没跟着变」。嵌进去
+  校验直接报错（`DATA_RULE_VIOLATION`，消息里说明只能放最外层）。
+- **不占嵌套层级**：`tabs` 是页面级的壳，子页里可以直接放 `columns > card`（两层），
+  深度闸门照旧盯别的容器。
+- **外壳按当前子页算**：这一页有没有录入型模块（`has_entry_modules`）只看当前子页那一棵子树。
+  所以「清单」页顶上不画录入表单，「登记」页才有；补位输入框同理。
+
+模板可用的两条 helper（走 jinja globals，模板上下文仍是 §6 那五个键）：
+
+| helper | 返回 | 说明 |
+|---|---|---|
+| `tabs_state()` | `{tabs: [{key, title, href, active}], current}` | 切换条的数据；`current` 是当前子页的 key。模板不用把 `module` 传进来 |
+| `tab_panes()` | `[{index, key, label, active, html}]` | 每页一条，**只有当前那页的 `html` 非空**；模板画 `selectattr('html')` 那一条即可 |
+
+`tabs_state()` 给的 `href` **只带 `?tab=<key>`**（第 1 页给**裸地址**：`?tab=` 省掉就是第 1 页，
+默认值不写进地址，跟记录列表翻页同一条口径）：换子页就回到那一页的干净开头，不带上一个
+子页的页码、筛选与详情。反过来，记录列表的 `record_href()` / `records_page_href()` /
+`records_mine_href()` 会把当前的 `tab` 原样带上——清单在第 2 个子页里翻页，翻完仍停在第 2 个。
+没有整页请求时（预览、只读视角）两条 helper 给空地址，模板画成纯文字即可。一个子页都没挂的
+`tabs` 连切换条都不画（B1：一排点进去是空的按钮比什么都没有更糟）。
+
+### 6.7 页内组件：抽屉、轻提示、文件上传区、空状态、步骤条（2026-11-20）
+
+渲染器这边已经有五件**模板层**的宏，在 `app/oams/templates/modules/partials/components.html`，写模块模板时 `{% import "partials/components.html" as ui %}` 之后调：
+
+| 宏 | 什么时候用 | 签名 |
+|---|---|---|
+| `drawer_button` + `drawer` | 一条详情不跳页，从右侧滑出 | `drawer_button(id, label, variant="wh-btn-sm")` 开；`{% call ui.drawer(id, title) %}…{% endcall %}` 装内容 |
+| `toast` | 保存/提交后说一句结果，到点自己消失 | `toast(text, tone="ok")`，失败传 `tone="bad"` |
+| `file_upload` | 让人挑文件（只做「选文件」，不做上传交互） | `file_upload(label="选择文件", hint="", files=None, accept="", multiple=False, name="file")` |
+| `empty_state` | 这一屏没有内容：一句话 + 一颗可选按钮 | `empty_state(text, action_label="", action_href="")` |
+| `steps` | 一条流程走到哪一步 | `steps(items)`，`items` 是 `[{label, state}]`，`state` ∈ `done` / `current` / `todo` |
+
+照抄（与 `partials/components.html` 里的用法逐字一致）：
+
+```jinja
+{% import "partials/components.html" as ui %}
+{{ ui.drawer_button("leave", "看这条请假") }}
+{% call ui.drawer("leave", "请假详情") %}
+  <p>这里放内容，随便什么块。</p>
+{% endcall %}
+{{ ui.toast("已经保存。") }}
+{{ ui.toast("没保存上：这一页停用了。", tone="bad") }}
+```
+
+上传区、空状态、步骤条三段照抄见 `skills/oams-design-system/SKILL.md` 的「页内组件」一节（同一份原文）。
+
+- **`descriptor` 里没有 HTML 通道**：`custom` 类型在 schema 0.2 已废弃（见 §3 那张表；`modules.py` 遇到 `custom` 直接报 `MODULE_NOT_WHITELISTED`）。所以这五件只对写模板的人生效——**页面作者要用新视觉件，只能走注册表加模块**（`steps` 步骤条就是按这个路子注册成模块的，2026-11-20）；往 `partials/components.html` 里补宏只解决模板层，不是给页面作者开能力，也别指望在页面 JSON 里贴 HTML。
+- **不写行内样式、不写字面颜色**：类名以 `components.html` 为准（`wh-drawer` / `wh-toast` / `wh-upload` / `wh-empty-block` / `wh-steps` 这一套），颜色、圆角、间距走 `--oams-*` 令牌。
+- **脚本由宏自带**（`components_script()`，重复引入只跑一次）；无脚本时抽屉内容仍在页面里、轻提示退化成普通文字——渲染器不用另写降级。
+
+### 6.8 看板：一页记录按状态分列（2026-11-20 定）
+
+`board`（中文名「看板」，注册表第 28 个键）把这一页的记录按**一个字段**分成几列，一列一种
+状态或一个选项，卡片按上报时间倒序。它是 `display` 层、不产生字段值、不进录入块，
+`aggregatable` 默认 `None`（它是「同一批记录换一种看法」，不是一项指标）。
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `group_by` | str，必填 | 按哪个字段分列。**只接受状态字段**（`map_to: "status"`，列＝`status_map` 里的词、按声明顺序）**或选项字段**（`type: "enum"`，列＝`options` 的顺序）。写别的类型、写错字段 key、选项字段还没写 `options`，都在发布期报错——页面上它只会表现为「卡片全挤进一列」，作者看不出自己抄错了 |
+| `fields` | list[str]，默认 `[]` | 卡片上要显示哪些字段（标题永远显示，不用写）。不写就只显示标题 |
+
+数据走 jinja global `board_state()`（没有 `board` 模块的页面是 `None`）：
+
+```text
+{columns: [{key, label, count, cards: [{entry_id, href, title, reported_at, values: {字段 key: 展示串}}]}],
+ fields: [{key, label}], shown: int, total: int, limit: 200, truncated: bool}
+```
+
+- **列顺序＝声明顺序，没有记录的列也要出**（`count: 0`、`cards` 空）：不出空列，读的人会
+  以为那个状态不存在。值不在声明的列里、或根本没填的记录，落在最后两个桶「其他」「未填写」
+  ——**这两个桶有记录才出**，空页面上多两列只是噪声。
+- **取数与权限跟 `record_list` 完全同一处**：本页生效版（`status_entry='active'` 且
+  `entry_mode='live'`）、同一条行级策略，两边用的是同一个查询构造（`web.py` 的
+  `_record_where` / `_record_entries`）。不许另写一条查询——两处各写一套，同一条记录会在清单
+  里看得到、在看板上消失。
+- 最多排最近 **200 条**（上报时间倒序）；超过时 `truncated: true`、`total` 是全量条数，
+  模板在页尾写一句「共 N 条，仅列出最近这些」，别静默截断（不截断时 `total` 就是 `shown`）。
+- `card.href` 是点开详情那条整页地址（`?record=<entry_id>`，当前 `?tab=` 一起带上），由
+  `board_state()` 用 `record_href()` 补好；`reported_at` 已经是排好的字符串（北京时间），
+  模板不要再排一次。
+- **只读**：这一轮不做拖动、不做列内排序、不做列内筛选。卡片上的 `values` 是展示串
+  （成员出名字、金额带符号、开关是／否），与 `page_records().rows[].values` 同一份规则。
+
+### 6.9 条件提醒：条件满足才出现的一条（2026-11-21 定）
+
+`notice_rule`（中文名「条件提醒」，注册表第 29 个键）是「**先告诉人有几条要处理，再让人点进去**」
+的那一块：条数为 0 时整块不出现，所以它只在真有积压的时候占地方。`display` 层、不产生字段值、
+不进录入块，`aggregatable` 默认 `None`。
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `field` | str，默认 `""` | 按哪个字段算。只接受 `number` / `money` / `date` 三种字段——文本、选项、附件比不出大小，发布期就报错 |
+| `age_hours` | int，默认 `0` | 按上报时间距今超过多少小时算（正整数）。与 `field` **二选一**，两个都写或都不写都在发布期报错 |
+| `op` | str | 用 `field` 时必填：`gt`（大于）、`lt`（小于）、`eq`（等于）、`ne`（不等于） |
+| `value` | number | 用 `field` 时必填，跟哪个数比。日期字段按**距今天数**比（`lt 0` ＝已经过期） |
+| `status_in` | list[str]，默认 `[]` | 只在某几个状态里算；每一项必须是这一页的状态词（`status_map` 的词或标准态），写错发布期报错 |
+| `text` | str，必填 | 提醒的那句话，**必须含 `{count}`**——框架把条数填进去。发布期检查，缺了报错 |
+| `tone` | str，默认 `"warn"` | `warn`（提醒色）/ `info`（普通色），别的值发布期报错 |
+| `limit` | int，默认 `3` | 点开后最多列几条（1–10）。**条数是全量、名单只列这么多**——「共 5 条」但只点开 3 条，别把计数也截了 |
+
+数据走 jinja global `notice_state(module=None)`（这一页没有条件提醒、或条件没命中时是 `None`）：
+
+```text
+{count: int, text: str, items: [{title: str, href: str}]}
+```
+
+- **条数为 0 → `None`，整块不画**。模板只在非 `None` 时画（`{% if state %}…{% endif %}` 就够）。
+- **取数与 `record_list` 完全同一处**：同一个 `_records_context`、同一条行级策略、同一个当前
+  子页过滤，连「只看本人提交的」也跟着记录列表当前视图走（`?show_mine=1` 时提醒只算自己的）。
+  不许另写一条查询——两处各算一套，就会出现「提示说有 3 条、点进去只看到 1 条」。
+- 一个页面里有几块提醒时，模板把 `module` 传进去（`notice_state(module)`），按 `key` 取自己
+  那一块；只有一块时可以不传。
+- `text` 里的 `{count}` 已经替换成条数；`items[].href` 是点开那条详情的整页地址
+  （`?record=<entry_id>`，当前 `?tab=` 一起带上），由后端用 `record_href()` 补好。
+- **编辑 / 预览 / 只读视角**没有整页记录数据，条件算不出来：这时画一条形状、条数写「若干」，
+  让作者看得见这块在哪、文字长什么样。真实页面上条数为 0 时整块不画。
+- 比较口径：`number` / `money` 读成数字（`¥`、千分位逗号、空格都去掉），`date` 读成「距今天的
+  天数」（负数＝已经过去）。**空值不算命中**——没填的单子不该被算进「超时」。
+- **不做**：不定时、不推送、不做表达式求值。它是页面的一部分，打开这一页时算一次。
+
 ---
+
+> **`sub_list`（子表，2026-11-21 加，注册表第 30 个键）**：一条主记录内多行明细；必须存入本页 `map_to: "display_only"` 的字段，字段为每行必填的 `text`、`number`、`money`、`date` 或 `enum`。`enum` 必须声明非空 `options`。提交时控件名为 `store_key.<子行号>.<字段key>@<主行号>`；单条填写页可省略 `@<主行号>`，外层多记录表单必须带。所有明细行先一起校验，再写入该主记录 `extra[store_key]`；任一行不合格，整次提交不落库。`number`/`money` 必须可由 `float()` 转换。它不进入汇总与条件提醒。只读 helper 为 `sub_list_state(module)`，固定返回 `{store_key, fields, rows, max_rows, columns}`，模板上下文五键不变。
 
 ## 7. 指标计算契约
 

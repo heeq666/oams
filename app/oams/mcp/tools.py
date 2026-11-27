@@ -425,6 +425,68 @@ def _aggregates_preview(descriptor: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # Read-only tools
 # --------------------------------------------------------------------------- #
+def _module_composition_guide(modules: list[dict[str, Any]]) -> dict[str, Any]:
+    """给目录调用方一份可直接照着拼的组合规则。
+
+    模块注册表回答“有哪些积木”，这里回答“先放什么、哪些能套”。规则只引用
+    当前目录里的 key，避免说明书与注册表分叉；目录筛选后仍返回完整指南，调用方
+    不会因为按 layer 过滤就失去组合边界。
+    """
+    keys = {str(module.get("key")) for module in modules}
+    return {
+        "version": "1",
+        "layers": {
+            "container": "只排版，放在页面根或其他容器里",
+            "input": "负责填写一条记录，可产生字段值",
+            "display": "只读展示记录、状态或汇总",
+        },
+        "recommended": {
+            "start": [key for key in ("rows", "columns", "card") if key in keys],
+            "collect": [key for key in ("progress_row", "table", "blocker_list") if key in keys],
+            "review": [key for key in ("record_list", "record_detail", "board") if key in keys],
+            "summarize": [key for key in ("metric_grid", "status_chart", "flow_strip") if key in keys],
+        },
+        "rules": [
+            "容器只排版，文字和数据放在录入块或展示块",
+            "录入块用于填报，展示块用于查看；不要把展示块当作输入控件",
+            "容器最多嵌套两层，page_nav 和 tabs 只能放在页面最外层",
+            "record_list 与 record_detail 配对时，列表行可打开对应详情",
+        ],
+        "patterns": [
+            {
+                "key": "record-collection",
+                "goal": "收集一条进度记录并查看已提交内容",
+                "modules": [
+                    {"key": "entry", "type": "progress_row"},
+                    {"key": "records", "type": "record_list"},
+                    {"key": "detail", "type": "record_detail"},
+                ],
+                "notes": ["字段与状态仍需按部门需求声明", "记录列表与详情应使用同一页的字段定义"],
+            },
+            {
+                "key": "decision-board",
+                "goal": "按状态查看工作并打开记录详情",
+                "modules": [
+                    {"key": "work", "type": "board", "params": {"group_by": "status"}},
+                    {"key": "detail", "type": "record_detail"},
+                ],
+                "notes": ["group_by 必须改成页面实际声明的状态字段 key", "状态列由 status_map 决定"],
+            },
+            {
+                "key": "summary-dashboard",
+                "goal": "汇总本页已声明并计算的指标",
+                "modules": [
+                    {"key": "summary", "type": "metric_grid",
+                     "params": {"metric_keys": ["dept.PRODUCTION.sample_done"]}},
+                    {"key": "distribution", "type": "status_chart"},
+                    {"key": "flow", "type": "flow_strip"},
+                ],
+                "notes": ["展示模块只能引用本页声明的指标", "没有可用指标时先移除对应展示模块"],
+            },
+        ],
+    }
+
+
 def _t_list_modules(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     try:
         modules = _module_catalog(args.get("layer"))
@@ -435,7 +497,9 @@ def _t_list_modules(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     by_layer: dict[str, list[str]] = {}
     for module in modules:
         by_layer.setdefault(str(module.get("layer")), []).append(str(module.get("key")))
-    return _ok(modules=modules, count=len(modules), by_layer=by_layer)
+    all_modules = _module_catalog()
+    return _ok(modules=modules, count=len(modules), by_layer=by_layer,
+                composition=_module_composition_guide(all_modules))
 
 
 def _t_list_canonical_fields(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -539,6 +603,40 @@ def _t_get_plugin(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         return _fail(ERR_PLUGIN_NOT_FOUND,
                      f"plugin {plugin_id!r} version {version_no!r} does not exist")
     return _ok(**row.to_dict(), versions=[v.summary() for v in ctx.store.versions(plugin_id)])
+
+
+def _t_copy_plugin(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    source_id = str(args.get("source_plugin_id") or "")
+    source = _resolve_version(ctx, source_id, args.get("version_no"))
+    if source is None:
+        return _fail(ERR_PLUGIN_NOT_FOUND, f"plugin {source_id!r} does not exist")
+    new_id = str(args.get("plugin_id") or "").strip()
+    if not new_id or new_id == source_id:
+        return _fail(ERR_INVALID_ARGUMENTS, "plugin_id must be a new, non-empty identifier")
+    descriptor = copy.deepcopy(source.descriptor)
+    descriptor.setdefault("meta", {})
+    if isinstance(descriptor["meta"], dict):
+        descriptor["meta"].pop("upgrade_report", None)
+    descriptor["interface_id"] = new_id
+    descriptor["name"] = str(args.get("name") or source.name).strip()
+    descriptor["org_unit_code"] = str(args.get("org_unit_code") or source.org_unit_code)
+    descriptor["meta"] = dict(descriptor.get("meta") or {})
+    descriptor["meta"]["based_on"] = {"plugin_id": source_id, "version_no": source.version_no}
+    try:
+        errors = _validate(ctx, descriptor)
+    except ContractError as error:
+        return _fail(ERR_CONTRACT_UNAVAILABLE, str(error))
+    try:
+        row = ctx.store.create_draft(plugin_id=new_id,
+                                     org_unit_code=descriptor["org_unit_code"],
+                                     name=descriptor["name"], descriptor=descriptor,
+                                     actor=ACTOR_AGENT)
+    except StoreError as error:
+        return _fail(error.code, str(error))
+    return _ok(plugin_id=row.plugin_id, version_no=row.version_no, status=row.status,
+               valid=not errors, errors=errors, descriptor=descriptor,
+               copied_from={"plugin_id": source_id, "version_no": source.version_no},
+               data_copied=False)
 
 
 def _t_list_plugins(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -784,8 +882,8 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="list_modules",
         description=(
-            "列出模块注册表（container/input/display 三层，21 个白名单模块）及其参数、"
-            "可消费/产出的标准字段、是否可汇总。descriptor 里的 modules[].type 只能取这里的 key。"
+            "列出模块注册表（container/input/display 三层）及其参数、可消费/产出的标准字段、"
+            "是否可汇总和推荐组合方式。descriptor 里的 modules[].type 只能取这里的 key。"
         ),
         input_schema=_schema({
             "layer": {"type": "string", "enum": ["container", "input", "display"],
@@ -836,6 +934,20 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         capability=CAP_PLUGIN_READ,
         handler=_t_get_plugin,
         read_only=True,
+    ),
+    ToolSpec(
+        name="copy_plugin",
+        description=("把指定版本的插件描述复制成新的部门草稿；只复制页面描述，不复制任何业务记录，"
+                     "并在 meta.based_on 记录来源版本。"),
+        input_schema=_schema({
+            "source_plugin_id": _PLUGIN_ID,
+            "version_no": {"type": "integer", "minimum": 1},
+            "plugin_id": _PLUGIN_ID,
+            "org_unit_code": {"type": "string"},
+            "name": {"type": "string", "minLength": 1, "maxLength": 120},
+        }, required=["source_plugin_id", "plugin_id"]),
+        capability=CAP_PLUGIN_WRITE_DRAFT,
+        handler=_t_copy_plugin,
     ),
     ToolSpec(
         name="list_plugins",

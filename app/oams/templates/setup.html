@@ -2,26 +2,27 @@
 {% block title %}组织与成员 · OAMS{% endblock %}
 {% block content %}
 <h1>组织与成员</h1>
-<p class="sub">按 1 → 3 的顺序准备一个部门：先建部门，再建岗位，然后建成员并分配岗位。完成后把登录链接私发给本人。</p>
+<p class="sub" style="margin-bottom:8px"><a href="/settings">← 返回设置</a></p>
+<p class="sub">按 1 → 3 的顺序配置部门：建立部门、岗位，随后建立成员并分配岗位。完成后将登录链接私发本人。</p>
 
 {% if saved == 'pilot' and login_token %}
 <div class="flash">
-  <p><b>成员已建立，登录链接已生成。</b>有效期至 {{ login_expires }}。请立即复制并私发本人，离开本页后不再显示。</p>
+  <p><b>成员已建立，登录链接已生成。</b>有效期至 {{ login_expires }}。请立即复制并私发本人；离开本页后不再显示。</p>
   {#- 授了什么要说清：只说「已创建」，读者不知道这人到底能不能审。
       `lead_granted` 由后端在授权真的写进去之后才置真；没勾就一个字也不提。 -#}
   {% if lead_granted %}<p>已授本部门页面初审权。</p>{% endif %}
   <p><a class="btn" href="/login?token={{ login_token }}&next=/reports">打开该成员的汇报页</a></p>
-  <p class="sub">复制这个链接发给本人：<code>/login?token={{ login_token }}&amp;next=/reports</code></p>
+  <p class="sub">复制以下链接并发送给本人：<code>/login?token={{ login_token }}&amp;next=/reports</code></p>
 </div>
 {% elif saved == 'org' %}<div class="flash">部门已创建。</div>
 {% elif saved == 'position' %}<div class="flash">岗位已创建。</div>
 {% endif %}
-{% if error == 'org-duplicate' %}<div class="flash error">这个部门代码已经存在。</div>
-{% elif error == 'position-duplicate' %}<div class="flash error">这个岗位代码已经存在。</div>
-{% elif error == 'pilot-duplicate' %}<div class="flash error">这个员工编号已经存在，换一个再试。</div>
+{% if error == 'org-duplicate' %}<div class="flash error">该部门代码已存在。</div>
+{% elif error == 'position-duplicate' %}<div class="flash error">该岗位代码已存在。</div>
+{% elif error == 'pilot-duplicate' %}<div class="flash error">该员工编号已存在，请更换编号。</div>
 {#- 一个岗位同时只能坐一个人（schema 里的排他约束）。这跟「编号重复」是两种冲突，
    文案必须分开说：读者按「编号重复」去改编号，改十次也建不进去。 -#}
-{% elif error == 'pilot-position-taken' %}<div class="flash error">这个岗位已经有人了，一个岗位同时只能坐一个人；给他建一个新岗位，或换一个岗位再试。</div>
+{% elif error == 'pilot-position-taken' %}<div class="flash error">该岗位已有任职成员，一个岗位同时仅可由一人担任；请新建岗位，或选择其他岗位。</div>
 {% elif error %}<div class="flash error">填写内容不完整或格式不对，请检查名称、代码和所属部门。</div>
 {% endif %}
 
@@ -67,7 +68,7 @@
 
 <section class="card" id="member">
   <h2 style="margin-top:0">3. 建成员并分配岗位</h2>
-  <p class="sub">这一步会同时完成：建立在职成员、分配到所选岗位、授予该岗位的汇报权限，并生成一次性的登录链接。勾上那项「部门负责人」，他还能审本部门提交的页面。</p>
+  <p class="sub">此步同时完成：建立在职成员、分配至所选岗位、授予该岗位的汇报权限，并生成一次性登录链接。勾选「部门负责人」后，该成员可审核本部门提交的页面。</p>
   <form method="post" action="/setup/pilot" class="form-row">
     <input type="hidden" name="csrf" value="{{ csrf_pilot }}">
     <div class="field"><label for="member_name">姓名</label><input id="member_name" name="display_name" required maxlength="200"></div>
@@ -78,8 +79,8 @@
       </select>
     </div>
     <div class="field lead-check">
-      <label for="member_lead"><input id="member_lead" type="checkbox" name="as_department_lead" value="1">他是这个部门的负责人，能审本部门的页面</label>
-      <p class="sub">勾上之后，他能在 <code>/reviews</code> 里签掉本部门提交的页面；别的部门的页面他签不了。</p>
+      <label for="member_lead"><input id="member_lead" type="checkbox" name="as_department_lead" value="1">该成员为本部门负责人，可审核本部门页面</label>
+      <p class="sub">勾选后，该成员可在审核页核准本部门提交的页面；其他部门的页面不可核准。</p>
     </div>
     <button type="submit">建立成员并生成登录链接</button>
   </form>
@@ -93,9 +94,9 @@
     <tbody>
       {% for m in members %}
       <tr><td>{{ m.display_name }}</td><td class="mono">{{ m.employee_code or '—' }}</td><td>{{ m.employment_status }}</td></tr>
-      {% else %}<tr><td colspan="3" class="empty">还没有成员。</td></tr>{% endfor %}
+      {% else %}<tr><td colspan="3" class="empty">暂无成员。</td></tr>{% endfor %}
     </tbody>
   </table>
-  <p class="sub" style="margin-bottom:0"><a href="/admin/work-items">去建这个岗位的工作项 →</a></p>
+  <p class="sub" style="margin-bottom:0"><a href="/admin/work-items">为该岗位建立工作项 →</a></p>
 </section>
 {% endblock %}

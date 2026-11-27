@@ -27,3 +27,4 @@ data/live-design-*.json
 
 # 本机数据库快照（真实数据，不进库）
 .local-backups/
+.local-uploads/

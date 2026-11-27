@@ -1,5 +1,7 @@
 {#- Input: one progress row -- status, percentage, note and evidence for a work item. -#}
+{% set p = params_of(module) %}
 <section class="wh-m wh-input wh-progress-row" data-type="progress_row">
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
   {% if inline_widgets() %}
   <div class="wh-grid-2">
     {{ input_for('title') }}

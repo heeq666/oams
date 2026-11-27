@@ -2,13 +2,13 @@
 {% block title %}部门汇报汇总 · OAMS{% endblock %}
 {% block content %}
 <h1>部门汇报汇总</h1>
-<p class="sub">每个部门用自己的界面汇报，这里按部门显示最近一次的标准字段。</p>
+<p class="sub">各部门通过各自的页面汇报，此处按部门显示最近一次的标准字段。</p>
 {# Who sees which rows follows the member's level. The table does not announce it:
    the rows are the answer, and an empty table already says "nothing reported". #}
 
 {% if rows %}
 <table>
-  <thead><tr><th>部门 / 界面</th><th>事项</th><th>状态</th><th>卡在哪</th><th>进度</th><th>依据</th><th>更新</th></tr></thead>
+  <thead><tr><th>部门 / 页面</th><th>事项</th><th>状态</th><th>卡在哪</th><th>进度</th><th>依据</th><th>更新</th></tr></thead>
   <tbody>
   {% for r in rows %}
     <tr>
@@ -27,5 +27,5 @@
 <p class="empty">还没有汇报。</p>
 {% endif %}
 
-<p class="sub"><a href="/progress">← 回到公司进度中心</a></p>
+<p class="sub"><a href="/progress">← 返回公司进度中心</a></p>
 {% endblock %}

@@ -16,13 +16,13 @@
 
 {% if interfaces %}
 <table>
-  <thead><tr><th>页面</th><th>部门</th><th>责任岗位</th><th>可见范围</th><th>版本</th><th>已提交</th><th></th></tr></thead>
+  <thead><tr><th>页面</th><th class="col-phone">部门</th><th class="col-phone">责任岗位</th><th>可见范围</th><th>版本</th><th>已提交</th><th></th></tr></thead>
   <tbody>
   {% for i in interfaces %}
     <tr>
-      <td><span>{{ i.name }}</span>{% if i.interface_id not in mine %} <span class="pill neutral">别的部门开给你的</span>{% endif %}</td>
-      <td>{{ i.org_name }}</td>
-      <td>{{ i.position_title or '—' }}</td>
+      <td><span>{{ i.name }}</span>{% if i.interface_id not in mine %} <span class="pill neutral">其他部门共享</span>{% endif %}</td>
+      <td class="col-phone">{{ i.org_name }}</td>
+      <td class="col-phone">{{ i.position_title or '—' }}</td>
       {# 别部门开给我的页，这一格说的是「我拿到哪一档」——它和本部门页的可见范围是
          两件事，混在同一句话里就分不出来了。 #}
       <td>{% if i.rights %}{{ i.grant }}{% else %}{{ '全公司公共模板' if i.visibility == 'public' else '仅本部门' }}{% endif %}</td>
@@ -44,6 +44,6 @@
   </tbody>
 </table>
 {% else %}
-<p class="empty">你所在的部门还没有启用任何页面。请让部门负责人用 AI 按公司规则制作一个，或由管理员点「新建页面」导入描述。</p>
+<p class="empty">所属部门尚未启用任何页面。请部门负责人按公司规则制作页面，或由管理员导入页面描述。</p>
 {% endif %}
 {% endblock %}

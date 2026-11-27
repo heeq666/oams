@@ -124,6 +124,32 @@ def upgrade_descriptor(descriptor: dict[str, Any]) -> tuple[dict[str, Any], list
     return upgraded, hints
 
 
+def upgrade_report(descriptor: dict[str, Any]) -> dict[str, Any]:
+    """Return a machine-readable migration summary without changing legacy output."""
+    upgraded, hints = upgrade_descriptor(descriptor)
+    return _upgrade_report(descriptor, upgraded, hints)
+
+
+def _upgrade_report(original: dict[str, Any], upgraded: dict[str, Any],
+                    hints: list[str]) -> dict[str, Any]:
+    """Stable machine-readable summary of an upgrade, alongside human hints."""
+    before_modules = [str(item.get("type")) for item in original.get("modules", [])
+                      if isinstance(item, dict)]
+    after_modules = [str(item.get("type")) for item in upgraded.get("modules", [])
+                     if isinstance(item, dict)]
+    return {
+        "from_schema": original.get("schema_version"),
+        "to_schema": upgraded.get("schema_version"),
+        "modules_before": before_modules,
+        "modules_after": after_modules,
+        "module_count_before": len(before_modules),
+        "module_count_after": len(after_modules),
+        "changed": original != upgraded,
+        "manual_review_required": bool(hints),
+        "hints": list(hints),
+    }
+
+
 # --------------------------------------------------------------------------- #
 # Modules
 # --------------------------------------------------------------------------- #
@@ -435,4 +461,4 @@ def _legacy_field_hints(fields: Any) -> list[str]:
     return hints
 
 
-__all__ = ["CURRENT_SCHEMA_VERSION", "LEGACY_SCHEMA_VERSION", "MODULE_MAP", "upgrade_descriptor"]
+__all__ = ["CURRENT_SCHEMA_VERSION", "LEGACY_SCHEMA_VERSION", "MODULE_MAP", "upgrade_descriptor", "upgrade_report"]

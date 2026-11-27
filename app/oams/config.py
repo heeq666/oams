@@ -1,3 +1,4 @@
+from oams.external_sources import Source
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,6 +10,13 @@ class Settings(BaseSettings):
     # 它只在「用」的时候才生效——没配库时导入不炸、连库时才报错；本机没有这个库时
     # 正好就是后者。连接逻辑与错误处理都在 db.py，这里不做兜底、不重试、不吞错。
     database_url: str = "postgresql://127.0.0.1:5432/oams"
+    # 运行时连接串（OAMS_RUNTIME_DATABASE_URL）。填了，网页与接口就用它连库；
+    # 建表、迁移、灌种子仍然用上面的 database_url。
+    # 存在的理由只有一个：让「跑应用的那个角色」没有建表权限、也不是超级用户——
+    # PostgreSQL 的行级安全策略对超级用户与 BYPASSRLS 角色一律不生效，
+    # 角色不降权，策略写得再对也等于没写（这是 2026-11-19 在真库上验过的）。
+    # 不填 = 两者同一个连接串，行为和以前完全一样。
+    runtime_database_url: str | None = None
     session_ttl_hours: int = 8
     bind_host: str = "127.0.0.1"
     bind_port: int = 8000
@@ -30,6 +38,8 @@ class Settings(BaseSettings):
     # stale the moment the season rolls over, and reporting on every wave at once
     # would mix a live season with last year's leftovers.
     default_wave: str | None = None
+
+    external_sources: dict[str, Source] = {}
 
     model_config = SettingsConfigDict(env_prefix="OAMS_", env_file=".env", extra="ignore")
 

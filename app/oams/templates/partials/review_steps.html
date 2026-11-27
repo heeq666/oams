@@ -1,0 +1,23 @@
+{#- 审核走到哪一步：提交 → 初审 → 发布。
+
+    只认下面四个状态，别的（含空串）整块不画——状态取不到时不猜、不硬编一步。
+
+    - department  部门初审中（提交已完成，初审正在进行）
+    - company     初审已过，等公司终审/发布（已初审待发布）
+    - published   已发布（三步都完成）
+-#}
+{% from "modules/partials/components.html" import steps %}
+
+{% macro review_steps(stage) %}
+{% if stage in ('department', 'company', 'published') %}
+<div class="wh-ui review-steps">
+  {{ steps([
+    {"label": "提交", "state": "done"},
+    {"label": "初审",
+     "state": "current" if stage == "department" else ("done" if stage in ("company", "published") else "todo")},
+    {"label": "发布",
+     "state": "current" if stage == "company" else ("done" if stage == "published" else "todo")},
+  ]) }}
+</div>
+{% endif %}
+{% endmacro %}

@@ -39,7 +39,7 @@ KIND_MANAGE = "manage"
 KIND_FILL = "fill"
 KIND_DM = "dm"
 KIND_ORDER = (KIND_MANAGE, KIND_FILL, KIND_DM)
-KIND_LABELS = {KIND_MANAGE: "管理群", KIND_FILL: "汇报群", KIND_DM: "私聊"}
+KIND_LABELS = {KIND_MANAGE: "管理群", KIND_FILL: "交流群", KIND_DM: "私聊"}
 
 #: 通讯录的两段。管理员在前——找人时先问的是「这事该谁定」，不是「谁在」。
 DIRECTORY_ADMINS = "admins"
@@ -60,7 +60,7 @@ class CollabError(Exception):
 # --------------------------------------------------------------------------- #
 
 def visible_objects(conn, member_id: Any) -> list[dict[str, Any]]:
-    """这个人在协作室里能看见的全部对象，按「管理群 / 汇报群 / 私聊」分组。
+    """这个人在协作室里能看见的全部对象，按「管理群 / 交流群 / 私聊」分组。
 
     返回的是**对象**不是线程：`thread_id` 有值说明已经有人说过话，
     为 None 说明点进去才会建。左栏两种都列——管理群只有一两个，让管理员
@@ -95,7 +95,7 @@ def visible_objects(conn, member_id: Any) -> list[dict[str, Any]]:
                 "thread_id": row["thread_id"] if row["thread_status"] == "active" else None,
             })
 
-    # --- 汇报群：一个页面一个，成员是这页的填报岗位 + 该部门管理员 ---
+    # --- 交流群：一个页面一个，成员是这页的填报岗位 + 该部门管理员 ---
     scope_sql, scope_params = _fill_scope_sql(conn, member_id)
     if scope_sql is not None:
         for row in conn.execute(
@@ -111,7 +111,7 @@ def visible_objects(conn, member_id: Any) -> list[dict[str, Any]]:
                 "kind": KIND_FILL,
                 "org_unit_id": None,
                 "interface_id": row["interface_id"],
-                "title": f"{row['name']} · 汇报群",
+                "title": f"{row['name']} · 交流群",
                 "thread_id": row["thread_id"] if row["thread_status"] == "active" else None,
             })
 
@@ -120,9 +120,9 @@ def visible_objects(conn, member_id: Any) -> list[dict[str, Any]]:
 
 
 def _fill_scope_sql(conn, member_id: Any) -> tuple[str | None, list[Any]]:
-    """汇报群的可见范围：我的岗位填的页面，或我是这个部门的管理员。
+    """交流群的可见范围：我的岗位填的页面，或我是这个部门的管理员。
 
-    返回 (SQL 片段, 参数)。片段为 None 表示一个汇报群都看不见。
+    返回 (SQL 片段, 参数)。片段为 None 表示一个交流群都看不见。
     """
     parts: list[str] = []
     params: list[Any] = []
@@ -402,7 +402,7 @@ def ensure_thread(conn, member_id: Any, *, kind: str,
             raise CollabError("管理群需要指定部门。")
         if not (has_company_scope(conn, member_id)
                 or org_unit_id in administered_org_unit_ids(conn, member_id)):
-            raise CollabError("只有这个部门的管理员能进这个管理群。")
+            raise CollabError("仅该部门管理员可进入该管理群。")
         conn.execute(
             """INSERT INTO oams.collab_threads (kind, org_unit_id, title)
                VALUES ('manage', %s, %s)
@@ -411,7 +411,7 @@ def ensure_thread(conn, member_id: Any, *, kind: str,
         row = _fetch_thread(conn, kind=kind, org_unit_id=org_unit_id)
     elif kind == KIND_FILL:
         if interface_id is None:
-            raise CollabError("汇报群需要指定页面。")
+            raise CollabError("交流群需要指定页面。")
         conn.execute(
             """INSERT INTO oams.collab_threads (kind, interface_id, title)
                VALUES ('fill', %s, %s)
@@ -435,7 +435,7 @@ def ensure_thread(conn, member_id: Any, *, kind: str,
     if row is None:
         raise CollabError("会话没能建起来，请刷新再试。")
     if not can_see(conn, member_id, row):
-        raise CollabError("这个会话不开放给你。")
+        raise CollabError("该会话未获授权访问。")
     return row
 
 
@@ -448,7 +448,7 @@ def _manage_title(conn, org_unit_id: Any) -> str:
 def _fill_title(conn, interface_id: Any) -> str:
     row = conn.execute("SELECT name FROM oams.interfaces WHERE interface_id = %s",
                        (interface_id,)).fetchone()
-    return f"{row['name'] if row else '页面'} · 汇报群"
+    return f"{row['name'] if row else '页面'} · 交流群"
 
 
 def _fetch_thread(conn, **keys: Any) -> dict[str, Any] | None:
@@ -463,15 +463,19 @@ def _fetch_thread(conn, **keys: Any) -> dict[str, Any] | None:
 def get_thread(conn, thread_id: Any) -> dict[str, Any] | None:
     return conn.execute(
         """SELECT thread_id, kind, org_unit_id, interface_id, member_a, member_b,
-                  status, title, created_at
+                  status,
+                  CASE WHEN kind = 'fill' AND title LIKE '%% · 汇报群'
+                    THEN left(title, length(title) - length(' · 汇报群')) || ' · 交流群'
+                    ELSE title END AS title,
+                  created_at
              FROM oams.collab_threads WHERE thread_id = %s""", (thread_id,)).fetchone()
 
 
 def thread_header(conn, member_id: Any, thread: dict[str, Any]) -> dict[str, Any]:
     """群头顶上那几行字：群名（不带类型后缀）+ 类型徽章 + 副标题 + 成员数。
 
-    群名里不再带「· 管理群 / · 汇报群」：类型由旁边那枚徽章说，标题里再说一遍
-    就是同一行写两次。左栏的会话行不挂徽章，所以那边的标题仍带后缀。
+    群名里不再带「· 管理群 / · 交流群」：类型由旁边那枚徽章说，标题里再说一遍
+    就是同一行写两次。左栏的会话行不挂徽章，所以那边的标题仍带后缀；旧线程标题不作显示依据。
 
     私聊没有成员数（就两个人），群有。这个差别在界面上是「有没有那枚 4 人字样」，
     所以在这里就算好，不让模板自己判断。
@@ -491,7 +495,7 @@ def thread_header(conn, member_id: Any, thread: dict[str, Any]) -> dict[str, Any
             header["title"] = row["name"]
             header["subtitle"] = row["org_name"]
         else:
-            header["title"] = "汇报群"
+            header["title"] = "交流群"
     else:
         peer_id = thread["member_b"] if thread["member_a"] == member_id else thread["member_a"]
         row = conn.execute(
@@ -510,7 +514,7 @@ def thread_header(conn, member_id: Any, thread: dict[str, Any]) -> dict[str, Any
 
 
 def _member_count(conn, thread: dict[str, Any]) -> int:
-    """群里有几个人。管理群 = 部门管理员；汇报群 = 填报岗位的人 + 部门管理员。
+    """群里有几个人。管理群 = 部门管理员；交流群 = 填报岗位的人 + 部门管理员。
 
     只是个数字，用来给群头一枚「N 人」——不参与任何可见性判断。
     """
@@ -527,7 +531,7 @@ def _member_count(conn, thread: dict[str, Any]) -> int:
         (thread["interface_id"],)).fetchone()
     if row is None:
         return 0
-    # 汇报群的人数 = 这页的填报岗位的人 + 该部门的管理员。部门没有任何岗位绑定时
+    # 交流群的人数 = 这页的填报岗位的人 + 该部门的管理员。部门没有任何岗位绑定时
     # 退回「整个部门」——宁可能看见的人数偏多，也不要显示 0 人。
     return conn.execute(
         """SELECT count(DISTINCT a.member_id) AS n
@@ -544,34 +548,54 @@ def _member_count(conn, thread: dict[str, Any]) -> int:
 # --------------------------------------------------------------------------- #
 
 def list_messages(conn, thread_id: Any, *, before_seq: int | None = None,
-                  limit: int = 30) -> list[dict[str, Any]]:
-    """最近一批消息，按 seq 升序返回（贴输入框的是最新的一条）。
-
-    `before_seq` 从第一天就收：界面上「加载更早」已经画好，只是这一版不接。
-    现在留着一个参数是零成本的，以后补分页时不用改调用方。
-    """
+                  after_seq: int | None = None, limit: int = 30) -> list[dict[str, Any]]:
+    """旧消息取最近一批；增量读取取游标后的第一批，避免漏过消息。"""
     params: list[Any] = [thread_id]
     clause = ""
+    order = "DESC"
     if before_seq is not None:
         clause = " AND m.seq < %s"
         params.append(before_seq)
+    elif after_seq is not None:
+        clause = " AND m.seq > %s"
+        params.append(after_seq)
+        order = "ASC"
     params.append(limit)
     rows = conn.execute(
         f"""SELECT m.message_id, m.seq, m.body, m.created_at,
-                   m.author_id, m.author_kind, m.agent_model, m.mentions,
+                   m.author_id, m.author_kind, m.agent_model, m.mentions, m.reply_to_seq,
                    w.display_name AS author_name
               FROM oams.collab_messages m
               LEFT JOIN oams.workforce_members w ON w.member_id = m.author_id
              WHERE m.thread_id = %s{clause}
-             ORDER BY m.seq DESC LIMIT %s""", params).fetchall()
-    return list(reversed(rows))
+             ORDER BY m.seq {order} LIMIT %s""", params).fetchall()
+    messages = rows if order == "ASC" else list(reversed(rows))
+    if messages:
+        attachments = conn.execute(
+            """SELECT file_id, message_id, filename, content_type, byte_size, uploaded_at
+                 FROM oams.collab_message_files
+                WHERE message_id = ANY(%s::uuid[]) ORDER BY uploaded_at, file_id""",
+            ([row["message_id"] for row in messages],)).fetchall()
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for attachment in attachments:
+            item = dict(attachment)
+            item["file_id"] = str(item["file_id"])
+            item["message_id"] = str(item["message_id"])
+            item["byte_size"] = int(item["byte_size"])
+            item["url"] = f"/collab/images/{item['file_id']}"
+            grouped.setdefault(item["message_id"], []).append(item)
+        for message in messages:
+            message["attachments"] = grouped.get(str(message["message_id"]), [])
+    return messages
 
 
 def post_message(conn, thread: dict[str, Any], member_id: Any, body: str, *,
                  client_msg_id: str | None = None,
                  author_kind: str = "human",
                  agent_model: str | None = None,
-                 mentions: list[Any] | None = None) -> dict[str, Any]:
+                 mentions: list[Any] | None = None,
+                 reply_to_seq: int | None = None,
+                 image: tuple[str, bytes] | None = None) -> dict[str, Any]:
     """写一条消息。返回落库的那条。
 
     `client_msg_id` 是断网重发的幂等键：同一个 id 只落一条，第二次进来直接
@@ -579,36 +603,60 @@ def post_message(conn, thread: dict[str, Any], member_id: Any, body: str, *,
     重发不是「再发一条」，是「把这一条发成功」。
     """
     body = (body or "").strip()
-    if not body:
-        raise CollabError("消息不能是空的。")
+    if not body and image is None:
+        raise CollabError("消息不能是空的，请写点内容或附上一张图片。")
     if len(body) > MAX_BODY:
         raise CollabError(f"消息太长了，最多 {MAX_BODY} 个字。")
     if author_kind not in ("human", "agent"):
         raise CollabError(f"未知的发言身份：{author_kind}")
+    if image is not None:
+        from oams import files as collab_files
+        try:
+            collab_files.check_collab_image(image[1])
+        except collab_files.FileRefused as error:
+            raise CollabError(str(error)) from error
     if author_kind == "agent" and not agent_model:
         raise CollabError("AI 代发必须写明是哪个模型。")
 
+    # 先锁线程，再查重和取序号，避免并发重发绕过查重。
+    conn.execute("SELECT 1 FROM oams.collab_threads WHERE thread_id = %s FOR UPDATE",
+                 (thread["thread_id"],))
     if client_msg_id:
         existing = conn.execute(
-            """SELECT message_id, seq, body, created_at FROM oams.collab_messages
+            """SELECT message_id, seq, body, created_at, author_id, author_kind,
+                      agent_model, mentions, reply_to_seq
+                 FROM oams.collab_messages
                 WHERE thread_id = %s AND client_msg_id = %s""",
             (thread["thread_id"], client_msg_id)).fetchone()
         if existing is not None:
-            return dict(existing)
+            if existing["author_id"] != member_id:
+                raise CollabError("这条消息的重发编号已被使用。")
+            existing = dict(existing)
+            existing["attachments"] = [dict(row, file_id=str(row["file_id"]),
+                                             message_id=str(row["message_id"]),
+                                             byte_size=int(row["byte_size"]),
+                                             url=f"/collab/images/{row['file_id']}")
+                                       for row in conn.execute(
+                """SELECT file_id, message_id, filename, content_type, byte_size, uploaded_at
+                     FROM oams.collab_message_files WHERE message_id = %s""",
+                (existing["message_id"],)).fetchall()]
+            return existing
 
-    # 锁住线程行再取 seq：两个并发写入拿不到同一个号，也不需要序列。
-    conn.execute("SELECT 1 FROM oams.collab_threads WHERE thread_id = %s FOR UPDATE",
-                 (thread["thread_id"],))
+    if reply_to_seq is not None and conn.execute(
+        "SELECT 1 FROM oams.collab_messages WHERE thread_id = %s AND seq = %s",
+        (thread["thread_id"], reply_to_seq),
+    ).fetchone() is None:
+        raise CollabError("找不到要回复的消息。")
     seq = conn.execute(
         "SELECT coalesce(max(seq), 0) + 1 AS next FROM oams.collab_messages WHERE thread_id = %s",
         (thread["thread_id"],)).fetchone()["next"]
     row = conn.execute(
         """INSERT INTO oams.collab_messages
-               (thread_id, seq, author_id, author_kind, agent_model, body, mentions, client_msg_id)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-           RETURNING message_id, seq, body, created_at""",
+               (thread_id, seq, author_id, author_kind, agent_model, body, mentions, client_msg_id, reply_to_seq)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+           RETURNING message_id, seq, body, created_at, mentions, reply_to_seq""",
         (thread["thread_id"], seq, member_id, author_kind, agent_model, body,
-         [str(m) for m in (mentions or [])], client_msg_id)).fetchone()
+         [str(m) for m in (mentions or [])], client_msg_id, reply_to_seq)).fetchone()
     out = dict(row)
     out["author_id"] = member_id
     out["author_kind"] = author_kind
@@ -616,6 +664,12 @@ def post_message(conn, thread: dict[str, Any], member_id: Any, body: str, *,
     out["author_name"] = conn.execute(
         "SELECT display_name FROM oams.workforce_members WHERE member_id = %s",
         (member_id,)).fetchone()["display_name"]
+    if image is not None:
+        from oams import files as collab_files
+        out["attachments"] = [collab_files.save_collab(
+            conn, message_id=out["message_id"], filename=image[0], data=image[1])]
+    else:
+        out["attachments"] = []
     return out
 
 

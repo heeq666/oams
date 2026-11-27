@@ -57,7 +57,7 @@ STANDARD_FIELD_VOCAB: tuple[str, ...] = (
     # can say sample_status", not "a department can map a field to sample_status".
     "status", "sample_status", "approval_status",
     # E. text and evidence
-    "title", "note", "evidence", "evidence_url", "file",
+    "title", "note", "evidence", "evidence_url", "image_url", "file",
     # F. relations
     "work_item_id", "parent_ref",
     # G. 汇报过程字段 (concept line 80: the process columns a report needs)
@@ -71,6 +71,12 @@ DATA_RULE_VIOLATION = "DATA_RULE_VIOLATION"
 
 #: Containers may nest at most this many layout levels (contract §1, concept §3.3).
 CONTAINER_DEPTH_LIMIT = 2
+
+# 页面级的壳：它们跟页面根同性质，不占布局层级（见 §1 的深度语义）。
+# `page_nav`：整页一条竖栏 + 全部段落；`tabs`：一个子页一屏。两者下面都要能
+# 直接放完整布局（columns > card），所以不能各占一层——否则最常见的排法一上来
+# 就顶到三层上限。
+SHELL_CONTAINERS = frozenset({"page_nav", "tabs"})
 
 #: A container node may carry identity, ordering, version and children -- nothing else.
 CONTAINER_ALLOWED_KEYS: frozenset[str] = frozenset(
@@ -137,17 +143,22 @@ def _param(
     required: bool = False,
     minimum: int | None = None,
     maximum: int | None = None,
+    choices: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """One param declaration. `minimum` / `maximum` are emitted only for ranged ints.
 
     The range is part of the declaration, not just of the renderer's clamp: an
     author who writes `rows: 9` must be told, not silently given five rows.
+    `choices` plays the same role for a closed set of words (`fit`): the allowed
+    values are published to the author and refused here, never quietly mapped.
     """
     declaration: dict[str, Any] = {"type": type_name, "required": required, "default": default}
     if minimum is not None:
         declaration["minimum"] = minimum
     if maximum is not None:
         declaration["maximum"] = maximum
+    if choices is not None:
+        declaration["choices"] = list(choices)
     return declaration
 
 
@@ -177,7 +188,7 @@ def _spec(
 
 
 # --------------------------------------------------------------------------- #
-# The registry (20 modules, keys frozen by contract §1)
+# The registry (29 modules, keys frozen by contract §1)
 # --------------------------------------------------------------------------- #
 
 MODULE_REGISTRY: dict[str, ModuleSpec] = {}
@@ -222,8 +233,9 @@ _register(
     ),
     _spec(
         "tabs", "标签页", "container",
-        "按标签切换子模块。",
-        {"labels": _param("list[str]", required=True)},
+        "按标签切换子模块：一个标签一页，地址记着当前在第几页（?tab=），切换整页刷新。",
+        {"labels": _param("list[str]", required=True),
+         "keys": _param("list[str]", default=[])},
     ),
     _spec(
         "divider", "分隔线", "container",
@@ -235,6 +247,11 @@ _register(
         "空隔，不承载任何数据。",
         {"size": _param("str", default="md")},
     ),
+    _spec(
+        "page_nav", "页内导航", "container",
+        "左侧竖排的页内导航：每张子卡片的标题就是导航项，点一下跳到那一段。",
+        {},
+    ),
 )
 
 # --- input modules ---------------------------------------------------------
@@ -242,6 +259,7 @@ _register(
     _spec(
         "progress_row", "进度行", "input",
         "一件事的推进：标题、状态、进度值、备注、依据。",
+        {"title": _param("str", default="")},
         consumes=("title", "status", "progress_value", "note", "evidence"),
         produces=("status", "progress_value", "note", "evidence"),
         aggregatable=True,
@@ -250,14 +268,26 @@ _register(
         "table", "明细表", "input",
         "多行明细，列由参数声明。",
         {"columns": _param("list[{key,label}]", required=True),
-         "rows": _param("int", default=1, minimum=1, maximum=5)},
+         "rows": _param("int", default=1, minimum=1, maximum=5),
+         "title": _param("str", default="")},
         consumes=("title", "status", "note"),
         produces=("status", "note"),
         aggregatable=True,
     ),
     _spec(
+        "sub_list", "子表", "input",
+        "一条主记录里的多行明细，整张表一次提交。",
+        {"store_key": _param("str", required=True),
+         "fields": _param("list[{key,label,type}]", required=True),
+         "max_rows": _param("int", default=20, minimum=1, maximum=50),
+         # 省略时由 helper 按 fields 数推导；注册表用 None 表示「未指定」。
+         "columns": _param("int", default=None, minimum=2, maximum=6)},
+        consumes=(), produces=(), aggregatable=None,
+    ),
+    _spec(
         "timeline", "里程碑", "input",
         "按到期时间排序的里程碑。",
+        {"title": _param("str", default="")},
         consumes=("title", "due_at", "status"),
         produces=("due_at", "status"),
         aggregatable=True,
@@ -265,6 +295,7 @@ _register(
     _spec(
         "blocker_list", "阻塞清单", "input",
         "阻塞项与需要决策的事项。",
+        {"title": _param("str", default="")},
         consumes=("title", "blocked_reason", "needs_decision", "status"),
         produces=("blocked_reason", "needs_decision"),
         aggregatable=True,
@@ -272,7 +303,7 @@ _register(
     _spec(
         "metric_input", "数值录入", "input",
         "一个带单位的数值，进入部门汇总。",
-        {"unit": _param("str", required=True)},
+        {"unit": _param("str", required=True), "title": _param("str", default="")},
         consumes=("title", "metric_value"),
         produces=("metric_value",),
         aggregatable=True,
@@ -280,8 +311,24 @@ _register(
     _spec(
         "evidence_gallery", "证据区", "input",
         "图片/附件证据，不进公司汇总。",
+        {"title": _param("str", default="")},
         consumes=("title", "evidence_url", "note"),
         produces=("evidence_url",),
+        aggregatable=False,
+    ),
+    # 图片块（2026-11-20 加，注册表第 23 个键）：一张图配一句说明。
+    # 地址只有两个来源——作者写死的 http/https 外链，或本页某个字段映射到 image_url
+    # （选品会走这条：图是实时去上游取的，写死不了）。它不取数、不联网、不代理：
+    # 框架只把地址画进 <img>，取不到就退成占位。aggregatable=False 与证据区同一档：
+    # 一张图不进公司汇总，但只读视角照旧要看得见。
+    _spec(
+        "image_block", "图片块", "input",
+        "一张图配一句说明：地址用 http/https 外链，或本页字段里那张图。",
+        {"src": _param("str", default=""),
+         "caption": _param("str", default=""),
+         "fit": _param("str", default="cover", choices=("cover", "contain"))},
+        consumes=("image_url",),
+        produces=(),
         aggregatable=False,
     ),
 )
@@ -300,28 +347,113 @@ _register(
     ),
     _spec(
         "flow_strip", "流程条", "display",
-        "流程各段的计数，标签由参数给出。",
-        {"metrics": _param("list[str]", required=True), "labels": _param("list[str]", required=True)},
+        "流程各段的计数；只写标签也能把阶段摆出来，数字留空写「—」。",
+        {"metrics": _param("list[str]", default=[]), "labels": _param("list[str]", default=[]),
+         "title": _param("str", default="")},
     ),
     _spec(
         "status_chart", "状态分布", "display",
         "按四态聚合的分布图。",
-        {"dimension": _param("str", default="status")},
+        {"dimension": _param("str", default="status"), "title": _param("str", default="")},
     ),
     _spec(
         "rank_list", "排行榜", "display",
         "按一个平台指标排序的 TOP N。",
-        {"metric_key": _param("str", required=True), "limit": _param("int", default=5)},
+        {"metric_key": _param("str", required=True), "limit": _param("int", default=5),
+         "title": _param("str", default="")},
     ),
     _spec(
         "activity_feed", "动态流", "display",
         "按上报时间倒序的活动记录。",
-        {"limit": _param("int", default=10)},
+        {"limit": _param("int", default=10), "title": _param("str", default="")},
+    ),
+    _spec(
+        "record_list", "记录列表", "display",
+        "把这一页已经提交的记录列出来：选字段、排序、分页、搜索、按字段筛选，点一行看详情。",
+        {"fields": _param("list[str]", default=[]),
+         "sort": _param("str", default="reported_at_desc",
+                        choices=("reported_at_desc", "reported_at_asc", "title_asc")),
+         "page_size": _param("int", default=10, minimum=5, maximum=50),
+         "show_mine": _param("bool", default=False),
+          "query_key": _param("str", default=""),
+         # 允许筛选的字段 key：空列表＝不显示筛选条。只认这一页声明过的字段，
+         # 写错一个在保存时就报 FIELD_UNKNOWN（否则那一栏永远是空的、也不报错）。
+         "filter": _param("list[str]", default=[]),
+         "search": _param("bool", default=False),
+         # 行上出动作按钮：列的是这一条记录现在的状态真能执行的动作（页面 actions 声明）。
+         "action": _param("bool", default=False),
+         "title": _param("str", default="")},
+    ),
+    # 看板（2026-11-20 加，第 28 个键）：按一个状态/选项字段把记录分列。display 层、
+    # 不产生字段值、不进录入块；aggregatable 默认 None——它是「这一页的记录换一种看法」，
+    # 不像指标那样参与公司汇总。取数与 record_list 同一处（web.py 的 _record_entries），
+    # 权限也同一套：能看这一页就能看这一板。
+    _spec(
+        "board", "看板", "display",
+        "按状态把这一页的记录分列排开：一列一种状态，卡片按上报时间倒序，点卡片看详情。",
+        # group_by 不在这里标 required：缺它时要在校验器里报一句「看板要指定按哪个
+        # 字段分列」——参数声明那句「是必填的，你没写」读的人不知道「按什么分」。
+        {"group_by": _param("str", default=""),
+         "fields": _param("list[str]", default=[]),
+          "query_key": _param("str", default="")},
+    ),
+    # 条件提醒（2026-11-21 加，第 29 个键）：条件满足才出现的一条提醒，点开就是那
+    # 几条记录。display 层、不产生字段值、不进录入块；aggregatable 默认 None——它是
+    # 「这一页的记录里，有几条该管了」，不参与公司汇总。
+    # 取数与 record_list 同一处（web.py 的 _record_entries）、同一个当前子页、同一套
+    # 行级策略（含作者声明的只看本人）：两处各查一次，就会出现「提示说有 3 条、点进去
+    # 只看到 1 条」——读的人只会判断这页坏了。
+    # `field` 与 `age_hours` 二选一：前者按某个字段比（数字/金额/日期），后者按上报
+    # 时间算「多久没动」。两个都不写、或两个都写，都在校验器里报（不在这里标 required：
+    # 「二选一」写不成必填）。
+    _spec(
+        "notice_rule", "条件提醒", "display",
+        "条件满足才出现的一条提醒：点开就是那几条记录。不定时、不推送，看这一页时算一次。",
+        {"field": _param("str", default=""),
+         "age_hours": _param("int", default=0, minimum=0),
+         "op": _param("str", default="", choices=("gt", "lt", "eq", "ne")),
+         "value": _param("number", default=None),
+         "status_in": _param("list[str]", default=[]),
+         "text": _param("str", required=True),
+         "tone": _param("str", default="warn", choices=("warn", "info")),
+         "limit": _param("int", default=3, minimum=1, maximum=10)},
+    ),
+    _spec(
+        "record_detail", "记录详情", "display",
+        "一条记录的全部字段；从列表里点进来时显示那一条。",
+        {"fields": _param("list[str]", default=[]), "title": _param("str", default="")},
     ),
     _spec(
         "note_block", "说明块", "display",
         "纯文字说明，文字由参数给出。",
         {"text": _param("str", required=True)},
+    ),
+    # 步骤条（2026-11-20 加，第 26 个键）：把「这一页的流程」写成一行字，不读记录
+    # 数据。display 层 + aggregatable 默认的 None——不进公司汇总，也不因为「不进
+    # 汇总」被只读视角剔除（看这一页的人本来就该看见流程）。第一版不跟记录状态自动
+    # 走：那要渲染层去查「哪条记录走到哪一步」，口径另有归属。
+    # 嵌入系统（2026-11-20 加，第 27 个键）：把部门已经有的第三方系统整块挂进这一页。
+    # display 层、不进录入块（它不产生任何字段值）、aggregatable 默认 None。地址随页面
+    # 走审核——不做域名白名单（老大定的：谁审这页谁看得到地址，改地址就是新版本、要重审）。
+    # 同源地址在渲染期被拦（`render.embed_state`）：同源 iframe + allow-same-origin +
+    # allow-scripts 能爬到外层页面，那是洞，不是功能。
+    _spec(
+        "embed_frame", "嵌入系统", "display",
+        "把已经有的第三方系统整块挂进这一页：外壳照旧，内容区让给对方。",
+        {"url": _param("str", required=True),
+         "title": _param("str", default=""),
+         "height": _param("int", default=0),
+         # 服务端探活（2026-11-21 加）：默认探一次，打不开就别画一块空白；作者确认
+         # 那个地址只在浏览器里可用（要登录、要内网代理）时可以写 false 跳过。
+         "probe": _param("bool", default=True),
+         # 这一页的底色（2026-11-21 加）：铺满页时顶栏与内容区涂成同一个色，作者在这里
+         # 声明一次；跨域读不到对方颜色，所以只能由作者写。缺省 light。
+         "tint": _param("str", default="light")},
+    ),
+    _spec(
+        "steps", "步骤条", "display",
+        "把流程画成一行：2–6 步，说明走到哪一步；纯声明，不读记录数据。",
+        {"steps": _param("list[str]", required=True), "current": _param("int", default=1)},
     ),
 )
 
@@ -334,7 +466,8 @@ _register(
     _spec(
         "lookup_box", "查件框", "display",
         "输入单号，就地显示本页条目里的那一条。只查当前这一页，不跨页、不跨部门、不参与汇总。",
-        {"key_field": _param("str", default="order_no"), "label": _param("str", default="")},
+        {"key_field": _param("str", default="order_no"), "label": _param("str", default=""),
+         "title": _param("str", default="")},
         aggregatable=False,
     ),
 )
@@ -343,6 +476,14 @@ _register(
 # --------------------------------------------------------------------------- #
 # Lookup
 # --------------------------------------------------------------------------- #
+
+
+_register(_spec(
+    "external_lookup", "外部查询", "display",
+    "按关键词查询管理员登记的数据源，按声明顺序展示分区。",
+    {"source": _param("str", required=True), "sections": _param("list[str]", required=True),
+     "label": _param("str", default="关键词")},
+))
 
 
 def get_module(key: str) -> ModuleSpec | None:
@@ -472,9 +613,24 @@ def param_problem(spec: ModuleSpec, name: str, value: Any) -> str | None:
             return f"{where} 最多 {maximum}，你写的是 {value}"
         return None
 
+    if type_name == "number":
+        # 金额阈值会写 1200.5，整数阈值写 3——两种都收，布尔不是数字。
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return f"{where} 要写一个数字，你写的是 {_written_value(value)}"
+        return None
+
     if type_name == "str":
         if not isinstance(value, str):
             return f"{where} 要写一行文字，你写的是 {_written_value(value)}"
+        choices = declaration.get("choices")
+        if isinstance(choices, (list, tuple)) and choices and value not in choices:
+            named = "、".join(f"「{choice}」" for choice in choices)
+            return f"{where} 只能写 {named} 其中一个，你写的是 {value!r}"
+        return None
+
+    if type_name == "bool":
+        if not isinstance(value, bool):
+            return f"{where} 要写 true 或 false，你写的是 {_written_value(value)}"
         return None
 
     if type_name == "list[str]":
@@ -532,7 +688,7 @@ def _container_level(nodes: Any, level: int) -> int:
         if not isinstance(node, dict):
             continue
         spec = get_module(node.get("type"))
-        if spec is not None and spec.layer == "container":
+        if spec is not None and spec.layer == "container" and spec.key not in SHELL_CONTAINERS:
             here = level + 1
             deepest = max(deepest, here, _container_level(node.get("children"), here))
         else:
@@ -662,7 +818,11 @@ def validate_module_tree(modules: list[dict]) -> list[str]:
                 continue
 
             # Only containers add a level (contract §1: leaves do not count).
-            level = container_level + 1 if spec.layer == "container" else container_level
+            # `page_nav` / `tabs` 是例外：页面级的一层壳（跟页面根同性质），自己不
+            # 占一级——否则「导航 > 卡片 > 行」「子页 > 两列 > 卡片」一上来就顶到
+            # 三层，作者什么都不能放。
+            adds_level = spec.layer == "container" and mtype not in SHELL_CONTAINERS
+            level = container_level + 1 if adds_level else container_level
             if spec.layer == "container" and level > CONTAINER_DEPTH_LIMIT:
                 problems.append(
                     f"[{LAYOUT_TOO_DEEP}] {path}: container level {level} exceeds the limit of "

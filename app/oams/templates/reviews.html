@@ -1,18 +1,22 @@
 {% extends "base.html" %}
 {% block title %}页面管理 · OAMS{% endblock %}
+{% from "_preview_sheet.html" import preview_thumb %}
+{% from "partials/review_steps.html" import review_steps %}
+
 {% block content %}
+{# 三屏共用一张模板，标签上各用自己那一屏的名字，别都叫「页面管理」。 #}
 <div class="pagehead">
   <div>
     <h1>页面管理</h1>
     {% if view == 'settings' %}
-    <p class="sub">你能管的每一页。<strong>谁能查看、谁能编辑</strong>在这张表里，点「调整权限」改。</p>
+    <p class="sub">本页列出可管理的页面。<strong>可见范围与编辑权限</strong>见下表，点击「调整权限」修改。</p>
     {% elif view == 'decided' %}
-    <p class="sub">已经签过的页面：谁签的、按什么理由退回。</p>
+    <p class="sub">已审核的页面：审核人与退回理由。</p>
     {% else %}
-    <p class="sub">等着你签字的页面。</p>
+    <p class="sub">待审核的页面。</p>
     {% endif %}
   </div>
-  <span class="pill neutral">待我审 {{ pending | length }}</span>
+  <span class="pill neutral">待本人审核 {{ pending | length }}</span>
 </div>
 
 {% if saved and saved not in ('approved', 'rejected', 'passed') %}<div class="flash" role="status">{{ saved }}</div>
@@ -28,6 +32,8 @@
 {% for p in pending %}
 {% set b = p.bundle %}
 <section class="card review-card span-12">
+  {# 这张卡走到哪一步：部门初审 / 已初审待发布。状态取不到就整块不画。 #}
+  {{ review_steps(p.review_stage) }}
   <div class="card-head">
     <div>
       <div class="row" style="gap:8px">
@@ -87,13 +93,16 @@
   </div>
 
   <div class="span-4 decide">
+    {# 先给一张缩略：审核签的是「这一版定义能不能上线」，签之前得先看见它长什么样。
+       样本值、不含任何部门填报（这条是硬要求，渲染器自己给的样本）。 #}
+    {{ preview_thumb(p.interface_id, p.org_name ~ ' · ' ~ p.name ~ ' v' ~ p.version_no, True) }}
     <form method="post" action="/reviews/{{ p.interface_id }}/approve">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <div class="caption">通过</div>
       {% if p.review_stage == 'company' %}
       <div class="hint">通过后这一版立刻对外。</div>
       {% elif p.acting == 'company_proxy' %}
-      <div class="hint">这个部门只有提交者自己，这一票由平台代签，记录里会写明是代审。</div>
+      <div class="hint">本部门仅提交者一人，本版由平台代签，审核记录标注为代审。</div>
       {% else %}
       <div class="hint">初审通过后立刻启用；要进公司汇总的自动转公司终审。</div>
       {% endif %}
@@ -120,37 +129,18 @@
   </div>
   </div>
 
-  {# 预览板：渲的是这一页的定义（字段、密度、空态），值全部由渲染器自己给样本，
-     永远不读任何部门的填报——审核人可能不是本部门的人，这条是硬要求。
-     入口原来是「预览与试填 →」链到 /interfaces/{id}：那条路由要 reports/read+submit，
-     而且 SQL 写死 status='active'，待审页按定义打不开，所以换成 htmx 拉 partial。
-     首版没有可对比的在线版本，进来就自动渲一张，别让「按整页审核」没有东西可看。 #}
-  {% set preview_url = '/reviews/' ~ p.interface_id ~ '/preview' %}
-  <div class="preview-block">
-    <div class="preview-toggle">
-      <div class="caption">这一页实际长什么样</div>
-      <p class="meta">样本值，不含任何部门填报的数据</p>
-      <button type="button" class="btn" data-preview-url="{{ preview_url }}"
-              data-preview-target="preview-{{ p.interface_id }}"
-              aria-expanded="{{ 'true' if b.first_version else 'false' }}"
-              onclick="oamsTogglePreview(this)">{{ '收起预览' if b.first_version else '预览这一页' }}</button>
-    </div>
-    <p class="preview-note" role="status" aria-live="polite"></p>
-    <div id="preview-{{ p.interface_id }}" class="preview-panel" aria-live="polite"
-         {%- if b.first_version %} hx-get="{{ preview_url }}" hx-trigger="load" hx-swap="innerHTML"{% endif %}></div>
-  </div>
 </section>
 {% endfor %}
 {# 空态按身份说实话：手里没卡片不等于全公司没东西在等。
-   平台终审看到「没有轮到你审的页面」会跟下面那块「别处还在等」自相矛盾。 #}
-{% if not pending %}<div class="card span-12"><p class="empty">{% if not powers.company %}没有轮到你审的页面。{% elif others %}没有等你签的页面，全公司还在等的列在下面。{% else %}部门都签完了，没有等你终审的页面。{% endif %}</p></div>{% endif %}
+   平台终审看到「当前无需审核的页面」会跟下面那块「别处还在等」自相矛盾。 #}
+{% if not pending %}<div class="card span-12"><p class="empty">{% if not powers.company %}当前无需审核的页面。{% elif others %}当前无需终审的页面，其他待审页面列在下方。{% else %}各部门均已审核完成，当前无需终审的页面。{% endif %}</p></div>{% endif %}
 
 {# 平台看得到全公司在等什么，但不在这里替他按：能审谁由权限决定，
    这段只回答「这页为什么还没上线」。 #}
 {% if powers.company and others %}
 <div class="card span-12">
   <div class="card-head"><div>
-    <h2 style="margin:0">别处还在等</h2>
+    <h2 style="margin:0">其他部门待审页面</h2>
     <p class="meta">全公司的待审页面，只能查看。</p>
   </div></div>
   <table style="margin-top:12px">
@@ -172,7 +162,8 @@
 {% endif %}
 
 {% if view == 'settings' %}
-<div class="card span-12">
+{% set first = catalog[0] if catalog else None %}
+<div class="card span-8">
   <div class="card-head">
     <h2 style="margin:0">页面设置</h2>
     <span class="spacer"></span>
@@ -184,11 +175,14 @@
   {% if catalog %}
   <table style="margin-top:12px">
     <thead>
-      <tr><th>部门</th><th>页面</th><th>状态</th><th>谁能查看</th><th>谁能编辑</th><th>谁能参考</th><th>条目</th><th>权限</th></tr>
+      <tr><th>部门</th><th>页面</th><th>状态</th><th class="col-phone">谁能查看</th><th class="col-phone">谁能编辑</th><th class="col-narrow">谁能参考</th><th class="col-narrow">条目</th><th>权限</th></tr>
     </thead>
     <tbody>
     {% for c in catalog %}
-      <tr>
+      <tr class="pick-row{% if loop.first %} on{% endif %}" tabindex="0"
+          data-preview-url="/reviews/{{ c.interface_id }}/preview"
+          data-preview-title="{{ c.org_name }} · {{ c.name }}{% if c.version_no %} v{{ c.version_no }}{% endif %}"
+          data-preview-short="{{ c.org_name }} · {{ c.name }}">
         <td>{{ c.org_name }}</td>
         <td><span>{{ c.name }}</span>{% if c.visibility == 'public' %} <span class="pill neutral">公共模板</span>{% endif %}{% if c.status == 'active' %}<div class="crumb-meta">v{{ c.version_no }}</div>{% endif %}</td>
         <td>
@@ -196,10 +190,10 @@
           {% elif c.status == 'pending' %}<span class="pill warning">待审</span>
           {% else %}<span class="pill neutral">草稿</span>{% endif %}
         </td>
-        <td>{{ c.audience_text }}</td>
-        <td>{{ c.fill_text }}</td>
-        <td>{{ c.base_text }}</td>
-        <td class="mono">{{ c.entry_count }}</td>
+        <td class="col-phone">{{ c.audience_text }}</td>
+        <td class="col-phone">{{ c.fill_text }}</td>
+        <td class="col-narrow">{{ c.base_text }}</td>
+        <td class="col-narrow mono">{{ c.entry_count }}</td>
         <td>
           {% if c.can_edit_access %}
           <button type="button" class="ghost"
@@ -215,9 +209,30 @@
     </tbody>
   </table>
   {% else %}
-  <p class="empty" style="margin-top:12px">你可以管的部门里还没有页面。</p>
+  <p class="empty" style="margin-top:12px">可管理的部门暂无页面。</p>
   {% endif %}
 </div>
+
+{% if first %}
+<div class="span-4">
+  <div class="card">
+    <div class="card-head"><h2 id="preview-title" style="margin:0">{{ first.org_name }} · {{ first.name }}</h2></div>
+    {# 这一页在审核流程里的位置：已启用 / 待审 / 草稿。 #}
+    {% set preview_stage = 'published' if first.status == 'active'
+                           else ('department' if first.status == 'pending' else '') %}
+    {{ review_steps(preview_stage) }}
+    <button type="button" class="thumb" id="preview-thumb" data-preview-open
+            data-preview-url="/reviews/{{ first.interface_id }}/preview"
+            data-preview-title="{{ first.org_name }} · {{ first.name }}{% if first.version_no %} v{{ first.version_no }}{% endif %}"
+            aria-label="放大看详情">
+      <span class="thumb-frame">
+        <span class="thumb-scaled" id="preview-thumb-body"
+              hx-get="/reviews/{{ first.interface_id }}/preview" hx-trigger="load" hx-swap="innerHTML"></span>
+      </span>
+    </button>
+  </div>
+</div>
+{% endif %}
 
 <dialog id="access-sheet" class="access-sheet" aria-label="调整页面权限">
   <div id="access-sheet-body"><p class="meta">正在读取这一页的权限…</p></div>
@@ -230,11 +245,11 @@
   <div class="card-head"><h2 style="margin:0">最近决定</h2></div>
   {% if decided %}
   <table style="margin-top:12px">
-    <thead><tr><th>时间</th><th>页面</th><th>决定</th><th>原因类型</th><th>审核人</th></tr></thead>
+    <thead><tr><th class="col-phone">时间</th><th>页面</th><th>决定</th><th class="col-phone">原因类型</th><th class="col-phone">审核人</th></tr></thead>
     <tbody>
     {% for d in decided %}
       <tr>
-        <td class="mono">{{ d.reviewed_at | dt }}</td>
+        <td class="col-phone mono">{{ d.reviewed_at | dt }}</td>
         <td>{{ d.org_name }} · {{ d.name }}{% if d.version_no %} v{{ d.version_no }}{% endif %}
           {% if d.review_note %}<div class="crumb-meta">{{ d.review_note }}</div>{% endif %}</td>
         <td>
@@ -242,8 +257,8 @@
           {% elif d.status == 'draft' %}<span class="pill danger">退回</span>
           {% else %}<span class="pill neutral">{{ d.status }}</span>{% endif %}
         </td>
-        <td>{{ d.code_label if d.review_code else '—' }}</td>
-        <td>{{ d.reviewer or '—' }}</td>
+        <td class="col-phone">{{ d.code_label if d.review_code else '—' }}</td>
+        <td class="col-phone">{{ d.reviewer or '—' }}</td>
       </tr>
     {% endfor %}
     </tbody>
@@ -255,69 +270,5 @@
 {% endif %}
 </div>
 
-{# 收起预览时连内容一起清掉：留着 DOM 就是留着一份旧版本的渲染，下次展开前审核人
-   会以为看的是当前版本。错误态由 htmx 的非 2xx 触发——htmx 默认不换 DOM，所以这里
-   只补一行说明。403 的那句话用后端给的（拒绝原因很具体：是接入方代签没被授权 / 不在
-   你的部门 / 缺公司终审权限 / 不在待审状态），前端再写一套会把这些差异抹平成一个
-   笼统的「没有权限」，审核人拿着它没法判断该找谁。200 的降级片段不算错误。 #}
-<script>
-  function oamsTogglePreview(btn) {
-    var panel = document.getElementById(btn.dataset.previewTarget);
-    if (!panel) return;
-    if (btn.getAttribute("aria-expanded") === "true") {
-      panel.innerHTML = "";
-      btn.setAttribute("aria-expanded", "false");
-      btn.textContent = "预览这一页";
-      return;
-    }
-    btn.setAttribute("aria-expanded", "true");
-    btn.textContent = "收起预览";
-    htmx.ajax("GET", btn.dataset.previewUrl, {target: panel, swap: "innerHTML"});
-  }
-  // htmx.ajax 触发事件时 detail.elt 不一定是预览块本身，所以先按请求路径找回按钮，
-  // 找不到再退回 DOM 祖先链——错误提示挂错卡比不挂更糟。
-  function oamsPreviewBlock(evt) {
-    var elt = evt.detail.elt;
-    if (elt && elt.closest) { var b = elt.closest(".preview-block"); if (b) return b; }
-    var path = (evt.detail.pathInfo && evt.detail.pathInfo.requestPath) || "";
-    var buttons = document.querySelectorAll(".preview-toggle button");
-    for (var i = 0; i < buttons.length; i++) {
-      if (path && path.indexOf(buttons[i].dataset.previewUrl) !== -1) {
-        return buttons[i].closest(".preview-block");
-      }
-    }
-    return null;
-  }
-  // 非 2xx 的正文就是一句可插入的说明（带 HX-Request 时后端回 <div class="flash error">），
-  // 取它的文字，不另起一套：直开 URL 与卡内两条路因此是同一句话。
-  function oamsRefusalText(xhr) {
-    var raw = (xhr && xhr.responseText) || "";
-    if (!raw || raw.length > 2000) return "";
-    var el = new DOMParser().parseFromString(raw, "text/html")
-      .querySelector(".flash.error, .flash, [role=alert]");
-    return el ? (el.textContent || "").trim() : "";
-  }
-  document.body.addEventListener("htmx:responseError", function (evt) {
-    var block = oamsPreviewBlock(evt);
-    if (!block) return;
-    var code = evt.detail.xhr.status;
-    var note = block.querySelector(".preview-note");
-    var btn = block.querySelector("button");
-    var refusal = oamsRefusalText(evt.detail.xhr);
-    note.classList.add("is-error");
-    note.textContent = refusal || (code === 403 ? "你没有这一页的预览权限。"
-      : code === 404 ? "找不到这一页。"
-      : code === 500 ? "这一版渲不出来（模块可能已下线），先按差异表审。"
-      : "预览加载失败（" + code + "）");
-    btn.setAttribute("aria-expanded", "false");
-    btn.textContent = "预览这一页";
-  });
-  document.body.addEventListener("htmx:afterSwap", function (evt) {
-    var block = oamsPreviewBlock(evt);
-    if (!block) return;
-    var note = block.querySelector(".preview-note");
-    note.classList.remove("is-error");
-    note.textContent = "";
-  });
-</script>
+{% include "_preview_sheet.html" %}
 {% endblock %}

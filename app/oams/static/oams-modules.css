@@ -12,9 +12,12 @@
 /* 令牌作用域。第二行是给「跨天日期分隔」这一件用的：它要同时出现在模块层和
    协作室消息区，而协作室那块不一定包在 .wh-interface 里。把作用域复制到本件
    自身，是为了让它取 --oams-* 而不必去借外壳的 --bg/--ink（两套变量不许混用）。
+   `.wh-ui` 是外壳页（/reviews 这类不在 .wh-interface 里的页面）用组件层时挂的
+   包裹层：同样的令牌挂在包裹层上，组件不必借外壳的短名。
    自定义属性只是声明，不会改变这个节点自己的版式。 */
 .wh-interface,
-.wh-date-divider {
+.wh-date-divider,
+.wh-ui {
   /* Same five tiers as the shell (base.html :root): 26 container / 18 control
      (输入框、下拉、文本域也在这档 -- 它们长在卡片里，是二级元件) / 9 row / 4 micro
      / 999 pill. A module never invents its own radius. */
@@ -23,11 +26,21 @@
   --oams-radius-sm: 9px;
   --oams-radius-micro: 4px;
   --oams-radius-pill: 999px;
+  /* 图片块的高度档：宽度随栅格，高度只认这一档，别在规则里再写裸像素。
+     cover 就按这一档裁切填满；contain 要整图不出框，所以往上放宽六成
+     （派生值，不另立档），再高就会把一列挤成一条缝。 */
+  --oams-image-h: 260px;
+  --oams-image-h-tall: calc(var(--oams-image-h) * 1.6);
+  /* 骨架扫光那一道高光。它是一层浮在浅底上的白，不是前景色，所以单独一个令牌，
+     不去借 --oams-bg（白色盖白色看不出动静）。 */
+  --oams-skeleton-shine: rgba(255, 255, 255, 0.62);
   --oams-line: #E5E5E5;
   --oams-line-strong: #D4D4D4;
   --oams-bg: #ffffff;
   --oams-bg-muted: #fafafa;
   --oams-ink: #0A0A0A;
+  /* 次级文字：#525252，与外壳 --ink-2 同值；切换条当前项那道 2 的横条用它。 */
+  --oams-ink-2: #525252;
   --oams-muted: #737373;
   --oams-accent: #171717;
   --oams-on-accent: #FAFAFA;
@@ -42,8 +55,65 @@
   --oams-decision: #D97706;
   --oams-done: #16A34A;
   --oams-gap: 12px;
+  /* 浮层与轻提示（组件层）：抽屉宽度、遮罩、浮层离边、出现时长、提示停留时长。
+     都是「这一件自己的尺寸」，所以立自己的令牌，不在规则里写裸值。 */
+  --oams-drawer-w: 480px;
+  --oams-toast-w: 480px;
+  --oams-float-gap: 16px;
+  --oams-scrim: rgba(10, 10, 10, 0.32);
+  --oams-float-ms: 200ms;
+  --oams-toast-life: 2000ms;
+  /* 步骤条的圆点直径：8 是行内档，不属于间距三档，所以立成令牌，
+     实心（已走完）与描边（正在这一步）两种都取它。 */
+  --oams-step-dot: 8px;
+  /* 条件提醒左侧那颗小圆点：与步骤条的点同档，单独命名免得两处含义混用。 */
+  --oams-notice-dot: 8px;
+  /* 看板一列的基准宽与最小宽：放得下就按 280 排（不伸不缩），放不下先缩，
+     缩到 220 还放不下才横滚——缩一档总比只露半列、又看不出右边还有东西好。
+     280 是「一张卡放得下标题 + 两行字段」的实测宽，220 是再窄就挤的实测底线。 */
+  --oams-board-col-w: 280px;
+  --oams-board-col-min: 220px;
+  /* 嵌入块（整页挂进来的第三方系统）的高度：一屏减掉外壳上下占的那两条。
+     两个 reserve 是 1440×900 真页实测：内容区顶 186（顶栏 + 页标题 + 卡片内距），
+     底下到视口 34（底栏）；窄屏页标题折行、顶部更高，在 ≤760 的媒体查询里换成实测的
+     242，让 430 也刚好一屏。 */
+  --oams-embed-reserve-top: 186px;
+  --oams-embed-reserve-bottom: 34px;
+  --oams-embed-h: calc(100vh - var(--oams-embed-reserve-top) - var(--oams-embed-reserve-bottom));
+  --oams-embed-h-min: 360px;
   color: var(--oams-ink);
   font-variant-numeric: tabular-nums;
+}
+
+/* 页内导航（2026-11-18）：左侧一条竖栏，右侧内容照常上下排；条目由作者写在
+   page_nav 里的卡片决定，点一下跳到那一段。栏贴内容区左沿——外壳为此让出左边距
+   （base.html 的 main:has(.wh-pagenav)），所以它不是「被页面留白包住的一块」。
+   窄屏（≤1024）收掉这一栏：768 里再挤 200 的栏，正文就没宽度了；段落本来就在
+   页面上，缺了导航仍然读得完。 */
+/* 顶栏是浮着的（base.html 里 fixed top:20，约 54 高），所以竖栏吸附在 88 ——
+   贴着顶栏下沿再留一点，不是贴在视口顶上。 */
+.wh-pagenav { display: flex; align-items: flex-start; gap: 0; }
+.wh-pagenav-items {
+  flex: none; width: 200px; position: sticky; top: 88px;
+  display: flex; flex-direction: column; gap: 8px; padding: 0 16px 0 0;
+}
+.wh-pagenav-item {
+  display: block; height: 30px; line-height: 30px; padding: 0 12px;
+  border-radius: var(--oams-radius-sm); color: var(--oams-muted);
+  font-size: 14px; text-decoration: none;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.wh-pagenav-item:hover { background: var(--oams-fill); color: var(--oams-ink); }
+.wh-pagenav-panes {
+  flex: 1 1 auto; min-width: 0; padding-left: 32px;
+  display: flex; flex-direction: column; gap: 16px;
+}
+/* 跳到某一段时别让它藏进顶栏底下 */
+.wh-pagenav-pane { scroll-margin-top: 96px; }
+@media (max-width: 1024px) {
+  .wh-pagenav { display: block; }
+  .wh-pagenav-items { display: none; }
+  .wh-pagenav-panes { padding-left: 0; }
 }
 
 /* 预览横幅：预览里的控件是真能填的（老大 2026-11-10 定），所以必须当场说清
@@ -77,11 +147,140 @@
   cursor: help;
 }
 
+/* 模块的宽窄由三件事一起定（2026-11-12 老大定）：模块里装了什么控件、模块自己
+   怎么排这些控件、这一页是干什么用的。规则是活的，所以页面本身不设「版心」：
+   正文照旧铺满，宽屏该看到更多模块并排，不是更多留白（先把正文收窄居中试过一版，
+   1728 的屏上正文 880、两边各空 400，被老大当场否掉）。
+   做法：正文是一张 12 列的格子，模块自己报占几列（--m-span）——
+     3 格   一个数、一块数
+     4 格   一个单号 + 一行结果
+     6 格   一句话+状态、进度行、一段话、动态、排行、时间线、状态图、缩略图
+     12 格  明细表、自带列数的容器、流程条、分隔线、留白
+   格子自己会算：1728 屏 1490 的正文 → 3 格 360、6 格 737、12 格 1490。一行放不下
+   两个 6 格就换行，不会切出半截的卡。 */
 .wh-interface-body {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: var(--oams-gap);
+  align-items: start;
 }
+
+.wh-interface-body > .wh-m {
+  grid-column: span var(--m-span, 12);
+  min-width: 0;
+}
+
+/* 一个数 / 一块数：够放下单位和一位小数就行，它该跟同伴并排。 */
+.wh-interface-body > .wh-m[data-type="metric_input"],
+.wh-interface-body > .wh-m[data-type="metric_card"] { --m-span: 3; }
+
+/* 一个单号 + 一行结果，比一个数多一截。 */
+.wh-interface-body > .wh-m[data-type="lookup_box"] { --m-span: 4; }
+
+/* 一句话+状态 / 进度行 / 一段话 / 动态 / 排行 / 时间线 / 状态图 / 缩略图：半行。
+   两个并排正好；单独一个时也不至于把一句话拉成一条长带。 */
+.wh-interface-body > .wh-m[data-type="blocker_list"],
+.wh-interface-body > .wh-m[data-type="progress_row"],
+.wh-interface-body > .wh-m[data-type="note_block"],
+.wh-interface-body > .wh-m[data-type="activity_feed"],
+.wh-interface-body > .wh-m[data-type="rank_list"],
+.wh-interface-body > .wh-m[data-type="timeline"],
+.wh-interface-body > .wh-m[data-type="status_chart"],
+.wh-interface-body > .wh-m[data-type="evidence_gallery"],
+.wh-interface-body > .wh-m[data-type="image_block"] { --m-span: 6; }
+
+/* 明细表列多、容器自带列数、流程条是一排阶段、分隔线要横着断开、留白是整行：
+   这些不能跟别人挤，独占一行。 */
+.wh-interface-body > .wh-m[data-type="table"],
+.wh-interface-body > .wh-m[data-type="columns"],
+.wh-interface-body > .wh-m[data-type="rows"],
+.wh-interface-body > .wh-m[data-type="grid"],
+.wh-interface-body > .wh-m[data-type="card"],
+.wh-interface-body > .wh-m[data-type="tabs"],
+.wh-interface-body > .wh-m[data-type="metric_grid"],
+.wh-interface-body > .wh-m[data-type="flow_strip"],
+.wh-interface-body > .wh-m[data-type="divider"],
+.wh-interface-body > .wh-m[data-type="spacer"],
+.wh-interface-body > .wh-m[data-type="record_list"],
+.wh-interface-body > .wh-m[data-type="record_detail"] { --m-span: 12; }
+
+/* 1200 以下：半行只剩 400 出头、一个字段 170 宽，已经装不下；中件与查件框
+   独占一行，小件仍然两两并排。 */
+@media (max-width: 1200px) {
+  .wh-interface-body > .wh-m[data-type="blocker_list"],
+  .wh-interface-body > .wh-m[data-type="progress_row"],
+  .wh-interface-body > .wh-m[data-type="note_block"],
+  .wh-interface-body > .wh-m[data-type="activity_feed"],
+  .wh-interface-body > .wh-m[data-type="rank_list"],
+  .wh-interface-body > .wh-m[data-type="timeline"],
+  .wh-interface-body > .wh-m[data-type="status_chart"],
+  .wh-interface-body > .wh-m[data-type="evidence_gallery"],
+  .wh-interface-body > .wh-m[data-type="image_block"],
+  .wh-interface-body > .wh-m[data-type="lookup_box"] { --m-span: 12; }
+}
+
+/* 760 以下：一格只剩几十像素，全部独占一行。 */
+@media (max-width: 760px) {
+  .wh-interface-body > .wh-m { --m-span: 12; }
+}
+
+/* 图片块（2026-11-20，改三态）：骨架 → 图 → 占位图，先有位置再换内容。
+   地址在 render.image_state 那层已分好三档（有图 / 没图 / 取不到），这里只管
+   三态怎么画。fit 两档——cover 填满裁切（列表、缩略），contain 完整留白
+   （设计稿、样衣照）；两档之外描述符校验就挡掉了。占位只说这一块的事，
+   不印地址、不解释原因。 */
+.wh-image-block { margin: 0; }
+/* 图先占住位置再显形（visibility 不重排），否则图一加载完整个版面往下跳一行。
+   还没加载完时它没有内在尺寸，所以给槽留一档最小高，骨架才有同样的高度。 */
+.wh-image-block-slot { position: relative; min-height: var(--oams-image-h); }
+.wh-image-block-pic {
+  display: block; width: 100%;
+  border-radius: var(--oams-radius-sm);
+  visibility: hidden;
+}
+.wh-image-block-pic.wh-fit-cover { height: var(--oams-image-h); object-fit: cover; }
+.wh-image-block-pic.wh-fit-contain {
+  height: auto; max-height: var(--oams-image-h-tall); object-fit: contain;
+}
+.wh-image-block-ready .wh-image-block-pic { visibility: visible; }
+.wh-image-block-failed .wh-image-block-pic { display: none; }
+
+/* 骨架与占位图叠在同一个位置上，谁显谁藏由这一块的两个状态类决定。 */
+.wh-image-block-skeleton,
+.wh-image-block-broken {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; gap: 8px;
+  align-items: center; justify-content: center;
+  border-radius: var(--oams-radius-sm);
+  background: var(--oams-bg-muted);
+  color: var(--oams-muted);
+}
+.wh-image-block-ready .wh-image-block-skeleton,
+.wh-image-block-ready .wh-image-block-broken { display: none; }
+.wh-image-block-broken { display: none; }
+.wh-image-block-failed .wh-image-block-broken { display: flex; }
+.wh-image-block-failed .wh-image-block-skeleton { display: none; }
+.wh-image-block-skeleton { overflow: hidden; }
+.wh-image-block-skeleton::after {
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg,
+    transparent 0%, var(--oams-skeleton-shine) 50%, transparent 100%);
+  animation: wh-image-skeleton-sweep 1.6s ease-in-out infinite;
+}
+@keyframes wh-image-skeleton-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+/* 扫光在「减少动态效果」下停掉：留一块静态灰底，仍然说明这里在等图。 */
+@media (prefers-reduced-motion: reduce) {
+  .wh-image-block-skeleton::after,
+  .wh-embed-skeleton::after { animation: none; background: none; }
+}
+.wh-image-block-broken-icon { width: 24px; height: 24px; flex: none; }
+.wh-image-block-broken-text { font-size: 13px; }
+.wh-image-block figcaption { margin: 8px 0 0; }
 
 /* --- modules: one shared surface, then per-type refinements --- */
 
@@ -196,92 +395,111 @@
   flex: 1;
 }
 
-/* tabs: a segmented strip, panels collapse so long pages stay readable */
+/* tabs：一个子页一屏，切换是整页 GET（?tab=<key>），这里只管切换条与面板的位置。
+   外层不再套一层 18 的框：切换条跟顶栏那组同形，块面由子页里的模块各自带。 */
+.wh-tabs {
+  display: block;
+  background: none;
+  border: 0;
+  padding: 0;
+  border-radius: 0;
+}
+
+/* 外壳那条 `.wh-interface .wh-container` 会给容器补 18 的圆角；切换条下面没有
+   框，留着只会在量测里冒充一个壳，这里按回 0（比外壳那条多一个类，才盖得住）。 */
+.wh-interface .wh-container.wh-tabs {
+  border-radius: 0;
+}
+
+/* 切换条走通栏下划线（老大 2026-11-20 在几个方案里选的 B）：
+   一条通栏 1 浅线，当前页在它上面压一道 2 的深线；页与页之间靠 24 的间距分开，
+   不做外框、不做底槽——切换条是「目录」，不是一组按钮。
+   放不下就横着滚、绝不换行；30 高的段上不露滚条（它会顶掉高度）。 */
 .wh-tabbar {
   display: flex;
-  /* 芯片间距 8（规范 §6 模块层 · tabs） */
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.wh-tabs {
-  /* 一行芯片 + 一块面板：radio 换面板，零 JS。
-     用 flex 而不是 grid：面板要占满整行（grid-column: 1/-1）会把 auto-fit 的列数
-     压成一列，芯片于是被拉成通栏胶囊。flex 里芯片天然按内容宽，面板 flex-basis 100%
-     自己另起一行。 */
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.wh-tab-radio {
-  /* 隐藏但保持可聚焦（clip 而不是 display:none，键盘 Tab 才进得来） */
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
+  align-items: flex-end;
+  gap: 24px;
+  width: 100%;
   padding: 0;
+  background: none;
   border: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+  /* 那条 1 的浅线用 inset 阴影画在 padding box 里：这一条要横滚
+     （overflow-x: auto），border 会被内容溢出与裁剪带歪，阴影不会。 */
+  box-shadow: inset 0 -1px 0 var(--oams-line);
+  border-radius: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  margin: 0;
 }
 
-.wh-tab {
-  /* Tab 芯片对齐控件高 30（规范 §6 模块层 · tabs，与 §3 控件基准线同高） */
-  order: 1;
-  display: inline-flex;
-  flex: 0 0 auto;
-  cursor: pointer;
-  align-items: center;
-  height: 30px;
-  padding: 0 12px;
-  font-size: 12px;
-  line-height: 18px;
-  border-radius: var(--oams-radius-pill);
-  border: 1px solid var(--oams-line);
-  background: var(--oams-bg);
-  color: var(--oams-muted);
-}
-
-.wh-tab-radio:checked + .wh-tab {
-  background: var(--oams-accent);
-  border-color: var(--oams-accent);
-  color: var(--oams-on-accent);
-}
-
-.wh-tab-radio:focus-visible + .wh-tab {
-  outline: 2px solid var(--oams-accent);
-  outline-offset: 2px;
-}
-
-/* 标签比面板多时多出来的 chip：看得见、点不动，也不冒充开关（B1） */
-.wh-tab-off {
-  order: 1;
-  cursor: default;
-  opacity: .5;
-  /* 与可点的 chip 同高，但不吃 hover/focus */
-  pointer-events: none;
-}
-
-.wh-tabpanel {
+.wh-tabbar::-webkit-scrollbar {
   display: none;
-  order: 2;
-  flex: 1 0 100%;
-  border: 1px solid var(--oams-line);
-  border-radius: var(--oams-radius);
-  padding: 12px;
-  background: var(--oams-bg);
 }
 
-.wh-tab-radio:checked + .wh-tab + .wh-tabpanel {
-  display: block;
+/* 芯片：控件基准线 30、内距 0·2（下划线贴着字走）、13 号字。
+   换地址而不是切开关，所以是一枚链接；当前页那枚画成静态文字。 */
+.wh-tab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+  color: var(--oams-muted);
+  background: none;
+  border: 0;
+  border-radius: 0;
+  text-decoration: none;
+  position: relative;
 }
 
-/* 没有选中项（比如标签比面板多、或是第一次渲染）时至少露出一块，别开盲盒 */
+.wh-tabbar a.wh-tab {
+  cursor: pointer;
+}
 
+.wh-tabbar a.wh-tab:hover {
+  color: var(--oams-ink);
+}
+
+.wh-tabbar a.wh-tab:focus-visible {
+  outline: 2px solid var(--oams-accent);
+  outline-offset: -2px;
+}
+
+/* 当前页：字转深，底下一道 2 的横条压在通栏那条 1 的浅线上。
+   横条跟底栏当前项那枚一模一样（2 高、4 圆角、--oams-ink-2）。
+   不出芯片底边：切换条要横滚，伸出内容区的那截会被 overflow 裁掉。 */
+.wh-tab.is-on {
+  color: var(--oams-ink);
+}
+
+.wh-tab.is-on::after {
+  content: "";
+  position: absolute;
+  /* 让出芯片的 padding: 0 2，横条才与文字同宽（底栏那条是贴着文字块画的）。 */
+  left: 2px;
+  right: 2px;
+  bottom: 0;
+  height: 2px;
+  border-radius: var(--oams-radius-micro);
+  background: var(--oams-ink-2);
+}
+
+/* 面板不自带面：外面没有 18 的框，子页里的模块各自带自己的块面。
+   与切换条之间按「块与块 16」；子页里排出两三块时按模块间距 12 分开。 */
+.wh-tabpanel {
+  display: grid;
+  gap: var(--oams-gap);
+  padding: 16px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
 
 /* divider / spacer */
 .wh-divider {
@@ -290,12 +508,23 @@
   padding: 0;
 }
 
+/* 分组标题（2026-11-12 定稿）：有字的分隔件就是二级标题，不画线；分组靠留白，
+ * 左边一道 3px 竖条代替分割线（老大选的 C 版）。线只留给没字的分隔件。 */
+.wh-divider-titled {
+  margin-top: 28px;
+}
+
 .wh-divider-label {
-  display: block;
-  font-size: 12px;
-  color: var(--oams-muted);
+  display: inline-block;
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--oams-ink);
+  padding-left: 10px;
+  border-left: 3px solid var(--oams-ink);
   margin-bottom: 8px;
-  /* 标签超长按单行截断：它一换行就把那条线整体往下顶（B1） */
+  /* 标签超长按单行截断：它一换行就把下面的模块整体往下顶（B1） */
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -753,6 +982,15 @@
   margin: 0 0 8px;
 }
 
+/* 模块自己的名字：一屏摆着好几块积木时，没名字就分不清哪块是哪块。
+   作者在 params.title 里写一句，写不写都不影响控件与取值。 */
+.wh-module-title {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 8px;
+  color: var(--oams-ink);
+}
+
 .wh-rank-rows {
   list-style: none;
   margin: 0;
@@ -952,15 +1190,8 @@
   color: var(--oams-ink);
 }
 
-/* Preview mode is a review artefact: a dashed outline says "this is not live".
- * 原来这里还有一条 padding-top: 18px，是给「预览」角标让位置的——角标 2026-10-30
- * 就下线了（render_preview 的 docstring 写着），18 是档外值，随之删掉。 */
-.wh-interface-preview .wh-container,
-.wh-interface-preview .wh-input,
-.wh-interface-preview .wh-display {
-  outline: 1px dashed var(--oams-line-strong);
-  outline-offset: -1px;
-}
+/* 预览态不再画虚线框（2026-11-17）：外壳一道、里面每个输入框各一道，缩略里叠成
+ * 一堆重叠的框，老大看图说「像草稿」。这块已删；分隔件只留留白与标题，不画点线。 */
 
 /* Readonly is the manager view: no widgets at all, so no widget affordances. */
 .wh-interface-readonly .wh-input-role { display: none; }
@@ -970,51 +1201,107 @@
   .wh-tag { display: none; }
 }
 
-/* 带控件的明细表（edit / preview 两态）：一条记录的格子按「自己有多宽」换行，永远不裁字。
-   2026-11-10 改：以前这里是一条 @media (max-width: 1100px) 断点——按**窗口**宽度判断，
-   可这张表经常被放进半宽的卡片（`columns: 2`）：1440 的窗口、660 的卡片、6 列就是每格
-   110px，断点不触发，字被截成「附」「OA-2026」「https://par」。窗口宽不等于表格宽，
-   所以断点没有正确的取值——判据只能交给盒子自己：`auto-fit` + 每格至少 180px，
-   放不下就换行：660 宽里 6 个字段排 3 + 3，1100 宽里排 5 + 1，768 里排 3 + 3。
-   180 而不是 132：132 是「勉强放下一句话」的下限（见 §6.1），填报格子里还有下拉箭头、
-   日期选择，留到 180 才不局促。
-   为什么不是「让表格横滚」：这张表出现在填报表单里，一边横滚一边填会丢行。
-   只读表不套 .wh-table-controls（它靠 td 折行就够了）。 */
-.wh-table-controls .wh-table,
-.wh-table-controls .wh-table tbody { display: block; width: 100%; }
-/* 列名不再单独占一行：每个格子的 ::before 用 data-label 回显，信息没少；
-   多行表单（rows 2–5）里这一改反而更准——表头只有一行，填到第 4 行时
-   早就看不出在填哪一列了。 */
-.wh-table-controls .wh-table thead { display: none; }
-.wh-table-controls .wh-table tr {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px; /* 元素与元素：12 */
-  padding: 16px 0; /* 记录与记录：块 16 */
-  border-bottom: 1px solid var(--oams-line);
+/* 带控件的明细表（edit / preview 两态）：宽的地方就是一张表——列名只写一遍，
+   一条记录一行、行与行贴着排；窄的地方退回「一格一块」，列名跟着格子走。
+   2026-11-12 老大看图指出：每行都把列名重复一遍、行间空得能再塞一行，这不像表格。
+   所以反过来做：宽档给表头（一份），窄档才把列名挪到格子上。
+
+   判据是**容器自己的宽度**（container query），不是窗口宽度：同一张表放进
+   `columns: 2` 的半宽卡片，窗口再宽也该按卡片排。2026-11-10 踩过一次：
+   @media 判窗口，1440 的窗口 + 660 的卡片 + 6 列 = 每格 110px，断点不触发，
+   字被截成「附」「OA-2026」「https://par」。容器查询没有这个坑。
+
+   为什么窄档不是「让表格横滚」：这张表出现在填报表单里，一边横滚一边填会丢行；
+   横滚留给只读宽表。只读态（readonly）不套 .wh-table-controls，一个字都没改。 */
+.wh-table-module { container-type: inline-size; }
+
+/* 宽档：真表格。`table-layout: fixed` 让列宽等分，长内容撑不出卡片，
+   也不会把某一列压成一条缝（auto 布局会把「备注」那种长文本列吃光）。 */
+.wh-sub-list-scroll {
+  max-width: 100%;
+  overflow-x: auto;
 }
-.wh-table-controls .wh-table tr:first-child { padding-top: 0; }
-.wh-table-controls .wh-table tr:last-child { border-bottom: 0; padding-bottom: 0; }
+
+.wh-sub-list-table { min-width: 100%; }
+.wh-sub-list-table th,
+.wh-sub-list-table td { min-width: 120px; vertical-align: top; }
+.wh-sub-list-table .wh-input { width: 100%; }
+
+.wh-table-controls .wh-table {
+  display: table;
+  table-layout: fixed;
+}
+
+.wh-sub-list-table {
+  display: table;
+  table-layout: fixed;
+}
+.wh-table-controls .wh-table thead { display: table-header-group; }
+.wh-table-controls .wh-table tbody { display: table-row-group; }
+.wh-table-controls .wh-table tr { display: table-row; }
+.wh-table-controls .wh-table th,
 .wh-table-controls .wh-table td {
-  padding: 0;
+  display: table-cell;
+  vertical-align: middle;
+  min-width: 0;
   border-bottom: 0;
-  min-width: 0; /* 允许比内容更窄，别撑破网格 */
-  display: flex;
-  flex-direction: column;
-  gap: 8px; /* 标签 <-> 控件：行内档 8 */
   /* 外壳表那条 `td { max-width: 320px; white-space: nowrap; overflow: hidden;
      text-overflow: ellipsis }`（base.html）在这里照样命中：320 是宽表每列的容差，
-     不是表单格子的宽度。不拿掉，值一长（备注、带前缀的凭证号）就又被 320 裁掉。 */
+     不是表单格子的宽度。不拿掉，值一长（备注、带前缀的凭证号）就被 320 裁掉。 */
   max-width: none;
   white-space: normal;
   overflow: visible;
   text-overflow: clip;
 }
-.wh-table-controls .wh-table td::before {
-  content: attr(data-label);
+/* 表头：12 号灰字，不加分割线（2026-11-12 老大指出「分割线不是这种时候用的」）。
+   设计规范里线的用法只有两种：带 label 的 divider 当二级标题（不画线）、裸 divider
+   当真正的断开；「表头 + 一道线」正是被禁掉的混用。表头与记录靠字号/字重/留白分开：
+   表头 12 号灰字 + 下留 8，第一条记录的控件自己就是边界，不需要再画线。 */
+.wh-table-controls .wh-table th {
+  padding: 0 6px 8px;
   font-size: 12px;
   line-height: 16px;
+  font-weight: 500;
   color: var(--oams-muted);
+  background: none;
+  border-bottom: 0;
+}
+/* 记录：一条一行，上下各 5（两条记录之间共 10 的空白）。
+   以前上下各 20，三条记录之间空出 40，看着像三张卡拼起来（2026-11-12 老大指出）。 */
+.wh-table-controls .wh-table td { padding: 5px 6px; }
+.wh-table-controls .wh-table tbody tr:first-child td { padding-top: 8; }
+.wh-table-controls .wh-table td::before { content: none; }
+/* 控件撑满格子：td 里就是控件本身，不再包一层标签。 */
+.wh-table-controls .wh-table td > .wh-input { width: 100%; }
+
+/* 窄档（容器 < 640）：一格一块。每格下限 180 是「放得下一句话 + 下拉箭头、日期控件」
+   的宽度（132 是勉强放下一句话的下限，见 §6.1），放不下就换行；列名靠 data-label
+   回显，信息不丢。 */
+@container (max-width: 639px) {
+  .wh-table-controls .wh-table,
+  .wh-table-controls .wh-table tbody { display: block; width: 100%; }
+  .wh-table-controls .wh-table thead { display: none; }
+  .wh-table-controls .wh-table tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 12px; /* 元素与元素：12 */
+    padding: 0 0 16px;
+    border-bottom: 0;
+  }
+  .wh-table-controls .wh-table tr:last-child { padding-bottom: 0; }
+  .wh-table-controls .wh-table td {
+    display: flex;
+    flex-direction: column;
+    gap: 8px; /* 标签 <-> 控件：行内档 8 */
+    padding: 0;
+    border-bottom: 0;
+  }
+  .wh-table-controls .wh-table td::before {
+    content: attr(data-label);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--oams-muted);
+  }
 }
 
 /* --- 模块层小动作：加一个节点（B4） --- */
@@ -1048,3 +1335,711 @@
 .wh-timeline-add summary::-webkit-details-marker { display: none; }
 .wh-timeline-add summary::marker { content: ''; }
 .wh-timeline-add[open] summary { margin-bottom: 8px; }
+
+/* 明细表一次交多条：「再加一行」按钮与那句说明（2026-11-11） */
+.wh-table-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 10px; }
+.wh-table-actions .wh-table-hint { margin: 0; }
+
+/* --- 只读记录：列表与详情（2026-11-19） ---
+   一行一片：整行是链接，所以悬停给浅底、圆角走 9；行与行靠 hairline，与表格
+   密度同规格。窄屏把右侧那组（状态、谁提交、什么时候）落到第二行——这一屏在
+   手机上只是滑，不横滚。 */
+/* 清单上方的筛选与搜索（2026-11-20 负责定形状，后端落数据前先立骨架）：
+   一行，控件基准线 30、元素间距 12；放不下就换行，永不横滚。
+   整页 GET 提交，不接脚本，所以这里只有排版，没有状态。 */
+.wh-record-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin: 0 0 16px;
+  min-width: 0;
+}
+
+.wh-record-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.wh-record-filter-label {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--oams-muted);
+}
+
+/* 下拉与搜索框都是 30 高的单行控件：走模块层 `.wh-input` 那一档，
+   这里只把基准线钉死，不另起一套内距与描边。 */
+.wh-record-toolbar .wh-input {
+  height: 30px;
+  font-size: 13px;
+  color: var(--oams-ink);
+}
+
+.wh-record-search {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 行内动作：贴在行尾、垂直居中，与行内容留 12，不挤进字段里。 */
+.wh-record-acts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  flex: none;
+  margin-left: auto;
+}
+
+.wh-record-acts form {
+  display: inline-flex;
+  margin: 0;
+}
+
+.wh-record-acts .wh-btn-sm {
+  height: 30px;
+}
+
+/* 筛选表单若带一颗提交按钮：走同一条 30 的基准线，并顶到这一行的右端
+   （窄屏换行后它自成一行，也仍然靠右，不会孤零零落在左边）。 */
+.wh-record-toolbar .wh-btn-sm {
+  height: 30px;
+  margin-left: auto;
+}
+
+.wh-record-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin-bottom: 12px;
+}
+.wh-record-count { font-size: 12px; color: var(--oams-muted); }
+/* 开关是普通链接：30 高的小胶囊，圆点表示开合，不用控件那样占一行。 */
+.wh-record-toggle {
+  display: inline-flex; align-items: center; gap: 8px;
+  box-sizing: border-box;
+  height: 30px; padding: 0 12px;
+  font-size: 12px; color: var(--oams-muted); text-decoration: none;
+  border: 1px solid var(--oams-line); border-radius: var(--oams-radius-pill);
+}
+.wh-record-toggle:hover { color: var(--oams-ink); background: var(--oams-bg-muted); }
+.wh-record-toggle.is-on {
+  color: var(--oams-ink); border-color: var(--oams-line-strong); background: var(--oams-fill);
+}
+.wh-record-toggle-dot {
+  width: 8px; height: 8px; border-radius: var(--oams-radius-pill);
+  background: var(--oams-line-strong); flex: none;
+}
+.wh-record-toggle.is-on .wh-record-toggle-dot { background: var(--oams-accent); }
+.wh-record-rows { list-style: none; margin: 0; padding: 0; }
+.wh-record-item {
+  /* 行尾可能有自己的动作表单：`<a>` 里不能放 `<form>`（点了会整页跳走），
+     所以可在的那一整行与动作并排，动作不进链接里。 */
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--oams-line);
+}
+.wh-record-item:last-child { border-bottom: 0; }
+.wh-record-row {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 8px;
+  border-radius: var(--oams-radius-sm);
+  color: inherit; text-decoration: none;
+}
+.wh-record-row:hover { background: var(--oams-bg-muted); }
+.wh-record-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; flex: 1 1 auto; }
+.wh-record-title { font-size: 14px; font-weight: 500; color: var(--oams-ink); overflow-wrap: anywhere; }
+.wh-record-fields { display: flex; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
+.wh-record-field { display: inline-flex; gap: 8px; min-width: 0; font-size: 12px; }
+.wh-record-label { flex: none; color: var(--oams-muted); }
+.wh-record-value {
+  min-width: 0; max-width: 160px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wh-record-side { display: flex; align-items: center; gap: 12px; flex: none; }
+.wh-record-meta {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--oams-muted); white-space: nowrap;
+}
+.wh-record-flag {
+  box-sizing: border-box;
+  height: 20px; padding: 0 8px; line-height: 18px;
+  border: 1px solid var(--oams-line); border-radius: var(--oams-radius-pill);
+  font-size: 11px; color: var(--oams-muted);
+}
+.wh-record-pager { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.wh-record-pos { font-size: 12px; color: var(--oams-muted); }
+/* 到头的翻页不是按钮：留着位置，免得页码一换整块左右跳。 */
+.wh-record-pager .is-off { opacity: .45; cursor: default; }
+.wh-record-pager .is-off:hover { background: var(--oams-bg); }
+
+.wh-record-detail-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+.wh-record-facts { margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.wh-record-fact { display: flex; gap: 12px; font-size: 13px; }
+.wh-record-fact dt { flex: none; width: 160px; color: var(--oams-muted); }
+/* 长段落的换行照作者写的样子保留：这条记录写的就是这么多行。 */
+.wh-record-fact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* 浮层组件（2026-11-20）：抽屉、弹窗与轻提示。
+   两件都只在 .wh-interface 里用，颜色、圆角、尺寸、时长一律走 --oams-*。
+   原生 <dialog> 负责顶层托盘、Esc 与焦点回收；轻提示无脚本时仍是普通文字。 */
+.wh-drawer {
+  position: fixed; inset: 0 0 0 auto; margin: 0;
+  width: min(var(--oams-drawer-w), 100%); max-width: 100%;
+  height: 100%; max-height: 100%;
+  padding: 0; border: 0;
+  background: var(--oams-bg); color: var(--oams-ink);
+  border-radius: var(--oams-radius-card) 0 0 var(--oams-radius-card);
+  overflow: hidden; flex-direction: column;
+}
+.wh-drawer:not([open]) { display: none; }
+.wh-drawer[open] { display: flex; animation: wh-drawer-in var(--oams-float-ms) ease-out; }
+.wh-drawer::backdrop { background: var(--oams-scrim); }
+.wh-drawer-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  flex: none; padding: 16px;
+  border-bottom: 1px solid var(--oams-line);
+}
+.wh-drawer-title { margin: 0; font-size: 16px; line-height: 1.4; font-weight: 600; }
+.wh-drawer-close {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 30px; height: 30px; padding: 0;
+  border: 0; border-radius: var(--oams-radius-sm);
+  background: none; color: var(--oams-muted); cursor: pointer;
+}
+.wh-drawer-close:hover { background: var(--oams-fill); color: var(--oams-ink); }
+.wh-drawer-close:focus-visible { outline: 2px solid var(--oams-accent); outline-offset: -2px; }
+.wh-drawer-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px; }
+@keyframes wh-drawer-in {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.wh-modal {
+  position: fixed; inset: 50% auto auto 50%; transform: translate(-50%, -50%);
+  margin: 0; width: min(var(--oams-drawer-w), calc(100vw - 32px));
+  max-width: 100%; height: min(640px, calc(100vh - 64px)); max-height: calc(100vh - 64px);
+  padding: 0; border: 1px solid var(--oams-line);
+  background: var(--oams-bg); color: var(--oams-ink);
+  border-radius: var(--oams-radius-card); overflow: hidden;
+  flex-direction: column;
+}
+.wh-modal:not([open]) { display: none; }
+.wh-modal[open] { display: flex; animation: wh-modal-in var(--oams-float-ms) ease-out; }
+.wh-modal::backdrop { background: var(--oams-scrim); }
+.wh-modal-compact { height: auto; }
+.wh-work-item-form > .wh-work-item-submit { align-self: flex-end; }
+.wh-modal .wh-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  flex: none; padding: 16px; border-bottom: 1px solid var(--oams-line); }
+.wh-modal .wh-drawer-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px; }
+.wh-work-item-modal .wh-drawer-head { border-bottom: 0; padding-bottom: 0; }
+.wh-work-item-modal .wh-drawer-body { padding-top: 0; }
+.wh-work-item-modal .sub { margin-top: 0; margin-bottom: 8px; }
+.wh-work-item-modal .wh-work-item-form > .wh-work-item-submit { margin-top: 12px; }
+@keyframes wh-modal-in {
+  from { transform: translate(-50%, calc(-50% + 8px)); opacity: 0; }
+  to { transform: translate(-50%, -50%); opacity: 1; }
+}
+
+/* 轻提示：没有脚本时就是一段文字（读得见、不消失）；脚本给 .is-live 才浮起来。 */
+.wh-toast { display: block; margin: 8px 0; font-size: 13px; line-height: 1.3; }
+.wh-toast.is-live {
+  position: fixed; left: 50%; bottom: var(--oams-float-gap);
+  z-index: 60;
+  transform: translateX(-50%);
+  max-width: min(var(--oams-toast-w), calc(100% - 2 * var(--oams-float-gap)));
+  margin: 0; padding: 8px 16px;
+  border-radius: var(--oams-radius-pill);
+  background: var(--oams-ink); color: var(--oams-on-accent);
+  /* 不挡操作：飘在页面上但点得穿。 */
+  pointer-events: none;
+  animation: wh-toast-life var(--oams-toast-life) ease forwards;
+}
+.wh-toast.is-bad.is-live { background: var(--oams-blocked); }
+@keyframes wh-toast-life {
+  0% { opacity: 0; transform: translate(-50%, 8px); }
+  12% { opacity: 1; transform: translate(-50%, 0); }
+  80% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, 4px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wh-drawer[open], .wh-modal[open], .wh-toast.is-live { animation: none; }
+  .wh-toast.is-live { opacity: 1; }
+}
+
+@media (max-width: 760px) {
+  /* 窄屏一行放不下行尾的动作按钮：让它们换到行下面，占满一整行靠右，
+     不把标题挤成一条缝（行与动作之间的间距由 li 的 gap 给）。 */
+  .wh-record-item { flex-wrap: wrap; }
+  .wh-record-acts { width: 100%; }
+  .wh-record-row { flex-direction: column; gap: 8px; }
+  .wh-record-side { align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+  .wh-record-meta { white-space: normal; flex-wrap: wrap; }
+  .wh-record-value { max-width: none; white-space: normal; }
+  .wh-record-fact { flex-direction: column; gap: 8px; }
+  .wh-record-fact dt { width: auto; }
+}
+
+/* --- embed_frame：整页挂进来的第三方系统（2026-11-20） -------------------- */
+
+/* 模块块本身与其它块同一张面：白底、1px 描边、18 圆角、16 内距。 */
+.wh-embed {
+  position: relative;
+  margin: 0;
+  padding: 16px;
+  min-width: 0;
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius);
+}
+
+.wh-embed-open {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--oams-ink);
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-pill);
+  text-decoration: none;
+}
+.wh-embed-open:hover { background: var(--oams-fill); }
+.wh-embed-open:focus-visible { outline: 2px solid var(--oams-accent); outline-offset: 2px; }
+
+/* 「单独打开」在块内右上角浮着（2026-11-21）：页头那行撤掉之后它不再占位，直接压在
+   内容之上，距块边 12。层级 20：高过 iframe 与骨架，低过外壳底栏（30）与开发浮标（60）。 */
+.wh-embed-open-float {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: var(--oams-ink);
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-pill);
+  text-decoration: none;
+}
+/* 图标是行内 svg，尺寸由这里定死一档：16 见方，压在 30 的方框里居中。 */
+.wh-embed-open-float svg { width: 16px; height: 16px; display: block; }
+.wh-embed-open-float:hover { background: var(--oams-fill); }
+.wh-embed-open-float:focus-visible { outline: 2px solid var(--oams-accent); outline-offset: 2px; }
+
+/* 内容区：一屏减掉外壳，宽度永远 100%（430 档不横滚）。 */
+.wh-embed-body {
+  position: relative;
+  margin-top: 0;
+  height: var(--oams-embed-h);
+  /* 作者自己写了高度时（脚本就地改 --oams-embed-h），最小高也跟着让开：
+     否则 320 会被兜到 360，跟作者写的数对不上；默认高度下仍是 360 打底。 */
+  min-height: min(var(--oams-embed-h-min), var(--oams-embed-h));
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-sm);
+  background: var(--oams-bg-muted);
+  overflow: hidden;
+}
+/* 顶部留白随页标题折行变高：768 档实测 178，430 档实测 242（三档真页量出来的，
+   不是估的）。底下的 34 是底栏，三档一样。 */
+@media (max-width: 900px) {
+  .wh-interface, .wh-ui, .wh-date-divider { --oams-embed-reserve-top: 178px; }
+}
+@media (max-width: 760px) {
+  .wh-interface, .wh-ui, .wh-date-divider { --oams-embed-reserve-top: 242px; }
+}
+
+.wh-embed-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--oams-bg);
+}
+
+/* 骨架：与图片块同一套观感——同高的浅底 + 一道来回扫的白光（复用那条动画，
+   不另立名字，前缀表里只有 wh-image-skeleton-sweep 这一条扫光）。 */
+.wh-embed-skeleton {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: var(--oams-radius-sm);
+  /* 加载中不能是一块纯白：底色用浅灰那档（--oams-fill），跟页面底拉开一点，
+     才看得出「这里在等」；扫光那道白盖上去仍然是亮的。 */
+  background: var(--oams-fill);
+}
+.wh-embed-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--oams-radius-sm);
+  background: linear-gradient(90deg,
+    transparent 0%, var(--oams-skeleton-shine) 50%, transparent 100%);
+  animation: wh-image-skeleton-sweep 1.6s ease-in-out infinite;
+}
+
+/* 兜底：地址取不到时的一句话 + 一颗线框按钮，盖住内容区。 */
+.wh-embed-fallback {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--oams-gap);
+  padding: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--oams-muted);
+}
+
+/* --- 组件层：文件上传区、空状态、步骤条（2026-11-20） --------------------- */
+
+/* 线框按钮：上传区的「选择文件」与空状态里的动作都用它。
+   30 高、胶囊圆角，跟控件基准线对齐；不用实心色，免得抢页面主按钮。 */
+.wh-btn-line {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--oams-ink);
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-pill);
+  text-decoration: none;
+  cursor: pointer;
+}
+.wh-btn-line:hover { background: var(--oams-fill); }
+.wh-btn-line:focus-visible { outline: 2px solid var(--oams-accent); outline-offset: 2px; }
+
+/* 上传区：按钮 + 一行说明 + 已上传清单，竖着排，左对齐。 */
+.wh-upload { display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+              width: 100%; min-width: 0; }
+/* 真控件（原生选文件）：看得见的是上面那颗按钮，它自己只留可聚焦的位置。 */
+.wh-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+/* 键盘走到隐藏的 input 上时，焦点环落在看得见的按钮上。 */
+.wh-upload .wh-btn-line:focus-within { outline: 2px solid var(--oams-accent); outline-offset: 2px; }
+.wh-upload-hint { margin: 0; font-size: 12px; line-height: 16px; color: var(--oams-muted); }
+.wh-upload-list { display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0;
+                   margin: 0; padding: 0; list-style: none; }
+.wh-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-sm);
+}
+.wh-upload-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+                  white-space: nowrap; font-size: 13px; line-height: 18px; }
+.wh-upload-size { flex: none; font-size: 12px; line-height: 16px; color: var(--oams-muted); }
+.wh-upload-remove {
+  flex: none;
+  height: 30px;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--oams-muted);
+  background: none;
+  border: 0;
+  border-radius: var(--oams-radius-sm);
+  cursor: pointer;
+}
+.wh-upload-remove:hover { color: var(--oams-ink); background: var(--oams-fill); }
+
+/* 空状态：一句灰字，可选一颗线框按钮；上下各 24，不撑满屏。 */
+.wh-empty-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px 0;
+  text-align: center;
+}
+.wh-empty-text { margin: 0; font-size: 13px; line-height: 18px; color: var(--oams-muted); }
+
+/* 步骤条：一行横向，圆点 + 名称，步骤之间一条 1px 连线；
+   窄屏整条折成两行（每行两个），连线收起来，不横滚。 */
+.wh-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 0;
+            margin: 0; padding: 0; list-style: none; }
+.wh-step { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wh-step::after { content: ""; flex: 0 0 auto; width: 24px; height: 1px; margin: 0 12px;
+                  background: var(--oams-line); }
+.wh-step:last-child::after { content: none; }
+.wh-step-dot {
+  flex: none;
+  box-sizing: border-box;
+  width: var(--oams-step-dot);
+  height: var(--oams-step-dot);
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-pill);
+}
+.wh-step.is-done .wh-step-dot { background: var(--oams-ink); border-color: var(--oams-ink); }
+.wh-step.is-current .wh-step-dot { border: 2px solid var(--oams-ink); }
+.wh-step-name { font-size: 13px; line-height: 18px; color: var(--oams-muted); white-space: nowrap; }
+.wh-step.is-done .wh-step-name { color: var(--oams-ink); }
+.wh-step.is-current .wh-step-name { color: var(--oams-ink); font-weight: 500; }
+
+@media (max-width: 760px) {
+  /* 窄屏不再画步骤之间的连线：一条折行的线会把两行连成一串读不通的东西。
+     步数多、名字长时自然折成两行（或更多），一行放得下就仍是一行，绝不横滚。 */
+  /* 连线收起来之后，步与步之间得靠间距隔开，否则圆点贴着上一个名字。 */
+  .wh-steps { row-gap: 12px; column-gap: 12px; }
+  .wh-step::after { content: none; }
+}
+
+/* =====================================================================
+   看板：一列一个状态，列里竖排卡片，整张卡是一个链接
+   ---------------------------------------------------------------------
+   列宽走 --oams-board-col-w；桌面上排不下换行，≤760 改成一条横滚带
+   （不换行、不露滚动条）。卡片里没有表单：点整张卡就是打开那条记录。
+   列容器 18、卡片 9（同心：18 - 8 = 10，取 9 那一档）。
+   ===================================================================== */
+/* 列不换行：放不下先让列缩（缩到 --oams-board-col-min 为止），还放不下才横滚
+   （不露滚动条）。换行会让最后一列掉到下一行最左边，看着像错位；只缩不滚则
+   五列在 1440 上一屏全见。 */
+.wh-board-cols {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: var(--oams-gap);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.wh-board-cols::-webkit-scrollbar { display: none; }
+.wh-board-col {
+  /* 基准宽 280 不伸；放不下时允许缩，缩到 220 为止。两列时不缩也不伸，
+     否则 1440 上两列会各自摊到 596，卡片里的字离得很远。 */
+  flex: 0 1 var(--oams-board-col-w);
+  min-width: var(--oams-board-col-min);
+  box-sizing: border-box;
+  padding: 12px;
+  background: var(--oams-bg-muted);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius);
+}
+.wh-board-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 8px;
+}
+.wh-board-col-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--oams-ink);
+}
+.wh-board-col-count {
+  flex: none;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--oams-muted);
+  font-variant-numeric: tabular-nums;
+}
+.wh-board-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.wh-board-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 12px;
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-sm);
+  color: inherit;
+  text-decoration: none;
+}
+.wh-board-card:hover { border-color: var(--oams-line-strong); }
+.wh-board-card:focus-visible { outline: 2px solid var(--oams-accent); outline-offset: 2px; }
+.wh-board-card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--oams-ink);
+}
+.wh-board-card-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.wh-board-card-field {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+.wh-board-card-key { flex: none; color: var(--oams-muted); }
+.wh-board-card-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--oams-ink);
+}
+.wh-board-card-time {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--oams-muted);
+  font-variant-numeric: tabular-nums;
+}
+.wh-board-empty {
+  margin: 0;
+  padding: 12px 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--oams-muted);
+}
+.wh-board-note {
+  margin: 16px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--oams-muted);
+}
+
+/* ------------------------------------------------------------------ */
+/* 组件层：条件提醒（一条会自己出现的提示条）                              */
+/* ------------------------------------------------------------------ */
+
+/* 提示条自己就是那块面（18 圆角、1px 描边、收起时一行 30 高），不再套一层卡面；
+   展开的列表行是 9 圆角的白底行，藏在条里、随条一起圆角。收起态一行 = 上下各 6 内距
+   + 18 行高 = 30；窄屏文字折行时条自己长高，圆点与「看这几条」不换行也不被压。 */
+.wh-notice-bar {
+  margin: 0;
+  background: var(--oams-fill);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius);
+  overflow: hidden;
+}
+.wh-notice-bar.is-warn {
+  background: var(--oams-warning-soft);
+  border-color: var(--oams-warning-line);
+}
+.wh-notice-sum {
+  display: flex;
+  /* 顶端对齐：文案折行时圆点与「看这几条」跟着第一行走，不会浮在第二三行旁边。 */
+  align-items: flex-start;
+  gap: var(--oams-gap);
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 6px 12px;
+  list-style: none;
+  cursor: pointer;
+}
+.wh-notice-bar > .wh-notice-sum { cursor: default; }
+.wh-notice-sum::-webkit-details-marker { display: none; }
+.wh-notice-sum:focus-visible {
+  outline: 2px solid var(--oams-accent);
+  outline-offset: -2px;
+}
+.wh-notice-dot {
+  flex: none;
+  /* 8 的点在 18 的字行里垂直居中： (18 - 8) / 2 */
+  margin-top: 5px;
+  width: var(--oams-notice-dot);
+  height: var(--oams-notice-dot);
+  background: var(--oams-ink-2);
+  border-radius: var(--oams-radius-pill);
+}
+.wh-notice-bar.is-warn .wh-notice-dot { background: var(--oams-ink); }
+/* 文字可以折行（不许被省略号吃掉），但不能把圆点挤变形、也不许把「看这几条」挤走。 */
+.wh-notice-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--oams-ink);
+  overflow-wrap: anywhere;
+}
+.wh-notice-more {
+  flex: none;
+  /* 12/16 的字，跟 13/18 的首行对齐时下移 1 */
+  margin-top: 1px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--oams-muted);
+  white-space: nowrap;
+}
+.wh-notice-bar[open] .wh-notice-more,
+.wh-notice-sum:hover .wh-notice-more { color: var(--oams-ink-2); }
+.wh-notice-items {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0 12px 12px;
+  list-style: none;
+}
+.wh-notice-item {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--oams-ink);
+  text-decoration: none;
+  background: var(--oams-bg);
+  border: 1px solid var(--oams-line);
+  border-radius: var(--oams-radius-sm);
+}
+.wh-notice-item:hover { border-color: var(--oams-line-strong); }
+.wh-notice-item:focus-visible {
+  outline: 2px solid var(--oams-accent);
+  outline-offset: -2px;
+}

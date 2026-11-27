@@ -68,7 +68,20 @@
     var below = rect.bottom + inst.gap;
     var above = rect.top - height - inst.gap;
     var side = inst.side;
-    if (side === 'auto') {
+    if (inst.dialog) {
+      var roomDown = window.innerHeight - below - MARGIN;
+      var roomUp = rect.top - inst.gap - MARGIN;
+      side = height > roomDown && roomUp > roomDown ? 'above' : 'below';
+      var room = side === 'above' ? roomUp : roomDown;
+      if (height > room) panel.style.maxHeight = Math.max(0, room) + 'px';
+      var panelHeight = panel.getBoundingClientRect().height;
+      if (panelHeight > room) { close(inst, false); return; }
+      panel.style.left = left + 'px';
+      panel.style.top = (side === 'above' ? rect.top - panelHeight - inst.gap : below) + 'px';
+      panel.setAttribute('data-side', side);
+      panel.setAttribute('data-align', inst.align);
+      return;
+    } else if (side === 'auto') {
       var roomBelow = window.innerHeight - below - MARGIN;
       var roomAbove = rect.top - inst.gap - MARGIN;
       // 下方放不下一屏能看的行数（140），而上方更宽裕时才翻上去。
@@ -151,8 +164,14 @@
     if (current && current !== inst) close(current, false);
     current = inst;
     inst.panel.hidden = false;
+    if (inst.dialog) {
+      inst.panel.showPopover();
+      inst.dialog.addEventListener('close', inst.onDialogClose);
+      inst.trigger.focus({ preventScroll: true });
+    }
     inst.trigger.setAttribute('aria-expanded', 'true');
     place(inst);
+    if (inst.panel.hidden) return inst;
     listen(true);
     if (inst.onOpen) inst.onOpen();
     return inst;
@@ -160,6 +179,10 @@
 
   function close(inst, restoreFocus) {
     if (!inst || !inst.panel || inst.panel.hidden) return;
+    if (inst.dialog) {
+      inst.dialog.removeEventListener('close', inst.onDialogClose);
+      if (inst.panel.matches(':popover-open')) inst.panel.hidePopover();
+    }
     inst.panel.hidden = true;
     inst.trigger.setAttribute('aria-expanded', 'false');
     if (current === inst) current = null;
@@ -179,13 +202,26 @@
     var panel = options.panel;
     if (!trigger || !panel) return null;
     if (!panel.classList.contains('wh-popover')) panel.classList.add('wh-popover');
-    // 面板必须直挂 body：任何祖先都可能成为 backdrop root（见文件头）。
-    if (panel.parentNode !== document.body) document.body.appendChild(panel);
+    var dialog = options.dialog;
+    var host = dialog || document.body;
+    if (panel.parentNode !== host) host.appendChild(panel);
+    if (dialog) {
+      // 进入顶层以避开弹窗的变换和裁切，保留 DOM 从属以便正常交互。
+      panel.setAttribute('popover', 'manual');
+      panel.style.inset = 'auto';
+      panel.style.margin = '0';
+      panel.style.border = '0';
+      panel.style.padding = getComputedStyle(panel).padding;
+      panel.style.color = 'inherit';
+      panel.style.boxSizing = 'border-box';
+    }
     panel.hidden = true;
 
     var inst = {
       trigger: trigger,
       panel: panel,
+      dialog: dialog,
+      onDialogClose: function () { close(inst, false); },
       align: options.align || panel.getAttribute('data-wh-align') || 'end',
       side: options.side || panel.getAttribute('data-wh-side') || 'below',
       gap: options.gap != null ? options.gap : num(panel.getAttribute('data-wh-gap'), 10),

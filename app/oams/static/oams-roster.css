@@ -1,0 +1,57 @@
+/* 花名册页：一张表，部门做分组行。
+   三件事——部门标题压成一行分组带、人数缩成它后面的小字、搜索框占一行。
+   列宽用 colgroup 定死：姓名和工号长度可预期，岗位长短不一，让它占剩下的。 */
+
+.roster-search { margin: 16px 0 18px; max-width: 360px; }
+.roster-q {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-small);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 14px;
+}
+.roster-q:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+
+.roster-table { table-layout: fixed; }
+.roster-col-name  { width: 22%; }
+.roster-col-code  { width: 16%; }
+.roster-col-state { width: 10%; }
+
+/* 部门分组行：不是数据行，是一条带标题的分隔。底色用 --subtle，和表头拉开一点，
+   但不再加边框——一张表里多几道线只会更碎。 */
+.roster-table tbody + tbody .roster-dept th { padding-top: 20px; }
+.roster-dept th {
+  padding: 8px 12px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--subtle);
+}
+.roster-count {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.roster-table td:first-child { font-weight: 500; }
+.roster-table td:nth-child(2) { color: var(--muted); }
+
+.roster-on  { color: var(--done); }
+.roster-off { color: var(--muted); }
+
+.roster-empty { color: var(--muted); font-size: 14px; }
+
+/* 窄屏：工号先让位。它是一列定长的编号，挤在 420 的屏上会被截成「ADMI…」，
+   截断的编号既认不出人也对不上人；姓名、岗位、状态这三列才是这一页的主意。 */
+@media (max-width: 560px) {
+  .roster-table { table-layout: auto; }
+  .roster-table thead th:nth-child(2),
+  .roster-table tbody td:nth-child(2),
+  .roster-table col:nth-child(2) { display: none; }
+  .roster-table th, .roster-table td { padding-right: 8px; }
+}

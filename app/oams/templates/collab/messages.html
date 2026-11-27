@@ -8,13 +8,13 @@
 <div class="collab-empty">
   {% if thread.kind == 'dm' %}
   <p class="collab-empty-title">还没说过话</p>
-  <p class="collab-empty-hint">发第一句吧，只有你们两个人看得到。</p>
+  <p class="collab-empty-hint">发送第一条消息。内容仅双方可见。</p>
   {% elif thread.kind == 'manage' %}
-  <p class="collab-empty-title">这个群还没人说过话</p>
-  <p class="collab-empty-hint">说第一句话，部门管理员都看得到。</p>
+  <p class="collab-empty-title">群内尚无消息</p>
+  <p class="collab-empty-hint">发送第一条消息。部门管理员均可见。</p>
   {% else %}
-  <p class="collab-empty-title">这个群还没人说过话</p>
-  <p class="collab-empty-hint">说第一句话，管理员和填这页的同事都看得到。</p>
+  <p class="collab-empty-title">群内尚无消息</p>
+  <p class="collab-empty-hint">发送第一条消息。管理员与填报该页面的成员均可见。</p>
   {% endif %}
 </div>
 {% else %}
@@ -30,15 +30,22 @@
 <div class="collab-day"><span>{{ item.label }}</span></div>
 {% else %}
 {% set m = item.msg %}
-<article class="collab-msg">
-  <span class="collab-avatar sm" aria-hidden="true">{{ icons.avatar_icon("person") }}</span>
+{# 有没有点到我的名字。后端把 mentions 存成 uuid 数组；模板这一侧只比 id，
+   不比名字——名字可以改，id 不会。 #}
+{% set me = (member.member_id | string) if member else '' %}
+{% set pinged = m.mentions and me in (m.mentions | map('string') | list) %}
+{# AI 代发的一条要和人的一条分开认：头像换成机器、整块垫 --subtle 底色，
+   名字后面的模型名胶囊照旧。扫一眼就知道这句不是人讲的。 #}
+<article class="collab-msg{% if m.author_kind == 'agent' %} agent{% endif %}{% if pinged %} pinged{% endif %}">
+  <span class="collab-avatar sm{% if m.author_kind == 'agent' %} agent{% endif %}" aria-hidden="true">{% if m.author_kind == 'agent' %}{{ icons.avatar_icon("agent") }}{% else %}{{ icons.avatar_icon("person") }}{% endif %}</span>
   <div class="collab-msg-body">
     <div class="collab-msg-meta">
       <span class="collab-msg-name">{{ m.author_name or '已离开的成员' }}</span>
       {% if m.author_kind == 'agent' and m.agent_model %}<span class="collab-model">{{ m.agent_model }}</span>{% endif %}
       <span class="collab-msg-time">{{ m.created_at | dt('%H:%M') }}</span>
     </div>
-    <p class="collab-msg-text">{{ m.body }}</p>
+    {% if m.body %}<p class="collab-msg-text"{% if m.mentions %} data-mentions="{{ m.mentions | map('string') | join(' ') }}"{% endif %}>{{ m.body }}</p>{% endif %}
+    {% for image in m.attachments or [] %}<a class="collab-msg-image-link" href="{{ image.url }}" target="_blank" rel="noopener"><img class="collab-msg-image" src="{{ image.url }}" alt="{{ image.filename }}" loading="lazy"></a>{% endfor %}
   </div>
 </article>
 {% endif %}

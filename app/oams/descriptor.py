@@ -22,8 +22,10 @@ always collects everything it can.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
 from typing import Any
+from urllib.parse import urlsplit
 
 from oams.metrics import (
     DEPARTMENT_METRIC_PREFIX,
@@ -63,7 +65,12 @@ DEFAULT_MODULE_TYPES = (
     "cycle_block",
 )
 
-FIELD_TYPES = ("text", "number", "percent", "date", "enum", "link", "file")
+FIELD_TYPES = ("text", "number", "percent", "date", "enum", "link", "file",
+               "member", "multi_enum", "money", "bool", "email", "phone",
+               "auto_no", "relation")
+
+#: 金额字段的币种一律三位大写代码；没写就是 CNY。符号只在展示时用。
+MONEY_CURRENCIES = ("CNY", "USD", "EUR", "JPY", "HKD", "GBP")
 DISPLAY_ONLY = "display_only"
 
 # Keys that would turn a descriptor into executable behaviour. Their presence
@@ -89,19 +96,20 @@ REVIEWED_CAPABILITIES: tuple[str, ...] = ("aggregate:read:company",)
 
 #: Capabilities that are in the frozen set but have no implementation yet.
 #:
-#: `export:dept` was frozen into the vocabulary early (contract §4) and then
-#: never built: no exporter, no endpoint, no scope.  Leaving it merely
-#: *declarable* was worse than leaving it out -- a page could tell a department
-#: head "you may export this department's rows" while nothing anywhere could do
-#: it, and the failure only showed up when a human clicked the thing.
+#: Empty since `export:dept` was built (2026-11-16, `/departments/{org}/pages/{slug}/export`):
+#: the last frozen-but-unbuilt capability is now real, so nothing is refused for being
+#: declared and unimplemented.  The tuple stays -- and stays checked -- because the
+#: vocabulary is frozen and the *next* capability that gets frozen before it is built
+#: belongs here, rejected at validation time with `CAPABILITY_NOT_IMPLEMENTED` instead of
+#: being silently accepted (a page telling a department head "you may export" while
+#: nothing can do it is worse than saying no).
 #:
-#: So they stay in `CAPABILITIES` (the set is frozen, and the freeze is what
-#: tells a third-party AI what the vocabulary is) but are rejected at validation
-#: time with `CAPABILITY_NOT_IMPLEMENTED`.  When one of them is built for real,
-#: delete it from this tuple in the same change that ships the implementation.
-#: `tests/test_descriptor_v02.py` pins the invariant that this stays a subset of
-#: `CAPABILITIES`, so removing it from the vocabulary cannot silently orphan it.
-UNIMPLEMENTED_CAPABILITIES: tuple[str, ...] = ("export:dept",)
+#: They stay in `CAPABILITIES` (the freeze is what tells a third-party AI what the
+#: vocabulary is).  When one of them is built for real, delete it from this tuple in the
+#: same change that ships the implementation.  `tests/test_descriptor_v02.py` pins the
+#: invariant that this stays a subset of `CAPABILITIES`, so removing it from the
+#: vocabulary cannot silently orphan it.
+UNIMPLEMENTED_CAPABILITIES: tuple[str, ...] = ()
 
 #: 一页最多声明几条「记录上的动作」。
 #:
@@ -124,10 +132,19 @@ REJECT_CODES: tuple[str, ...] = (
     "ACTION_UNKNOWN_STATE",
     "ACTION_DUPLICATE_KEY",
     "ACTION_TOO_MANY",
+    "OPERATION_INVALID_SHAPE",
+    "OPERATION_DUPLICATE_KEY",
+    "OPERATION_TOO_MANY",
 )
 
 #: Top-level keys that only a v0.2 descriptor may carry.
-V02_ONLY_TOP_LEVEL_KEYS = ("capabilities", "metrics")
+V02_ONLY_TOP_LEVEL_KEYS = ("capabilities", "metrics", "entry_edit", "queries", "operations")
+QUERY_SORTS = ("reported_at_desc", "reported_at_asc", "title_asc")
+OPERATION_LIMIT = 8
+OPERATION_TYPES = frozenset({"create_work_item"})
+OPERATION_INPUT_TYPES = frozenset({"title", "position_id", "kind"})
+ENTRY_EDIT_FIELDS = frozenset({"title", "blocked_reason", "needs_decision",
+                               "progress_value", "note", "evidence", "extra"})
 
 #: Module keys that only a v0.2 descriptor may carry.
 V02_ONLY_MODULE_KEYS = ("children", "module_version")
@@ -261,8 +278,72 @@ def _check_department(problems: _Problems, descriptor: dict,
 PLATFORM_DERIVED_FIELDS: tuple[str, ...] = ("sample_status", "approval_status")
 
 
+def _check_field_type(problems: _Problems, key: str, field: dict,
+                      known_page_slugs: Collection[str] | None = None) -> None:
+    """某一类字段自己的附加规则（发布期就拦住，别让提交期才发现）。
+
+    `multi_enum` 的值是逗号分隔的选项串，所以选项里本身不能再有逗号——否则存下去
+    就拆不回来了；重名同理，选了同一个词两次分不清。`money` 的币种只收三位大写
+    代码（展示时按它配符号），写错就是页面上一串看不懂的字母。
+    """
+    where = f"fields[{key}]"
+    kind = field.get("type")
+    if kind in ("enum", "multi_enum"):
+        options = field.get("options")
+        if not isinstance(options, list) or not options:
+            problems.add("DATA_RULE_VIOLATION", where,
+                         f"{kind} 必须给 options：要有可选项")
+            return
+        seen: list[str] = []
+        for option in options:
+            if not isinstance(option, str) or not option.strip():
+                problems.add("DATA_RULE_VIOLATION", where,
+                             f"{kind} 的每个选项都要是非空字符串")
+                continue
+            if kind == "multi_enum" and ("," in option or "，" in option):
+                problems.add("DATA_RULE_VIOLATION", where,
+                             f"多选选项「{option}」里不能有逗号：值用逗号分隔，"
+                             "选项里再有逗号就拆不回来了")
+            if option in seen:
+                problems.add("DATA_RULE_VIOLATION", where,
+                             f"{kind} 选项「{option}」重复了：同一个词不能既当一次")
+            seen.append(option)
+    elif kind == "money":
+        params = field.get("params") or {}
+        currency = params.get("currency", "CNY") if isinstance(params, dict) else "CNY"
+        if not isinstance(currency, str) or currency not in MONEY_CURRENCIES:
+            problems.add("DATA_RULE_VIOLATION", where,
+                         f"币种要写三位大写代码（{'、'.join(MONEY_CURRENCIES)}），"
+                         f"现在是 {currency!r}")
+    elif kind == "auto_no":
+        params = field.get("params") if isinstance(field.get("params"), dict) else {}
+        prefix = params.get("prefix")
+        if not isinstance(prefix, str) or not prefix.strip():
+            problems.add("DATA_RULE_VIOLATION", where,
+                         "auto_no 必须给 params.prefix：编号总得有个前缀，例如 IT-")
+        elif len(prefix) > 20:
+            problems.add("DATA_RULE_VIOLATION", where,
+                         "前缀最长 20 个字符：再长就不是编号，是一句话了")
+        width = params.get("seq_width", 4)
+        if isinstance(width, bool) or not isinstance(width, int) or not 1 <= width <= 10:
+            problems.add("DATA_RULE_VIOLATION", where,
+                         f"params.seq_width 要写 1 到 10 的整数（默认 4），现在是 {width!r}")
+    elif kind == "relation":
+        params = field.get("params") if isinstance(field.get("params"), dict) else {}
+        target = params.get("target")
+        if not isinstance(target, str) or not target.strip():
+            problems.add("DATA_RULE_VIOLATION", where,
+                         "relation 必须给 params.target：关联到本部门哪一个页面（写它的 slug）")
+        elif known_page_slugs is not None and target not in known_page_slugs:
+            problems.add("DATA_RULE_VIOLATION", where,
+                         f"「{target}」在本部门没有上线的页面：relation 只能指向本部门"
+                         "已经上线的页面，否则下拉永远是空的")
+
+
 def _check_fields(problems: _Problems, descriptor: dict, version: str,
-                  strict_v02: bool) -> tuple[list[dict], set[str], dict[str, dict], set[str]]:
+                  strict_v02: bool,
+                  known_page_slugs: Collection[str] | None = None,
+                  ) -> tuple[list[dict], set[str], dict[str, dict], set[str]]:
     """Fields must map somewhere real, and display-only fields cannot aggregate."""
     vocab = _standard_vocab(version, strict_v02)
     fields = descriptor.get("fields")
@@ -308,6 +389,8 @@ def _check_fields(problems: _Problems, descriptor: dict, version: str,
         if field.get("type") not in FIELD_TYPES:
             problems.add("DATA_RULE_VIOLATION", f"fields[{key}]",
                          f"type {field.get('type')!r} is not one of {FIELD_TYPES}")
+        else:
+            _check_field_type(problems, key, field, known_page_slugs)
         if not field.get("label"):
             problems.add("DATA_RULE_VIOLATION", f"fields[{key}]", "label is required")
         if "aggregatable" not in field:
@@ -326,6 +409,88 @@ def _check_status_map(problems: _Problems, descriptor: dict) -> None:
         if target not in STANDARD_STATUSES:
             problems.add("STATUS_UNMAPPED", f"status_map[{word}]",
                          f"{target!r} is not one of {STANDARD_STATUSES}")
+
+
+def _check_operations(problems: _Problems, descriptor: dict) -> None:
+    raw = descriptor.get("operations")
+    if raw is None:
+        return
+    if not isinstance(raw, list):
+        problems.add("OPERATION_INVALID_SHAPE", "operations", "must be a list")
+        return
+    if len(raw) > OPERATION_LIMIT:
+        problems.add("OPERATION_TOO_MANY", "operations", f"at most {OPERATION_LIMIT} operations")
+    seen = set()
+    for index, operation in enumerate(raw):
+        path = f"operations[{index}]"
+        if not isinstance(operation, dict):
+            problems.add("OPERATION_INVALID_SHAPE", path, "must be an object")
+            continue
+        unknown = sorted(set(operation) - {"key", "label", "title", "type"})
+        if unknown:
+            problems.add("OPERATION_INVALID_SHAPE", path, f"unsupported properties: {unknown}")
+        key = operation.get("key")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", key):
+            problems.add("OPERATION_INVALID_SHAPE", f"{path}.key", "must be a lowercase identifier")
+        elif key in seen:
+            problems.add("OPERATION_DUPLICATE_KEY", f"{path}.key", f"{key!r} is declared twice")
+        else:
+            seen.add(key)
+        for name in ("label", "title"):
+            if not isinstance(operation.get(name), str) or not operation[name].strip():
+                problems.add("OPERATION_INVALID_SHAPE", f"{path}.{name}", "must be a non-empty string")
+        if operation.get("type") not in OPERATION_TYPES:
+            problems.add("OPERATION_INVALID_SHAPE", f"{path}.type", "must be a registered operation type")
+        elif operation.get("type") in OPERATION_TYPES and key != operation.get("type"):
+            problems.add("OPERATION_INVALID_SHAPE", f"{path}.key",
+                         "key must match the registered operation type")
+        if "inputs" in operation:
+            problems.add("OPERATION_INVALID_SHAPE", f"{path}.inputs",
+                         "inputs are fixed by the registered operation type")
+
+
+def declared_operations(descriptor: dict[str, Any] | None) -> list[dict[str, Any]]:
+    raw = descriptor.get("operations") if isinstance(descriptor, dict) else None
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict) and item.get("type") in OPERATION_TYPES]
+
+
+def _check_entry_edit(problems: _Problems, descriptor: dict, fields: list[dict]) -> None:
+    raw = descriptor.get("entry_edit")
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        problems.add("DATA_RULE_VIOLATION", "entry_edit", "entry_edit 要写成对象")
+        return
+    unknown = sorted(set(raw) - {"fields"})
+    if unknown:
+        problems.add("DATA_RULE_VIOLATION", "entry_edit",
+                     f"entry_edit 只能声明 fields，不能写 {unknown}")
+    listed = raw.get("fields")
+    if not isinstance(listed, list) or not listed:
+        problems.add("DATA_RULE_VIOLATION", "entry_edit.fields",
+                     "可编辑字段要写成非空字段 key 列表")
+        return
+    by_key = {field.get("key"): field for field in fields if isinstance(field, dict)}
+    seen = set()
+    for index, key in enumerate(listed):
+        path = f"entry_edit.fields[{index}]"
+        if not isinstance(key, str) or not key.strip():
+            problems.add("DATA_RULE_VIOLATION", path, "每项都要是字段 key")
+            continue
+        if key in seen:
+            problems.add("DATA_RULE_VIOLATION", path, f"字段 {key!r} 重复声明")
+            continue
+        seen.add(key)
+        field = by_key.get(key)
+        if field is None:
+            problems.add("FIELD_UNKNOWN", path, f"这一页没有字段 {key!r}")
+        elif (field.get("map_to") in {"status", DISPLAY_ONLY}
+              or (field.get("map_to") not in STANDARD_FIELD_VOCAB
+                  and field.get("map_to") not in (ENTRY_EDIT_FIELDS - {"extra"}))):
+            problems.add("DATA_RULE_VIOLATION", path,
+                         f"字段「{field.get('label') or key}」不在主记录可编辑范围内")
 
 
 def _check_actions(problems: _Problems, descriptor: dict) -> None:
@@ -497,14 +662,439 @@ def emitted_metric_keys(descriptor: dict) -> set[str]:
     return keys
 
 
+#: 页内导航的项数区间：一项没有意义，九项以上 30 高的行会把那条栏撑出屏幕。
+PAGE_NAV_MIN_ITEMS = 2
+PAGE_NAV_MAX_ITEMS = 8
+
+
+def _check_page_nav(problems: _Problems, modules: Any) -> None:
+    """页内导航（`page_nav`）的形态：整页一条、放在最外层、每项是一张带标题的卡片。
+
+    导航项和内容都由作者给——框架不去猜「哪些段落该进导航」，所以这里只查形态：
+    嵌进卡片里会让那条栏画在卡片内部；项数太少它没有存在的意义；项数太多会把栏
+    撑出屏幕。卡片标题是必填参数，名字不会空。
+    """
+    if not isinstance(modules, list):
+        return
+    tops = [m for m in modules if isinstance(m, dict) and m.get("type") == "page_nav"]
+    if len(tops) > 1:
+        problems.add("DATA_RULE_VIOLATION", "modules",
+                     f"一个页面只能有一条页内导航，现在有 {len(tops)} 条")
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "page_nav":
+            continue
+        if ".children" in path:
+            problems.add("DATA_RULE_VIOLATION", path,
+                         "页内导航只能放在页面最外层，不能嵌在别的模块里")
+            continue
+        kids = node.get("children")
+        kids = [kid for kid in kids if isinstance(kid, dict)] if isinstance(kids, list) else []
+        if not PAGE_NAV_MIN_ITEMS <= len(kids) <= PAGE_NAV_MAX_ITEMS:
+            problems.add("DATA_RULE_VIOLATION", path,
+                         f"页内导航要有 {PAGE_NAV_MIN_ITEMS}–{PAGE_NAV_MAX_ITEMS} 项，"
+                         f"现在 {len(kids)} 项")
+        for index, kid in enumerate(kids):
+            if kid.get("type") != "card":
+                problems.add("DATA_RULE_VIOLATION", f"{path}.children[{index}]",
+                             "页内导航的每一项必须是一张卡片（card）：卡片标题就是导航项的名字")
+
+
+def _check_tabs(problems: _Problems, modules: Any) -> None:
+    """标签页的 `keys`：要么不写（地址里就是序号 1、2…），要么与标签一一对应、不重名。
+
+    `keys` 只用来记「现在在哪一页」（`?tab=`），写错不会报错——页面只会切回第 1
+    页，人以为按钮坏了。所以数量对不上、重名、空串都在这里当场说清是哪个标签。
+    """
+    # `tabs` 是页面级的壳：只能放在最外层。嵌在 columns / card 里时，地址的
+    # `?tab=` 只认顶层那一个（visible_modules），而「外壳按当前子页算表单」也只
+    # 认顶层那棵子树——一嵌就会切了页、表单却不跟着变。
+    top_level = {id(node) for node in (modules or []) if isinstance(node, dict)}
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "tabs":
+            continue
+        if id(node) not in top_level:
+            problems.add("DATA_RULE_VIOLATION", path,
+                         f"{path} 里的 tabs 只能放在页面最外层：地址里的 ?tab= 与"
+                         "「按当前子页算表单」都只认顶层那一个，套在容器里切页会对不上")
+        params = _module_params(node)
+        labels = params.get("labels")
+        label_count = len(labels) if isinstance(labels, list) else 0
+        page_count = len([kid for kid in node.get("children") or [] if isinstance(kid, dict)])
+        if label_count != page_count:
+            problems.add("DATA_RULE_VIOLATION", path,
+                         f"{path} 的 labels 要与子页一一对应：写了 {label_count} 个标签，"
+                         f"却挂了 {page_count} 个子页——多出来的标签点进去是空的")
+            continue
+        if "keys" not in params:
+            continue
+        given = params.get("keys")
+        if not isinstance(given, list):
+            continue  # 类型本身由参数校验负责
+        if len(given) != label_count:
+            problems.add("DATA_RULE_VIOLATION", path,
+                         f"{path} 的 keys 要与 labels 一一对应：labels 有 {label_count} 个，"
+                         f"keys 给了 {len(given)} 个")
+            continue
+        seen: set[str] = set()
+        for index, item in enumerate(given):
+            key = item.strip() if isinstance(item, str) else ""
+            if not key:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.keys[{index}]",
+                             "keys 里每一项都要是非空字符串（只用来记地址，例如 list、fill）")
+                continue
+            if key in seen:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.keys[{index}]",
+                             f"keys 里 {key!r} 重名了：地址里的 tab 就是 key，重名分不清是哪一页")
+            seen.add(key)
+
+
+def _check_record_filter(problems: _Problems, wanted: Any, field_keys: set[str],
+                         path: str) -> None:
+    """筛选条能用的字段必须是这一页声明过的：写错一个就是一条永远空着的下拉框。"""
+    if wanted is None:
+        return
+    if not isinstance(wanted, list):
+        problems.add("DATA_RULE_VIOLATION", f"{path}.params.filter",
+                     "filter 要写成字段 key 的列表，例如 [\"status\"]；空列表＝不显示筛选条")
+        return
+    seen: set[str] = set()
+    for index, key in enumerate(wanted):
+        if not isinstance(key, str) or not key.strip():
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.filter[{index}]",
+                         "filter 里每一项都要是这一页的字段 key")
+        elif key not in field_keys:
+            problems.add("FIELD_UNKNOWN", f"{path}.params.filter[{index}]",
+                         f"这一页没有字段 {key!r}，筛选条上这一栏会永远是空的")
+        elif key in seen:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.filter[{index}]",
+                         f"字段 {key!r} 在 filter 里写了两次")
+        else:
+            seen.add(key)
+
+
+SUB_LIST_TYPES = ("text", "number", "money", "date", "enum")
+
+
+def _check_sub_lists(problems: _Problems, modules: Any, fields: list[dict]) -> None:
+    """Validate sub-list declarations without making them part of rollups."""
+    if not isinstance(modules, list):
+        return
+    by_key = {field.get("key"): field for field in fields
+              if isinstance(field, dict) and field.get("key")}
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "sub_list":
+            continue
+        params = _module_params(node)
+        store_key = params.get("store_key")
+        store = by_key.get(store_key) if isinstance(store_key, str) else None
+        if store is None:
+            problems.add("FIELD_UNKNOWN", f"{path}.params.store_key",
+                         f"子表要存进本页的 display_only 字段，找不到 {store_key!r}")
+        elif store.get("map_to") != DISPLAY_ONLY:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.store_key",
+                         f"子表只能存进 display_only 字段：「{store.get('label') or store_key}」不是这种字段")
+        listed = params.get("fields")
+        fields_valid = isinstance(listed, list) and 2 <= len(listed) <= 6
+        if not fields_valid:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.fields",
+                         "子表的 fields 要写 2 到 6 列 {key,label,type}")
+        else:
+            seen: set[str] = set()
+            for index, column in enumerate(listed):
+                where = f"{path}.params.fields[{index}]"
+                if not isinstance(column, dict):
+                    problems.add("DATA_RULE_VIOLATION", where, "子表每列都要写 key、label、type")
+                    continue
+                key, kind = column.get("key"), column.get("type")
+                if not isinstance(key, str) or not key.strip() or key in seen:
+                    problems.add("DATA_RULE_VIOLATION", where, "子表列 key 必须非空且不能重复")
+                else:
+                    seen.add(key)
+                if not isinstance(column.get("label"), str) or not column.get("label").strip():
+                    problems.add("DATA_RULE_VIOLATION", where, "子表列 label 必须是非空文字")
+                if kind not in SUB_LIST_TYPES:
+                    problems.add("DATA_RULE_VIOLATION", where,
+                                 "子表列 type 只能是 text、number、money、date、enum")
+                if kind == "enum" and (not isinstance(column.get("options"), list)
+                                         or not column.get("options")):
+                    problems.add("DATA_RULE_VIOLATION", where, "enum 列必须给非空 options")
+        max_rows = params.get("max_rows", 20)
+        if isinstance(max_rows, bool) or not isinstance(max_rows, int) or not 1 <= max_rows <= 50:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.max_rows", "子表 max_rows 要写 1 到 50 的整数")
+        columns = params.get("columns")
+        if "columns" in params and columns is not None:
+            if isinstance(columns, bool) or not isinstance(columns, int) or not 2 <= columns <= 6:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.columns", "子表 columns 要写 2 到 6 的整数")
+            elif fields_valid and columns > len(listed):
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.columns",
+                             "子表 columns 不能多于 fields 列数")
+
+
+def _check_record_modules(problems: _Problems, modules: Any, field_keys: set[str]) -> None:
+    """只读列表与详情的形态：字段名得是这一页真的有的，详情整页最多一条。
+
+    字段列表写错（`owner` 而不是 `assignee`）在页面上表现为「这一列永远是空的」，
+    不会报错，所以在这里拦：作者写的时候就得知道他抄的 key 不存在。空列表是合法的
+    ——不写就按这一页的字段顺序全列出来。
+    """
+    if not isinstance(modules, list):
+        return
+    details = 0
+    for node, path in _iter_modules(modules):
+        kind = node.get("type")
+        if kind not in ("record_list", "record_detail"):
+            continue
+        if kind == "record_detail":
+            details += 1
+        params = node.get("params") or {}
+        _check_record_filter(problems, params.get("filter"), field_keys, path)
+        listed = params.get("fields")
+        if listed is None:
+            continue
+        if not isinstance(listed, list):
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.fields",
+                         "fields 要写成字段 key 的列表，例如 [\"title\", \"status\"]")
+            continue
+        for index, key in enumerate(listed):
+            if not isinstance(key, str) or not key.strip():
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.fields[{index}]",
+                             "fields 里每一项都要是这一页的字段 key")
+            elif key not in field_keys:
+                problems.add("FIELD_UNKNOWN", f"{path}.params.fields[{index}]",
+                             f"这一页没有字段 {key!r}，写错的话那一列会永远是空的")
+    if details > 1:
+        problems.add("DATA_RULE_VIOLATION", "modules",
+                     f"一个页面只能有一条记录详情，现在有 {details} 条")
+
+
+#: 步骤条：2–6 步（少于两步不成流程，多于六步一条横条读不完）。
+STEPS_MIN, STEPS_MAX = 2, 6
+
+
+def _check_steps(problems: _Problems, modules: Any) -> None:
+    """步骤条（`steps`）的形态：2–6 步，一步一个名字。
+
+    这个区间不是审美偏好：少于两步不成流程，多于六步一条横条在窄屏折行后很难对上
+    号。写错了在页面上只表现为一条怪条子（少一步、或多一截），所以在这里说清是
+    `params.steps` 的第几项。`current` 的类型由参数声明负责（`int`，中文报错）。
+    """
+    if not isinstance(modules, list):
+        return
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "steps":
+            continue
+        listed = _module_params(node).get("steps")
+        if not isinstance(listed, list):
+            continue  # 必填与类型由参数声明校验负责，这里不重复报
+        if not STEPS_MIN <= len(listed) <= STEPS_MAX:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.steps",
+                         f"步骤条要有 {STEPS_MIN}–{STEPS_MAX} 步，现在写了 {len(listed)} 步")
+        for index, item in enumerate(listed):
+            if isinstance(item, str) and not item.strip():
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.steps[{index}]",
+                             "每一步都要有个名字：空的那一步在页面上只剩一个圆点")
+
+
+#: 嵌入系统：标题最多 40 字（页头一行，再长就挤掉「单独打开」）。
+EMBED_TITLE_MAX = 40
+#: 嵌入页可声明的那几档底色（顶栏与内容区同一个色）：白 / 浅灰 / 深色；
+#: 三档关键字之外只收 `#rrggbb`（要写进 CSS，`rgb()`/`var()`/三位/八位一概不收）。
+EMBED_TINTS = ("light", "subtle", "dark")
+_TINT_HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def _embed_tint_problem(raw: Any) -> str:
+    """tint 写法的中文原因；空串表示能收（与 render.tint_color 同一份判据）。"""
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text in EMBED_TINTS:
+            return ""
+        if _TINT_HEX.match(text):
+            return ""
+    shown = raw if isinstance(raw, str) else repr(raw)
+    return (f"嵌入系统的底色只能写 light（白）、subtle（浅灰）、dark（深色），"
+            f"或一个 # 加六位十六进制色值（如 #1f2933）；现在写的是 {shown}")
+#: 嵌入系统：iframe 最小高度。写得更小在渲染期夹到这一档（见 `render.embed_state`）。
+EMBED_MIN_HEIGHT = 320
+
+
+def _embed_address_problem(raw: Any) -> str:
+    """嵌入地址只收 https 完整网址；返回中文原因，空串表示可以嵌。
+
+    规则只有一份（`render.embed_address_problem`）：发布期与渲染期必须同一个判据，
+    否则「存得进去、画不出来」或者反过来。这里懒导入，避免 contract 校验层在 import
+    期就把整个渲染器（Jinja 环境）拖起来。
+    """
+    from oams.render import embed_address_problem
+    return embed_address_problem(raw)
+
+
+def _check_embeds(problems: _Problems, modules: Any) -> None:
+    """嵌入系统（`embed_frame`）的写法：https 地址、标题不长。
+
+    地址随页面走审核，这里不查「这个站能不能嵌」——老大定的是不做域名白名单：
+    谁审这页谁看得到地址，改地址就是新版本、要重审。只把「根本不是网页地址」的
+    写法拦在发布期，别让作者把一片空白提交上去。
+    """
+    if not isinstance(modules, list):
+        return
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "embed_frame":
+            continue
+        params = _module_params(node)
+        raw_url = params.get("url")
+        if raw_url is not None:
+            reason = _embed_address_problem(raw_url)
+            if reason:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.url", reason)
+        title = params.get("title")
+        if isinstance(title, str) and len(title) > EMBED_TITLE_MAX:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.title",
+                         f"嵌入系统的标题最多 {EMBED_TITLE_MAX} 字，现在写了 {len(title)} 字")
+        tint = params.get("tint")
+        if tint is not None and not _embed_tint_problem(tint) == "":
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.tint",
+                         _embed_tint_problem(tint))
+
+
+def _check_board(problems: _Problems, modules: Any, fields: list[dict]) -> None:
+    """看板（`board`）的写法：分列的那个字段得是状态或选项字段，卡片字段得真有。
+
+    `group_by` 写错在页面上不报错——只是所有卡片挤进「其他」或者一列都不出，
+    作者看不出自己抄错了 key。所以这里按「这一页的字段表」逐条拦：没写的、写错
+    名字的、指向文本字段的、选项字段还没写 options 的，各给一句能照着改的话。
+    """
+    if not isinstance(modules, list):
+        return
+    by_key = {field["key"]: field for field in fields
+              if isinstance(field, dict) and field.get("key")}
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "board":
+            continue
+        params = _module_params(node)
+        listed = params.get("fields")
+        group = params.get("group_by")
+        if group is None or (isinstance(group, str) and not group.strip()):
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.group_by",
+                         "看板要指定按哪个字段分列")
+        elif isinstance(group, str) and group not in by_key:
+            problems.add("FIELD_UNKNOWN", f"{path}.params.group_by",
+                         f"这一页没有字段 {group!r}，写错的话所有卡片会挤进一列")
+        elif isinstance(group, str):
+            field = by_key[group]
+            if str(field.get("map_to") or "") != "status" and field.get("type") != "enum":
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.group_by",
+                             f"看板要按状态或选项字段分列：「{field.get('label') or group}」"
+                             "不是这种字段，写它分不出列")
+            elif (str(field.get("map_to") or "") != "status"
+                  and not [option for option in (field.get("options") or [])
+                           if str(option).strip()]):
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.group_by",
+                             f"「{field.get('label') or group}」还没有选项，看板分不出列")
+        if listed is None:
+            continue
+        if not isinstance(listed, list):
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.fields",
+                         "fields 要写成字段 key 的列表，例如 [\"title\", \"priority\"]")
+            continue
+        for index, key in enumerate(listed):
+            if not isinstance(key, str) or not key.strip():
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.fields[{index}]",
+                             "fields 里每一项都要是这一页的字段 key")
+            elif key not in by_key:
+                problems.add("FIELD_UNKNOWN", f"{path}.params.fields[{index}]",
+                             f"这一页没有字段 {key!r}，写错的话卡片上那一行永远不会出现")
+
+
+NOTICE_FIELD_TYPES: tuple[str, ...] = ("number", "money", "date")
+NOTICE_OPS: tuple[str, ...] = ("gt", "lt", "eq", "ne")
+NOTICE_TONES: tuple[str, ...] = ("warn", "info")
+
+
+def _check_notices(problems: _Problems, modules: Any, fields: list[dict],
+                   status_words: set[str] | None = None) -> None:
+    """条件提醒（`notice_rule`）的写法：按什么算、跟谁比、文字里有没有 `{count}`。
+
+    这些错在页面上都不报错：`field` 写错名字就永远只有 0 条（整块不出现，作者以为
+    「条件没满足」）、`op` 写错就按默认方向算、文字少写 `{count}` 就永远只印一句话
+    看不出几条。所以全部拦在发布期，每条都给一句能照着改的话。
+    """
+    if not isinstance(modules, list):
+        return
+    by_key = {field["key"]: field for field in fields
+              if isinstance(field, dict) and field.get("key")}
+    for node, path in _iter_modules(modules):
+        if node.get("type") != "notice_rule":
+            continue
+        params = _module_params(node)
+        field_key = str(params.get("field") or "").strip()
+        raw_age = params.get("age_hours")
+        age_hours = raw_age if isinstance(raw_age, int) and not isinstance(raw_age, bool) else 0
+        if field_key and age_hours > 0:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params",
+                         "条件提醒只能选一种算法：按字段算（field）或按小时算（age_hours），"
+                         "别两个都写——写两个时我会按小时算，作者会以为按字段算")
+            continue
+        if not field_key and age_hours <= 0:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params",
+                         "条件提醒要指定怎么算：写 field（按某个字段比）或 age_hours"
+                         "（距上报超过多少小时）")
+            continue
+        if field_key:
+            field = by_key.get(field_key)
+            label = (field or {}).get("label") or field_key
+            if field is None:
+                problems.add("FIELD_UNKNOWN", f"{path}.params.field",
+                             f"这一页没有字段 {field_key!r}，写错的话提醒永远是 0 条、"
+                             f"不会出现")
+            elif str(field.get("type") or "") not in NOTICE_FIELD_TYPES:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.field",
+                             f"条件提醒只按数字、金额或日期字段算：「{label}」不是这几种，"
+                             f"比不出大小")
+            op = str(params.get("op") or "").strip()
+            if op not in NOTICE_OPS:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.op",
+                             "用 field 时要写 op：gt（大于）、lt（小于）、eq（等于）、"
+                             "ne（不等于）")
+            if "value" not in params:
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.value",
+                             f"用 field 时要写 value：跟哪个数比，例如 value: 0")
+        text = params.get("text")
+        if isinstance(text, str) and "{count}" not in text:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.text",
+                         "条件提醒的文字里要用 {count} 写条数，例如"
+                         "「{count} 张单超过 24 小时没接」；少写它，读的人看不出有几条")
+        listed = params.get("status_in")
+        if isinstance(listed, list) and status_words:
+            for index, word in enumerate(listed):
+                if not isinstance(word, str) or not word.strip():
+                    problems.add("DATA_RULE_VIOLATION", f"{path}.params.status_in[{index}]",
+                                 "status_in 里每一项都要写一个状态词")
+                elif word not in status_words:
+                    problems.add("DATA_RULE_VIOLATION", f"{path}.params.status_in[{index}]",
+                                 f"「{word}」不是这一页的状态词（能写的是 "
+                                 f"{sorted(status_words)}）")
+
+
 def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
                        field_keys: set[str], mapped_fields: set[str],
                        produced: set[str], strict_v02: bool,
-                       org_unit_code: str = "", emitted: set[str] | None = None) -> None:
+                       org_unit_code: str = "", emitted: set[str] | None = None,
+                       status_words: set[str] | None = None,
+                       queries: dict[str, Any] | None = None) -> None:
     """v0.2 module rules: registry whitelist, nesting, params, field consumption."""
     # Structural gate first (types, versions, container iron law, depth).
     for message in validate_module_tree(modules):
         problems.append(message)
+    _check_page_nav(problems, modules)
+    _check_tabs(problems, modules)
+    _check_record_modules(problems, modules, field_keys)
+    _check_query_references(problems, modules, queries or {})
+    _check_steps(problems, modules)
+    _check_embeds(problems, modules)
+    _check_board(problems, modules, fields)
+    _check_notices(problems, modules, fields, status_words)
+    _check_sub_lists(problems, modules, fields)
 
     if not isinstance(modules, list):
         return
@@ -600,6 +1190,17 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
         # 查件框按一个标准字段查本页条目：那个字段必须真的被这一页的某个字段映射到，
         # 否则输入框问的是一个这页根本不记录的字段——查不到不是「本页没有这个单号」，
         # 是配置错了。只查映射关系，不查数据（渲染器那侧也不许查库）。
+        if spec.key == "external_lookup":
+            source = params.get("source")
+            sections = params.get("sections")
+            def valid_key(value):
+                return isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,47}", value)
+            if not valid_key(source):
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.source", "填写已登记的数据源名称")
+            if (not isinstance(sections, list) or not 1 <= len(sections) <= 6
+                    or not all(valid_key(key) for key in sections) or len(set(sections)) != len(sections)):
+                problems.add("DATA_RULE_VIOLATION", f"{path}.params.sections", "填写 1 至 6 个不同的分区名称")
+
         if spec.key == "lookup_box":
             raw_key_field = params.get("key_field")
             named = raw_key_field.strip() if isinstance(raw_key_field, str) else ""
@@ -607,6 +1208,22 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
                 problems.add("DATA_RULE_VIOLATION", f"{path}.params.key_field",
                              f"key_field {named!r} 没有任何字段映射到它；查件框只能查这一页"
                              f"记下来的标准字段（本页已映射：{sorted(mapped_fields)}）")
+
+        # 图片块（image_block）：地址认 http/https 外链，也认本站取图口 `/images/<id>`
+        # （与 `/files/<id>` 同一道门，打开时再判一次「你能不能读这一页」）。别的一律
+        # 不收：`javascript:` / `data:` 在渲染时也会被丢掉（render.image_src 兜一层），
+        # 但作者不该靠兜底才知道自己写错了；`//host/path` 看着像本站其实是别人的域名，
+        # 同样不收。条目数据里的地址（image_url 字段）校验不到，那一层的兜底在渲染器里。
+        if spec.key == "image_block":
+            raw_src = params.get("src")
+            named = raw_src.strip() if isinstance(raw_src, str) else ""
+            if named:
+                scheme = urlsplit(named).scheme.lower()
+                same_site = not scheme and named.startswith("/") and not named.startswith("//")
+                if scheme not in ("http", "https") and not same_site:
+                    problems.add("DATA_RULE_VIOLATION", f"{path}.params.src",
+                                 "图片地址只能用 http/https 外链或本站的 /images/<id>；这里写的是 "
+                                 f"{named[:40]!r}，留空并改用本页映射到 image_url 的字段也行")
 
         # source_fields must name fields this interface declares. A container
         # carrying source_fields was already refused by the structural gate; do not
@@ -640,6 +1257,52 @@ def fields_by_key(fields: list[dict], key: str) -> dict | None:
         if isinstance(field, dict) and field.get("key") == key:
             return field
     return None
+
+
+def _check_query_references(problems: _Problems, modules: Any,
+                           queries: dict[str, Any]) -> None:
+    for module, path in _iter_modules(modules):
+        if module.get("type") not in {"record_list", "board"}:
+            continue
+        params = _module_params(module)
+        key = params.get("query_key")
+        if key and key not in queries:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.query_key",
+                         f"references unknown query {key!r}")
+
+
+def _check_queries(problems: _Problems, descriptor: dict, field_keys: set[str]) -> None:
+    queries = descriptor.get("queries")
+    if queries is None:
+        return
+    if not isinstance(queries, dict):
+        problems.add("DATA_RULE_VIOLATION", "queries", "queries must be an object keyed by query name")
+        return
+    for key, query in queries.items():
+        path = f"queries[{key}]"
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", key):
+            problems.add("DATA_RULE_VIOLATION", path, "query key must be a lowercase identifier")
+        if not isinstance(query, dict):
+            problems.add("DATA_RULE_VIOLATION", path, "query definition must be an object")
+            continue
+        unknown = set(query) - {"fields", "filter", "search", "sort", "page_size", "show_mine"}
+        if unknown:
+            problems.add("DATA_RULE_VIOLATION", path, f"unsupported query properties: {sorted(unknown)}")
+        fields = query.get("fields", [])
+        if not isinstance(fields, list) or any(not isinstance(item, str) or item not in field_keys for item in fields):
+            problems.add("FIELD_UNKNOWN", f"{path}.fields", "fields must list declared field keys")
+        filters = query.get("filter", [])
+        if not isinstance(filters, list) or any(not isinstance(item, str) or item not in field_keys for item in filters):
+            problems.add("FIELD_UNKNOWN", f"{path}.filter", "filter must list declared field keys")
+        sort = query.get("sort", "reported_at_desc")
+        if sort not in QUERY_SORTS:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.sort", f"sort must be one of {QUERY_SORTS}")
+        size = query.get("page_size", 10)
+        if isinstance(size, bool) or not isinstance(size, int) or not 5 <= size <= 50:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.page_size", "page_size must be an integer from 5 to 50")
+        for flag in ("search", "show_mine"):
+            if flag in query and not isinstance(query[flag], bool):
+                problems.add("DATA_RULE_VIOLATION", f"{path}.{flag}", f"{flag} must be boolean")
 
 
 def _check_v01_only_legacy(problems: _Problems, descriptor: dict, version: str) -> None:
@@ -853,7 +1516,8 @@ def validate_descriptor(descriptor: dict[str, Any],
                         *,
                         strict_v02: bool = True,
                         require_recorded_approval: bool = False,
-                        known_employee_codes: Collection[str] | None = None) -> list[str]:
+                        known_employee_codes: Collection[str] | None = None,
+                        known_page_slugs: Collection[str] | None = None) -> list[str]:
     """Return a list of problems. Empty list means the descriptor may be rendered.
 
     `strict_v02` (default on) makes a v0.2 document use only the v0.2 module
@@ -866,6 +1530,10 @@ def validate_descriptor(descriptor: dict[str, Any],
     signature that this flag demands. Only the paths that publish a file without
     a review turn it on (`/setup/interfaces`, `oams plugin`); the page that
     does get reviewed is signed by the approval itself, not by its author.
+
+    `known_page_slugs` is the slug list of the pages this department has live.
+    A `relation` field must point at one of them; callers without a database pass
+    ``None`` and say in their report that the target went unverified.
 
     `known_employee_codes` is the employee-code list of the company's active
     members. A path that has a database must pass it: a signature only counts
@@ -887,11 +1555,13 @@ def validate_descriptor(descriptor: dict[str, Any],
     _check_department(problems, descriptor, known_org_unit_codes, known_position_codes)
 
     fields, field_keys, by_key, mapped_fields = _check_fields(
-        problems, descriptor, version, strict_v02
+        problems, descriptor, version, strict_v02, known_page_slugs
     )
 
     _check_status_map(problems, descriptor)
     _check_actions(problems, descriptor)
+    _check_operations(problems, descriptor)
+    _check_entry_edit(problems, descriptor, fields)
 
     _check_v01_only_legacy(problems, descriptor, version)
 
@@ -905,9 +1575,13 @@ def validate_descriptor(descriptor: dict[str, Any],
         _check_modules_legacy(problems, modules, fields, field_keys, mapped_fields, produced)
     else:
         # v0.2 lets the structural gate speak for itself (empty / non-list trees).
+        _check_queries(problems, descriptor, field_keys)
         _check_modules_v02(problems, modules, fields, field_keys, mapped_fields,
                            produced, strict_v02, _org_unit_code(descriptor),
-                           emitted_metric_keys(descriptor))
+                           emitted_metric_keys(descriptor),
+                           status_words=(set((descriptor.get("status_map") or {}).keys())
+                                         | set(STANDARD_STATUSES)),
+                           queries=(descriptor.get("queries") if isinstance(descriptor.get("queries"), dict) else {}))
 
     # No executable or credential material anywhere in the document.
     # _walk 收集 (path, key)，由这里决定文案：v0.1 保持原裸格式，v0.2 走
@@ -951,7 +1625,7 @@ __all__ = [
     "CAPABILITIES", "CONTAINER_DEPTH_LIMIT", "CURRENT_SCHEMA_VERSION",
     "DEFAULT_MODULE_TYPES", "DISPLAY_METRIC_PARAMS", "DISPLAY_ONLY",
     "DescriptorError", "FIELD_TYPES", "FORBIDDEN_KEYS", "LEGACY_SCHEMA_VERSION",
-    "MODULE_REGISTRY", "PLATFORM_DERIVED_FIELDS", "REJECT_CODES",
+    "MONEY_CURRENCIES", "MODULE_REGISTRY", "PLATFORM_DERIVED_FIELDS", "REJECT_CODES",
     "REQUIRED_TOP_LEVEL_KEYS",
     "REVIEWED_CAPABILITIES", "SCHEMA_VERSIONS", "STANDARD_FIELDS",
     "STANDARD_FIELD_VOCAB", "STANDARD_STATUSES", "UNIMPLEMENTED_CAPABILITIES",

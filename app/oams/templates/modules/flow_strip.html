@@ -1,15 +1,22 @@
-{#- Display: the funnel as a left-to-right strip, one stage per metric. -#}
+{#- Display: the funnel as a left-to-right strip, one stage per metric.
+
+    标签可以比指标多：只写了 labels 的页面（阶段已经定了、数字还没接）照样把
+    阶段摆出来，值写「—」。什么都不写才是空态。
+-#}
 {% set p = params_of(module) %}
 {% set metrics = as_list(p.get('metrics')) %}
 {% set labels = as_list(p.get('labels')) %}
+{% set stages = metrics | length if (metrics | length) > (labels | length) else (labels | length) %}
 <section class="wh-m wh-display wh-flow-strip" data-type="flow_strip">
-  {% for key in metrics %}
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
+  {% for index in range(stages) %}
   {% if not loop.first %}<svg class="wh-icon wh-icon-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>{% endif %}
-  {% set stage_label = labels[loop.index0] if loop.index0 < (labels | length) else metric_name(key) %}
-  <span class="wh-stage" data-metric="{{ key }}">
+  {% set key = metrics[index] if index < (metrics | length) else None %}
+  {% set stage_label = labels[index] if index < (labels | length) else (metric_name(key) if key else '') %}
+  <span class="wh-stage"{% if key %} data-metric="{{ key }}"{% endif %}>
     <span class="wh-stage-label">{{ stage_label }}</span>
-    <span class="wh-stage-value">{{ aggregate(key) }}</span>
+    <span class="wh-stage-value">{{ aggregate(key) if key else '—' }}</span>
   </span>
   {% endfor %}
-  {% if not metrics %}<p class="wh-empty">还没有绑定流程指标。</p>{% endif %}
+  {% if not stages %}<p class="wh-empty">还没有绑定流程指标。</p>{% endif %}
 </section>

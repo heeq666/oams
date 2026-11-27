@@ -1,10 +1,17 @@
 from collections import Counter
+from contextlib import asynccontextmanager
 from urllib.parse import parse_qs
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+import asyncio
+import base64
+import binascii
 import secrets
+from time import monotonic
+
+from starlette.concurrency import run_in_threadpool
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -14,12 +21,13 @@ import json
 
 from oams import admin_labels
 from oams.config import settings
-from oams.db import connection
-from oams.schemas import (APP_SCOPES, AppCodeCreate, AppRevokeRequest, AppTokenRequest,
-                             AssignmentCreate, GrantCreate, MemberCreate, MemberStatusUpdate, OrgUnitCreate,
+from oams.db import acting_as, connection
+from oams.schemas import (APP_SCOPES, AppCodeCreate, AppRevokeRequest, AppStatusUpdate, AppTokenRequest,
+                             AssignmentCreate, CollabMessageIn, CollabSendIn, GrantCreate,
+                             MemberCreate, MemberStatusUpdate, OrgUnitCreate,
                              PositionConfigCreate, PositionCreate, ReportCreate, ReportRetract,
                              WorkItemCreate, WorkItemUpdate)
-from oams.security import (accessible_org_unit_ids, active_org_unit_ids,
+from oams.security import (APP_PROVIDER_PREFIX, accessible_org_unit_ids, active_org_unit_ids,
                               shared_org_unit_ids,
                               has_all_scope_grant, current_principal,
                               has_company_scope, has_permission, issue_session, principal_for_token,
@@ -28,8 +36,22 @@ from oams.security import (accessible_org_unit_ids, active_org_unit_ids,
                               require_org_unit_access,
                               require_permission, revoke_session)
 from oams.sensitive_fields import MEMBER_READ_FIELDS, project_member_row
+from oams.schema_check import report_schema_drift
 
-app = FastAPI(title="Company OAMS API", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """启动时对一眼库结构：落后就喊一句，不拦启动（连不上库也照常起）。
+
+    老库不会自己跟着 `schema.sql` 变，「代码认的值库里不认」最后表现为一次运行时
+    报错；启动时先说清楚，省掉下一次从报错倒查代码。判据在 `schema_check.py`。
+    """
+
+    report_schema_drift()
+    yield
+
+
+app = FastAPI(title="OAMS API", version="0.2.0", lifespan=lifespan)
 
 
 def audit(conn, actor_id: UUID, event_type: str, subject_type: str, subject_id: UUID, reason: str,
@@ -83,7 +105,7 @@ def writable_org_units(conn, member_id: Any) -> tuple[list[dict[str, Any]], bool
                  and has_permission(conn, member_id, "workforce.reports", "submit"))
     company = has_company_scope(conn, member_id)
     if not can_build:
-        return [], False, "你缺 workforce.reports 的读与提交权限，任何部门都建不了页"
+        return [], False, "缺少 workforce.reports 的读与提交权限：无法在任何部门建页"
     if company:
         rows = conn.execute(
             """SELECT org_unit_id, org_code, name FROM oams.org_units
@@ -109,16 +131,16 @@ def writable_org_units(conn, member_id: Any) -> tuple[list[dict[str, Any]], bool
                 unit["positions"].append({"position_code": position["position_code"],
                                           "title": position["title"]})
     if not units:
-        note = "你不在任何在用的部门里，建不了页——先请管理员把岗位挂到你名下"
+        note = "不在任何在用部门内，无法建页：请管理员先指派岗位"
     elif company:
-        note = "你是公司级管理员，哪个在用部门都能建页"
+        note = "公司级管理员可在任何在用部门建页"
     elif (not active_org_unit_ids(conn, member_id)
           and has_all_scope_grant(conn, member_id, "workforce.reports", "read")):
         # 没有岗位座位、却拿着全公司范围的填报授权：他本来就是公司级角色。
         # 有座位的人不写这句——「只有 GA 一个部门」时这两种情况看起来一模一样。
-        note = "你的授权覆盖所有在用部门，哪个都能建页"
+        note = "授权覆盖所有在用部门，均可在其中建页"
     else:
-        note = "你只能给这些部门建页：" + "、".join(unit["org_code"] for unit in units)
+        note = "仅可在以下部门建页：" + "、".join(unit["org_code"] for unit in units)
     return units, company, note
 
 
@@ -193,16 +215,18 @@ def insert_org_unit(conn, payload: OrgUnitCreate, actor_member_id: Any) -> dict[
         raise HTTPException(status_code=422, detail="parent org unit does not exist")
 
 
-# 409 的两种真相各有自己的机器可读标记（放在响应头里，不进 detail）。
+# 409 的几种真相各有自己的机器可读标记（放在响应头里，不进 detail）。
 #
-# 为什么需要它：两个冲突都走 409，但说的是两件完全不同的事——「这个员工编号已经
-# 有人用了」和「这个岗位已经坐着别人了」。调用方（/setup 建成员那张表单）如果把
-# 两者都翻成前者，第二次把人往同一岗位放的人会被一句假话堵住，回头去改一个根本
-# 没错的编号。detail 是给人看的英文句子，随时可以改措辞，不能当判据；psycopg 抛
-# 出来的约束名在 api 这一层已经变成了 HTTPException，所以在这里把它转成一个稳定
-# 的标记，调用方按标记分，不按字符串分。
+# 为什么需要它：这些冲突都走 409，但说的是几件完全不同的事——「这个员工编号已经
+# 有人用了」「这个岗位已经坐着别人了」「这个人已经有在用主岗了」「这个人这一岗这段
+# 时间已经有安排了」。调用方（/setup 建成员那张表单）如果把几个都翻成同一句，第二次
+# 把人往同一岗位放的人会被一句假话堵住，回头去改一个根本没错的编号。detail 是给人看
+# 的句子，随时可以改措辞，不能当判据；psycopg 抛出来的约束名在 api 这一层已经变成了
+# HTTPException，所以在这里把它转成一个稳定的标记，调用方按标记分，不按字符串分。
 CONFLICT_EMPLOYEE_CODE = "employee_code_taken"
 CONFLICT_POSITION_OCCUPIED = "position_occupied"
+CONFLICT_MEMBER_PRIMARY_TAKEN = "member_primary_taken"
+CONFLICT_ASSIGNMENT_OVERLAP = "assignment_overlap"
 CONFLICT_HEADER = "X-OAMS-Conflict"
 
 
@@ -242,13 +266,35 @@ def insert_assignment(conn, payload: AssignmentCreate, actor_member_id: Any) -> 
         return row
     except UniqueViolation:
         raise _conflict(CONFLICT_EMPLOYEE_CODE, "assignment conflicts with existing data")
-    except ExclusionViolation:
-        # 走到这里几乎总是 schema.sql:753 的
-        # position_assignments_single_primary_per_position（一个岗位同时只能坐一个人）；
-        # 同一个人在同一岗位的两段重叠由 :729 的 position_assignments_no_overlap 挡，
-        # 两条约束说的都是「这段安排和已有安排撞了」，而 /setup 这张表单只会遇到前者
-        # ——它每次都新造成员，成员不可能已在这个岗位上。
+    except ExclusionViolation as exc:
+        # 三种排他约束说的不是一件事，别让它们共用一句话：
+        #   * single_primary_per_position —— 这个岗位同时坐着别人；
+        #   * single_primary_per_member   —— 这个人已经有在用主岗（换岗要先把旧的结束）；
+        #   * no_overlap                  —— 同一个人同一个岗位的两段时间摞在一起。
+        # 判据是约束名（库给的稳定标识），不是异常文本。
+        name = (exc.diag.constraint_name or "") if exc.diag is not None else ""
+        if name == "position_assignments_single_primary_per_member":
+            raise _conflict(CONFLICT_MEMBER_PRIMARY_TAKEN,
+                            "该成员已有一条在用主岗：换岗须先结束原岗"
+                            "（填写结束时间，或改为已结束），再新建。")
+        if name == "position_assignments_no_overlap":
+            raise _conflict(CONFLICT_ASSIGNMENT_OVERLAP,
+                            "该成员在同一时段已在该岗位上：两段任职不可重叠，"
+                            "如需接续，请从上一段结束时间之后开始。")
+        # 走到这里几乎总是 schema.sql 的 position_assignments_single_primary_per_position
+        # （一个岗位同时只能坐一个人）。两条约束说的都是「这段安排和已有安排撞了」，
+        # 而 /setup 这张表单只会遇到这条——它每次都新造成员。
         raise _conflict(CONFLICT_POSITION_OCCUPIED, "overlapping assignment for this member and position")
+    except CheckViolation as exc:
+        name = (exc.diag.constraint_name or "") if exc.diag is not None else ""
+        if name == "position_assignments_acting_max_90_days":
+            raise HTTPException(
+                status_code=422,
+                detail="代理岗位一次最多 90 天：把结束时间放在开始时间之后 90 天以内，"
+                       "到期还要继续代理就再开一条新的。")
+        if name == "position_assignments_check1":
+            raise HTTPException(status_code=422, detail="代理岗位必须写结束时间：代理是临时的，不能没有到期日。")
+        raise
     except ForeignKeyViolation:
         raise HTTPException(status_code=422, detail="member or position does not exist")
 
@@ -640,14 +686,16 @@ def revoke_grant(grant_id: UUID, reason: str,
 # longer true for work items, and acting on it today would mislead you into
 # rebuilding what already works.
 #
-# What IS still missing is a different problem, and it is about *people*, not app
-# tickets: require_permission (security.py:821) calls has_permission without
-# org_unit_id, so for a member holding a department-scoped grant the management
-# endpoints -- /v1/members, /v1/grants, /v1/audit-events -- return company-wide
-# data. Holding the read action there still means read-the-whole-company.
+# The management reads are narrowed by one judgement, and it lives in one place:
+# require_permission still answers only "does this member hold the action", not
+# "over which departments" — so every read endpoint asks readable_org_unit_ids()
+# for its own range. /v1/members and /v1/grants have been narrowed that way since
+# 2026-11-09 (da80474); /v1/audit-events and the /admin/audit page share
+# audit_event_scope() below, because an audit row belongs to a department through
+# its *actor*, not through a column of its own.
 # (App tickets are a separate axis: they are narrowed by APP_ROUTE_WHITELIST
 # below, which keeps them off the admin surface entirely. Do not conflate the two
-# when fixing either.) See docs/architecture/v1-hr-department-scope.md §8.
+# when fixing either.)
 #
 # One deliberate omission: submitting a report does not change the work item's
 # status. The two are kept separate so that appending progress cannot be used to
@@ -1138,15 +1186,79 @@ def insert_position(conn, payload: PositionCreate, actor_member_id: Any) -> dict
     return position
 
 
+# ---------------------------------------------------------------------------
+# The audit trail's department boundary
+#
+# `/v1/audit-events` and `/admin/audit` both come through here: a company-level
+# reader (readable_org_unit_ids -> None) sees everything; anyone else sees only
+# the events whose *actor* was seated in one of their departments at the moment
+# the event happened.
+#
+# Why the actor and not the subject: an audit row is evidence of "who did what",
+# and "who" is the part that cannot be re-pointed. Filtering by subject_type
+# would need one join arm per subject kind (member / position / interface /
+# work_item / interface_entry / app_authorization / session ...), so every new
+# kind of subject is a new way to leak; and subject filtering still would not
+# cover company admins acting *on* a department (the row's subject sits in the
+# department, the actor does not), which is exactly the case a department reader
+# has to be told about — that would force the company rows back in and the
+# narrowing would mean nothing.
+#
+# Three corners, spelled out so the next reader does not have to guess:
+#   - actor_member_id IS NULL (system events: startup, migration, seeds): no
+#     department owns them, so only company-level readers see them.
+#   - the actor held no department at that time (company-level seat, or no seat
+#     yet): same as above — nobody in a department did it.
+#   - an actor who held two seats: one row is enough to make the event visible,
+#     so a department reader may see that person's cross-department action. That
+#     is the record as it stands, not an expansion of their rights.
+#
+# "At that time" is the position_assignments time window, deliberately ignoring
+# assignment.status: a finished assignment is marked 'ended', so filtering on
+# status would drop exactly the events of people who have since left — the ones
+# a department most wants to keep.
+# ---------------------------------------------------------------------------
+
+AUDIT_SCOPE_SQL = """EXISTS (SELECT 1 FROM oams.position_assignments asg
+                               JOIN oams.positions pos USING (position_id)
+                              WHERE asg.member_id = e.actor_member_id
+                                AND asg.starts_at <= e.occurred_at
+                                AND (asg.ends_at IS NULL OR e.occurred_at < asg.ends_at)
+                                AND pos.org_unit_id = ANY(%s))"""
+
+
+def audit_event_scope(conn, member_id: Any) -> tuple[str, list[Any]] | None:
+    """Who may read which audit rows: `None` for a company-level reader, else (sql, params).
+
+    The SQL fragment refers to the audit table by the alias `e`; the caller appends
+    it after `WHERE`. The interface and the page each select their own columns, but
+    this predicate has exactly one copy — a second one would be a second way in.
+    """
+    units = readable_org_unit_ids(conn, member_id, "workforce.audit", "read")
+    if units is None:
+        return None
+    return AUDIT_SCOPE_SQL, [list(units)]
+
+
+def audit_scope_clause(conn, member_id: Any) -> tuple[str, list[Any]]:
+    """`WHERE` 片段 + 参数，给两个入口拼进各自的 SQL（公司级读者拿到空串）。"""
+    scope = audit_event_scope(conn, member_id)
+    if scope is None:
+        return "", []
+    return "WHERE " + scope[0], list(scope[1])
+
+
 @app.get("/v1/audit-events")
-def list_audit_events(limit: int = 100, _actor: dict = Depends(require_permission("workforce.audit", "read"))):
+def list_audit_events(limit: int = 100, actor: dict = Depends(require_permission("workforce.audit", "read"))):
     limit = min(max(limit, 1), 500)
     with connection() as conn:
+        where, params = audit_scope_clause(conn, actor["member_id"])
         return conn.execute(
-            """SELECT event_id, actor_member_id, event_type, subject_type, subject_id, occurred_at, reason,
-                      before_state, after_state, metadata
-               FROM oams.workforce_audit_events ORDER BY occurred_at DESC LIMIT %s""",
-            (limit,),
+            f"""SELECT e.event_id, e.actor_member_id, e.event_type, e.subject_type, e.subject_id,
+                       e.occurred_at, e.reason, e.before_state, e.after_state, e.metadata
+                  FROM oams.workforce_audit_events e {where}
+                 ORDER BY e.occurred_at DESC LIMIT %s""",
+            [*params, limit],
         ).fetchall()
 
 
@@ -1572,7 +1684,7 @@ def rollup_entries(conn, interface_id, metric_key=None, *, company=True):
                  FROM oams.interfaces WHERE interface_id = %s""",
             (interface_id,)).fetchone()
         if not page:
-            return {"available": False, "reason": "找不到这个界面", "entries": [],
+            return {"available": False, "reason": "界面不存在", "entries": [],
                     "metric_key": metric_key, "value": None}
         base = {"available": True, "reason": None, "interface_id": page["interface_id"],
                 "interface_name": page["name"], "metric_key": metric_key, "company": company,
@@ -1584,7 +1696,7 @@ def rollup_entries(conn, interface_id, metric_key=None, *, company=True):
             if binding is None:
                 base.update({
                     "available": False,
-                    "reason": "这个页面没有声明指标 " + str(metric_key) + "，因此没有条目参与它",
+                    "reason": "该页面未声明指标 " + str(metric_key) + "，因此没有条目参与它",
                     "value": None, "entries": [], "entry_count": 0})
                 return base
             rows = _binding_entries(conn, page["interface_id"], binding, company=company)
@@ -1937,8 +2049,11 @@ def _shell_rail(path, nav, departments, dept_active, caps):
     head = path.strip("/").split("/")[0] if path.strip("/") else ""
     items = []
 
-    def add(label, href, on=False):
-        items.append({"label": label, "href": href, "on": bool(on)})
+    def add(label, href, on=False, code="", icon_key=None):
+        # code 只给部门项：模板靠它挑图标（FIN 财务、OPS 运维…），没有就按名字认。
+        # icon_key 是系统管理员自己挑的那颗；空值表示没挑过，仍旧按 code 与名字自动认。
+        items.append({"label": label, "href": href, "on": bool(on), "code": code,
+                      "icon_key": icon_key})
 
     # 建页是「部门页面」那一页上的动作，URL 仍在 /setup 下：它不占左栏，从
     # 「部门页面」上的按钮进去，停在它上面时加亮父项。
@@ -1950,11 +2065,17 @@ def _shell_rail(path, nav, departments, dept_active, caps):
             add("公司总览", "/progress", path.startswith("/progress"))
         for row in departments:
             add(row["name"], "/departments/" + str(row["org_unit_id"]),
-                dept_active == row["org_unit_id"])
+                dept_active == row["org_unit_id"], row.get("org_code") or "",
+                row.get("icon_key"))
     elif head in ("interfaces", "board"):
-        add("汇报汇总", "/interfaces/board", path.startswith("/interfaces/board"))
+        # /interfaces/board 是「汇报汇总」，/interfaces/<编号> 是某一页的详情与预览
+        # ——后者属于「部门页面」，落在它上面时加亮那一项，但不许把 board 抢走。
+        board = path.startswith("/interfaces/board")
+        detail = path.startswith("/interfaces/") and not board
+        add("汇报汇总", "/interfaces/board", board)
         if nav.get("departments"):
-            add("部门页面", "/interfaces", path in ("/interfaces", "/setup/interfaces"))
+            add("部门页面", "/interfaces",
+                path.rstrip("/") in ("/interfaces", "/setup/interfaces") or detail)
     elif head == "reviews":
         # 三条是**三个页面**，不是一页里的三个锚点：左侧栏是二级菜单，菜单项得是
         # 真页面。原来三条都指 /reviews 加锚点，而「待审核」正好就是页面本身，
@@ -1962,7 +2083,7 @@ def _shell_rail(path, nav, departments, dept_active, caps):
         add("待审核", "/reviews", path in ("/reviews", "/reviews/"))
         add("页面设置", "/reviews/settings", path.startswith("/reviews/settings"))
         add("最近决定", "/reviews/decided", path.startswith("/reviews/decided"))
-    elif head in ("settings", "admin", "setup"):
+    elif head in ("settings", "admin", "setup", "apps"):
         # 左栏是二级菜单，只放「点开栏目就能直接看到的那几屏」。「组织与成员」是从
         # 「部门与岗位」上的按钮点进去的**第三级**（URL /setup 也挂在它下面），所以
         # 不在左栏占位置——放进来的话，读起来就像它与父页平起平坐（用户原话：
@@ -1980,74 +2101,87 @@ def _shell_rail(path, nav, departments, dept_active, caps):
         # 收进向导里会让只有授权权的人永远找不到它。
         if caps.get("settings"):
             add("成员与权限", "/admin/grants", path.startswith("/admin/grants"))
+        add("连接 AI", "/apps", head == "apps", icon_key="monitor")
+        add("使用文档", "/settings/help", path.rstrip("/") == "/settings/help", icon_key="files")
     return items
 
 
 @app.middleware("http")
 async def attach_browser_principal(request, call_next):
+    # 这条请求以谁的身份连库：行级安全策略据此判定（见 schema.sql 的 current_member_id）。
+    # 没有登录身份时传 None——策略会当成「谁也不是」，不会因为漏设而放开。
     # Cheap when absent: API callers send no cookie, so no lookup happens at all.
     request.state.member = principal_from_request(request)
-    # The navigation is built from what this person can actually do, so nobody is
-    # shown a door they cannot open -- and nobody has to guess why it is missing.
-    request.state.nav = {"departments": False, "progress": False, "review": False, "admin": False}
-    request.state.dept_rail = []
-    request.state.rail = []
-    request.state.dept_active = None
-    # 协作室入口按钮上的未读数。只在整页渲染时算：htmx 片段不画外壳，算了就是白查。
-    request.state.collab_unread = 0
-    # Highlight the department the URL is inside, so the sidebar shows where you are.
-    parts = [p for p in request.url.path.split("/") if p]
-    if len(parts) >= 2 and parts[0] == "departments":
-        try:
-            request.state.dept_active = UUID(parts[1])
-        except (ValueError, TypeError):
-            request.state.dept_active = None
-    if request.state.member is not None:
-        member_id = request.state.member["member_id"]
-        with connection() as conn:
-            # 进度中心 and 汇报中心 are open to everybody; the pages themselves
-            # decide how much detail each level gets. 页面审核 and 设置 stay behind
-            # their own grants.
-            nav = {
-                "departments": has_permission(conn, member_id, "workforce.reports", "read"),
-                "progress": has_permission(conn, member_id, "workforce.work_items", "read"),
-                "review": has_permission(conn, member_id, "workforce.interfaces", "review"),
-                "admin": has_company_scope(conn, member_id),
-            }
-            request.state.nav = nav
-            # The departments this person may enter, for the progress column.
-            if nav["departments"]:
-                if has_company_scope(conn, member_id):
-                    request.state.dept_rail = conn.execute(
-                        """SELECT org_unit_id, name FROM oams.org_units
-                           WHERE status = 'active' AND unit_type <> 'company' ORDER BY name""").fetchall()
-                else:
-                    # 自己的部门 + 有页面开给我的部门。第二类只在被勾了「查看/编辑」
-                    # 之后才出现，这样「页面设置里给行政部开了查看」在行政部的左栏
-                    # 里真的看得见、进得去，不用背网址。
-                    scoped = set(active_org_unit_ids(conn, member_id))
-                    scoped |= shared_org_unit_ids(conn, member_id)
-                    if scoped:
+    with acting_as(request.state.member["member_id"] if request.state.member else None):
+        # The navigation is built from what this person can actually do, so nobody is
+        # shown a door they cannot open -- and nobody has to guess why it is missing.
+        request.state.nav = {"departments": False, "progress": False, "review": False, "admin": False}
+        request.state.dept_rail = []
+        request.state.rail = []
+        request.state.dept_active = None
+        # 底栏那一排三级页（`web.rail_three` 现算，这一版只有部门这一支）。
+        request.state.rail3 = []
+        # 协作室入口按钮上的未读数。只在整页渲染时算：htmx 片段不画外壳，算了就是白查。
+        request.state.collab_unread = 0
+        # Highlight the department the URL is inside, so the sidebar shows where you are.
+        parts = [p for p in request.url.path.split("/") if p]
+        if len(parts) >= 2 and parts[0] == "departments":
+            try:
+                request.state.dept_active = UUID(parts[1])
+            except (ValueError, TypeError):
+                request.state.dept_active = None
+        if request.state.member is not None:
+            member_id = request.state.member["member_id"]
+            with connection() as conn:
+                # 进度中心 and 汇报中心 are open to everybody; the pages themselves
+                # decide how much detail each level gets. 页面审核 and 设置 stay behind
+                # their own grants.
+                nav = {
+                    "departments": has_permission(conn, member_id, "workforce.reports", "read"),
+                    "progress": has_permission(conn, member_id, "workforce.work_items", "read"),
+                    "review": has_permission(conn, member_id, "workforce.interfaces", "review"),
+                    "admin": has_company_scope(conn, member_id),
+                }
+                request.state.nav = nav
+                # The departments this person may enter, for the progress column.
+                if nav["departments"]:
+                    if has_company_scope(conn, member_id):
                         request.state.dept_rail = conn.execute(
-                            """SELECT org_unit_id, name FROM oams.org_units
-                               WHERE status = 'active' AND org_unit_id = ANY(%s) ORDER BY name""",
-                            (list(scoped),)).fetchall()
-            caps = {
-                "settings": has_permission(conn, member_id, "workforce.grants", "manage"),
-                "audit": has_permission(conn, member_id, "workforce.audit", "read"),
-                "setup": all(has_permission(conn, member_id, resource, "manage")
-                             for resource in ("workforce.grants", "workforce.members",
-                                              "workforce.positions", "workforce.assignments")),
-                "interfaces": has_permission(conn, member_id, "workforce.interfaces", "manage"),
-                "work_items": has_permission(conn, member_id, "workforce.work_items", "read"),
-                "positions": has_permission(conn, member_id, "workforce.positions", "read"),
-            }
-            request.state.rail = _shell_rail(request.url.path, nav, request.state.dept_rail,
-                                             request.state.dept_active, caps)
-            # 徽章只在整页出现。片段响应（/collab 里那几条）不画外壳，跳过这次查询。
-            if request.method == "GET" and not request.url.path.startswith("/collab"):
-                request.state.collab_unread = collab.unread_total(conn, member_id)
-    return await call_next(request)
+                            """SELECT org_unit_id, org_code, name, icon_key FROM oams.org_units
+                               WHERE status = 'active' AND unit_type <> 'company' ORDER BY name""").fetchall()
+                    else:
+                        # 自己的部门 + 有页面开给我的部门。第二类只在被勾了「查看/编辑」
+                        # 之后才出现，这样「页面设置里给行政部开了查看」在行政部的左栏
+                        # 里真的看得见、进得去，不用背网址。
+                        scoped = set(active_org_unit_ids(conn, member_id))
+                        scoped |= shared_org_unit_ids(conn, member_id)
+                        if scoped:
+                            request.state.dept_rail = conn.execute(
+                                """SELECT org_unit_id, org_code, name, icon_key FROM oams.org_units
+                                   WHERE status = 'active' AND org_unit_id = ANY(%s) ORDER BY name""",
+                                (list(scoped),)).fetchall()
+                caps = {
+                    "settings": has_permission(conn, member_id, "workforce.grants", "manage"),
+                    "audit": has_permission(conn, member_id, "workforce.audit", "read"),
+                    "setup": all(has_permission(conn, member_id, resource, "manage")
+                                 for resource in ("workforce.grants", "workforce.members",
+                                                  "workforce.positions", "workforce.assignments")),
+                    "interfaces": has_permission(conn, member_id, "workforce.interfaces", "manage"),
+                    "work_items": has_permission(conn, member_id, "workforce.work_items", "read"),
+                    "positions": has_permission(conn, member_id, "workforce.positions", "read"),
+                }
+                request.state.rail = _shell_rail(request.url.path, nav, request.state.dept_rail,
+                                                 request.state.dept_active, caps)
+                # 底栏那一排三级页：只在整页 GET 上算，片段不画外壳。
+                # 活动三屏自己也带底栏那一项，所以 /activities 一起算。
+                if request.method == "GET" and request.url.path.startswith(
+                        ("/departments/", "/pages/", "/activities")):
+                    request.state.rail3 = web_ui.rail_three(conn, request.state.member,
+                                                            request.url.path)
+                # 徽章只在整页出现。片段响应（/collab 里那几条）不画外壳，跳过这次查询。
+                if request.method == "GET" and not request.url.path.startswith("/collab"):
+                    request.state.collab_unread = collab.unread_total(conn, member_id)
+        return await call_next(request)
 
 
 # ---------------------------------------------------------------------------
@@ -2065,7 +2199,8 @@ async def attach_browser_principal(request, call_next):
 # 所以不存在「这个应用能看全公司」这种范围。
 # ---------------------------------------------------------------------------
 
-APP_PROVIDER_PREFIX = "connected-app:"
+#: 接入方票的 `auth_provider` 前缀在 `security.APP_PROVIDER_PREFIX`——`principal_for_token`
+#: 按它认应用状态，两处必须是同一个值，所以这里只引用、不再定义一份。
 #: 码本身的寿命：拿码的人要在 10 分钟内打开它。
 APP_CODE_TTL_SECONDS = 600
 #: 人点过允许之后，应用有 10 分钟把票换走（码仍然是原来那个码）。
@@ -2078,10 +2213,30 @@ APP_SCOPE_LABELS = {
     "entries:read:dept": "读本部门的填报条目",
     "interfaces:draft": "新建草稿页面并送审",
     "entries:write": "往本部门页面里填报条目",
-    "interfaces:review": "替你签页面审核",
+    "interfaces:review": "代为签署页面审核",
     "work_items:read:dept": "读本部门的工作项",
-    "reports:submit": "替你申报进度",
+    "reports:submit": "代为申报进度",
+    # 协作室是「人跟 AI 一起说话」的地方：读会话与发言故意分成两个范围，因为
+    # 「看群」和「以我的名义说话」不应当一次勾选绑在一起。
+    "collab:read": "读协作室",
+    "collab:post": "代为发言",
+    "queries:execute": "执行页面已声明的只读查询",
 }
+
+
+# 左栏部门图标能挑哪几个：这份清单是**唯一一处的口径**，服务端校验与模板画图标
+# 都读它（web 把它原样塞进设置页上下文）。
+#
+# 只收 Lucide 里真有、且语义分得开的名字：部门多半是「钱、人、机器、货、人脉、
+# 章、书本」这几种行当，凑一堆近义图标等于让人挑半天还挑错。空串不在表里——
+# 它表示「不挑，按代码自动认」，单独当合法值处理。
+DEPARTMENT_ICON_KEYS = (
+    "wallet", "banknote", "calculator", "building-2", "building", "monitor",
+    "server", "wrench", "settings", "users", "user-round", "megaphone",
+    "headset", "scale", "shopping-cart", "package", "truck", "palette",
+    "factory", "flask-conical", "briefcase", "shield-check", "graduation-cap",
+    "heart-pulse", "coffee", "globe", "layers", "box",
+)
 
 
 def app_id_of(principal: dict[str, Any] | None) -> str | None:
@@ -2116,10 +2271,10 @@ def require_app_scope(principal: dict[str, Any] | None, scope: str):
         return None
     authorization = live_app_authorization(principal)
     if authorization is None:
-        raise HTTPException(status_code=403, detail="这张票的授权已被撤销或已到期")
+        raise HTTPException(status_code=403, detail="该授权已被撤销或已到期")
     if scope not in (authorization["scopes"] or []):
         label = APP_SCOPE_LABELS.get(scope, scope)
-        raise HTTPException(status_code=403, detail=f"这个接入方没有被允许「{label}」")
+        raise HTTPException(status_code=403, detail=f"该接入方未获授权「{label}」")
     return authorization
 
 
@@ -2151,12 +2306,30 @@ APP_ROUTE_WHITELIST: tuple[tuple[str, str], ...] = (
     ("POST", "/v1/interfaces/{interface_id}/review"),
     ("GET", "/v1/interfaces/{interface_id}/entries"),
     ("POST", "/v1/interfaces/{interface_id}/entries"),
+    ("PATCH", "/v1/interfaces/{interface_id}/entries/{entry_id}"),
+    # 让 AI 自己找得到页、点得动记录上的动作：前者是读页面清单（部门范围内），
+    # 后者和网页那颗「通过／驳回」共用 `_apply_entry_action`，票的面子就是人的面子。
+    ("GET", "/v1/pages"),
+    ("POST", "/v1/interfaces/{interface_id}/entries/{entry_id}/actions"),
+    # 凭证文件：挂一份、再打开一份。上传与下载都按「能不能读这一页的条目」判，
+    # 所以票能开的等于这个人能开的；地址本身不是通行证。
+    ("POST", "/v1/interfaces/{interface_id}/entries/{entry_id}/files"),
+    ("GET", "/files/{file_id}"),
     # 工作项与进展：让 AI 能替人报进度。**只读工作项、只写进展**——
     # `POST /v1/work-items`（建工作项）故意留在外面：工作项是组织对「该做什么」的
     # 判断，放进票里，看板就会长出一个 AI 自己想象出来的任务清单。
     ("GET", "/v1/work-items"),
     ("GET", "/v1/work-items/{work_item_id}/reports"),
     ("POST", "/v1/work-items/{work_item_id}/reports"),
+    # 协作室：AI 替人看群、发一句。读与发是两个范围（`collab:read` / `collab:post`），
+    # 各自在端点里 require_app_scope 再收一层。会话本身谁能看仍由 `collab.can_see`
+    # 判——票只决定「这个应用被允许做这两件事」，不扩大这个人能进的群。
+    ("GET", "/v1/collab/threads"),
+    ("GET", "/v1/collab/threads/{thread_id}/messages"),
+    ("POST", "/v1/collab/threads/{thread_id}/messages"),
+    ("POST", "/v1/collab/messages"),
+    # 页面声明式查询：外部来源与内部条目分别再检查 queries:execute / entries:read:dept，且均要求页面查看权。
+    ("POST", "/v1/interfaces/{interface_id}/queries/{module_key}"),
     # 工作台表单那六个出口：历史上就是应用票能走的（也各自 require_app_scope）。
     # 票若被塞进 cookie 去开页面，能到的地方与这里一模一样，不多一分。
     ("POST", "/departments/{org_unit_id}/new"),
@@ -2231,17 +2404,33 @@ async def block_routes_outside_app_whitelist(request: Request, call_next):
             return await call_next(request)
         return JSONResponse(
             status_code=403,
-            content={"detail": "这张票没有被允许做这件事：它能做的只有建草稿页、读条目、"
-                               "往本部门页面里记条目、送审，以及查看自己的授权。"},
+            content={"detail": "本次授权不包含该操作：当前仅可建草稿页、读条目、"
+                               "往本部门页面记录条目、送审，以及查看自身授权。"},
         )
     cookie_token = request.cookies.get(settings.web_session_cookie, "")
     if cookie_token and app_id_of(principal_for_token(cookie_token)) is not None:
         return JSONResponse(
             status_code=403,
-            content={"detail": "接入方的票不能当浏览器会话用：它只能打 JSON 出口"
-                               "（请求头带 Authorization: Bearer），打不开工作台的页面。"},
+            content={"detail": "接入方的授权不能当浏览器会话使用：仅可调用 JSON 接口"
+                               "（请求头带 Authorization: Bearer），不可打开工作台页面。"},
         )
     return await call_next(request)
+
+
+@app.middleware("http")
+async def refuse_to_be_framed_elsewhere(request: Request, call_next):
+    """反过来的那半条：**我们的页面不许被别的站嵌**（X-Frame-Options: SAMEORIGIN）。
+
+    前半条在 `render.embed_state`：本页里嵌别人时，同源地址不画 iframe，只给一句话。
+    这一条是另一半：外部站点把 OAMS 页面塞进它的 iframe 时，浏览器直接不画。少了这一
+    半，外面就能套一层「看着像 OAMS」的壳骗人点按钮。
+
+    注册得最晚，于是它在最外层：403/404 这类由别的中间件直接返回的响应也带得上——被嵌
+    的风险与状态码无关。
+    """
+    response = await call_next(request)
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    return response
 
 
 def _six_digit_code(conn) -> str:
@@ -2274,14 +2463,14 @@ def create_app_code(payload: AppCodeCreate, request: Request):
                 "INSERT INTO oams.connected_apps (name, status) VALUES (%s, 'active') RETURNING app_id",
                 (name,)).fetchone()
         elif app_row["status"] != "active":
-            raise HTTPException(status_code=409, detail="这个应用已被停用")
+            raise HTTPException(status_code=409, detail="该应用已停用")
         pending = conn.execute(
             """SELECT count(*) AS n FROM oams.app_codes
                 WHERE app_id = %s AND approved_at IS NULL AND expires_at > now()""",
             (app_row["app_id"],)).fetchone()["n"]
         if pending >= 5:
             # 码是让人点一次的东西，不是队列：攒着只会让人分不清哪一个是刚才那个。
-            raise HTTPException(status_code=429, detail="这个应用已经有 5 个还没用掉的码，先让人处理或等它们过期")
+            raise HTTPException(status_code=429, detail="该应用已有 5 个未使用的码：请先处理，或等待其过期。")
         code = _six_digit_code(conn)
         expires_at = now + timedelta(seconds=APP_CODE_TTL_SECONDS)
         conn.execute(
@@ -2313,18 +2502,18 @@ def exchange_app_token(payload: AppTokenRequest):
                  FROM oams.app_codes c JOIN oams.connected_apps p USING (app_id)
                 WHERE c.code = %s""", (code,)).fetchone()
         if row is None:
-            raise HTTPException(status_code=404, detail="没有这个码")
+            raise HTTPException(status_code=404, detail="此码不存在")
         now = datetime.now(timezone.utc)
         if row["token_issued_at"] is not None:
-            raise HTTPException(status_code=409, detail="这个码已经换过票了，要再连就重新取一个码")
+            raise HTTPException(status_code=409, detail="此码已换取过授权：如需重新连接，请再次获取。")
         if row["approved_at"] is None:
             if row["expires_at"] <= now:
-                raise HTTPException(status_code=410, detail="这个码已经过期，重新取一个")
-            raise HTTPException(status_code=409, detail="这个码还没有人点允许")
+                raise HTTPException(status_code=410, detail="此码已过期，请重新获取。")
+            raise HTTPException(status_code=409, detail="此码尚无成员授权。")
         if now >= row["approved_at"] + timedelta(seconds=APP_TOKEN_EXCHANGE_SECONDS):
-            raise HTTPException(status_code=410, detail="人点允许之后要在 10 分钟内换票，这个码已作废")
+            raise HTTPException(status_code=410, detail="成员授权后须在 10 分钟内换取授权，此码已作废。")
         if row["app_status"] != "active":
-            raise HTTPException(status_code=409, detail="这个应用已被停用")
+            raise HTTPException(status_code=409, detail="该应用已停用")
         authorization = conn.execute(
             "SELECT * FROM oams.app_authorizations WHERE authorization_id = %s",
             (row["authorization_id"],)).fetchone()
@@ -2339,7 +2528,7 @@ def exchange_app_token(payload: AppTokenRequest):
         str(authorization["member_id"]),
         provider=f"{APP_PROVIDER_PREFIX}{row['app_id']}",
         expires_at=authorization["valid_until"],
-        reason=f"接入方「{row['app_name']}」凭一次码换到了票")
+        reason=f"接入方「{row['app_name']}」凭一次码换取授权")
     with connection() as conn:
         conn.execute("UPDATE oams.app_codes SET token_issued_at = now() WHERE code = %s", (code,))
         conn.execute(
@@ -2354,6 +2543,138 @@ def exchange_app_token(payload: AppTokenRequest):
         "scope_labels": {scope: APP_SCOPE_LABELS.get(scope, scope) for scope in (authorization["scopes"] or [])},
         "authorization_id": str(authorization["authorization_id"]),
     }
+
+
+# ---------------------------------------------------------------------------
+# 已连接应用总览（2026-11-16）
+#
+# 「我的授权」那页只回答「我允许过谁」；管理员要的是另一张表：公司里连了哪些应用、
+# 各自连着几个还在用的人、最近一次换票是什么时候、要不要停。停用不是删授权：
+# 授权留着，票当场作废，启用之后那个人还能接着用原来那一票——所以改的是
+# `connected_apps.status`，不是 `app_authorizations`。
+# ---------------------------------------------------------------------------
+
+
+def require_company_app_admin(
+        actor: dict = Depends(require_permission("workforce.grants", "manage"))) -> dict:
+    """总览与停用只给公司级管理员。
+
+    部门级 `workforce.grants/manage` 管的是「自己部门里的人与权」，管不到全公司的
+    接入方名单；所以这里比 `require_permission` 再多问一句 `has_company_scope`。
+    """
+
+    with connection() as conn:
+        if not has_company_scope(conn, actor["member_id"]):
+            raise HTTPException(status_code=403, detail="只有公司级管理员能查看和停用已连接应用")
+    return actor
+
+
+@app.get("/v1/apps")
+def list_connected_apps(actor: dict = Depends(require_company_app_admin)):
+    """公司里连了哪些应用：几个人在连、最近一次换票、谁建的、什么时候建的。
+
+    `authorized_members` 数的是「未撤销且未过期」的授权（还在用的人）；
+    `last_token_issued_at` 取这个应用所有授权里的最大值——那是「最近被用过」，
+    撤销过授权不代表它没被用过，所以这一列不看 `revoked_at`。
+    """
+
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT p.app_id, p.name, p.status, p.created_at,
+                      (SELECT count(*) FROM oams.app_authorizations a
+                        WHERE a.app_id = p.app_id AND a.revoked_at IS NULL
+                          AND a.valid_until > now()) AS authorized_members,
+                      (SELECT max(a.last_token_issued_at) FROM oams.app_authorizations a
+                        WHERE a.app_id = p.app_id) AS last_token_issued_at,
+                      m.display_name AS owner_name
+                 FROM oams.connected_apps p
+                 LEFT JOIN oams.workforce_members m ON m.member_id = p.owner_member_id
+                ORDER BY last_token_issued_at DESC NULLS LAST, p.created_at DESC"""
+        ).fetchall()
+    apps = [dict(row) for row in rows]
+    return {"apps": apps, "total": len(apps)}
+
+
+@app.post("/v1/apps/{app_id}/status")
+def set_connected_app_status(app_id: UUID, payload: AppStatusUpdate,
+                             actor: dict = Depends(require_company_app_admin)):
+    """停用 / 启用一个应用：理由必填，停用当场吊销它手里所有票，并留一条审计。
+
+    两道一起做，缺一都是洞：先把 `workforce_sessions` 里这个应用的票全部吊销，
+    再靠 `security.principal_for_token` 认应用状态——有人漏吊销一张、或者以后
+    别处又签发了一张，票也进不来。`connected_apps.revoked_at` 这一列不动：
+    「停用」是可逆开关，那一列留给永久撤下。
+    """
+
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=422,
+                            detail="停用或启用均须填写理由：说明本次状态变更的原因。")
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT app_id, name, status FROM oams.connected_apps WHERE app_id = %s FOR UPDATE",
+            (app_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="应用不存在：请核对地址中的编号。")
+        previous = row["status"]
+        changed = previous != payload.status
+        sessions_revoked = 0
+        if changed:
+            if payload.status == "disabled":
+                killed = conn.execute(
+                    """UPDATE oams.workforce_sessions SET revoked_at = now()
+                        WHERE auth_provider = %s || %s::text AND revoked_at IS NULL
+                        RETURNING session_id""",
+                    (APP_PROVIDER_PREFIX, str(app_id))).fetchall()
+                sessions_revoked = len(killed)
+            conn.execute("UPDATE oams.connected_apps SET status = %s WHERE app_id = %s",
+                         (payload.status, app_id))
+            verb = "停用" if payload.status == "disabled" else "启用"
+            event = "app.status.disabled" if payload.status == "disabled" else "app.status.enabled"
+            audit(conn, actor["member_id"], event, "connected_app", app_id,
+                  f"{verb}应用「{row['name']}」。理由：{reason}",
+                  {"status": payload.status, "previous_status": previous,
+                   "sessions_revoked": sessions_revoked},
+                  before={"status": previous},
+                  metadata={"app_id": str(app_id), "app_name": row["name"]})
+    return {"app_id": str(app_id), "name": row["name"], "status": payload.status,
+            "previous_status": previous, "sessions_revoked": sessions_revoked,
+            "changed": changed, "reason": reason}
+
+
+def set_department_icon(org_unit_id: UUID, icon_key: str,
+                        actor: dict = Depends(require_company_app_admin)) -> dict:
+    """给一个部门挑左栏图标；空串表示「不挑了，回到自动认」。
+
+    改的是全站导航的视觉，所以判据与 `/settings/apps` 同一道：公司级管理员。
+    键名在这里对着 `DEPARTMENT_ICON_KEYS` 核一遍，库里不设 CHECK——界面那份图标
+    清单会随界面增删，让库跟着约束走，等于每加一颗图标都要改一次库。
+    """
+    key = (icon_key or "").strip()
+    if key and key not in DEPARTMENT_ICON_KEYS:
+        raise HTTPException(status_code=422,
+                            detail="图标不存在：请从给定图标中选择，或选择「自动认」。")
+    with connection() as conn:
+        row = conn.execute(
+            """SELECT org_unit_id, name, icon_key FROM oams.org_units
+                WHERE org_unit_id = %s FOR UPDATE""", (org_unit_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="部门不存在：请核对地址中的编号。")
+        previous = row["icon_key"]
+        changed = (previous or "") != key
+        if changed:
+            conn.execute(
+                """UPDATE oams.org_units SET icon_key = NULLIF(%s, ''), updated_at = now()
+                    WHERE org_unit_id = %s""", (key, org_unit_id))
+            if key:
+                reason = f"把「{row['name']}」的图标改成 {key}"
+            else:
+                reason = f"把「{row['name']}」的图标改回自动认"
+            audit(conn, actor["member_id"], "dept.icon.changed", "org_unit", org_unit_id,
+                  reason, {"icon_key": key or None}, before={"icon_key": previous},
+                  metadata={"org_unit_id": str(org_unit_id), "org_name": row["name"]})
+    return {"org_unit_id": str(org_unit_id), "name": row["name"], "icon_key": key or None,
+            "previous_icon_key": previous, "changed": changed}
 
 
 def _api_or_browser_principal(request: Request) -> dict[str, Any]:
@@ -2413,7 +2734,7 @@ def revoke_authorization(conn, actor_member_id, authorization_id, reason: str, *
         if app_ticket:
             raise HTTPException(
                 status_code=403,
-                detail="这张票只能断开它自己那条授权：别人的授权得那个人自己在工作台上断开")
+                detail="本次授权仅可断开自身授权：他人的授权须由本人在工作台断开。")
         if not has_company_scope(conn, actor_member_id):
             raise HTTPException(status_code=403, detail="只有被代表的本人或公司管理员能撤销")
     if row["revoked_at"] is not None:
@@ -2429,10 +2750,10 @@ def revoke_authorization(conn, actor_member_id, authorization_id, reason: str, *
     actor = conn.execute(
         "SELECT display_name FROM oams.workforce_members WHERE member_id = %s",
         (actor_member_id,)).fetchone()
-    who = actor["display_name"] if actor else "某人"
+    who = actor["display_name"] if actor else "未知成员"
     audit(conn, actor_member_id, "app.authorization.revoked", "app_authorization",
           authorization_id,
-          f"通过 {row['app_name']} 代表 {who} 撤销授权（同时吊销 {len(killed)} 张票）",
+          f"通过 {row['app_name']} 代表 {who} 撤销授权（同时吊销 {len(killed)} 个授权会话）",
           {"app_id": str(row["app_id"]), "scopes": list(row["scopes"] or []),
            "sessions_revoked": len(killed), "reason": reason},
           metadata={"app_id": str(row["app_id"]), "app_name": row["app_name"]})
@@ -2452,4 +2773,240 @@ def revoke_app_authorization(authorization_id: UUID, payload: AppRevokeRequest |
             "sessions_revoked": killed_count}
 
 
+# ---------------------------------------------------------------------------
+# 协作室的 JSON 出口：让 AI 也能在群里看见、说一句
+#
+# 「谁能进哪个会话」只有一处判据——`collab.can_see`（页面在用它，写消息前的检查在
+# 用它，这两个端点在用它）。这里**不重写**那条判断：票的范围只回答「这个应用被允许
+# 读 / 发这两件事」，能不能进某个群仍看这个人自己的岗位与页面审核权。
+#
+# 发出去的行以 agent 身份落库（`author_kind='agent'`，`agent_model` 写客户端标识，
+# 例如 opencode）：人在页面上看到的是「这条是 AI 代谁说的」，不是装成人说的话。
+# 门票没有 `collab:post` 就 403——「看群」和「以我的名义说话」是两件事，不能一次
+# 勾选绑在一起。
+# ---------------------------------------------------------------------------
 
+
+def _resolve_mentions(conn, values: Any) -> list[str]:
+    """把 @ 到的人换成 member_id：认成员编号，也认工号；认不出的点名报错。
+
+    不静默丢弃：@ 了谁却没落进 mentions，等于叫了人又假装没叫——人不会收到提醒，
+    发消息的 AI 还以为叫到了。
+    """
+    resolved: list[str] = []
+    unknown: list[str] = []
+    for raw in values or []:
+        text = str(raw).strip()
+        if not text:
+            continue
+        row = None
+        try:
+            candidate = UUID(text)
+        except ValueError:
+            candidate = None
+        if candidate is not None:
+            row = conn.execute(
+                "SELECT member_id FROM oams.workforce_members WHERE member_id = %s",
+                (candidate,)).fetchone()
+        if row is None:
+            row = conn.execute(
+                "SELECT member_id FROM oams.workforce_members WHERE employee_code = %s",
+                (text,)).fetchone()
+        if row is None:
+            unknown.append(text)
+        elif str(row["member_id"]) not in resolved:
+            resolved.append(str(row["member_id"]))
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail="这几个人没对上（成员编号或工号都查不到）：" + "、".join(unknown))
+    return resolved
+
+
+def _collab_message_row(message: dict[str, Any], thread_id: Any) -> dict[str, Any]:
+    """一条消息的对外形状。`post_message` 的幂等路径只回四个字段，所以一律 .get。"""
+    return {"message_id": str(message["message_id"]),
+            "thread_id": str(thread_id),
+            "seq": message["seq"],
+            "author_id": str(message["author_id"]) if message.get("author_id") else None,
+            "author_name": message.get("author_name"),
+            "author_kind": message.get("author_kind"),
+            "agent_model": message.get("agent_model"),
+            "body": message.get("body"),
+            "mentions": list(message.get("mentions") or []),
+            "reply_to_seq": message.get("reply_to_seq"),
+            "created_at": message.get("created_at"),
+            "attachments": list(message.get("attachments") or [])}
+
+
+@app.get("/v1/collab/threads")
+def list_collab_threads(principal: dict = Depends(current_principal)):
+    """我进得去的会话：管理群、交流群、私聊，最近有人说话的排在前面。
+
+    **还没人说过话的群也列出来**，但 `thread_id` 是 null——会话是在第一次发消息时
+    才建的（`collab.visible_objects` 的 docstring 写着这个约定：点进去才会建）。
+    读一次不该在库里留下行，所以这里只把「怎么进去」告诉调用方：看 `target`，
+    发的时候把整个 `target` 交给 `POST /v1/collab/messages`。
+
+    `unread` 只算「别人说的」——自己发的不算未读，与页面侧栏一致。
+    """
+    require_app_scope(principal, "collab:read")
+    with connection() as conn:
+        rows = list(collab.visible_objects(conn, principal["member_id"]))
+        rows += list(collab.visible_dms(conn, principal["member_id"]))
+    threads = [{"thread_id": str(row["thread_id"]) if row.get("thread_id") else None,
+                "kind": row["kind"],
+                "kind_label": collab.KIND_LABELS.get(row["kind"], row["kind"]),
+                "title": row["title"],
+                "target": _collab_target_of(row, principal["member_id"]),
+                "unread": int(row.get("unread") or 0),
+                "last_message": row.get("last_body"),
+                "last_at": row.get("last_at")}
+               for row in rows]
+    threads.sort(key=lambda item: item["last_at"] or datetime.min.replace(tzinfo=timezone.utc),
+                 reverse=True)
+    return {"threads": threads}
+
+
+def _collab_target_of(row: dict, member_id: Any) -> dict:
+    """从侧栏那一行取出「怎么进这个会话」：会话存在时用 thread_id，不存在时用这个。"""
+
+    if row["kind"] == collab.KIND_MANAGE:
+        return {"kind": "manage", "org_unit_id": str(row["org_unit_id"])}
+    if row["kind"] == collab.KIND_FILL:
+        return {"kind": "fill", "interface_id": str(row["interface_id"])}
+    # 私聊的 target 永远是「对方」：两端存的是 member_a / member_b，别把本人当成对方
+    peer = row.get("peer_id")
+    if peer is None:
+        peer = (row["member_b"] if str(row["member_a"]) == str(member_id) else row["member_a"])
+    return {"kind": "dm", "peer_member_id": str(peer)}
+
+
+@app.get("/v1/collab/threads/{thread_id}/messages")
+async def read_collab_messages(thread_id: UUID, before_seq: int | None = None, limit: int = 30,
+                               after_seq: int | None = None, wait_seconds: int = 0,
+                               principal: dict = Depends(current_principal)):
+    """按序读取；等待只对增量游标开放，不标已读。"""
+    require_app_scope(principal, "collab:read")
+    if ((before_seq is not None and after_seq is not None)
+            or any(n is not None and not 0 <= n < 2**63 for n in (before_seq, after_seq))
+            or not 0 <= wait_seconds <= 10 or (wait_seconds and after_seq is None)):
+        raise HTTPException(status_code=422, detail="游标或等待时间无效。")
+    limit = min(max(limit, 1), 100)
+    deadline = monotonic() + wait_seconds
+    while True:
+        result = await run_in_threadpool(_read_collab_batch, thread_id, principal,
+                                         before_seq, after_seq, limit)
+        remaining = deadline - monotonic()
+        if result["messages"] or remaining <= 0:
+            return result
+        await asyncio.sleep(min(remaining, 1))
+
+
+def _read_collab_batch(thread_id, principal, before_seq, after_seq, limit):
+    with connection() as conn:
+        thread = collab.get_thread(conn, thread_id)
+        if thread is None or thread["status"] != "active":
+            raise HTTPException(status_code=404, detail="会话不存在")
+        if not collab.can_see(conn, principal["member_id"], thread):
+            raise HTTPException(status_code=403, detail="该会话未获授权访问")
+        header = collab.thread_header(conn, principal["member_id"], thread)
+        messages = collab.list_messages(conn, thread_id, before_seq=before_seq, after_seq=after_seq, limit=limit)
+    return {"thread": {"thread_id": str(thread_id), "kind": header["kind"],
+                       "kind_label": header["kind_label"], "title": header["title"],
+                       "subtitle": header.get("subtitle"),
+                       "member_count": header.get("member_count")},
+            "messages": [_collab_message_row(message, thread_id) for message in messages]}
+
+
+def _send_into_thread(conn, thread: dict, principal: dict, payload: CollabMessageIn) -> dict:
+    """把一句发进这个会话；两个 POST 入口共用这一条路径，判据不写两遍。"""
+
+    agent_model = (payload.agent_model or "").strip() or None
+    image = None
+    if payload.image is not None:
+        try:
+            image = (payload.image.filename, base64.b64decode(
+                payload.image.content_base64, validate=True))
+        except (ValueError, binascii.Error) as error:
+            raise HTTPException(status_code=422, detail="图片内容不是有效的标准 Base64。") from error
+    if not (payload.body or "").strip() and image is None:
+        raise HTTPException(status_code=422, detail="消息不能是空的，请写点内容或附上一张图片。")
+    if image is not None:
+        from oams import files as collab_files
+        try:
+            collab_files.check_collab_image(image[1])
+        except collab_files.FileRefused as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+    if app_id_of(principal) is not None and agent_model is None:
+        raise HTTPException(
+            status_code=422,
+            detail="AI 代发要写明是哪个客户端：agent_model 给一个标识，例如 opencode")
+    if not collab.can_see(conn, principal["member_id"], thread):
+        raise HTTPException(status_code=403, detail="该会话未获授权访问")
+    mentions = _resolve_mentions(conn, payload.mentions)
+    try:
+        message = collab.post_message(
+            conn, thread, principal["member_id"], payload.body,
+            client_msg_id=payload.client_msg_id,
+            author_kind="agent" if agent_model else "human",
+            agent_model=agent_model, mentions=mentions, reply_to_seq=payload.reply_to_seq,
+            image=image)
+    except collab.CollabError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    # 幂等命中时 post_message 只回四个字段：这一条本来就属于这个会话、这个人。
+    message = {"thread_id": thread["thread_id"], "author_id": principal["member_id"],
+               "author_name": principal["display_name"],
+               "author_kind": "agent" if agent_model else "human",
+               "agent_model": agent_model, "mentions": mentions, **message}
+    return _collab_message_row(message, thread["thread_id"])
+
+
+@app.post("/v1/collab/threads/{thread_id}/messages")
+def post_collab_message(thread_id: UUID, payload: CollabMessageIn,
+                        principal: dict = Depends(current_principal)):
+    """往已有的会话里发一句。门票发的落 `author_kind='agent'`，`agent_model` 必填。
+
+    `client_msg_id` 重复提交不会变成两条：同一个人在同一会话里重发同一个 id，
+    拿回来的是原来那条（网络重试不该让群里出现两遍同样的话）。
+    """
+    require_app_scope(principal, "collab:post")
+    with connection() as conn:
+        thread = collab.get_thread(conn, thread_id)
+        if thread is None or thread["status"] != "active":
+            raise HTTPException(status_code=404, detail="会话不存在")
+        message = _send_into_thread(conn, thread, principal, payload)
+    return {"message": message}
+
+
+@app.post("/v1/collab/messages")
+def post_collab_message_by_target(payload: CollabSendIn,
+                                  principal: dict = Depends(current_principal)):
+    """还没建会话的群也能说话：按 `target` 建好会话再发（建会话的判权在 collab 里）。
+
+    `target` 抄 `GET /v1/collab/threads` 里那一项，别自己拼。管理群要部门管理员、
+    交流群要能访问这一页、私聊不能跟自己聊——这几条 `collab.ensure_thread` 原本就在判，
+    这里不重写。
+    """
+    require_app_scope(principal, "collab:post")
+    target = payload.target
+    fields: dict = {}
+    for name, key in (("org_unit_id", "org_unit_id"), ("interface_id", "interface_id"),
+                      ("peer_member_id", "peer_id")):
+        raw = getattr(target, name)
+        if raw is None:
+            continue
+        try:
+            fields[key] = UUID(str(raw))
+        except ValueError as error:
+            raise HTTPException(
+                status_code=422,
+                detail=f"target 里的 {name} 不是有效编号：{raw}") from error
+    with connection() as conn:
+        try:
+            thread = collab.ensure_thread(conn, principal["member_id"],
+                                          kind=target.kind, **fields)
+        except collab.CollabError as error:
+            raise HTTPException(status_code=403, detail=str(error)) from error
+        message = _send_into_thread(conn, thread, principal, payload)
+    return {"message": message}

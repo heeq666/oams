@@ -30,7 +30,9 @@
   }
 
   function isEnhanceable(el) {
-    return el && el.tagName === 'SELECT' && !el.multiple && el.size <= 1 && !el.disabled && !coarsePointer();
+    return el && el.tagName === 'SELECT' && !el.multiple && el.size <= 1 && !el.disabled &&
+      !coarsePointer() && !!window.whPopover &&
+      (!el.closest('dialog[open]') || typeof HTMLElement.prototype.showPopover === 'function');
   }
 
   function optionsOf(select) {
@@ -70,17 +72,26 @@
     if (restoreFocus !== false && select) select.focus({ preventScroll: true });
   }
 
+  // 高亮一行：只管「哪一行现在是当前行」——去掉旧行的高亮、给新行加上、
+  // 把 aria-activedescendant 指过去。鼠标移上去与键盘上下都走这里，
+  // 两条路的当前行永远是同一个（否则鼠标停在 B、按回车提交的是 A）。
+  function highlight(index) {
+    var row = rows[index];
+    if (!row || row.disabled) return;
+    if (rows[active] && rows[active] !== row) rows[active].classList.remove('is-active');
+    active = index;
+    row.classList.add('is-active');
+    if (owner && row.id) owner.setAttribute('aria-activedescendant', row.id);
+  }
+
   function setActive(index) {
     if (!rows.length) return;
     var step = index < active ? -1 : 1;
     var next = index;
     while (rows[next] && rows[next].disabled) next += step;
     if (!rows[next]) return;
-    if (rows[active]) rows[active].classList.remove('is-active');
-    active = next;
-    rows[active].classList.add('is-active');
+    highlight(next);
     rows[active].scrollIntoView({ block: 'nearest' });
-    if (owner && rows[active].id) owner.setAttribute('aria-activedescendant', rows[active].id);
     if (owner) owner.focus({ preventScroll: true });
   }
 
@@ -117,6 +128,7 @@
   }
 
   function open(select) {
+    if (!isEnhanceable(select)) return;
     close(false);
     var options = optionsOf(select);
     if (!options.length) return;
@@ -165,11 +177,13 @@
       gap: 6,
       minWidth: 168,
       matchTrigger: true,
+      dialog: select.closest('dialog[open]'),
       manual: true,          // 开关由下面的委托管
       onClose: teardown
     });
     if (!inst) return;
     inst.open();
+    if (!inst) return;
     select.classList.add('is-open');
     select.setAttribute('aria-controls', list.id);
     if (active >= 0) {
@@ -184,6 +198,9 @@
 
   // 点一下原生 select：拦掉系统弹出层，改用我们的面板。
   document.addEventListener('mousedown', function (event) {
+    var row = event.target.closest ? event.target.closest('.wh-opt') : null;
+    // 点选项时焦点留在 select，避免在 mouseup 选值前触发关闭。
+    if (inst && row && inst.panel.contains(row)) { event.preventDefault(); return; }
     var select = event.target.closest ? event.target.closest('select') : null;
     if (!isEnhanceable(select)) return;
     event.preventDefault();
@@ -200,6 +217,16 @@
       event.preventDefault();
       open(select);
     }
+  }, true);
+
+  // 鼠标滑过选项行：跟着高亮那一行（2026-11-12 老大指出「下拉框选项没有随鼠标滑动高亮」）。
+  // 只改高亮、不抢焦点、不滚动列表——滚一下鼠标把面板滚走比不亮更难用；
+  // 键盘仍能接着从鼠标停的那行上下走，回车提交的也就是这一行。
+  document.addEventListener('mouseover', function (event) {
+    if (!inst) return;
+    var row = event.target.closest ? event.target.closest('.wh-opt') : null;
+    if (!row || !inst.panel.contains(row)) return;
+    highlight(rows.indexOf(row));
   }, true);
 
   // 面板里的行：mouseup 提交（mousedown 被文档级监听用掉，别在这里抢）。

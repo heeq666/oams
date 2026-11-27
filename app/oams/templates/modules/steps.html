@@ -1,0 +1,20 @@
+{#- 步骤条：一条写在声明里的流程，不读记录数据。
+
+    为什么是 display 而不是录入块：步骤是作者对这一页流程的说明（提交 → 初审 →
+    发布），谁也不需要在这条上面填东西。第一版不跟记录状态自动走——那要渲染层去
+    查「哪条记录走到哪一步」，口径另有归属，不在这块里塞。
+
+    样子直接用组件层那一条（`partials/components.html` 的 steps 宏：已完成＝实心点、
+    正在这一步＝描边点且名字加粗、未开始＝浅色），窄屏由 CSS 折行，不横滚——类名与
+    间距都在 `static/oams-modules.css` 的 `.wh-steps` 一组里，这里不新增任何字面样式。
+
+    「几步、走到哪一步」算在 `render.steps_items()` 里（与 activity_feed 同一写法）：
+    `current` 越界夹到范围内，写错的值在发布期就被校验器拦了。 -#}
+{% import "partials/components.html" as ui %}
+{% set p = params_of(module) %}
+{% set labels = as_list(p.get('steps')) %}
+{% if labels %}
+<section class="wh-m wh-display" data-type="steps">
+  {{ ui.steps(steps_items(labels, p.get('current'))) }}
+</section>
+{% endif %}

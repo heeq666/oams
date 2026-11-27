@@ -1,8 +1,8 @@
 [project]
 # 发行名、包目录、导入名、数据库 schema 统一叫 oams（2026-11-01 定，历史提交不改）。
 name = "oams"
-version = "0.1.0"
-description = "Company workforce identity, positions, assignments, and permissions service"
+version = "0.2.0"
+description = "OAMS: a self-hosted platform for departmental apps and AI collaboration"
 requires-python = ">=3.11"
 license = { text = "AGPL-3.0-only" }
 dependencies = [
@@ -31,12 +31,13 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.package-data]
 oams = [
-  "migrations/*.sql",
+  "schema.sql",
   "templates/*.html",
   "templates/**/*.html",
   "static/vendor/*.js",
   "static/*.js",
   "static/*.css",
+  "static/brand/*.png",
 ]
 
 [tool.setuptools.packages.find]

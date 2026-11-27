@@ -2,6 +2,7 @@
 {% set p = params_of(module) %}
 {% set items = as_list(p.get('items')) %}
 <section class="wh-m wh-input wh-timeline" data-type="timeline">
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
   {% if items %}
   <ol class="wh-timeline-list">
     {% for item in items %}

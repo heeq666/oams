@@ -19,6 +19,12 @@ from oams.sensitive_fields import registry_rows, sensitive_keys_in
 bearer = HTTPBearer(auto_error=False)
 
 
+#: 接入方票的 `auth_provider` 写法：`connected-app:<app_id>`（api 侧同一个值）。
+#: 放在这里是因为 `principal_for_token` 要按它认应用状态：应用被停用，手里那张票
+#: 当场作废——不能只靠界面把按钮藏起来，票本身也得认这件事。
+APP_PROVIDER_PREFIX = "connected-app:"
+
+
 def digest_token(token: str) -> bytes:
     return hashlib.sha256(token.encode("utf-8")).digest()
 
@@ -79,8 +85,12 @@ def principal_for_token(token: str) -> dict[str, Any] | None:
                FROM oams.workforce_sessions s
                JOIN oams.workforce_members m USING (member_id)
                WHERE s.token_digest = %s AND s.revoked_at IS NULL
-                 AND s.expires_at > now() AND m.employment_status = 'active'""",
-            (digest_token(token),),
+                 AND s.expires_at > now() AND m.employment_status = 'active'
+                 AND (COALESCE(s.auth_provider, '') NOT LIKE %s
+                      OR EXISTS (SELECT 1 FROM oams.connected_apps ca
+                                  WHERE ca.status = 'active'
+                                    AND s.auth_provider = %s || ca.app_id::text))""",
+            (digest_token(token), APP_PROVIDER_PREFIX + "%", APP_PROVIDER_PREFIX),
         ).fetchone()
     if not row or row["token_version"] != row["session_token_version"]:
         return None
@@ -675,6 +685,18 @@ def administered_org_unit_ids(conn, member_id: Any) -> set[Any]:
     return accessible_org_unit_ids(conn, member_id)
 
 
+def can_administer_org_unit(conn, member_id: Any, org_unit_id: Any) -> bool:
+    """这个人是不是这个部门的管理员。
+
+    公司级（`has_company_scope`）管全部部门；其余人只有「管着至少一件事」并且这个
+    部门落在他的范围里，才算这个部门的管理员。活动的主持权、部门设置页这类
+    「按部门给权」的入口用这一个判据，别各自再抄一遍 `administered_org_unit_ids`。
+    """
+    if has_company_scope(conn, member_id):
+        return True
+    return org_unit_id in administered_org_unit_ids(conn, member_id)
+
+
 def can_access_org_unit(conn, member_id: Any, org_unit_id: Any) -> bool:
     if has_company_scope(conn, member_id):
         return True
@@ -685,7 +707,7 @@ def require_org_unit_access(conn, member_id: Any, org_unit_id: Any) -> None:
     if not can_access_org_unit(conn, member_id, org_unit_id):
         raise HTTPException(
             status_code=403,
-            detail="这个部门不在你的范围内：你的岗位和被授权的部门都不含它")
+            detail="该部门不在授权范围内：本人岗位与被授权部门均不含该部门。")
 
 
 # ---------------------------------------------------------------------------

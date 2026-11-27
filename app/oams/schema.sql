@@ -80,6 +80,70 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: activities; Type: TABLE; Schema: oams; Owner: -
+--
+
+-- 一场活动（选品会、评分、报名）：会期 + 可选值 + 当前评到哪一项。
+-- 活动是有状态的「会」，不是 descriptor 描述的无状态页面；这三张从属表跟着它走。
+CREATE TABLE IF NOT EXISTS oams.activities (
+    activity_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    org_unit_id uuid NOT NULL,
+    title text NOT NULL,
+    options jsonb DEFAULT '["S","A","B+","B","C"]'::jsonb NOT NULL,
+    status text DEFAULT 'draft'::text NOT NULL,
+    current_item_id uuid,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    started_at timestamp with time zone,
+    ended_at timestamp with time zone,
+    CONSTRAINT activities_ended_check CHECK (((status <> 'ended'::text) OR (ended_at IS NOT NULL))),
+    CONSTRAINT activities_options_check CHECK ((jsonb_typeof(options) = 'array'::text)),
+    CONSTRAINT activities_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'live'::text, 'ended'::text]))),
+    CONSTRAINT activities_title_check CHECK ((btrim(title) <> ''::text))
+);
+
+--
+-- Name: activity_items; Type: TABLE; Schema: oams; Owner: -
+--
+
+CREATE TABLE IF NOT EXISTS oams.activity_items (
+    item_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    activity_id uuid NOT NULL,
+    position integer NOT NULL,
+    title text NOT NULL,
+    subtitle text,
+    payload jsonb DEFAULT '{}'::jsonb NOT NULL,
+    CONSTRAINT activity_items_position_check CHECK ((position <> 0)),
+    CONSTRAINT activity_items_title_check CHECK ((btrim(title) <> ''::text))
+);
+
+--
+-- Name: activity_participants; Type: TABLE; Schema: oams; Owner: -
+--
+
+CREATE TABLE IF NOT EXISTS oams.activity_participants (
+    activity_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    role text DEFAULT 'voter'::text NOT NULL,
+    joined_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT activity_participants_role_check CHECK ((role = ANY (ARRAY['voter'::text, 'host'::text])))
+);
+
+--
+-- Name: activity_votes; Type: TABLE; Schema: oams; Owner: -
+--
+
+CREATE TABLE IF NOT EXISTS oams.activity_votes (
+    activity_id uuid NOT NULL,
+    item_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    value text NOT NULL,
+    note text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: approval_records; Type: TABLE; Schema: oams; Owner: -
 --
 
@@ -114,12 +178,34 @@ CREATE TABLE IF NOT EXISTS oams.collab_messages (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT collab_messages_agent_has_model CHECK (((author_kind <> 'agent'::text) OR (agent_model IS NOT NULL))),
     CONSTRAINT collab_messages_author_kind_check CHECK ((author_kind = ANY (ARRAY['human'::text, 'agent'::text]))),
-    CONSTRAINT collab_messages_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000)))
+    CONSTRAINT collab_messages_body_check CHECK (((char_length(body) >= 0) AND (char_length(body) <= 4000)))
 );
+
+ALTER TABLE oams.collab_messages DROP CONSTRAINT IF EXISTS collab_messages_body_check;
+ALTER TABLE oams.collab_messages ADD CONSTRAINT collab_messages_body_check
+    CHECK (char_length(body) <= 4000);
+
+CREATE TABLE IF NOT EXISTS oams.collab_message_files (
+    file_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    message_id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    filename text NOT NULL,
+    content_type text NOT NULL CHECK (content_type = ANY (ARRAY['image/png'::text, 'image/jpeg'::text, 'image/webp'::text])),
+    byte_size integer NOT NULL CHECK (byte_size > 0 AND byte_size <= 5242880),
+    sha256 text NOT NULL CHECK (length(sha256) = 64),
+    uploaded_at timestamptz DEFAULT now() NOT NULL,
+    CONSTRAINT collab_message_files_pkey PRIMARY KEY (file_id),
+    CONSTRAINT collab_message_files_message_uq UNIQUE (message_id)
+);
+
+CREATE INDEX IF NOT EXISTS collab_message_files_message_idx
+    ON oams.collab_message_files(message_id);
 
 --
 -- Name: TABLE collab_messages; Type: COMMENT; Schema: oams; Owner: -
 --
+
+ALTER TABLE oams.collab_messages ADD COLUMN IF NOT EXISTS reply_to_seq bigint;
 
 COMMENT ON TABLE oams.collab_messages IS '协作室消息，append-only：不更新、不删除、不撤回';
 
@@ -163,7 +249,7 @@ CREATE TABLE IF NOT EXISTS oams.collab_threads (
 -- Name: TABLE collab_threads; Type: COMMENT; Schema: oams; Owner: -
 --
 
-COMMENT ON TABLE oams.collab_threads IS '协作室会话：manage 部门管理群 / fill 页面汇报群 / dm 私聊';
+COMMENT ON TABLE oams.collab_threads IS '协作室会话：manage 部门管理群 / fill 页面交流群 / dm 私聊';
 
 --
 -- Name: interface_access; Type: TABLE; Schema: oams; Owner: -
@@ -216,6 +302,7 @@ CREATE TABLE IF NOT EXISTS oams.interface_entries (
     retracted_by uuid,
     retracted_at timestamp with time zone,
     entry_mode text DEFAULT 'live'::text NOT NULL,
+    revision integer DEFAULT 1 NOT NULL,
     CONSTRAINT interface_entries_check CHECK (((status_entry <> 'retracted'::text) OR ((retracted_by IS NOT NULL) AND (retracted_at IS NOT NULL)))),
     CONSTRAINT interface_entries_check1 CHECK (((status IS NULL) OR (status <> 'blocked'::text) OR ((blocked_reason IS NOT NULL) AND (btrim(blocked_reason) <> ''::text)))),
     CONSTRAINT interface_entries_entry_mode_check CHECK ((entry_mode = ANY (ARRAY['live'::text, 'draft'::text]))),
@@ -224,6 +311,41 @@ CREATE TABLE IF NOT EXISTS oams.interface_entries (
     CONSTRAINT interface_entries_status_check CHECK (((status IS NULL) OR (status = ANY (ARRAY['planned'::text, 'in_progress'::text, 'blocked'::text, 'done'::text])))),
     CONSTRAINT interface_entries_status_entry_check CHECK ((status_entry = ANY (ARRAY['active'::text, 'retracted'::text]))),
     CONSTRAINT interface_entries_submitted_via_check CHECK ((submitted_via = ANY (ARRAY['human'::text, 'agent'::text])))
+);
+
+-- 老库补列：编辑使用乐观锁；旧记录统一从 revision=1 开始。
+ALTER TABLE oams.interface_entries
+    ADD COLUMN IF NOT EXISTS revision integer DEFAULT 1 NOT NULL;
+
+--
+-- Name: entry_files; Type: TABLE; Schema: oams; Owner: -
+--
+-- 凭证文件（2026-11-13）：一条记录可以挂几张图片或 PDF。文件本体落在
+-- OAMS_UPLOAD_DIR 里、名字是 file_id，这里只记元数据——原名、类型、字节数、
+-- 摘要、谁传的。下载一律走 /files/{id}，那道门按「能不能读这一页的条目」判，
+-- 所以库里存的不是可以直接贴出去的外链。
+--
+
+CREATE TABLE IF NOT EXISTS oams.entry_files (
+    file_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    entry_id uuid NOT NULL,
+    interface_id uuid NOT NULL,
+    org_unit_id uuid NOT NULL,
+    filename text DEFAULT '凭证'::text NOT NULL,
+    content_type text NOT NULL,
+    byte_size integer NOT NULL,
+    sha256 text NOT NULL,
+    uploaded_by uuid NOT NULL,
+    uploaded_via text DEFAULT 'human'::text NOT NULL,
+    status_entry text DEFAULT 'active'::text NOT NULL,
+    uploaded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT entry_files_byte_size_check CHECK (((byte_size > 0) AND (byte_size <= 8388608))),
+    CONSTRAINT entry_files_content_type_check CHECK ((content_type = ANY (ARRAY['image/png'::text, 'image/jpeg'::text, 'image/webp'::text, 'application/pdf'::text]))),
+    CONSTRAINT entry_files_filename_check CHECK ((btrim(filename) <> ''::text)),
+    CONSTRAINT entry_files_pkey PRIMARY KEY (file_id),
+    CONSTRAINT entry_files_sha256_check CHECK ((length(sha256) = 64)),
+    CONSTRAINT entry_files_status_entry_check CHECK ((status_entry = ANY (ARRAY['active'::text, 'removed'::text]))),
+    CONSTRAINT entry_files_uploaded_via_check CHECK ((uploaded_via = ANY (ARRAY['human'::text, 'agent'::text])))
 );
 
 --
@@ -311,6 +433,13 @@ CREATE TABLE IF NOT EXISTS oams.org_units (
     CONSTRAINT org_units_status_check CHECK ((status = ANY (ARRAY['active'::text, 'inactive'::text]))),
     CONSTRAINT org_units_unit_type_check CHECK ((unit_type = ANY (ARRAY['company'::text, 'department'::text, 'team'::text, 'group'::text])))
 );
+
+-- 左栏每个部门旁边那颗图标：系统管理员自己挑，改的是全站导航的视觉。
+-- 空值 = 没挑过，按组织代码与名字自动认（老库里全是空，行为跟以前一样）。
+-- 这里故意不加 CHECK：键名是界面那份 Lucide 图标清单里的名字，会随界面增删；
+-- 真正的闸在 `api.set_department_icon` 的白名单上，库只负责记住挑了哪个。
+-- 老库补列：`db init` 每次整份重跑，所以这里也写成幂等的。
+ALTER TABLE oams.org_units ADD COLUMN IF NOT EXISTS icon_key text;
 
 --
 -- Name: permission_grants; Type: TABLE; Schema: oams; Owner: -
@@ -558,8 +687,22 @@ CREATE TABLE IF NOT EXISTS oams.connected_apps (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     revoked_at timestamp with time zone,
     CONSTRAINT connected_apps_name_key UNIQUE (name),
-    CONSTRAINT connected_apps_status_check CHECK ((status = ANY (ARRAY['active'::text, 'revoked'::text])))
+    CONSTRAINT connected_apps_status_check CHECK ((status = ANY (ARRAY['active'::text, 'disabled'::text, 'revoked'::text])))
 );
+
+-- 2026-11-16：状态多了 `disabled`（停用，之后还能再启用）。新库在 CREATE 里就是三项，
+-- 这一段只放宽老库上的 CHECK，条件不满足就跳过，重复跑安全。
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint
+                WHERE conrelid = 'oams.connected_apps'::regclass
+                  AND conname = 'connected_apps_status_check'
+                  AND pg_get_constraintdef(oid) NOT LIKE '%disabled%') THEN
+        ALTER TABLE oams.connected_apps DROP CONSTRAINT connected_apps_status_check;
+        ALTER TABLE oams.connected_apps ADD CONSTRAINT connected_apps_status_check
+            CHECK (status = ANY (ARRAY['active'::text, 'disabled'::text, 'revoked'::text]));
+    END IF;
+END $$;
 
 --
 -- Name: app_codes; Type: TABLE; Schema: oams; Owner: -
@@ -601,6 +744,80 @@ CREATE TABLE IF NOT EXISTS oams.app_authorizations (
     last_token_issued_at timestamp with time zone,
     CONSTRAINT app_authorizations_check CHECK ((valid_until > approved_at))
 );
+
+--
+-- Name: activities activities_pkey; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activities
+        ADD CONSTRAINT activities_pkey PRIMARY KEY (activity_id);
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_items activity_items_pkey; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_items
+        ADD CONSTRAINT activity_items_pkey PRIMARY KEY (item_id);
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+-- 复合外键要有这个唯一键才指得到：投票行的 (activity_id, item_id) 必须落在同一场活动里。
+--
+-- Name: activity_items activity_items_activity_id_item_id_key; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_items
+        ADD CONSTRAINT activity_items_activity_id_item_id_key UNIQUE (activity_id, item_id);
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_items activity_items_activity_id_position_key; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_items
+        ADD CONSTRAINT activity_items_activity_id_position_key UNIQUE (activity_id, position);
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_participants activity_participants_pkey; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_participants
+        ADD CONSTRAINT activity_participants_pkey PRIMARY KEY (activity_id, member_id);
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_votes activity_votes_pkey; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+-- 主键即「每人每项一条」：重复投票只能走 on conflict do update，插不出第二行。
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_votes
+        ADD CONSTRAINT activity_votes_pkey PRIMARY KEY (activity_id, item_id, member_id);
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
 
 --
 -- Name: approval_records approval_records_pkey; Type: CONSTRAINT; Schema: oams; Owner: -
@@ -843,6 +1060,23 @@ EXCEPTION
 END $$;
 
 --
+-- Name: position_assignments position_assignments_single_primary_per_member; Type: CONSTRAINT; Schema: oams; Owner: -
+--
+
+-- 一个成员同时只能有一条在用的主岗（2026-11-16）。上面那条说的是「一个岗位同时只能
+-- 坐一个人」，这条说的是「一个人同时只能占一个主岗」——两件事。换岗的常规做法是先把
+-- 旧的那条结束（status='ended' / ends_at 落在过去），再开新的；两条重叠着开，库里
+-- 就出现「一个人挂两个主岗」，谁都说不清他到底归哪个部门。
+-- 时段按半开区间 [starts_at, ends_at) 比重叠，与上面两条排他约束同一口径。
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.position_assignments
+        ADD CONSTRAINT position_assignments_single_primary_per_member EXCLUDE USING gist (member_id WITH =, tstzrange(starts_at, ends_at, '[)'::text) WITH &&) WHERE (((assignment_type = 'primary'::text) AND (status = ANY (ARRAY['scheduled'::text, 'active'::text]))));
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
 -- Name: position_config_versions position_config_versions_no_overlap; Type: CONSTRAINT; Schema: oams; Owner: -
 --
 
@@ -999,6 +1233,12 @@ EXCEPTION
 END $$;
 
 --
+-- Name: activities_org_unit_idx; Type: INDEX; Schema: oams; Owner: -
+--
+
+CREATE INDEX IF NOT EXISTS activities_org_unit_idx ON oams.activities USING btree (org_unit_id, created_at DESC);
+
+--
 -- Name: approval_records_subject_idx; Type: INDEX; Schema: oams; Owner: -
 --
 
@@ -1070,6 +1310,12 @@ CREATE INDEX IF NOT EXISTS interface_entries_mode_idx ON oams.interface_entries 
 --
 
 CREATE INDEX IF NOT EXISTS interface_entries_reporter_idx ON oams.interface_entries USING btree (reported_by);
+
+--
+-- Name: entry_files_entry_idx; Type: INDEX; Schema: oams; Owner: -
+--
+
+CREATE INDEX IF NOT EXISTS entry_files_entry_idx ON oams.entry_files USING btree (entry_id);
 
 --
 -- Name: interface_entries_work_item_idx; Type: INDEX; Schema: oams; Owner: -
@@ -1268,6 +1514,18 @@ BEGIN
         ADD CONSTRAINT collab_reads_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES oams.collab_threads(thread_id) ON DELETE CASCADE;
 EXCEPTION
         WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.collab_message_files
+        ADD CONSTRAINT collab_message_files_message_id_fkey
+        FOREIGN KEY (message_id) REFERENCES oams.collab_messages(message_id) ON DELETE CASCADE;
+    ALTER TABLE ONLY oams.collab_message_files
+        ADD CONSTRAINT collab_message_files_thread_id_fkey
+        FOREIGN KEY (thread_id) REFERENCES oams.collab_threads(thread_id) ON DELETE CASCADE;
+EXCEPTION
+    WHEN duplicate_object OR duplicate_table THEN NULL;
 END $$;
 
 --
@@ -1883,6 +2141,91 @@ EXCEPTION
 END $$;
 
 --
+-- Name: activity_votes activity_votes_activity_id_item_id_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+-- 复合外键指向 activity_items 的 (activity_id, item_id) 唯一键：票只能投给本场的项。
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_votes
+        ADD CONSTRAINT activity_votes_activity_id_item_id_fkey FOREIGN KEY (activity_id, item_id) REFERENCES oams.activity_items(activity_id, item_id) ON DELETE CASCADE;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_votes activity_votes_member_id_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_votes
+        ADD CONSTRAINT activity_votes_member_id_fkey FOREIGN KEY (member_id) REFERENCES oams.workforce_members(member_id) ON DELETE CASCADE;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activities activities_org_unit_id_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activities
+        ADD CONSTRAINT activities_org_unit_id_fkey FOREIGN KEY (org_unit_id) REFERENCES oams.org_units(org_unit_id) ON DELETE CASCADE;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activities activities_created_by_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activities
+        ADD CONSTRAINT activities_created_by_fkey FOREIGN KEY (created_by) REFERENCES oams.workforce_members(member_id) ON DELETE RESTRICT;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_items activity_items_activity_id_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_items
+        ADD CONSTRAINT activity_items_activity_id_fkey FOREIGN KEY (activity_id) REFERENCES oams.activities(activity_id) ON DELETE CASCADE;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_participants activity_participants_activity_id_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_participants
+        ADD CONSTRAINT activity_participants_activity_id_fkey FOREIGN KEY (activity_id) REFERENCES oams.activities(activity_id) ON DELETE CASCADE;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
+-- Name: activity_participants activity_participants_member_id_fkey; Type: FK CONSTRAINT; Schema: oams; Owner: -
+--
+
+DO $$
+BEGIN
+    ALTER TABLE ONLY oams.activity_participants
+        ADD CONSTRAINT activity_participants_member_id_fkey FOREIGN KEY (member_id) REFERENCES oams.workforce_members(member_id) ON DELETE CASCADE;
+EXCEPTION
+        WHEN duplicate_object OR duplicate_table OR invalid_table_definition THEN NULL;
+END $$;
+
+--
 -- Name: app_authorizations_live; Type: INDEX; Schema: oams; Owner: -
 --
 
@@ -1894,3 +2237,91 @@ CREATE UNIQUE INDEX IF NOT EXISTS app_authorizations_live
 -- PostgreSQL database dump complete
 --
 
+
+--
+-- Name: 行级安全：活动投票；Type: POLICY/FUNCTION; Schema: oams; Owner: -
+--
+
+-- 当前请求「我是谁」。应用在每条连接上设 oams.member_id（见 db.connection），
+-- 没设就是 NULL——策略一律当成「谁也不是」，不会因为漏设而放开。
+CREATE OR REPLACE FUNCTION oams.current_member_id() RETURNS uuid
+    LANGUAGE sql STABLE
+    AS $$
+    SELECT nullif(current_setting('oams.member_id', true), '')::uuid
+$$;
+
+-- 主持人判定走 SECURITY DEFINER：策略里再查 activity_participants 会把那张表自己的
+-- 策略也拉进来、绕成递归；函数以属主身份读，绕开递归。
+CREATE OR REPLACE FUNCTION oams.activity_is_host(p_activity_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = oams, pg_temp
+    AS $$
+    SELECT EXISTS (
+        SELECT 1
+          FROM oams.activity_participants p
+         WHERE p.activity_id = p_activity_id
+           AND p.member_id = oams.current_member_id()
+           AND p.role = 'host')
+$$;
+
+-- 计数必须能算全量：投票人自己 SELECT 只看得见自己那一行，group by 出来就是他自己的票。
+-- 汇总走 SECURITY DEFINER 函数——只吐计数，不吐任何人投了什么。
+CREATE OR REPLACE FUNCTION oams.activity_vote_counts(p_activity_id uuid)
+    RETURNS TABLE (item_id uuid, value text, n bigint)
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = oams, pg_temp
+    AS $$
+    SELECT v.item_id, v.value, count(*)::bigint
+      FROM oams.activity_votes v
+     WHERE v.activity_id = p_activity_id
+     GROUP BY v.item_id, v.value
+$$;
+
+CREATE OR REPLACE FUNCTION oams.activity_rated_counts(p_activity_id uuid)
+    RETURNS TABLE (item_id uuid, n bigint)
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = oams, pg_temp
+    AS $$
+    SELECT v.item_id, count(*)::bigint
+      FROM oams.activity_votes v
+     WHERE v.activity_id = p_activity_id
+     GROUP BY v.item_id
+$$;
+
+-- 某个人在这场投了几票。移出参与人时要用它算 `removed_with_votes`；
+-- 部门管理员不是主持人、行级策略只让他看见自己那一票，直接 count 会算成 0。
+CREATE OR REPLACE FUNCTION oams.activity_votes_of(p_activity_id uuid, p_member_id uuid)
+    RETURNS bigint
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = oams, pg_temp
+    AS $$
+    SELECT count(*)::bigint
+      FROM oams.activity_votes v
+     WHERE v.activity_id = p_activity_id
+       AND v.member_id = p_member_id
+$$;
+
+REVOKE ALL ON FUNCTION oams.current_member_id() FROM PUBLIC;
+REVOKE ALL ON FUNCTION oams.activity_is_host(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION oams.activity_vote_counts(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION oams.activity_votes_of(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION oams.activity_rated_counts(uuid) FROM PUBLIC;
+
+ALTER TABLE oams.activity_votes ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS activity_votes_select_own_or_host ON oams.activity_votes;
+CREATE POLICY activity_votes_select_own_or_host ON oams.activity_votes
+    FOR SELECT
+    USING (member_id = oams.current_member_id() OR oams.activity_is_host(activity_id));
+
+DROP POLICY IF EXISTS activity_votes_insert_own ON oams.activity_votes;
+CREATE POLICY activity_votes_insert_own ON oams.activity_votes
+    FOR INSERT
+    WITH CHECK (member_id = oams.current_member_id());
+
+DROP POLICY IF EXISTS activity_votes_update_own ON oams.activity_votes;
+CREATE POLICY activity_votes_update_own ON oams.activity_votes
+    FOR UPDATE
+    USING (member_id = oams.current_member_id())
+    WITH CHECK (member_id = oams.current_member_id());
+
+DROP POLICY IF EXISTS activity_votes_delete_own ON oams.activity_votes;
+CREATE POLICY activity_votes_delete_own ON oams.activity_votes
+    FOR DELETE
+    USING (member_id = oams.current_member_id());

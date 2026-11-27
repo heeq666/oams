@@ -1,5 +1,7 @@
 {#- Input: the blocked items that need a decision, and who has to make it. -#}
+{% set p = params_of(module) %}
 <section class="wh-m wh-input wh-blocker-list" data-type="blocker_list">
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
   {% if inline_widgets() %}
   {{ input_for('title') }}
   {{ input_for('blocked_reason', textarea=True) }}

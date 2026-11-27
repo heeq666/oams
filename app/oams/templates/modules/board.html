@@ -1,0 +1,60 @@
+{#- 看板：把这一页的记录按状态分列，一列一个状态，列里竖排卡片。
+
+    数据由后端按整页口径算好（列的顺序、每列条数、卡片上只留作者点名的字段），
+    模板只管画：整张卡是一个 <a>，点开就是那条记录的详情页；卡里没有表单、没有脚本，
+    没有脚本也能用。桌面上列排不下会自动换行，窄屏改成一条横滚带（不换行、不露滚动条）。
+
+    形状见 docs/architecture/p0-interface-contract.md 的看板一节。没有任何数据时
+    （board_state() 返回 None，或列全空）仍画出这一块并说一句「还没有记录。」，
+    与其它列表类模块一致——空白页比「什么都没有」更像坏了。 -#}
+{% set p = params_of(module) %}
+{% set state = board_state() %}
+{#- 这几个 set 必须留在 if 外面：Jinja 的 meta.find_undeclared_variables 把写在
+    {% if %} 里的 {% set %} 名字仍算「未声明」，契约上下文那条通用用例会判红。 -#}
+{% set fields = (state.get('fields') if state else []) or [] %}
+{% set columns = (state.get('columns') if state else []) or [] %}
+<section class="wh-m wh-display wh-board" data-type="board">
+  {% if p.get('title') %}<h4 class="wh-module-title">{{ p.get('title') }}</h4>{% endif %}
+  {% if columns %}
+  <div class="wh-board-cols">
+    {% for col in state.get('columns') %}
+    <section class="wh-board-col" data-state="{{ col.get('key') }}">
+      <header class="wh-board-col-head">
+        <span class="wh-board-col-name">{{ col.get('label') }}</span>
+        <span class="wh-board-col-count">{{ col.get('count') or 0 }}</span>
+      </header>
+      <div class="wh-board-cards">
+        {% for card in col.get('cards') or [] %}
+        {% set values = card.get('values') or {} %}
+        {% set picked = fields[:2] | selectattr('key', 'in', values.keys() | list) | list %}
+        <a class="wh-board-card" href="{{ card.get('href') }}">
+          <span class="wh-board-card-title">{{ card.get('title') }}</span>
+          {% if picked %}
+          <span class="wh-board-card-fields">
+            {% for f in picked %}
+            <span class="wh-board-card-field">
+              <span class="wh-board-card-key">{{ f.get('label') }}</span>
+              <span class="wh-board-card-value">{{ values.get(f.get('key')) }}</span>
+            </span>
+            {% endfor %}
+          </span>
+          {% endif %}
+          {% if card.get('reported_at') %}
+          <span class="wh-board-card-time">{{ card.get('reported_at') }}</span>
+          {% endif %}
+        </a>
+        {% endfor %}
+        {% if not col.get('cards') %}
+        <p class="wh-board-empty">没有</p>
+        {% endif %}
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+  {% if state.get('truncated') %}
+  <p class="wh-board-note">共 {{ state.get('total') }} 条，仅列出最近 {{ state.get('limit') }} 条。</p>
+  {% endif %}
+  {% else %}
+  <p class="wh-empty">还没有记录。</p>
+  {% endif %}
+</section>

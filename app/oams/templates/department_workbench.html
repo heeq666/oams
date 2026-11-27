@@ -1,35 +1,45 @@
 {% extends "base.html" %}
 {% block title %}{{ unit.name }} · OAMS{% endblock %}
 {% block content %}
-{% if pages %}
-{# The department's own pages, as tabs. The department list lives in the shell. #}
-<nav class="page-tabs" aria-label="部门内页面">
-  {% for p in pages %}
-    {# 一律走不随版本变化的地址：`/pages/` 会挑「此刻值得打开的那一版」（在用的优先，其次版本号大的），
-       待审页、待提交页也能从自己部门进来。旧的书签式 /departments/{id}/{version} 仍会跳到当前版本。 #}
-    <a href="/pages/{{ unit.org_code }}/{{ p.slug }}"
-       class="page-tab{% if current and p.interface_id == current.interface_id %} on{% endif %}"
-       {% if current and p.interface_id == current.interface_id %}aria-current="page"{% endif %}>
-      {{ p.name }}
-      {% if p.status == 'pending' %}<span class="badge decision">审核中</span>
-      {% elif p.status != 'active' %}<span class="badge vacant">待提交</span>{% endif %}
-    </a>
-  {% endfor %}
-  {# 只在这是自己的部门时给建页入口：被共享进来的人能看到页，但在这里建不了页。 #}
-  {% if can_build %}<a class="page-tab add" href="/departments/{{ unit.org_unit_id }}/new">＋ 新页面</a>{% endif %}
-</nav>
-{% endif %}
+{% from "modules/partials/components.html" import modal, modal_button %}
+{% if page %}
+{% set create_work_item_operation = (page_operations | selectattr("type", "equalto", "create_work_item") | first) %}
+<div class="wh-page-head">
+  <h1>{{ page.name }}</h1>
+  {% if can_manage_work_items and create_work_item_operation %}
+  <div class="wh-page-actions">
+    {{ modal_button("create-work-item", create_work_item_operation.label, variant="btn", fallback_href="/admin/work-items") }}
+  </div>
+  {% endif %}
+</div>
+{% else %}<h1>{{ unit.name }}</h1>{% endif %}
+{# 这一页谁能看：一枚小徽章跟在页面标题后面，浮在标题行右端。
+   用页面列表、填写页上已有的说法（公开 = 全公司公共模板），不另造词；只在当前这一页标一次。
+   只显示——改的地方在「页面设置」，权限判据不往模板里复制一份。
+   为什么不放在页签那一行：768 档三个页签加「＋ 新页面」「导出」已经占满（实测 583 / 可用 590），
+   那一行塞不下任何徽章，塞了就把页签挤成两排。 #}
+{% macro page_visibility() -%}
+  {%- if page -%}
+  <span class="pill {% if page.visibility == 'public' %}success{% else %}neutral{% endif %} page-visibility"
+        title="别的部门可以拿这一页当底子另建一版；谁能看这页由「页面设置」里的授权决定">{{ '全公司公共模板' if page.visibility == 'public' else '仅本部门' }}</span>
+  {%- endif -%}
+{%- endmacro %}
+{# 部门自己那几页不在这里排页签了：底栏那排三级页面就是同一批，工作台只管这一页的内容。
+   「＋ 新页面」「导出」两颗动作也搬到同一处底栏的动作区。 #}
 
     {# 旧书签指向已归档版本时，后端把我们送到当前版本并带 `?archived=1`：一行说明即可，
        它既不是错误也不是成功——所以不借 .flash 的绿底、也不给错误色。只在为真时进 DOM。 #}
-    {% if archived_notice %}<div class="flash note" role="status">你打开的是这一页的归档版本，已带你看当前版本；页面上的数字都按当前版本算。</div>{% endif %}
+    {% if archived_notice %}<div class="flash note" role="status">所打开的是归档版本，页面已显示当前版本；页面数字均按当前版本计算。</div>{% endif %}
     {% if page and page.status != 'active' %}
       <div class="flash">当前页面<b>{{ page_status_label }}</b>。这里填的内容只存在测试区，不会进入公司汇总。</div>
     {% endif %}
     {% if saved == 'withdrawn' %}<div class="flash">已撤回提交，页面回到待提交审核状态。试填内容都保留着。</div>
     {% elif saved == 'review' %}<div class="flash">已提交审核。部门负责人通过后就正式使用；要对外公开、要进公司汇总、或这一版是拿别的部门的页面做底子的，还会转到公司终审。</div>
     {% elif saved == 'linked' %}<div class="flash">{{ '已更新关联。页面还没正式使用，这条汇报仍只在测试区。' if draft_mode else '已更新关联。汇报关联到工作项后，才会计入公司汇总。' }}</div>
+    {% elif saved == 'retracted' %}<div class="flash">这条记录已撤回：它不再计入部门数字，记录本身还留着，审计里能查到谁在什么时候撤的。</div>
+    {% elif saved and saved.isdigit() and saved != '1' %}<div class="flash">已保存 {{ saved }} 条，每一行各算一条。</div>
     {% elif saved == 'transitioned' %}<div class="flash">已改。下面那条记录的状态已经变了，谁在什么时候改的记在审计里。</div>
+    {% elif saved == 'evidence' %}<div class="flash">凭证已上传，可在对应记录下方查看原件。</div>
     {% elif saved %}<div class="flash">{{ '已保存到测试区——页面还没正式使用，这条不计入公司汇总。' if draft_mode else '已保存。关联到工作项后，这条才会计入公司汇总。' }}</div>{% endif %}
     {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
 
@@ -41,7 +51,7 @@
         <div class="row1">
           <strong>{{ page.name }}</strong>
           <span class="badge {% if page.status == 'pending' %}decision{% else %}vacant{% endif %}">{{ page_status_label }}</span>
-          <span class="pos">本部门可见 · 试填不进汇总</span>
+          <span class="pos">试填不进汇总</span>
         </div>
         {% if live_version %}
           {# The company still sees the old version: say so, or a department will
@@ -74,28 +84,33 @@
       </div>
       {% endif %}
 
-      {% if can_fill %}
+      {% if can_fill and has_entry_modules %}
       <form method="post" action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <div class="card">{{ rendered | safe }}</div>
-        <p class="sub">提交后由填写的岗位负责；AI 帮你整理的文字请先核对事实。</p>
+        <div class="card{% if bare_page %} is-bare{% endif %}">{{ page_visibility() }}{{ rendered_input | safe }}</div>
+        <p class="sub">提交后由填报岗位负责；AI 整理的文字请先核对事实。</p>
         <button type="submit">{{ '保存试填' if page.status != 'active' else '提交汇报' }}</button>
       </form>
+      <div class="card{% if bare_page %} is-bare{% endif %}">{{ rendered_display | safe }}</div>
       {% else %}
-      {# 别的部门共享过来的人：看得到这一页，但不能往里填。别把表单画出来再拒一次，
-         直接说清「你只能查看、找谁要编辑」——按钮点下去才被拒是更差的做法。 #}
-      <div class="card">{{ rendered | safe }}</div>
+      {# 不画表单的两种情形：别的部门共享过来的人（只能看），以及这一页本来就没有
+         录入型模块、只有查看块（页面不显示填报表单）。
+         两种情况都不该把表单画出来再拒一次或再被必填拦一次。 #}
+      <div class="card{% if bare_page %} is-bare{% endif %}">{{ page_visibility() }}{{ rendered | safe }}</div>
       {# 页头已经有「这是谁的页面、开给谁查看」那条时，这里不再叠第二条：两句说的是同一件事，
-         叠起来只是噪音。只有在拿不到那条说明（例如代管进来）时才用下面这句兜底。 #}
-      {% if not access_note %}
+         叠起来只是噪音。只有在拿不到那条说明（例如代管进来）时才用下面这句兜底。
+         这一页没有录入块时那句说明是另一件事（不是权限问题），不叠。 #}
+      {% if not can_fill and not access_note %}
       <p class="strip neutral" style="margin-top:12px">
-        你在这个页面<strong>只能查看</strong>：内容、条目都看得到，但不能编辑。
-        要往这里提数据，请联系{{ unit.name }}——这一页的权限由他们在「页面设置」里调整。
+        本页<strong>仅可查看</strong>：内容与条目均可见，不可编辑。
+        需在本页提交数据时，请联系{{ unit.name }}——该页权限由其在「页面设置」中调整。
       </p>
       {% endif %}
       {% endif %}
 
-      {% if recent %}
+      {% if recent and not has_record_modules %}
+      {# 这一页自己放了记录清单（record_list）时不在这里再列一遍：同一屏两套动作
+         按钮，人不知道点哪一套；清单那一套的按钮还会把当前筛选带回来。 #}
       <h2>最近{{ '试填' if page.status != 'active' else '汇报' }}记录</h2>
       {# Every entry says whether it feeds the company number, and why if it does not. #}
       <ul class="items">
@@ -109,6 +124,54 @@
           </div>
           {% if e.note %}<p class="note">{{ e.note }}</p>{% endif %}
           {% if e.evidence %}<p class="evidence">依据：{{ e.evidence }}</p>{% endif %}
+          {# 凭证附件：AI（或人）挂在这条记录上的图片/PDF。图片给小缩略图，PDF 给
+             一张带文件名的小签；点开走 /files/{id}，那道门还要求登录 + 读得到这一页。 #}
+          {% if e.files %}
+          <div class="files">
+            {% for f in e.files %}
+            {# 点缩略图在页面上弹出来看（图片、PDF 都是），不把人带走：看完关掉就回到这条记录上。
+               没有脚本时 href 还在，照旧能开——弹窗是加的那一层，不是唯一的路。 #}
+            {% if f.content_type and f.content_type.startswith('image/') %}
+            <a class="file-thumb" href="{{ f.url }}" data-wh-preview data-kind="image"
+               data-name="{{ f.filename }}" title="看大图：{{ f.filename }}"><img
+               src="{{ f.url }}" alt="{{ f.filename }}" loading="lazy" width="72" height="72"></a>
+            {% else %}
+            <a class="file-chip" href="{{ f.url }}" data-wh-preview data-kind="document"
+               data-name="{{ f.filename }}" title="打开：{{ f.filename }}"><svg class="wh-icon"
+               viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg><span>{{ f.filename }}</span></a>
+            {% endif %}
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% if can_fill and e.status_entry == 'active' %}
+          {# 人自己传：病假条、发票这种「原件在手上」的东西，拍一张传上来就行，不必先传到
+             别处再贴链接。选完文件立刻提交，少一次点击；类型和大小由后端判，判不过会在这页
+             顶上说明原因。共享进来只读的人、以及已撤回的记录看不到这颗按钮——
+             撤回的记录不再参与汇总，往上面补东西只会让人以为它还在算。 #}
+          <form method="post" enctype="multipart/form-data" class="files" style="margin-top:8px"
+                action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}/entries/{{ e.entry_id }}/files">
+            <input type="hidden" name="csrf" value="{{ file_csrf }}">
+            <input type="file" id="ev-{{ e.entry_id }}" name="file" hidden
+                   accept="image/png,image/jpeg,image/webp,application/pdf"
+                   onchange="this.form.submit()">
+            <label for="ev-{{ e.entry_id }}" class="btn-ghost file-add">传凭证</label>
+            <span class="pos">照片或 PDF，一份不超过 8 MB</span>
+          </form>
+          {# 单传一张图：图片块要的就是一张图，走 /image 那条口（只收 PNG/JPG/WebP）。
+             选完立刻传，传完整条记录上的缩略图就地长出来，不整页刷；没有脚本时
+             这张表照旧提交，回来也一样看得到。 #}
+          <form method="post" enctype="multipart/form-data" class="files" style="margin-top:8px"
+                action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}/entries/{{ e.entry_id }}/image"
+                data-wh-image-upload>
+            <input type="hidden" name="csrf" value="{{ file_csrf }}">
+            <input type="file" id="pg-{{ e.entry_id }}" name="file" hidden
+                   accept="image/png,image/jpeg,image/webp"
+                   onchange="this.form.submit()">
+            <label for="pg-{{ e.entry_id }}" class="btn-ghost file-add">传图</label>
+            <span class="pos">PNG、JPG 或 WebP，一张不超过 8 MB</span>
+          </form>
+          {% endif %}
           {% if e.rollup_blocker %}<p class="meta">{{ e.rollup_blocker }}</p>{% endif %}
           {% if e.rollup_state == 'counted_unlinked' and can_fill %}
           {# The link form: the only thing that moves an entry into the company number.
@@ -133,6 +196,17 @@
             {% endif %}
           </form>
           {% endif %}
+          {% if can_retract and e.status_entry == 'active' %}
+          {# 撤回不是删除：记录留在表里标成「已撤回」，移出部门数字，审计留一条。 #}
+          <form method="post"
+                action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}/entries/{{ e.entry_id }}/retract"
+                class="row1" style="gap:8px;align-items:center;margin-top:8px">
+            <input type="hidden" name="csrf" value="{{ retract_csrf }}">
+            <input type="text" name="reason" placeholder="撤回原因（可留空）" maxlength="120"
+                   style="width:220px" aria-label="撤回原因">
+            <button type="submit" class="ghost">撤回这条</button>
+          </form>
+          {% endif %}
           {% if can_fill and e.actions %}
           {# 部门自己声明的动作（通过／驳回）。能点哪几个由这条记录现在的状态词决定，
              按钮只是把那个动作提交回来；改不改得动由后端重新判一遍。 #}
@@ -140,7 +214,7 @@
             <span style="color:var(--muted);font-size:13px">处理这条：</span>
             {% for action in e.actions %}
             <form method="post"
-                  action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}/entries/{{ e.entry_id }}/transition"
+                  action="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}/entries/{{ e.entry_id }}/transition?next={{ action_next }}"
                   class="row1" style="gap:8px;align-items:center">
               <input type="hidden" name="csrf" value="{{ action_csrf }}">
               <input type="hidden" name="action" value="{{ action.key }}">
@@ -166,23 +240,22 @@
          not they are linked: 计入本部门 = counted + counted_unlinked, and only
          `counted` also reaches the company. Zero-counted states are left out so the
          line stays one sentence. #}
-      {% if rollup and rollup.available %}
+      {% if rollup and rollup.available and rollup.metrics %}
       <div class="card" style="margin-top:16px">
         <div class="row1">
           <strong>{{ unit.name }}的汇总</strong>
           <span class="pos">本部门计入 {{ (rollup_counts.counted or 0) + (rollup_counts.counted_unlinked or 0) }} 条（{{ rollup_counts.counted or 0 }} 条进公司汇总）{% if rollup_counts.draft %} · {{ rollup_counts.draft }} 条草稿{% endif %}{% if rollup_counts.retracted %} · {{ rollup_counts.retracted }} 条已撤回{% endif %}</span>
         </div>
-        {% if rollup.metrics %}
         <ul class="items">
           {% for m in rollup.metrics %}
           <li>
             <div class="row1">
               <strong>{{ m.label }}</strong>
               <span class="metric"><span class="n">{{ m.formatted }}</span>
-                <span class="k">{{ m.entry_count }} 条{{ '·' + m.where_status if m.where_status else '' }}</span></span>
+                <span class="k">{{ m.entry_count }} 条{{ '·只算「' + m.where_word + '」' if m.where_word else '' }}</span></span>
             </div>
             <p class="meta">
-              口径 {{ m.agg }} · 字段 {{ m.from_field or '—' }}
+              {{ m.agg_label }}{% if m.field_label %}「{{ m.field_label }}」{% endif %}的{% if m.agg_label == '计数' or m.agg_label == '去重计数' %}条数{% else %}合计{% endif %}
               {% if m.available %}
               · <a href="/departments/{{ unit.org_unit_id }}/{{ page.interface_id }}/entries.json?metric_key={{ m.metric_key }}">看是哪几条</a>
               {% else %}· {{ m.reason }}{% endif %}
@@ -190,9 +263,6 @@
           </li>
           {% endfor %}
         </ul>
-        {% else %}
-        <p class="empty" style="margin:0">这个页面还没有要统计的数字。想让这里出现数字，让 AI 助手按公司规则给它加一项统计再重新提交。</p>
-        {% endif %}
       </div>
       {% elif rollup %}
       <div class="card" style="margin-top:16px">
@@ -200,41 +270,98 @@
       </div>
       {% endif %}
 
-      {% if can_manage_work_items %}
-      {# Without a work item there is nothing to link to, so the department page
-         also carries the creation form -- otherwise the chain is uncompletable. #}
-      <div class="card" style="margin-top:16px">
-        <div class="row1">
-          <strong>新建工作项</strong>
-          <span class="pos">先有工作项，条目才能进公司汇总</span>
-        </div>
-        <form method="post" action="/admin/work-items" class="field">
+      {% if can_manage_work_items and create_work_item_operation %}
+      {% call modal("create-work-item", create_work_item_operation.title, compact=true, class_name="wh-work-item-modal") %}
+        <p class="sub">先有工作项，条目才能进公司汇总。</p>
+        {% if link_positions %}
+        <form method="post" action="/admin/work-items" class="field wh-work-item-form">
           <input type="hidden" name="csrf" value="{{ work_item_csrf }}">
           <label for="new-wi-title">事项名称</label>
-          <input id="new-wi-title" name="title" maxlength="300" required
-                 placeholder="例如 AW24 针织外套打样">
+          <input id="new-wi-title" name="title" maxlength="300" required placeholder="例如 AW24 针织外套打样">
           <label for="new-wi-position">负责岗位</label>
-          <select id="new-wi-position" name="position_id">
-            {% for pos in link_positions %}
-            <option value="{{ pos.position_id }}">{{ pos.position_code }} · {{ pos.title }}</option>
-            {% endfor %}
+          <select id="new-wi-position" name="position_id" required>
+            {% for pos in link_positions %}<option value="{{ pos.position_id }}">{{ pos.position_code }} · {{ pos.title }}</option>{% endfor %}
           </select>
           <label for="new-wi-kind">类型</label>
-          <select id="new-wi-kind" name="kind">
-            <option value="project">project</option>
-            <option value="routine">routine</option>
-            <option value="adhoc">adhoc</option>
-          </select>
-          <button type="submit">新建</button>
-          {% if not link_positions %}<span class="pos">这个部门还没有岗位，先在 /admin/positions 建。</span>{% endif %}
+          <select id="new-wi-kind" name="kind"><option value="project">项目</option><option value="routine">常规</option><option value="adhoc">临时</option></select>
+          <button type="submit" class="wh-work-item-submit">新建</button>
         </form>
-      </div>
+        {% else %}<p>本部门尚无岗位，请先在「岗位目录」建立岗位。</p>{% endif %}
+      {% endcall %}
       {% endif %}
+
     {% else %}
       <div class="card">
         <h2 style="margin-top:0">{{ unit.name }}</h2>
-        <p class="sub">这个部门还没有页面。用 AI 按公司规则做一个，再导入。</p>
+        <p class="sub">本部门尚无页面。可按公司规则制作页面后导入。</p>
         <p><a class="btn" href="/departments/{{ unit.org_unit_id }}/new">＋ 新建页面</a></p>
       </div>
     {% endif %}
+
+<script>
+/* 传图：选完就传，传完整条记录上就地长出缩略图。表单本身仍指向同一条地址，
+   脚本不在（或不跑）时 onchange 的 submit 照旧把它送出去，回来一样看得到。 */
+(function () {
+  document.querySelectorAll("form[data-wh-image-upload]").forEach(function (form) {
+    var input = form.querySelector('input[type="file"]');
+    var say = form.querySelector(".pos");
+    if (!input || !say) return;
+    var hint = say.textContent;
+    // 没有脚本时靠标签上那条 onchange 提交整页；脚本在，就摘掉它改走就地回显，
+    // 否则选完文件页面立刻跳走，图还没回显出来就换了一次屏。
+    input.removeAttribute("onchange");
+    input.addEventListener("change", function () {
+      if (!input.files || !input.files.length) return;
+      var body = new FormData();
+      body.append("csrf", form.querySelector('input[name="csrf"]').value);
+      body.append("file", input.files[0]);
+      say.textContent = "正在传…";
+      fetch(form.action, {
+        method: "POST", body: body, credentials: "same-origin",
+        headers: { "Accept": "application/json" }
+      }).then(function (answer) {
+        return answer.json().then(function (data) {
+          return { ok: answer.ok, data: data };
+        }).catch(function () {
+          return { ok: false, data: {} };
+        });
+      }).then(function (result) {
+        if (!result.ok || !result.data.url) {
+          say.textContent = result.data.error || "这张图没传上，再试一次。";
+          input.value = "";
+          return;
+        }
+        var row = form.closest("li");
+        var holder = row && row.querySelector(".files");
+        if (!holder) {
+          holder = document.createElement("div");
+          holder.className = "files";
+          form.parentNode.insertBefore(holder, form);
+        }
+        var link = document.createElement("a");
+        link.className = "file-thumb";
+        link.href = result.data.url;
+        link.setAttribute("data-wh-preview", "");
+        link.setAttribute("data-kind", "image");
+        link.setAttribute("data-name", result.data.filename || "");
+        link.title = "看大图：" + (result.data.filename || "这张图");
+        var pic = document.createElement("img");
+        pic.src = result.data.url;
+        pic.alt = result.data.filename || "";
+        pic.width = 72;
+        pic.height = 72;
+        pic.loading = "lazy";
+        link.appendChild(pic);
+        holder.appendChild(link);
+        say.textContent = "已传上这张图。";
+        input.value = "";
+        window.setTimeout(function () { say.textContent = hint; }, 4000);
+      }).catch(function () {
+        say.textContent = "没能连上，检查网络后再试。";
+        input.value = "";
+      });
+    });
+  });
+})();
+</script>
 {% endblock %}
