@@ -32,6 +32,8 @@ def _script() -> None:
 
     base = os.environ.get("OAMS_IFACE_BASE", "http://127.0.0.1:8145")
     failures = []
+    # Keep the shared design-sampling fixture and its assigned position intact.
+    slug = "design-sampling-e2e"
 
     def check(name, condition, detail=""):
         if condition:
@@ -42,7 +44,7 @@ def _script() -> None:
 
     descriptor = {
         "schema_version": "0.1",
-        "interface_id": "design-sampling",
+        "interface_id": slug,
         "name": "设计部打样进度",
         "org_unit_code": "DESIGN",
         "position_codes": ["DESIGN_LEAD"],
@@ -116,7 +118,7 @@ def _script() -> None:
     check("interface setup page opens", status == 200 and "新建页面" in page, status)
 
     status, _, headers = request(admin_client, "/setup/interfaces", "POST", {
-        "csrf": tokens(page)[0], "org_unit_id": str(org), "slug": "design-sampling",
+        "csrf": tokens(page)[0], "org_unit_id": str(org), "slug": slug,
         "name": "设计部打样进度", "position_id": "", "descriptor_text": json.dumps(descriptor),
     })
     location = headers.get("location", "")
@@ -140,7 +142,7 @@ def _script() -> None:
     with psycopg.connect(os.environ["OAMS_DATABASE_URL"]) as conn:
         interface_id = conn.execute(
             """SELECT interface_id FROM oams.interfaces
-                WHERE slug='design-sampling' AND status='active'""").fetchone()[0]
+                WHERE slug=%s AND status='active'""", (slug,)).fetchone()[0]
 
     status, page, _ = request(admin_client, f"/interfaces/{interface_id}")
     check("fill page renders descriptor", status == 200 and "款号" in page and "打样单号" in page, status)
