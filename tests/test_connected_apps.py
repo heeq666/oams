@@ -531,7 +531,10 @@ def test_ai_can_read_the_connect_guide_before_obtaining_authorization(world):
         assert response.status == 200
         assert response.headers.get_content_type() == "text/plain"
         guide = response.read().decode()
-    assert "直接申请下列全部范围，不先问任务" in guide
+    assert "使用下列全部范围申请连接码" in guide
+    assert "连接码是 {code}" in guide
+    assert "[OAMS 确认页]({connect_url})" in guide
+    assert "申请过程和权限清单无需在聊天里复述" in guide
     assert "申请连接码不授予任何权限" in guide
     assert "在 OAMS 确认一次" in guide
     assert "POST /api/apps/codes" in guide
