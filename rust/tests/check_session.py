@@ -222,8 +222,14 @@ def verify(db, address, member, uploads):
     status, _, html = request(address, "GET", "/progress", cookie=outsider_cookie)
     assert status == 200
     assert '<th scope="row">全公司</th><td>2</td><td>1</td><td>1</td><td>2</td><td>1</td>' in html.decode()
-    assert '<th scope="row">其他部门</th><td>1</td><td>1</td><td>1</td><td>1</td><td>1</td>' in html.decode()
-    assert '<th scope="row">示例组织</th>' not in html.decode()
+    assert f'<a href="/progress/{department}">其他部门</a></th><td>1</td><td>1</td><td>1</td><td>1</td><td>1</td>' in html.decode()
+    assert f'/progress/{org}' not in html.decode()
+    status, _, detail = request(address, "GET", f"/progress/{department}", cookie=outsider_cookie)
+    assert status == 200 and "部门阻塞" in detail.decode() and "等待样品" in detail.decode()
+    assert "部门已完成" not in detail.decode()
+    assert request(address, "GET", f"/progress/{org}", cookie=outsider_cookie)[0] == 404
+    status, _, detail = request(address, "GET", f"/progress/{org}", cookie=cookie)
+    assert status == 200 and "公司待办" in detail.decode()
     assert request(address, "GET", "/progress?stale_days=0", cookie=cookie)[0] == 422
     thread = db.execute(
         "INSERT INTO oams.collab_threads (kind, member_a, member_b) VALUES ('dm', %s, %s) RETURNING thread_id",

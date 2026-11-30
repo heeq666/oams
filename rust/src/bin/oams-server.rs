@@ -53,6 +53,7 @@ fn router(pool: PgPool) -> Router {
         .merge(session::routes())
         .route("/departments", get(pages::directory))
         .route("/progress", get(progress::center))
+        .route("/progress/{org}", get(progress::detail))
         .route(
             "/departments/{org}/pages/{slug}/export",
             get(export::download),
