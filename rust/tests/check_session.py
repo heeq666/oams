@@ -1021,6 +1021,10 @@ def verify(db, address, member, uploads):
     assert "<dt>无有效数值</dt><dd>—</dd>" in page_html.decode()
     assert 'data-type="metric_card" data-metric="dept.DEMO.total"' in page_html.decode()
     assert re.findall(r'<span class="wh-metric-value">([^<]*)</span>', page_html.decode()) == ["2", "1", "—"]
+    status, _, sample = request(address, "GET", f"/reviews/{page}/preview", cookie=f"oams_session={reading_token}")
+    assert status == 200
+    assert re.findall(r'<span class="wh-metric-value">([^<]*)</span>', sample.decode()) == ["128"] * 3
+    assert "样品确认" not in sample.decode()
     export_path = "/departments/DEMO/pages/example/export"
     assert request(address, "GET", export_path, cookie=outsider_cookie)[0] == 403
     status, headers, csv_body = request(address, "GET", export_path, cookie=f"oams_session={reading_token}")

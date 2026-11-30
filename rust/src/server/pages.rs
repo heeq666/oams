@@ -1003,9 +1003,47 @@ fn render_tabs(
 }
 
 pub(super) fn render_review_modules(descriptor: &Value, path: &str, tab: &str) -> String {
+    let field_labels: HashMap<_, _> = descriptor["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter_map(|field| Some((field["key"].as_str()?, field["label"].as_str()?)))
+        .collect();
+    let metrics: Vec<_> = descriptor["metrics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|binding| binding["mode"] == "emit")
+        .filter_map(|binding| {
+            let key = binding["metric_key"].as_str()?.trim();
+            if key.is_empty() {
+                return None;
+            }
+            let label = binding["label"]
+                .as_str()
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .or_else(|| field_labels.get(binding["from_field"].as_str()?).copied())
+                .filter(|label| !label.is_empty())
+                .unwrap_or(key);
+            let unit = binding["unit"].as_str().unwrap_or_default().trim();
+            Some(PageMetric(
+                key.to_owned(),
+                label.to_owned(),
+                unit.to_owned(),
+                Some("128".to_owned()),
+            ))
+        })
+        .collect();
     let context = RenderContext {
         path,
         tab,
+        metrics: metrics
+            .iter()
+            .rev()
+            .map(|metric| (metric.0.as_str(), metric))
+            .collect(),
         ..RenderContext::default()
     };
     let modules: &[Value] = descriptor["modules"].as_array().map_or(&[], Vec::as_slice);
