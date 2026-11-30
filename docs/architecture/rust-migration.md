@@ -12,6 +12,7 @@
 ## 清理标准
 
 - 合并重复实现之前查调用方并加回归。已处理渲染器同名函数覆盖，子表自动定位有专项测试。
+- 已移除没有运行时调用的商品波次配置和未使用的工作项输入常量。测试脚本不再输出数据库连接串。
 - 调试脚本、演示数据和开发测试与发布包分开。用于重现问题和验证权限的测试继续留在开发仓。
 - 兼容分支从入口、文档、历史页面数据和对照测试一起核查。`0.1` 页面格式、已发布接口及正在使用的模块先保留，确认没有依赖或已经提供迁移方式后再移除。
 - `docs/architecture/v1-ui-redesign-plan.md` 已有替代设计。它属于旧方案记录，现行入口无需重复介绍。商品数据中心的指标格式还有调用方，不能按文件说明里的历史名称判断为废弃代码。
@@ -25,3 +26,7 @@ cargo test --locked --manifest-path rust/Cargo.toml
 cargo build --locked --manifest-path rust/Cargo.toml
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python rust/check_parity.py rust/target/debug/oams-descriptor
 ```
+
+服务骨架 `oams-server` 已迁移两个健康接口。`/health/live` 检查服务进程，`/health/ready` 检查数据库连接。数据库不可用时后者返回 HTTP 503。服务优先读取运行时数据库配置 `OAMS_RUNTIME_DATABASE_URL`，未配置时读取 `OAMS_DATABASE_URL`。开发时默认只在 `127.0.0.1:19080` 监听，可用 `OAMS_RUST_BIND` 调整。
+
+下一批先补齐字段和模块校验，再接登录与发布页读取。登录与写入验收必须使用隔离数据库和低权限运行账号，核对部门隔离与审计后再进入 Windows 试用。

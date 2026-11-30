@@ -142,7 +142,6 @@ V02_ONLY_TOP_LEVEL_KEYS = ("capabilities", "metrics", "entry_edit", "queries", "
 QUERY_SORTS = ("reported_at_desc", "reported_at_asc", "title_asc")
 OPERATION_LIMIT = 8
 OPERATION_TYPES = frozenset({"create_work_item"})
-OPERATION_INPUT_TYPES = frozenset({"title", "position_id", "kind"})
 ENTRY_EDIT_FIELDS = frozenset({"title", "blocked_reason", "needs_decision",
                                "progress_value", "note", "evidence", "extra"})
 

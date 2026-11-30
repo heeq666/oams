@@ -1,0 +1,81 @@
+use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use serde_json::{Value, json};
+use sqlx::postgres::{PgPool, PgPoolOptions};
+use std::{env, net::SocketAddr, process::ExitCode, time::Duration};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    if let Err(error) = serve().await {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    let database_url = env::var("OAMS_RUNTIME_DATABASE_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+        .or_else(|| env::var("OAMS_DATABASE_URL").ok())
+        .ok_or("请设置 OAMS_RUNTIME_DATABASE_URL 或 OAMS_DATABASE_URL")?;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_lazy(&database_url)
+        .map_err(|_| "PostgreSQL 连接配置无效")?;
+    let address: SocketAddr = env::var("OAMS_RUST_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:19080".to_owned())
+        .parse()?;
+    let listener = tokio::net::TcpListener::bind(address).await?;
+    eprintln!("OAMS Rust 正在监听 {}", listener.local_addr()?);
+    axum::serve(listener, router(pool)).await?;
+    Ok(())
+}
+
+fn router(pool: PgPool) -> Router {
+    Router::new()
+        .route(
+            "/health/live",
+            get(|| async { Json(json!({"status": "ok"})) }),
+        )
+        .route("/health/ready", get(ready))
+        .with_state(pool)
+}
+
+async fn ready(State(pool): State<PgPool>) -> (StatusCode, Json<Value>) {
+    let query = sqlx::query("SELECT 1").execute(&pool);
+    if matches!(
+        tokio::time::timeout(Duration::from_secs(2), query).await,
+        Ok(Ok(_))
+    ) {
+        return (
+            StatusCode::OK,
+            Json(json!({"status": "ready", "database": "connected"})),
+        );
+    }
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"status": "unavailable", "database": "unreachable"})),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn readiness_fails_when_postgres_is_unavailable() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let pool = PgPoolOptions::new()
+            .connect_lazy(&format!("postgresql://unused@127.0.0.1:{port}/oams"))
+            .unwrap();
+        let (status, Json(body)) = ready(State(pool)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body,
+            json!({"status": "unavailable", "database": "unreachable"})
+        );
+    }
+}
