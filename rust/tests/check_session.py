@@ -238,7 +238,8 @@ def verify(db, address, member, uploads):
         db.execute("""INSERT INTO oams.app_authorizations (app_id, member_id, scopes, valid_until, approved_by)
                       VALUES (%s, %s, ARRAY['collab:post'], now() + interval '1 hour', %s)""", (ai_app, target, target))
     assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
-    payload = {"body": "示例 AI 代发", "agent_model": "oams-test", "client_msg_id": "ai-retry"}
+    payload = {"body": "示例 AI 代发", "agent_model": "oams-test", "client_msg_id": "ai-retry",
+               "mentions": ["OTHER001", "ADMIN001", str(outsider), " "]}
     ai_groups = [path.replace('/experimental/collab/', '/experimental/ai/collab/')
                  for path in groups.values()]
     for group_path in ai_groups:
@@ -272,6 +273,8 @@ def verify(db, address, member, uploads):
     sent_id = sent[0][0]
     assert request(address, "POST", ai_path, bearer=ai_token, payload={**payload, "agent_model": " "})[0] == 400
     assert request(address, "POST", ai_path, bearer=stranger_ai, payload=payload)[0] == 404
+    assert request(address, "POST", ai_path, bearer=ai_token,
+                   payload={**payload, "mentions": ["INVALID999"]})[0] == 400
     assert request(address, "POST", ai_path, bearer=ai_token, payload={**payload, "reply_to_seq": 999})[0] == 400
     for expected in (201, 200):
         status, _, body = request(address, "POST", ai_path, bearer=ai_token,
@@ -289,6 +292,7 @@ def verify(db, address, member, uploads):
     status, _, body = request(address, "GET", ai_path, bearer=ai_token)
     assert status == 200 and [item["seq"] for item in json.loads(body)] == [1, 2, 3, 4]
     assert [item["reply_to_seq"] for item in json.loads(body)] == [None, 1, None, 2]
+    assert json.loads(body)[-1]["mentions"] == [str(outsider), str(member)]
     for cursor, expected in (("after_seq=1&limit=2", [2, 3]), ("after_seq=3&limit=2", [4]),
                              ("before_seq=4&limit=2", [2, 3]), ("limit=2", [3, 4])):
         status, _, batch = request(address, "GET", ai_path + "?" + cursor, bearer=ai_token)
@@ -529,6 +533,7 @@ assert sent.status_code == 200 and hashlib.sha256(sent.content).hexdigest() == i
 messages = client.get(f'/v1/collab/threads/{thread}/messages', headers={'Authorization': f'Bearer {token}'})
 assert messages.status_code == 200
 assert [(row['seq'], row['reply_to_seq']) for row in messages.json()['messages']] == [(1, None), (2, 1), (3, None), (4, 2)]
+assert len(messages.json()['messages'][-1]['mentions']) == 2
 review_csrf = hmac.digest(token.encode(), b'oams:review-form:v1', 'sha256').hex()
 decision = client.post(f'/reviews/{escalated}/approve', data={'csrf': review_csrf, 'note': '同意发布'})
 assert decision.status_code == 303 and decision.headers['location'] == '/reviews?saved=approved'

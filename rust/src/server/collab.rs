@@ -51,7 +51,7 @@ const MESSAGE_BATCH: &str = "
 SELECT COALESCE(jsonb_agg(to_jsonb(message) ORDER BY message.seq)
        FILTER (WHERE message.message_id IS NOT NULL), '[]'::jsonb)::text
 FROM thread LEFT JOIN LATERAL (
-    SELECT m.message_id, m.seq, m.body, m.created_at, m.reply_to_seq,
+    SELECT m.message_id, m.seq, m.body, m.created_at, m.reply_to_seq, m.mentions,
            m.author_kind, m.agent_model, w.display_name AS author_name,
            CASE WHEN f.file_id IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(
                jsonb_build_object('file_id', f.file_id, 'filename', f.filename,
@@ -300,6 +300,8 @@ pub(super) struct AgentMessage {
     agent_model: String,
     reply_to_seq: Option<i64>,
     image: Option<ImageInput>,
+    #[serde(default)]
+    mentions: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -320,6 +322,7 @@ struct Outgoing<'a> {
     model: Option<&'a str>,
     reply_to_seq: Option<i64>,
     attachment: Option<Attachment>,
+    mentions: &'a [String],
 }
 
 impl ImageInput {
@@ -398,6 +401,7 @@ pub(super) async fn ai_send(
             model: Some(model),
             reply_to_seq: input.reply_to_seq,
             attachment,
+            mentions: &input.mentions,
         },
     )
     .await
@@ -432,6 +436,7 @@ pub(super) async fn send(
             model: None,
             reply_to_seq: input.reply_to_seq,
             attachment,
+            mentions: &[],
         },
     )
     .await
@@ -512,6 +517,9 @@ async fn send_message(
     if !canonical_uuid(thread.1) {
         return private(StatusCode::NOT_FOUND);
     }
+    if message.mentions.len() > 50 || message.mentions.iter().any(|value| value.contains('\0')) {
+        return private(StatusCode::BAD_REQUEST);
+    }
     message.body = message.body.trim();
     if (message.body.is_empty() && message.attachment.is_none())
         || message.body.chars().count() > 4000
@@ -545,6 +553,7 @@ async fn store(
         model,
         reply_to_seq,
         attachment,
+        mentions,
     } = message;
     let mut tx = pool.begin().await?;
     // 先锁住会话，再用下一条语句读取序号，与 Python 的发送顺序一致。
@@ -584,9 +593,41 @@ async fn store(
             Ok(Err(StatusCode::CONFLICT))
         };
     }
+    let names: Vec<_> = mentions
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .collect();
+    let mut recipients = Vec::new();
+    if !names.is_empty() {
+        let ids: Vec<_> = names
+            .iter()
+            .map(|value| canonical_uuid(value).then_some(*value))
+            .collect();
+        let resolved = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT coalesce(by_id.member_id, by_code.member_id)::text
+             FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS requested(code, id, ord)
+             LEFT JOIN oams.workforce_members by_id ON by_id.member_id = requested.id::uuid
+             LEFT JOIN oams.workforce_members by_code ON by_code.employee_code = requested.code
+             ORDER BY requested.ord",
+        )
+        .bind(names)
+        .bind(ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut seen = std::collections::HashSet::new();
+        for recipient in resolved {
+            let Some(recipient) = recipient else {
+                return Ok(Err(StatusCode::BAD_REQUEST));
+            };
+            if seen.insert(recipient.clone()) {
+                recipients.push(recipient);
+            }
+        }
+    }
     let inserted = sqlx::query_as::<_, (i64, String)>(
-        "INSERT INTO oams.collab_messages (thread_id, seq, author_id, body, client_msg_id, author_kind, agent_model, reply_to_seq)
-         SELECT $1::text::uuid, next.seq, $2::text::uuid, $3, $4, $5, $6, $7::bigint
+        "INSERT INTO oams.collab_messages (thread_id, seq, author_id, body, client_msg_id, author_kind, agent_model, reply_to_seq, mentions)
+         SELECT $1::text::uuid, next.seq, $2::text::uuid, $3, $4, $5, $6, $7::bigint, $8::text[]::uuid[]
          FROM (SELECT COALESCE(max(seq), 0) + 1 AS seq FROM oams.collab_messages WHERE thread_id = $1::text::uuid) next
          WHERE $7::bigint IS NULL OR EXISTS (
              SELECT 1 FROM oams.collab_messages WHERE thread_id = $1::text::uuid AND seq = $7
@@ -599,6 +640,7 @@ async fn store(
     .bind(author_kind)
     .bind(model)
     .bind(reply_to_seq)
+    .bind(recipients)
     .fetch_optional(&mut *tx)
     .await?;
     let Some((seq, message_id)) = inserted else {
