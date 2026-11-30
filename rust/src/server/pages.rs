@@ -190,15 +190,46 @@ pub(super) async fn published(
             FROM oams.interface_entries e JOIN oams.interfaces version ON version.interface_id = e.interface_id
             JOIN oams.interfaces current_page ON current_page.interface_id = $3::text::uuid
                AND current_page.org_unit_id = version.org_unit_id AND current_page.slug = version.slug
-        ) END FROM published p");
-    match sqlx::query_as::<_, (String, String, bool, String, String, Option<String>)>(&query)
+        ) END,
+        CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
+            SELECT jsonb_agg(jsonb_build_array(
+                COALESCE(NULLIF(btrim(binding->>'label'), ''), NULLIF(field->>'label', ''), binding->>'metric_key'),
+                COALESCE(btrim(binding->>'unit'), ''),
+                CASE WHEN NULLIF(binding->>'where_status', '') IS NULL THEN totals.total
+                     ELSE COALESCE((totals.by_status->>(binding->>'where_status'))::bigint, 0) END
+            ) ORDER BY ordinal)
+            FROM oams.interfaces current_page
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(sum(n), 0)::bigint AS total,
+                       jsonb_object_agg(status, n) FILTER (WHERE status IS NOT NULL) AS by_status
+                FROM (
+                    SELECT e.status, count(*) AS n FROM oams.interface_entries e
+                    JOIN oams.interfaces version ON version.interface_id = e.interface_id
+                    WHERE version.org_unit_id = current_page.org_unit_id AND version.slug = current_page.slug
+                      AND e.status_entry = 'active' AND e.entry_mode = 'live'
+                    GROUP BY e.status
+                ) states
+            ) totals
+            CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(current_page.descriptor->'metrics') = 'array'
+                THEN current_page.descriptor->'metrics' ELSE '[]'::jsonb END) WITH ORDINALITY AS bindings(binding, ordinal)
+            CROSS JOIN LATERAL (SELECT item AS field FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(current_page.descriptor->'fields') = 'array'
+                     THEN current_page.descriptor->'fields' ELSE '[]'::jsonb END) AS fields(item)
+                WHERE item->>'key' = binding->>'from_field' LIMIT 1) mapped
+            WHERE current_page.interface_id = $3::text::uuid AND current_page.org_unit_id = $2::text::uuid
+              AND binding->>'mode' = 'emit' AND binding->>'agg' = 'count'
+              AND jsonb_typeof(binding->'metric_key') = 'string' AND btrim(binding->>'metric_key') <> ''
+              AND field->>'map_to' IN ('title', 'status', 'blocked_reason', 'progress_value', 'note', 'evidence', 'amount')
+        ), '[]'::jsonb)::text ELSE '[]' END FROM published p");
+    type PublishedPage = (String, String, bool, String, String, Option<String>, String);
+    match sqlx::query_as::<_, PublishedPage>(&query)
         .bind(digest(token))
         .bind(&org)
         .bind(&page)
         .fetch_optional(&pool)
         .await
     {
-        Ok(Some((name, descriptor, can_write, current, records, counts))) => {
+        Ok(Some((name, descriptor, can_write, current, records, counts, metrics))) => {
             if !current.eq_ignore_ascii_case(&page) {
                 return private(Redirect::to(&format!(
                     "/departments/{org}/{current}?archived=1"
@@ -210,6 +241,9 @@ pub(super) async fn published(
             let Some(counts) =
                 counts.and_then(|value| serde_json::from_str::<RecordCounts>(&value).ok())
             else {
+                return private(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            let Ok(metrics) = serde_json::from_str::<Vec<(String, String, u64)>>(&metrics) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
             let mut form = String::new();
@@ -252,15 +286,36 @@ pub(super) async fn published(
                 ""
             };
             private(Html(format!(
-                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>{}</h1>{notice}{form}{}{}</main></html>",
+                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>{}</h1>{notice}{form}{}{}{}</main></html>",
                 escape_text(&name),
                 counts.render(),
+                render_metric_counts(&metrics),
                 render_recent_records(&records)
             )))
         }
         Ok(None) => private(StatusCode::NOT_FOUND),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
+}
+
+fn render_metric_counts(metrics: &[(String, String, u64)]) -> String {
+    if metrics.is_empty() {
+        return String::new();
+    }
+    let mut html = String::from("<section><h2>页面指标</h2><dl>");
+    for (label, unit, value) in metrics {
+        let suffix = if unit.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", escape_text(unit))
+        };
+        html.push_str(&format!(
+            "<dt>{}</dt><dd>{value}{suffix}</dd>",
+            escape_text(label)
+        ));
+    }
+    html.push_str("</dl></section>");
+    html
 }
 
 #[derive(Deserialize)]

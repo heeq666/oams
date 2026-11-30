@@ -899,12 +899,26 @@ def verify(db, address, member, uploads):
                SELECT interface_id, %s, %s FROM old_page""",
             (owner, slug, version, title, member),
         )
+    definition = db.execute("SELECT descriptor FROM oams.interfaces WHERE interface_id=%s", (page,)).fetchone()[0]
+    definition["metrics"] = [
+        {"metric_key": "dept.DEMO.total", "mode": "emit", "agg": "count",
+         "from_field": "title", "label": "正式条数", "unit": "条"},
+        {"metric_key": "dept.DEMO.done", "mode": "emit", "agg": "count",
+         "from_field": "title", "where_status": "done", "label": "已完成条数"},
+        {"metric_key": "dept.DEMO.blocked", "mode": "emit", "agg": "count",
+         "from_field": "title", "where_status": "blocked", "label": "阻塞条数"},
+    ]
+    db.execute("UPDATE oams.interfaces SET descriptor=%s WHERE interface_id=%s",
+               (psycopg.types.json.Jsonb(definition), page))
     status, _, page_html = request(address, "GET", page_path, cookie=f"oams_session={reading_token}")
     assert status == 200 and "样品确认" in page_html.decode()
     assert "草稿不显示" not in page_html.decode() and "撤回不显示" not in page_html.decode()
     assert "旧版正式记录" in page_html.decode() and "其他部门记录" not in page_html.decode()
     assert "<dt>正式记录</dt><dd>2</dd><dt>其中未关联工作项</dt><dd>2</dd>" in page_html.decode()
     assert "<dt>草稿</dt><dd>1</dd><dt>已撤回</dt><dd>1</dd>" in page_html.decode()
+    assert "<dt>正式条数</dt><dd>2 条</dd>" in page_html.decode()
+    assert "<dt>已完成条数</dt><dd>1</dd>" in page_html.decode()
+    assert "<dt>阻塞条数</dt><dd>0</dd>" in page_html.decode()
     export_path = "/departments/DEMO/pages/example/export"
     assert request(address, "GET", export_path, cookie=outsider_cookie)[0] == 403
     status, headers, csv_body = request(address, "GET", export_path, cookie=f"oams_session={reading_token}")
@@ -1074,7 +1088,7 @@ def main(pg_bin, server_path, legacy_schema=None):
             script = """
 import hashlib, hmac, json, sys
 from fastapi.testclient import TestClient
-from oams.api import app, entry_state_counts
+from oams.api import app, entry_state_counts, rollup_entries
 from oams.db import connection
 
 path, token, page, escalated, thread, file_id, sent_id, image_digest, blocked_path, blocked_page = json.load(sys.stdin)
@@ -1097,6 +1111,9 @@ decision = client.post(f'/reviews/{escalated}/approve', data={'csrf': review_csr
 assert decision.status_code == 303 and decision.headers['location'] == '/reviews?saved=approved'
 with connection() as db:
     assert entry_state_counts(db, page) == {'counted': 0, 'counted_unlinked': 2, 'draft': 1, 'retracted': 1}
+    assert rollup_entries(db, page, 'dept.DEMO.total', company=False)['value'] == 2
+    assert rollup_entries(db, page, 'dept.DEMO.done', company=False)['value'] == 1
+    assert rollup_entries(db, page, 'dept.DEMO.blocked', company=False)['value'] == 0
     blocked = db.execute('''SELECT status, blocked_reason, progress_value, note, extra
         FROM oams.interface_entries WHERE interface_id = %s''', (blocked_page,)).fetchone()
     assert blocked == {'status': 'blocked', 'blocked_reason': '等待样品', 'progress_value': 45,
