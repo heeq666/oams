@@ -11,15 +11,17 @@ import json
 import os
 import re
 import secrets
-import select
+import queue
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import unquote, urlencode
@@ -132,7 +134,8 @@ def verify(db, address, member, uploads):
            SELECT org_unit_id, 'blocked-example', '阻塞填报示例', 'active', schema_version,
                   descriptor || jsonb_build_object(
                       'modules', jsonb_build_array(jsonb_build_object('key', 'wrap', 'type', 'card',
-                          'params', jsonb_build_object('title', '进度'), 'children', descriptor->'modules')),
+                          'params', jsonb_build_object('title', '进度'), 'children',
+                          jsonb_build_array(jsonb_build_object('type', 'note_block', 'params', jsonb_build_object('text', '<说明>'))) || (descriptor->'modules'))),
                       'fields', jsonb_set(jsonb_set(descriptor->'fields', '{1,key}', '"stage"'), '{1,options}', '["待办","完成","卡住"]')
                           || '[{"key":"blocked_reason","map_to":"blocked_reason","type":"text"},{"key":"progress_value","map_to":"progress_value","type":"percent"},{"key":"memo","map_to":"note","type":"text"}]'::jsonb,
                       'status_map', (descriptor->'status_map') || '{"卡住":"blocked"}'::jsonb)
@@ -141,6 +144,10 @@ def verify(db, address, member, uploads):
     blocked_path = f"/departments/{org}/{blocked_page}"
     status, _, blocked_html = request(address, "GET", blocked_path, cookie=cookie)
     assert status == 200 and b'name="blocked_reason"' in blocked_html
+    assert '<h3 class="wh-card-title">进度</h3>' in blocked_html.decode()
+    assert blocked_html.index(b'&lt;') < blocked_html.index(b'<form')
+    assert "&lt;说明&gt;" in blocked_html.decode()
+    assert request(address, "GET", "/static/oams-modules.css")[1]["content-type"].startswith("text/css")
     assert b'name="progress_value"' in blocked_html
     assert b'name="stage"' in blocked_html
     assert re.findall(r"<option>(.*?)</option>", blocked_html.decode()) == ["待办", "完成", "卡住"]
@@ -534,7 +541,10 @@ def verify(db, address, member, uploads):
     first = current_client.collab_send(target, "首次发送", agent_model="oams-test", client_msg_id="first-send")
     retry = current_client.collab_send(target, "首次发送", agent_model="oams-test", client_msg_id="first-send")
     assert first == retry and first["message"]["seq"] == 1
-    db.execute("UPDATE oams.app_authorizations SET scopes=ARRAY['collab:read','collab:post'] WHERE app_id=%s AND member_id=%s", (ai_app, member))
+    assert request(address, "GET", "/v1/pages?org_code=DEMO", bearer=ai_token)[0] == 403
+    db.execute("UPDATE oams.app_authorizations SET scopes=ARRAY['collab:read','collab:post','entries:read:dept'] WHERE app_id=%s AND member_id=%s", (ai_app, member))
+    assert request(address, "GET", "/v1/pages?org_code=DEMO", bearer=outsider_token)[0] == 403
+    assert request(address, "GET", "/v1/pages?org_code=ABSENT", bearer=ai_token)[0] == 422
     mcp_group = db.execute(
         "INSERT INTO oams.org_units (org_code, name, parent_org_unit_id) VALUES ('MCP_TEST', 'MCP 示例部门', %s) RETURNING org_unit_id",
         (org,),
@@ -840,6 +850,11 @@ def verify(db, address, member, uploads):
     assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (first,)).fetchone() == ("archived",)
     assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (replacement,)).fetchone() == ("active",)
     old_link = f"/departments/{department}/{first}"
+    slug = db.execute("SELECT slug FROM oams.interfaces WHERE interface_id=%s", (replacement,)).fetchone()[0]
+    stable_link = f"/pages/OTHER/{slug}"
+    status, headers, _ = request(address, "GET", stable_link, cookie=outsider_cookie)
+    assert status == 303 and headers["location"] == f"/departments/{department}/{replacement}"
+    assert request(address, "GET", stable_link, cookie=f"oams_session={stranger_token}")[0] == 404
     status, headers, _ = request(address, "GET", old_link, cookie=outsider_cookie)
     assert status == 303 and headers["location"] == f"/departments/{department}/{replacement}?archived=1"
     assert request(address, "GET", headers["location"], cookie=outsider_cookie)[0] == 200
@@ -1015,10 +1030,10 @@ async def verify_mcp(address, token, directory, target, thread):
     ticket = directory / "mcp-test-token.json"
     descriptor = os.open(ticket, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        json.dump({"token": token, "scopes": ["collab:read", "collab:post"]}, stream)
+        json.dump({"token": token, "scopes": ["collab:read", "collab:post", "entries:read:dept"]}, stream)
     server = StdioServerParameters(command=sys.executable, args=["-m", "oams.mcp.server"], cwd=ROOT,
         env={"OAMS_BASE_URL": f"http://{address}", "OAMS_TOKEN_FILE": str(ticket),
-             "PYTHONDONTWRITEBYTECODE": "1"})
+             "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(ROOT / "app")})
     try:
         async with stdio_client(server) as (reader, writer):
             async with ClientSession(reader, writer) as client:
@@ -1032,6 +1047,9 @@ async def verify_mcp(address, token, directory, target, thread):
                     return payload
 
                 await call("oams_collab_threads", {})
+                pages = await call("oams_department_pages", {"org_code": "demo"})
+                assert pages["org_unit_code"] == "DEMO"
+                assert any(page["slug"] == "example" and page["status"] == "active" for page in pages["pages"])
                 await call("oams_collab_read", {"thread_id": thread})
                 await call("oams_collab_post", {"target": target, "body": "MCP 示例消息",
                     "agent_model": "test-mcp", "client_msg_id": "mcp-smoke"})
@@ -1039,12 +1057,40 @@ async def verify_mcp(address, token, directory, target, thread):
         ticket.unlink()
 
 
+def server_address(server):
+    lines = queue.Queue()
+    threading.Thread(target=lambda: lines.put(server.stderr.readline()), daemon=True).start()
+    try:
+        line = lines.get(timeout=10).strip()
+    except queue.Empty as error:
+        raise AssertionError("Rust 服务启动超时") from error
+    prefix = "OAMS Rust 正在监听 "
+    assert line.startswith(prefix), f"Rust 服务未启动：{line}"
+    return line.removeprefix(prefix)
+
+
+@contextmanager
+def rehearsal_directory():
+    if os.name != "nt":
+        with tempfile.TemporaryDirectory(prefix="oams-rust-session-") as folder:
+            yield Path(folder)
+        return
+    # initdb runs postgres with a restricted Windows token, incompatible with
+    # the owner-only ACL that Python applies to TemporaryDirectory on Windows.
+    directory = Path(tempfile.gettempdir()) / f"oams-rust-session-{uuid.uuid4()}"
+    directory.mkdir(mode=0o777)
+    try:
+        yield directory
+    finally:
+        shutil.rmtree(directory)
+
+
 def main(pg_bin, server_path, legacy_schema=None):
-    with tempfile.TemporaryDirectory(prefix="oams-rust-session-") as folder:
-        directory = Path(folder)
+    with rehearsal_directory() as directory:
         uploads = directory / "uploads"
         uploads.mkdir()
         data = directory / "data"
+        data.mkdir()
         with socket.socket() as port_socket:
             port_socket.bind(("127.0.0.1", 0))
             port = port_socket.getsockname()[1]
@@ -1052,23 +1098,26 @@ def main(pg_bin, server_path, legacy_schema=None):
         env = os.environ | {"OAMS_DATABASE_URL": db_url, "OAMS_RUNTIME_DATABASE_URL": "",
                             "OAMS_RUST_BIND": "127.0.0.1:0", "OAMS_DEV_AUTOLOGIN": "",
                             "OAMS_UPLOAD_DIR": str(uploads)}
-        cli = ROOT / ".venv/bin/oams"
+        cli = [sys.executable, "-m", "oams.cli"]
+        pg_options = f"-h 127.0.0.1 -p {port}"
+        if os.name != "nt":
+            pg_options += " -k ''"
 
         def run(args):
             subprocess.run(args, cwd=ROOT, env=env, check=True, stdout=subprocess.DEVNULL)
 
         run([pg_bin / "initdb", "-D", data, "-U", "postgres", "-A", "trust", "--no-locale", "-E", "UTF8"])
         run([pg_bin / "pg_ctl", "-D", data, "-l", directory / "postgres.log",
-             "-o", f"-h 127.0.0.1 -p {port} -k ''", "-w", "start"])
+             "-o", pg_options, "-w", "start"])
         running_data = data
         try:
             if legacy_schema is None:
-                run([cli, "db", "init"])
+                run([*cli, "db", "init"])
             else:
                 with psycopg.connect(db_url) as db:
                     db.execute(legacy_schema.read_text(encoding="utf-8"))
                     assert db.execute("SELECT to_regclass('oams.collab_message_files')").fetchone() == (None,)
-            run([cli, "bootstrap-admin", "--employee-code", "ADMIN001", "--name", "示例管理员",
+            run([*cli, "bootstrap-admin", "--employee-code", "ADMIN001", "--name", "示例管理员",
                  "--org-code", "DEMO", "--org-name", "示例组织"])
             with psycopg.connect(db_url) as db:
                 original = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
@@ -1083,8 +1132,8 @@ def main(pg_bin, server_path, legacy_schema=None):
                        SELECT interface_id, '升级前记录', %s FROM page RETURNING entry_id""",
                     (original,),
                 ).fetchone()[0]
-            run([cli, "db", "init"])
-            run([cli, "db", "init"])
+            run([*cli, "db", "init"])
+            run([*cli, "db", "init"])
             with psycopg.connect(db_url) as db:
                 assert db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0] == original
                 db.execute("SELECT can_base FROM oams.interface_access LIMIT 0")
@@ -1094,13 +1143,12 @@ def main(pg_bin, server_path, legacy_schema=None):
                 ).fetchone() == ("升级前记录", original, 1)
                 db.execute("SELECT file_id FROM oams.collab_message_files LIMIT 0")
             env["OAMS_RUNTIME_PASSWORD"] = secrets.token_urlsafe(32)
-            run([cli, "db", "runtime-role", "--role", "oams_rust_verify"])
+            run([*cli, "db", "runtime-role", "--role", "oams_rust_verify"])
             env.pop("OAMS_RUNTIME_PASSWORD")
             env["OAMS_RUNTIME_DATABASE_URL"] = f"postgresql://oams_rust_verify@127.0.0.1:{port}/postgres"
-            with subprocess.Popen([server_path], env=env, stderr=subprocess.PIPE, text=True) as server:
+            with subprocess.Popen([server_path], env=env, stderr=subprocess.PIPE, encoding="utf-8") as server:
                 try:
-                    assert select.select([server.stderr], [], [], 10)[0], "Rust 服务启动超时"
-                    address = server.stderr.readline().strip().split()[-1]
+                    address = server_address(server)
                     with psycopg.connect(db_url, autocommit=True) as db:
                         member = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
                         rollback = verify(db, address, member, uploads)
@@ -1119,12 +1167,11 @@ def main(pg_bin, server_path, legacy_schema=None):
             shutil.copytree(backup / "uploads", restored_uploads)
             env["OAMS_UPLOAD_DIR"] = str(restored_uploads)
             run([pg_bin / "pg_ctl", "-D", restored_data, "-l", directory / "restored-postgres.log",
-                 "-o", f"-h 127.0.0.1 -p {port} -k ''", "-w", "start"])
+                 "-o", pg_options, "-w", "start"])
             running_data = restored_data
-            with subprocess.Popen([server_path], env=env, stderr=subprocess.PIPE, text=True) as restored_server:
+            with subprocess.Popen([server_path], env=env, stderr=subprocess.PIPE, encoding="utf-8") as restored_server:
                 try:
-                    assert select.select([restored_server.stderr], [], [], 10)[0], "恢复后的 Rust 服务启动超时"
-                    restored_address = restored_server.stderr.readline().strip().split()[-1]
+                    restored_address = server_address(restored_server)
                     page_path, token, _, _, thread, file_id, _, image_digest, blocked_path, _ = rollback
                     cookie = f"oams_session={token}"
                     assert request(restored_address, "GET", page_path, cookie=cookie)[0] == 200

@@ -52,7 +52,7 @@ Content-Type: application/json
 
 | 想干什么 | 请求 |
 | --- | --- |
-| 看一个部门里有哪些页（拿 `interface_id`） | `GET {base}/v1/pages?org_code=GA` → 每页带 `interface_id`、`slug`、`name`、`status`、`version_no`、`entry_count`（草稿也在内；只列自己部门范围内的页） |
+| 看一个部门里有哪些页（拿 `interface_id`） | `GET {base}/v1/pages?org_code=GA` → 每页带 `interface_id`、`slug`、`name`、`status`、`version_no`、`entry_count`（含草稿；成员须有部门访问权，应用票须有 `interfaces:draft` 或 `entries:read:dept`） |
 | 读本部门条目 | `GET {base}/v1/interfaces/{interface_id}/entries` → 兼容回传条目字段、`status_word`、`actions`；支持页面声明的筛选/搜索/排序/分页，也可用 `entry_id` 读取声明的详情 |
 | 往页面里填报条目 | `POST {base}/v1/interfaces/{interface_id}/entries`，体是 `{"values": {字段: 值}}` |
 | 新建草稿页面 | `POST {base}/v1/interfaces`，体是 `{"slug": ..., "name": ..., "descriptor": {...}}` |

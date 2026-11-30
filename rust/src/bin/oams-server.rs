@@ -52,6 +52,17 @@ fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
         .route("/departments", get(pages::directory))
+        .route("/pages/{org_code}/{slug}", get(pages::by_slug))
+        .route("/v1/pages", get(pages::api_department_pages))
+        .route(
+            "/static/oams-modules.css",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../../../app/oams/static/oams-modules.css"),
+                )
+            }),
+        )
         .route("/progress", get(progress::center))
         .route("/progress/{org}", get(progress::detail))
         .route(

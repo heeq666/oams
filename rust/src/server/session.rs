@@ -105,6 +105,16 @@ pub(super) fn cookie(headers: &HeaderMap) -> Option<&str> {
         .find_map(|(key, value)| (key == COOKIE && valid_token(value)).then_some(value))
 }
 
+pub(super) fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, token) = headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .split_once(' ')?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && valid_token(token)).then_some(token)
+}
+
 async fn lookup<'a>(
     db: impl Executor<'a, Database = Postgres>,
     token: &str,

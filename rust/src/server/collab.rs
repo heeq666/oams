@@ -1,6 +1,6 @@
 use super::{
     pages::{GRANT_CONTEXT, HUMAN_MEMBER, canonical_uuid, csrf},
-    session::{cookie, digest, private},
+    session::{bearer, cookie, digest, private},
 };
 use axum::{
     Form, Json,
@@ -146,15 +146,6 @@ fn ai_member_query(send: bool) -> String {
         "'collab:read'"
     };
     format!("{AI_MEMBER}{scope} = ANY(g.scopes)))")
-}
-
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let (scheme, token) = headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .split_once(' ')?;
-    (scheme.eq_ignore_ascii_case("bearer") && super::session::valid_token(token)).then_some(token)
 }
 
 pub(super) async fn api_threads(State(pool): State<PgPool>, headers: HeaderMap) -> Response {

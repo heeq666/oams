@@ -146,6 +146,131 @@ pub(super) struct PageView {
     archived: Option<String>,
 }
 
+pub(super) async fn by_slug(
+    State(pool): State<PgPool>,
+    Path((org_code, slug)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login?next=/departments"));
+    };
+    let query = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}, target AS (
+        SELECT i.org_unit_id::text AS org, i.interface_id::text AS id, false AS draft
+        {PUBLISHED_SCOPE} AND o.org_code = $2 AND i.slug = $3
+        UNION ALL
+        SELECT i.org_unit_id::text, i.interface_id::text, true
+        FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id) CROSS JOIN member m
+        WHERE o.org_code = $2 AND i.slug = $3 AND o.status = 'active'
+          AND i.status IN ('draft', 'pending')
+          AND (i.created_by IS NULL OR i.created_by = m.member_id)
+          AND EXISTS (SELECT 1 FROM report_writer)
+          AND (EXISTS (SELECT 1 FROM company_admin)
+               OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+          AND NOT EXISTS (SELECT 1 FROM oams.interfaces live WHERE live.org_unit_id = i.org_unit_id
+                          AND live.slug = i.slug AND live.status = 'active')
+    ) SELECT org, id, draft FROM target"
+    );
+    match sqlx::query_as::<_, (String, String, bool)>(&query)
+        .bind(digest(token))
+        .bind(org_code)
+        .bind(slug)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some((org, id, draft))) => {
+            let suffix = if draft { "/draft" } else { "" };
+            private(Redirect::to(&format!("/departments/{org}/{id}{suffix}")))
+        }
+        Ok(None) => private(StatusCode::NOT_FOUND),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct DepartmentPagesQuery {
+    #[serde(default)]
+    org_code: String,
+}
+
+pub(super) async fn api_department_pages(
+    State(pool): State<PgPool>,
+    Query(query): Query<DepartmentPagesQuery>,
+    headers: HeaderMap,
+) -> Response {
+    use axum::{Json, http::header};
+    use serde_json::json;
+
+    let token = if headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+        }) {
+        super::session::bearer(&headers)
+    } else {
+        cookie(&headers)
+    };
+    let error = |status, detail| private((status, Json(json!({"detail": detail}))));
+    let Some(token) = token else {
+        return error(StatusCode::UNAUTHORIZED, "需要有效会话令牌");
+    };
+    let sql = format!("
+        WITH RECURSIVE member AS (
+            SELECT m.member_id, a.app_id
+            FROM oams.workforce_sessions s JOIN oams.workforce_members m USING (member_id)
+            LEFT JOIN oams.connected_apps a ON a.status = 'active' AND s.auth_provider = 'connected-app:' || a.app_id::text
+            WHERE s.token_digest = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+              AND m.employment_status = 'active' AND m.token_version = s.token_version
+              AND (s.auth_provider NOT LIKE 'connected-app:%' OR a.app_id IS NOT NULL)
+        ){GRANT_CONTEXT}, target AS (
+            SELECT org_unit_id, org_code, name FROM oams.org_units
+            WHERE upper(org_code) = upper($2) AND status = 'active'
+            ORDER BY org_code LIMIT 1
+        ), allowed AS (
+            SELECT t.* FROM target t CROSS JOIN member m
+            WHERE (m.app_id IS NULL OR EXISTS (
+                SELECT 1 FROM oams.app_authorizations g
+                WHERE g.app_id = m.app_id AND g.member_id = m.member_id AND g.revoked_at IS NULL
+                  AND g.valid_until > now() AND g.scopes && ARRAY['interfaces:draft', 'entries:read:dept']::text[]
+            )) AND (EXISTS (SELECT 1 FROM company_admin) OR t.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+        ), listed AS (
+            SELECT jsonb_build_object('interface_id', i.interface_id, 'slug', i.slug,
+                'name', i.name, 'status', i.status, 'version_no', i.version_no,
+                'url', '/departments/' || i.org_unit_id || '/' || i.interface_id,
+                'entry_count', (SELECT count(*) FROM oams.interface_entries e
+                                WHERE e.interface_id = i.interface_id AND e.status_entry = 'active')) AS page,
+                i.status, i.name, i.interface_id
+            FROM allowed t JOIN oams.interfaces i USING (org_unit_id) WHERE i.status <> 'archived'
+        ) SELECT EXISTS (SELECT 1 FROM target), (
+            SELECT jsonb_build_object('org_unit_code', t.org_code, 'name', t.name,
+                'count', count(l.page), 'pages', COALESCE(jsonb_agg(l.page ORDER BY (l.status='active') DESC, l.name, l.interface_id)
+                FILTER (WHERE l.page IS NOT NULL), '[]'::jsonb))::text
+            FROM allowed t LEFT JOIN listed l ON true GROUP BY t.org_code, t.name
+        ) FROM member");
+    match sqlx::query_as::<_, (bool, Option<String>)>(&sql)
+        .bind(digest(token))
+        .bind(query.org_code.trim())
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some((_, Some(raw)))) => match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => private(Json(value)),
+            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        Ok(Some((false, _))) => private((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": format!("部门不存在：{}——部门码取自 /v1/me 的 writable_org_units 里取", query.org_code)
+            })),
+        )),
+        Ok(Some((true, _))) => error(StatusCode::FORBIDDEN, "不在应用授权或成员的部门范围内"),
+        Ok(None) => error(StatusCode::UNAUTHORIZED, "令牌无效、已过期或已被吊销"),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
 pub(super) async fn published(
     State(pool): State<PgPool>,
     Path((org, page)): Path<(String, String)>,
@@ -270,11 +395,11 @@ pub(super) async fn published(
             else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
+            let Ok(descriptor) = serde_json::from_str::<Value>(&descriptor) else {
+                return private(StatusCode::INTERNAL_SERVER_ERROR);
+            };
             let mut form = String::new();
-            if can_write
-                && let Ok(descriptor) = serde_json::from_str(&descriptor)
-                && let Some(fields) = progress_form(&descriptor)
-            {
+            if can_write && let Some(fields) = progress_form(&descriptor) {
                 form = format!(
                     "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label>标题 <input name=\"{}\" required></label><label>状态 <select name=\"{}\">",
                     csrf(token, b"oams:interface-form:v1"),
@@ -302,6 +427,7 @@ pub(super) async fn published(
                 }
                 form.push_str("<button>提交</button></form>");
             }
+            let modules = render_modules(&descriptor["modules"], &form, 0, false);
             let notice = if view.saved.as_deref() == Some("1") {
                 "<p role=\"status\">已保存 1 条记录</p>"
             } else if view.archived.as_deref() == Some("1") {
@@ -310,7 +436,7 @@ pub(super) async fn published(
                 ""
             };
             private(Html(format!(
-                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>{}</h1>{notice}{form}{}{}{}</main></html>",
+                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css\"><main><h1>{}</h1>{notice}<div class=\"wh-interface\"><div class=\"wh-interface-body\">{modules}</div></div>{}{}{}</main></html>",
                 escape_text(&name),
                 counts.render(),
                 render_metrics(&metrics),
@@ -426,7 +552,9 @@ fn progress_form(descriptor: &Value) -> Option<ProgressForm<'_>> {
     if descriptor.get("schema_version")?.as_str()? != "0.2" {
         return None;
     }
-    single_progress_module(descriptor.get("modules")?, 0)?;
+    if progress_count(descriptor.get("modules")?, 0)? != 1 {
+        return None;
+    }
     let mut mapped = HashMap::new();
     let mut keys = HashSet::new();
     for field in fields {
@@ -481,24 +609,102 @@ fn progress_form(descriptor: &Value) -> Option<ProgressForm<'_>> {
     })
 }
 
-fn single_progress_module(modules: &Value, container_depth: usize) -> Option<()> {
-    let [module] = modules.as_array()?.as_slice() else {
+fn progress_count(modules: &Value, depth: usize) -> Option<usize> {
+    if depth >= 8 {
         return None;
-    };
-    let children = module
-        .get("children")
-        .filter(|children| !children.is_null());
-    match module.get("type")?.as_str()? {
-        "progress_row"
-            if children.is_none_or(|children| children.as_array().is_some_and(Vec::is_empty)) =>
-        {
-            Some(())
-        }
-        "card" | "columns" | "rows" | "grid" if container_depth < 2 => {
-            single_progress_module(children?, container_depth + 1)
-        }
-        _ => None,
     }
+    modules.as_array()?.iter().try_fold(0, |count, module| {
+        let children = module
+            .get("children")
+            .filter(|children| !children.is_null());
+        match module["type"].as_str()? {
+            "card" | "columns" | "rows" | "grid" => {
+                Some(count + progress_count(children?, depth + 1)?)
+            }
+            kind if children.is_none_or(|values| values.as_array().is_some_and(Vec::is_empty)) => {
+                match kind {
+                    "progress_row" => Some(count + 1),
+                    "note_block" | "divider" | "spacer" => Some(count),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    })
+}
+
+fn render_modules(nodes: &Value, form: &str, depth: usize, cells: bool) -> String {
+    if depth >= 8 {
+        return String::new();
+    }
+    let Some(nodes) = nodes.as_array() else {
+        return String::new();
+    };
+    let mut nodes: Vec<_> = nodes.iter().collect();
+    if depth == 0 {
+        nodes.sort_by_key(|node| node["order"].as_i64().unwrap_or_default());
+    }
+    let mut rendered: Vec<_> = nodes.into_iter().filter_map(|node| {
+        let kind = node["type"].as_str()?;
+        let params = &node["params"];
+        let html = match kind {
+            "progress_row" if !form.is_empty() => format!("<section class=\"wh-m\" data-type=\"progress_row\">{form}</section>"),
+            "note_block" => {
+                let text = params["text"].as_str().filter(|text| !text.is_empty())?;
+                format!("<section class=\"wh-m wh-display wh-note-block\" data-type=\"note_block\"><p class=\"wh-note-text\">{}</p></section>", escape_text(text))
+            }
+            "divider" => {
+                if let Some(label) = params["label"].as_str().filter(|label| !label.is_empty()) {
+                    format!("<div class=\"wh-m wh-container wh-divider wh-divider-titled\" data-type=\"divider\"><span class=\"wh-divider-label\">{}</span></div>", escape_text(label))
+                } else {
+                    "<div class=\"wh-m wh-container wh-divider\" data-type=\"divider\"><hr class=\"wh-hr\"></div>".into()
+                }
+            }
+            "spacer" => {
+                let size = params["size"].as_str().filter(|s| matches!(*s, "sm" | "md" | "lg")).unwrap_or("md");
+                format!("<div class=\"wh-m wh-container wh-spacer wh-spacer-{size}\" data-type=\"spacer\" aria-hidden=\"true\"></div>")
+            }
+            "card" | "rows" | "columns" | "grid" => {
+                let children = render_modules(&node["children"], form, depth + 1, matches!(kind, "columns" | "grid"));
+                if children.is_empty() { return None; }
+                let gap = params["gap"].as_str().filter(|s| matches!(*s, "none" | "sm" | "md" | "lg")).unwrap_or("md");
+                if kind == "card" {
+                    let title = params["title"].as_str().filter(|title| !title.is_empty())
+                        .map(|title| format!("<h3 class=\"wh-card-title\">{}</h3>", escape_text(title))).unwrap_or_default();
+                    format!("<section class=\"wh-m wh-container wh-card\" data-type=\"card\">{title}<div class=\"wh-card-body\">{children}</div></section>")
+                } else {
+                    let columns = if kind == "rows" { String::new() } else {
+                        let default = if kind == "columns" { 2 } else { 3 };
+                        let n = params["columns"].as_u64().filter(|n| (1..=6).contains(n)).unwrap_or(default);
+                        format!(" wh-columns-{n}")
+                    };
+                    format!("<div class=\"wh-m wh-container wh-{kind}{columns} wh-gap-{gap}\" data-type=\"{kind}\">{children}</div>")
+                }
+            }
+            _ => return None,
+        };
+        Some((kind, html))
+    }).collect();
+    if depth > 0 {
+        while rendered.last().is_some_and(|(kind, _)| *kind == "spacer") {
+            rendered.pop();
+        }
+        let start = rendered
+            .iter()
+            .take_while(|(kind, _)| *kind == "spacer")
+            .count();
+        rendered.drain(..start);
+    }
+    rendered
+        .into_iter()
+        .map(|(_, html)| {
+            if cells {
+                format!("<div class=\"wh-cell\">{html}</div>")
+            } else {
+                html
+            }
+        })
+        .collect()
 }
 
 pub(super) fn csrf(token: &str, purpose: &[u8]) -> String {
@@ -638,7 +844,7 @@ pub(super) fn escape_text(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::single_progress_module;
+    use super::{progress_count, render_modules};
     use serde_json::json;
 
     #[test]
@@ -646,17 +852,25 @@ mod tests {
         let progress = json!({"type": "progress_row"});
         let wrapped =
             json!({"type": "columns", "children": [{"type": "card", "children": [progress]}]});
-        assert!(single_progress_module(&json!([wrapped]), 0).is_some());
-        assert!(single_progress_module(&json!([wrapped, {"type": "record_list"}]), 0).is_none());
-        assert!(
-            single_progress_module(&json!([{"type": "rows", "children": [wrapped]}]), 0).is_none()
+        assert_eq!(progress_count(&json!([wrapped]), 0), Some(1));
+        assert_eq!(
+            progress_count(&json!([wrapped, {"type": "record_list"}]), 0),
+            None
         );
-        assert!(
-            single_progress_module(
+        assert_eq!(
+            progress_count(&json!([{"type": "rows", "children": [wrapped]}]), 6),
+            None
+        );
+        assert_eq!(
+            progress_count(
                 &json!([{"type": "progress_row", "children": [{"type": "record_list"}]}]),
                 0
-            )
-            .is_none()
+            ),
+            None
+        );
+        let html = render_modules(&json!([wrapped]), "<form></form>", 0, false);
+        assert!(
+            html.contains("<div class=\"wh-cell\"><section class=\"wh-m wh-container wh-card\"")
         );
     }
 }
