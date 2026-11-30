@@ -363,6 +363,18 @@ def verify(db, address, member, uploads):
     db.execute("UPDATE oams.app_authorizations SET scopes=ARRAY['collab:post'] WHERE app_id=%s AND member_id=%s", (ai_app, member))
     assert request(address, "POST", ai_path, bearer=ai_token, payload=payload)[0] == 404
     db.execute("UPDATE oams.connected_apps SET status='active' WHERE app_id=%s", (ai_app,))
+    assert request(address, "POST", compat_path, bearer=stranger_ai, payload=payload)[0] == 404
+    compat_group = groups["manage"].split("/")[-2]
+    original = current_client.collab_post(compat_group, "兼容接口示例", agent_model="oams-test",
+                                          client_msg_id="compat-retry", reply_to_seq=1,
+                                          image=image_send["image"], mentions=["OTHER001"])
+    replay = current_client.collab_post(compat_group, "兼容接口示例", agent_model="oams-test",
+                                        client_msg_id="compat-retry", reply_to_seq=1,
+                                        image=image_send["image"], mentions=["OTHER001"])
+    assert original == replay and original["thread_id"] == compat_group
+    assert original["author_kind"] == "agent" and original["author_id"] == str(member)
+    assert original["reply_to_seq"] == 1 and original["mentions"] == [str(outsider)]
+    assert original["attachments"][0]["filename"] == "sent.png"
     db.execute("UPDATE oams.app_authorizations SET revoked_at=now() WHERE app_id=%s AND member_id=%s", (ai_app, member))
     assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
     assert request(address, "POST", ai_path, bearer=ai_token, payload=payload)[0] == 404

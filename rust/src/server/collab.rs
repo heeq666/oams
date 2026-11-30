@@ -374,6 +374,7 @@ struct Outgoing<'a> {
     reply_to_seq: Option<i64>,
     attachment: Option<Attachment>,
     mentions: &'a [String],
+    compatible: bool,
 }
 
 impl ImageInput {
@@ -430,7 +431,26 @@ pub(super) async fn ai_send(
     headers: HeaderMap,
     Json(input): Json<AgentMessage>,
 ) -> Response {
-    let Some(token) = bearer(&headers) else {
+    send_agent_message(&pool, (&kind, &thread), &headers, input, false).await
+}
+
+pub(super) async fn api_send(
+    State(pool): State<PgPool>,
+    Path(thread): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<AgentMessage>,
+) -> Response {
+    send_agent_message(&pool, ("", &thread), &headers, input, true).await
+}
+
+async fn send_agent_message(
+    pool: &PgPool,
+    thread: (&str, &str),
+    headers: &HeaderMap,
+    input: AgentMessage,
+    compatible: bool,
+) -> Response {
+    let Some(token) = bearer(headers) else {
         return private(StatusCode::UNAUTHORIZED);
     };
     let model = input.agent_model.trim();
@@ -443,8 +463,8 @@ pub(super) async fn ai_send(
         None => None,
     };
     send_message(
-        &pool,
-        (&kind, &thread),
+        pool,
+        thread,
         token,
         Outgoing {
             body: &input.body,
@@ -453,6 +473,7 @@ pub(super) async fn ai_send(
             reply_to_seq: input.reply_to_seq,
             attachment,
             mentions: &input.mentions,
+            compatible,
         },
     )
     .await
@@ -488,6 +509,7 @@ pub(super) async fn send(
             reply_to_seq: input.reply_to_seq,
             attachment,
             mentions: &[],
+            compatible: false,
         },
     )
     .await
@@ -586,7 +608,7 @@ async fn send_message(
         return private(StatusCode::BAD_REQUEST);
     }
     match store(pool, token, thread, message).await {
-        Ok(Ok((status, seq))) => private((status, Json(json!({"seq": seq})))),
+        Ok(Ok((status, message))) => private((status, Json(message))),
         Ok(Err(status)) => private(status),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
@@ -597,7 +619,7 @@ async fn store(
     token: &str,
     (kind, thread): (&str, &str),
     message: Outgoing<'_>,
-) -> Result<Result<(StatusCode, i64), StatusCode>, sqlx::Error> {
+) -> Result<Result<(StatusCode, Value), StatusCode>, sqlx::Error> {
     let Outgoing {
         body,
         key,
@@ -605,6 +627,7 @@ async fn store(
         reply_to_seq,
         attachment,
         mentions,
+        compatible,
     } = message;
     let mut tx = pool.begin().await?;
     // 先锁住会话，再用下一条语句读取序号，与 Python 的发送顺序一致。
@@ -639,7 +662,10 @@ async fn store(
         .await?
     {
         return if own {
-            Ok(Ok((StatusCode::OK, seq)))
+            Ok(Ok((
+                StatusCode::OK,
+                sent_message(&mut tx, thread, seq, compatible).await?,
+            )))
         } else {
             Ok(Err(StatusCode::CONFLICT))
         };
@@ -724,6 +750,40 @@ async fn store(
         }
         // 提交结果不明确时保留文件，避免已提交的附件丢失。
     }
+    let response = sent_message(&mut tx, thread, seq, compatible).await?;
     tx.commit().await?;
-    Ok(Ok((StatusCode::CREATED, seq)))
+    Ok(Ok((
+        if compatible {
+            StatusCode::OK
+        } else {
+            StatusCode::CREATED
+        },
+        response,
+    )))
+}
+
+async fn sent_message(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: &str,
+    seq: i64,
+    compatible: bool,
+) -> Result<Value, sqlx::Error> {
+    if !compatible {
+        return Ok(json!({"seq": seq}));
+    }
+    let row = sqlx::query_scalar::<_, String>(
+        "SELECT jsonb_build_object('message_id', m.message_id, 'thread_id', m.thread_id,
+             'seq', m.seq, 'author_id', m.author_id, 'author_name', w.display_name,
+             'author_kind', m.author_kind, 'agent_model', m.agent_model, 'body', m.body,
+             'mentions', m.mentions, 'reply_to_seq', m.reply_to_seq, 'created_at', m.created_at,
+             'attachments', CASE WHEN f.file_id IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(
+                 jsonb_build_object('file_id', f.file_id, 'filename', f.filename,
+                     'content_type', f.content_type, 'byte_size', f.byte_size,
+                     'url', '/experimental/ai/collab/' || t.kind || '/' || t.thread_id || '/images/' || f.file_id)) END)::text
+         FROM oams.collab_messages m JOIN oams.collab_threads t USING (thread_id)
+         LEFT JOIN oams.workforce_members w ON w.member_id = m.author_id
+         LEFT JOIN oams.collab_message_files f ON f.message_id = m.message_id AND f.thread_id = m.thread_id
+         WHERE m.thread_id = $1::text::uuid AND m.seq = $2",
+    ).bind(thread).bind(seq).fetch_one(&mut **tx).await?;
+    serde_json::from_str(&row).map_err(|error| sqlx::Error::Decode(Box::new(error)))
 }
