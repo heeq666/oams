@@ -47,6 +47,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
+        .route("/v1/collab/threads", get(collab::api_threads))
         .route(
             "/v1/collab/threads/{thread}/messages",
             get(collab::api_messages)

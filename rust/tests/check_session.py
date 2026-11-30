@@ -314,6 +314,20 @@ def verify(db, address, member, uploads):
     from oams.mcp.live import LiveConfig, OamsLive
 
     current_client = OamsLive(LiveConfig(f"http://{address}", ai_token, uploads / "unused.json"))
+    empty_group = db.execute(
+        "INSERT INTO oams.org_units (org_code, name, parent_org_unit_id) VALUES ('EMPTY', '未发言部门', %s) RETURNING org_unit_id",
+        (org,),
+    ).fetchone()[0]
+    count_before = db.execute("SELECT count(*) FROM oams.collab_threads").fetchone()
+    rooms = current_client.collab_threads()
+    assert {room["kind"] for room in rooms} == {"dm", "manage", "fill"}
+    assert any(room["thread_id"] is None and room["target"] == {
+        "kind": "manage", "org_unit_id": str(empty_group),
+    } for room in rooms)
+    dm = next(room for room in rooms if room["thread_id"] == str(thread))
+    assert dm["target"] == {"kind": "dm", "peer_member_id": str(outsider)} and dm["unread"] == 1
+    assert db.execute("SELECT count(*) FROM oams.collab_threads").fetchone() == count_before
+    assert not OamsLive(LiveConfig(f"http://{address}", stranger_ai, uploads / "unused.json")).collab_threads()
     batch = current_client.collab_messages(str(thread), after_seq=1, limit=2)
     assert batch["thread"] == {"thread_id": str(thread), "kind": "dm", "kind_label": "私聊",
                                "title": "其他部门成员", "subtitle": "", "member_count": None}

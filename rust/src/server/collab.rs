@@ -39,6 +39,42 @@ const COLLAB_GRANTS: &str = "
       GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
 )";
 
+const VISIBLE_THREADS: &str = "
+, rooms AS (
+    SELECT m.member_id, CASE WHEN t.status = 'active' THEN t.thread_id END AS thread_id,
+           'manage' AS kind, '管理群' AS kind_label, o.name || ' · 管理群' AS title,
+           jsonb_build_object('kind', 'manage', 'org_unit_id', o.org_unit_id) AS target
+    FROM oams.org_units o CROSS JOIN member m
+    LEFT JOIN oams.collab_threads t ON t.org_unit_id = o.org_unit_id AND t.kind = 'manage'
+    WHERE o.status = 'active' AND o.unit_type <> 'company'
+      AND (EXISTS (SELECT 1 FROM company_admin) OR o.org_unit_id IN (SELECT org_unit_id FROM administered))
+    UNION ALL
+    SELECT m.member_id, CASE WHEN t.status = 'active' THEN t.thread_id END,
+           'fill', '交流群', i.name || ' · 交流群',
+           jsonb_build_object('kind', 'fill', 'interface_id', i.interface_id)
+    FROM oams.interfaces i CROSS JOIN member m
+    LEFT JOIN oams.collab_threads t ON t.interface_id = i.interface_id AND t.kind = 'fill'
+    WHERE i.status = 'active' AND (EXISTS (SELECT 1 FROM company_admin)
+      OR i.org_unit_id IN (SELECT org_unit_id FROM administered)
+      OR i.position_id IN (SELECT p.position_id FROM assignments a JOIN oams.positions p USING (position_id)
+                           WHERE p.status = 'active'))
+    UNION ALL
+    SELECT m.member_id, t.thread_id, 'dm', '私聊', peer.display_name,
+           jsonb_build_object('kind', 'dm', 'peer_member_id', peer.member_id)
+    FROM oams.collab_threads t CROSS JOIN member m
+    JOIN oams.workforce_members peer ON peer.member_id = CASE WHEN t.member_a = m.member_id THEN t.member_b ELSE t.member_a END
+    WHERE t.kind = 'dm' AND t.status = 'active' AND m.member_id IN (t.member_a, t.member_b)
+), summaries AS (
+    SELECT r.thread_id, r.kind, r.kind_label, r.title, r.target, last.body AS last_message, last.created_at AS last_at,
+           (SELECT count(*) FROM oams.collab_messages unread WHERE unread.thread_id = r.thread_id
+              AND unread.seq > COALESCE(cursor.last_seq, 0) AND unread.author_id IS DISTINCT FROM r.member_id) AS unread
+    FROM rooms r LEFT JOIN oams.collab_reads cursor ON cursor.thread_id = r.thread_id AND cursor.member_id = r.member_id
+    LEFT JOIN LATERAL (SELECT body, created_at FROM oams.collab_messages WHERE thread_id = r.thread_id
+                       ORDER BY seq DESC LIMIT 1) last ON true
+)
+SELECT jsonb_build_object('threads', COALESCE((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.last_at DESC NULLS LAST, s.kind, s.title, s.target)
+                                              FROM summaries s), '[]'::jsonb))::text FROM member";
+
 const MESSAGE_BATCH: &str = "
 SELECT COALESCE(jsonb_agg(to_jsonb(message) ORDER BY message.seq)
        FILTER (WHERE message.message_id IS NOT NULL), '[]'::jsonb)::text
@@ -106,6 +142,26 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .ok()?
         .split_once(' ')?;
     (scheme.eq_ignore_ascii_case("bearer") && super::session::valid_token(token)).then_some(token)
+}
+
+pub(super) async fn api_threads(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    let member = ai_member_query(false);
+    let query = format!("{member}{GRANT_CONTEXT}{COLLAB_GRANTS}{VISIBLE_THREADS}");
+    match sqlx::query_scalar::<_, String>(&query)
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(body)) => match serde_json::from_str::<Value>(&body) {
+            Ok(value) => private(Json(value)),
+            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        Ok(None) => private(StatusCode::FORBIDDEN),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
 }
 
 pub(super) async fn image(
