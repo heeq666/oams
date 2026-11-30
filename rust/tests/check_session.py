@@ -569,10 +569,16 @@ def verify(db, address, member, uploads):
     assert request(address, "POST", messages_path, cookie=cookie, form=message_form(token))[0] == 404
     assert request(address, "GET", page_path, cookie=outsider_cookie)[0] == 404
     assert page_path.encode() not in request(address, "GET", "/departments", cookie=outsider_cookie)[2]
+    definition_path = f"/v1/interfaces/{page}"
+    assert request(address, "GET", definition_path, bearer=outsider_token)[0] == 403
     db.execute(
         "INSERT INTO oams.interface_access (owner_org_unit_id, slug, org_unit_id, can_read, can_base) VALUES (%s, 'example', %s, false, true)",
         (org, department),
     )
+    status, _, definition = request(address, "GET", definition_path, bearer=outsider_token)
+    assert status == 200
+    definition = json.loads(definition)
+    assert definition["can_base"] and not definition["can_read"]
     assert request(address, "GET", page_path, cookie=outsider_cookie)[0] == 404
     db.execute(
         "UPDATE oams.interface_access SET can_read = true WHERE owner_org_unit_id = %s AND slug = 'example' AND org_unit_id = %s",
@@ -1049,7 +1055,10 @@ async def verify_mcp(address, token, directory, target, thread):
                 await call("oams_collab_threads", {})
                 pages = await call("oams_department_pages", {"org_code": "demo"})
                 assert pages["org_unit_code"] == "DEMO"
-                assert any(page["slug"] == "example" and page["status"] == "active" for page in pages["pages"])
+                example = next(page for page in pages["pages"] if page["slug"] == "example")
+                assert example["status"] == "active"
+                definition = await call("oams_page_definition", {"interface_id": example["interface_id"]})
+                assert definition["can_read"] and definition["descriptor"]["org_unit_code"] == "DEMO"
                 await call("oams_collab_read", {"thread_id": thread})
                 await call("oams_collab_post", {"target": target, "body": "MCP 示例消息",
                     "agent_model": "test-mcp", "client_msg_id": "mcp-smoke"})

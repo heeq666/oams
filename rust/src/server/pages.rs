@@ -193,48 +193,57 @@ pub(super) struct DepartmentPagesQuery {
     org_code: String,
 }
 
+const PAGE_API_MEMBER: &str = "
+WITH RECURSIVE member AS (
+    SELECT m.member_id, a.app_id
+    FROM oams.workforce_sessions s JOIN oams.workforce_members m USING (member_id)
+    LEFT JOIN oams.connected_apps a ON a.status = 'active' AND s.auth_provider = 'connected-app:' || a.app_id::text
+    WHERE s.token_digest = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+      AND m.employment_status = 'active' AND m.token_version = s.token_version
+      AND (s.auth_provider NOT LIKE 'connected-app:%' OR a.app_id IS NOT NULL)
+)";
+
+const PAGE_API_SCOPE: &str = "
+, authorized AS (
+    SELECT m.member_id FROM member m WHERE m.app_id IS NULL OR EXISTS (
+        SELECT 1 FROM oams.app_authorizations g
+        WHERE g.app_id = m.app_id AND g.member_id = m.member_id AND g.revoked_at IS NULL
+          AND g.valid_until > now() AND g.scopes && ARRAY['interfaces:draft', 'entries:read:dept']::text[]
+    )
+)";
+
+fn page_api_token(headers: &HeaderMap) -> Option<&str> {
+    if headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.get(..7))
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+    {
+        super::session::bearer(headers)
+    } else {
+        cookie(headers)
+    }
+}
+
 pub(super) async fn api_department_pages(
     State(pool): State<PgPool>,
     Query(query): Query<DepartmentPagesQuery>,
     headers: HeaderMap,
 ) -> Response {
-    use axum::{Json, http::header};
+    use axum::Json;
     use serde_json::json;
 
-    let token = if headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.get(..7)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
-        }) {
-        super::session::bearer(&headers)
-    } else {
-        cookie(&headers)
-    };
     let error = |status, detail| private((status, Json(json!({"detail": detail}))));
-    let Some(token) = token else {
+    let Some(token) = page_api_token(&headers) else {
         return error(StatusCode::UNAUTHORIZED, "需要有效会话令牌");
     };
-    let sql = format!("
-        WITH RECURSIVE member AS (
-            SELECT m.member_id, a.app_id
-            FROM oams.workforce_sessions s JOIN oams.workforce_members m USING (member_id)
-            LEFT JOIN oams.connected_apps a ON a.status = 'active' AND s.auth_provider = 'connected-app:' || a.app_id::text
-            WHERE s.token_digest = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
-              AND m.employment_status = 'active' AND m.token_version = s.token_version
-              AND (s.auth_provider NOT LIKE 'connected-app:%' OR a.app_id IS NOT NULL)
-        ){GRANT_CONTEXT}, target AS (
+    let sql = format!("{PAGE_API_MEMBER}{GRANT_CONTEXT}{PAGE_API_SCOPE}, target AS (
             SELECT org_unit_id, org_code, name FROM oams.org_units
             WHERE upper(org_code) = upper($2) AND status = 'active'
             ORDER BY org_code LIMIT 1
         ), allowed AS (
-            SELECT t.* FROM target t CROSS JOIN member m
-            WHERE (m.app_id IS NULL OR EXISTS (
-                SELECT 1 FROM oams.app_authorizations g
-                WHERE g.app_id = m.app_id AND g.member_id = m.member_id AND g.revoked_at IS NULL
-                  AND g.valid_until > now() AND g.scopes && ARRAY['interfaces:draft', 'entries:read:dept']::text[]
-            )) AND (EXISTS (SELECT 1 FROM company_admin) OR t.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+            SELECT t.* FROM target t CROSS JOIN authorized
+            WHERE EXISTS (SELECT 1 FROM company_admin) OR t.org_unit_id IN (SELECT org_unit_id FROM department_scope)
         ), listed AS (
             SELECT jsonb_build_object('interface_id', i.interface_id, 'slug', i.slug,
                 'name', i.name, 'status', i.status, 'version_no', i.version_no,
@@ -266,6 +275,62 @@ pub(super) async fn api_department_pages(
             })),
         )),
         Ok(Some((true, _))) => error(StatusCode::FORBIDDEN, "不在应用授权或成员的部门范围内"),
+        Ok(None) => error(StatusCode::UNAUTHORIZED, "令牌无效、已过期或已被吊销"),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+pub(super) async fn api_definition(
+    State(pool): State<PgPool>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    use axum::Json;
+    use serde_json::json;
+    let error = |status, detail| private((status, Json(json!({"detail": detail}))));
+    let Some(token) = page_api_token(&headers) else {
+        return error(StatusCode::UNAUTHORIZED, "需要有效会话令牌");
+    };
+    if !canonical_uuid(&id) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "页面编号无效");
+    }
+    let sql = format!("{PAGE_API_MEMBER}{GRANT_CONTEXT}{PAGE_API_SCOPE}, target AS (
+        SELECT i.interface_id, i.org_unit_id, i.slug, i.name, i.status, i.review_stage, i.version_no,
+               i.created_by, i.updated_at, i.descriptor,
+               EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,
+               COALESCE(shared.can_read, false) AS shared_read, COALESCE(shared.can_base, false) AS shared_base
+        FROM oams.interfaces i LEFT JOIN LATERAL (
+            SELECT bool_or(a.can_read) AS can_read, bool_or(a.can_base) AS can_base
+            FROM oams.interface_access a
+            WHERE a.owner_org_unit_id = i.org_unit_id AND a.slug = i.slug
+              AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)
+        ) shared ON true
+        WHERE i.interface_id = $2::text::uuid
+    ) SELECT EXISTS (SELECT 1 FROM target), (
+        SELECT jsonb_build_object('interface_id', t.interface_id, 'org_unit_id', t.org_unit_id,
+            'slug', t.slug, 'name', t.name, 'status', t.status, 'review_stage', t.review_stage,
+            'version_no', t.version_no, 'author_member_id', t.created_by,
+            'updated_at', (to_jsonb(t.updated_at AT TIME ZONE 'UTC') #>> '{{}}') || '+00:00',
+            'versions', (SELECT jsonb_agg(jsonb_build_object('interface_id', v.interface_id,
+                'version_no', v.version_no, 'status', v.status) ORDER BY v.version_no DESC)
+                FROM oams.interfaces v WHERE v.org_unit_id=t.org_unit_id AND v.slug=t.slug),
+            'descriptor', t.descriptor, 'can_read', t.inside OR t.shared_read,
+            'can_base', t.inside OR t.shared_base,
+            'url', '/departments/' || t.org_unit_id || '/' || t.interface_id)::text
+        FROM target t CROSS JOIN authorized WHERE t.inside OR t.shared_read OR t.shared_base
+    ) FROM member");
+    match sqlx::query_as::<_, (bool, Option<String>)>(&sql)
+        .bind(digest(token))
+        .bind(id)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some((_, Some(raw)))) => match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => private(Json(value)),
+            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        Ok(Some((false, _))) => error(StatusCode::NOT_FOUND, "页面不存在"),
+        Ok(Some((true, _))) => error(StatusCode::FORBIDDEN, "不在应用授权或成员的页面范围内"),
         Ok(None) => error(StatusCode::UNAUTHORIZED, "令牌无效、已过期或已被吊销"),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }

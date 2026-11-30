@@ -32,6 +32,20 @@ Before starting the API, check the Windows firewall and PostgreSQL `pg_hba.conf`
 
 Do not expose PostgreSQL or the API directly to the public internet. The account-center callback, TLS certificate, Windows service wrapper, firewall rules, database backup schedule, and recovery owner still need configuration and review.
 
+## Rust 隔离演练
+
+已在 Windows x64 和 PostgreSQL 16 上编译并运行 Rust 试验服务。演练从历史建表脚本创建独立库，验证升级、停机备份数据库与附件、恢复后 Rust 读取，以及停止 Rust 后 Python 继续读写。未改动试用站数据库、服务配置或反向代理。
+
+在独立源码目录下，用安装了项目开发依赖的 Python 虚拟环境执行。`$legacySchema` 指向 UTF-8 编码的历史建表脚本，`$pgBin` 指向 PostgreSQL `bin` 目录：
+
+```powershell
+cargo build --locked --manifest-path rust/Cargo.toml
+$env:PYTHONUTF8 = '1'
+& .\verify-venv\Scripts\python.exe rust/tests/check_session.py $pgBin rust/target/debug/oams-server.exe $legacySchema
+```
+
+脚本使用临时数据目录和回环端口，不使用现有 PostgreSQL 实例。正式服务账户、试用站备份副本及跨 PostgreSQL 大版本恢复仍需单独演练。
+
 ## Verified run (2026-10-09)
 
 This runbook was executed end to end for the first time on 2026-10-09. `status: preparation only` above is now stale; the database half of this document is proven. What is still unproven is listed at the end of this section.

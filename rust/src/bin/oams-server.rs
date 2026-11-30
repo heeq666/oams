@@ -54,6 +54,7 @@ fn router(pool: PgPool) -> Router {
         .route("/departments", get(pages::directory))
         .route("/pages/{org_code}/{slug}", get(pages::by_slug))
         .route("/v1/pages", get(pages::api_department_pages))
+        .route("/v1/interfaces/{id}", get(pages::api_definition))
         .route(
             "/static/oams-modules.css",
             get(|| async {
