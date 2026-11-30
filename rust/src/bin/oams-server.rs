@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use std::{env, net::SocketAddr, process::ExitCode, time::Duration};
 
+#[path = "../server/apps.rs"]
+mod apps;
 #[path = "../server/collab.rs"]
 mod collab;
 #[path = "../server/export.rs"]
@@ -84,6 +86,24 @@ fn router(pool: PgPool) -> Router {
             "/v1/interfaces/{id}/entries",
             axum::routing::post(pages::api_create_entry),
         )
+        .route(
+            "/api/apps/codes",
+            axum::routing::post(apps::api_create_code),
+        )
+        .route(
+            "/api/apps/token",
+            axum::routing::post(apps::api_exchange_token),
+        )
+        .route(
+            "/api/apps/authorizations/{id}/revoke",
+            axum::routing::post(apps::api_revoke),
+        )
+        .route("/connect/{code}", get(apps::connect_page))
+        .route(
+            "/connect/{code}",
+            axum::routing::post(apps::connect_approve),
+        )
+        .route("/apps/{id}/revoke", axum::routing::post(apps::web_revoke))
         .route(
             "/v1/interfaces/{id}/entries/{entry}/actions",
             axum::routing::post(pages::api_entry_action),

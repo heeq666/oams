@@ -295,6 +295,74 @@ def verify(db, address, member, uploads):
     offside = request(address, "POST", f"/departments/{org}/{action_page}/entries/{action_entry}/transition?next=https://evil",
         form={"csrf": action_token, "action": "resume", "note": "x"}, cookie=cookie)
     assert offside[0] == 303 and offside[1]["location"] == f"/departments/{org}/{action_page}?saved=transitioned"
+
+    # 应用连接与签发：码认不了人，认人发生在人点允许那一刻，票不会活过人点那一下。
+    from oams.mcp.live import LiveConfig, OamsLive
+    all_scopes = ["entries:read:dept", "interfaces:draft", "entries:write", "interfaces:review",
+                  "work_items:read:dept", "reports:submit", "collab:read", "collab:post", "queries:execute"]
+    issued = json.loads(request(address, "POST", "/api/apps/codes",
+        payload={"name": "签发演练", "scopes": all_scopes, "purpose": "连接 AI"})[2])
+    code = issued["code"]
+    assert len(code) == 6 and code.isdigit() and issued["scope_labels"]["collab:post"] == "代为发言"
+    assert request(address, "POST", "/api/apps/codes",
+        payload={"name": "签发演练", "scopes": ["nope"]})[0] == 422
+    assert request(address, "POST", "/api/apps/codes", payload={"name": " ", "scopes": all_scopes})[0] == 422
+    assert request(address, "POST", "/api/apps/token", payload={"code": "000000"})[0] == 404
+    assert request(address, "POST", "/api/apps/token", payload={"code": code})[0] == 409
+    assert request(address, "GET", f"/connect/{code}")[0] in (302, 303)
+    connect_html = request(address, "GET", f"/connect/{code}", cookie=cookie)[2].decode()
+    assert "签发演练" in connect_html and "代为发言" in connect_html and 'name="csrf"' in connect_html
+    connect_token = re.search(r'name="csrf" value="([^"]+)"', connect_html).group(1)
+    assert request(address, "POST", f"/connect/{code}",
+        form={"csrf": "forged", "approve_all": "true"}, cookie=cookie)[0] == 403
+    approved = request(address, "POST", f"/connect/{code}",
+        form={"csrf": connect_token, "approve_all": "true", "days": "7"}, cookie=cookie)
+    assert approved[0] == 303 and "saved=1" in approved[1]["location"]
+    authorization = db.execute(
+        "SELECT a.authorization_id, a.scopes, a.member_id, a.valid_until > now(), c.approved_member_id "
+        "FROM oams.app_codes c JOIN oams.app_authorizations a ON a.authorization_id = c.authorization_id "
+        "WHERE c.code = %s", (code,)).fetchone()
+    assert len(authorization[1]) == 9 and authorization[3] and str(authorization[4]) == str(member)
+    ticket = json.loads(request(address, "POST", "/api/apps/token", payload={"code": code})[2])
+    assert ticket["authorization_id"] == str(authorization[0]) and len(ticket["token"]) == 72
+    assert request(address, "POST", "/api/apps/token", payload={"code": code})[0] == 409
+    live = OamsLive(LiveConfig(f"http://{address}", ticket["token"], uploads / "unused.json"))
+    identity = live.me()
+    assert identity["app"]["app_name"] == "签发演练"
+    pages = live.department_pages("demo")
+    assert pages["org_unit_code"] == "DEMO" and any(page["slug"] == "example" for page in pages["pages"])
+    session_row = db.execute(
+        "SELECT auth_provider, expires_at > now() FROM oams.workforce_sessions "
+        "WHERE token_digest = %s", (hashlib.sha256(ticket["token"].encode()).digest(),)).fetchone()
+    assert session_row[0].startswith("connected-app:") and session_row[1]
+    severed = json.loads(request(address, "POST", f"/api/apps/authorizations/{authorization[0]}/revoke",
+        payload={"reason": "演练断开"}, bearer=ticket["token"])[2])
+    assert severed["revoked"] and severed["sessions_revoked"] >= 1
+    assert request(address, "POST", "/api/apps/token", payload={"code": code})[0] == 409
+    assert request(address, "GET", "/v1/me", bearer=ticket["token"])[0] == 401
+    assert db.execute("SELECT revoked_at IS NOT NULL, revoke_reason FROM oams.app_authorizations "
+        "WHERE authorization_id = %s", (authorization[0],)).fetchone() == (True, "演练断开")
+    other = json.loads(request(address, "POST", "/api/apps/codes",
+        payload={"name": "断开他人演练", "scopes": all_scopes})[2])
+    other_code = other["code"]
+    other_html = request(address, "GET", f"/connect/{other_code}", cookie=cookie)[2].decode()
+    other_token = re.search(r'name="csrf" value="([^"]+)"', other_html).group(1)
+    request(address, "POST", f"/connect/{other_code}",
+        form={"csrf": other_token, "approve_all": "true"}, cookie=cookie)
+    other_ticket = json.loads(request(address, "POST", "/api/apps/token", payload={"code": other_code})[2])
+    stranger_ticket = json.loads(request(address, "POST", "/api/apps/codes",
+        payload={"name": "断开他人演练", "scopes": all_scopes})[2])
+    stranger_code = stranger_ticket["code"]
+    stranger_html = request(address, "GET", f"/connect/{stranger_code}", cookie=f"oams_session={outsider_token}")[2].decode()
+    stranger_csrf = re.search(r'name="csrf" value="([^"]+)"', stranger_html).group(1)
+    request(address, "POST", f"/connect/{stranger_code}",
+        form={"csrf": stranger_csrf, "approve_all": "true"}, cookie=f"oams_session={outsider_token}")
+    stranger_token_issued = json.loads(request(address, "POST", "/api/apps/token", payload={"code": stranger_code})[2])
+    foreign = db.execute("SELECT authorization_id FROM oams.app_codes WHERE code = %s",
+        (stranger_code,)).fetchone()[0]
+    refused = request(address, "POST", f"/api/apps/authorizations/{foreign}/revoke",
+        payload={"reason": "越权断开"}, bearer=other_ticket["token"])
+    assert refused[0] == 403 and "自身授权" in json.loads(refused[2])["detail"]
     assert db.execute(
         "SELECT status, extra, blocked_reason FROM oams.interface_entries WHERE entry_id = %s", (action_entry,),
     ).fetchone() == ("in_progress", {"stage": "处理中"}, None)
@@ -1616,8 +1684,6 @@ def main(pg_bin, server_path, legacy_schema=None):
                         member = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
                         rollback = verify(db, address, member, uploads)
                 except AssertionError as failure:
-                    server_stderr.flush()
-                    server_stderr.seek(0)
                     raise AssertionError(f"{failure}\n{server_stderr.read()}") from failure
                 finally:
                     server.terminate()

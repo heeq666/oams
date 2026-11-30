@@ -1,0 +1,848 @@
+//! 应用连接与签发：码、人点允许、换票、断开。
+//!
+//! 码认不了人，认人发生在人打开 `/connect/<码>` 点下「允许」那一刻；票的有效期
+//! 永远不超过人点那一下写下的 `valid_until`。判据与 Python 同一份：范围只给这个人
+//! 本来就有权委托的那几项，断开时把这个人经这个应用换出的票一起吊销。
+
+use super::pages::HUMAN_MEMBER;
+use axum::{
+    Form, Json,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{Html, Response},
+};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use sqlx::PgPool;
+
+use super::pages::{API_MEMBER, GRANT_CONTEXT, canonical_uuid, csrf, page_api_token};
+use super::session::{cookie, digest, private};
+
+const REVIEW_POWERS: &str = "
+, powers AS (
+    SELECT EXISTS (SELECT 1 FROM company_admin) AS admin,
+      EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review')
+       AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review' AND effect = 'deny') AS department,
+      EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review_company')
+       AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review_company' AND effect = 'deny') AS company
+)";
+
+const APP_SCOPES: [(&str, &str); 9] = [
+    ("entries:read:dept", "读本部门的填报条目"),
+    ("interfaces:draft", "新建草稿页面并送审"),
+    ("entries:write", "往本部门页面里填报条目"),
+    ("interfaces:review", "代为签署页面审核"),
+    ("work_items:read:dept", "读本部门的工作项"),
+    ("reports:submit", "代为申报进度"),
+    ("collab:read", "读协作室"),
+    ("collab:post", "代为发言"),
+    ("queries:execute", "执行页面已声明的只读查询"),
+];
+
+const APP_CODE_TTL_SECONDS: i64 = 600;
+const APP_TOKEN_EXCHANGE_SECONDS: i64 = 600;
+const APP_DEFAULT_AUTH_DAYS: i64 = 7;
+const APP_MAX_AUTH_DAYS: i64 = 30;
+const CONNECT_FORM_PURPOSE: &[u8] = b"oams:app-connect:v1";
+const APPS_PAGE_PURPOSE: &[u8] = b"oams:apps-page:v1";
+
+#[derive(Deserialize)]
+pub(super) struct CodeInput {
+    name: Option<String>,
+    scopes: Option<Vec<String>>,
+    purpose: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct TokenInput {
+    code: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ConnectForm {
+    csrf: String,
+    #[serde(default)]
+    scope: Vec<String>,
+    days: Option<String>,
+    #[serde(default)]
+    approve_all: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct RevokeForm {
+    csrf: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct RevokeInput {
+    reason: Option<String>,
+}
+
+type CodeRow = (
+    String,
+    String,
+    Vec<String>,
+    String,
+    String,
+    String,
+    String,
+    bool,
+);
+type CodeLock = (String, Vec<String>, String, String, bool, bool);
+type CodeTicket = (
+    String,
+    String,
+    bool,
+    bool,
+    bool,
+    bool,
+    Vec<String>,
+    Option<String>,
+    bool,
+);
+type GrantRow = (
+    String,
+    String,
+    Vec<String>,
+    bool,
+    bool,
+    String,
+    String,
+    String,
+    bool,
+);
+
+/// 这个人本来就有的权限，加上岗位席位；码上申请的只在这里面挑。
+type Powers = (String, bool, bool, bool, bool, bool, bool, bool);
+
+const POWERS_SQL: &str = "
+    SELECT m.member_id::text,
+           EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read'
+                 GROUP BY resource HAVING NOT bool_or(effect='deny')),
+           EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit'
+                 GROUP BY resource HAVING NOT bool_or(effect='deny')),
+           p.admin, p.department, p.company,
+           EXISTS(SELECT 1 FROM grants WHERE resource='workforce.work_items' AND action='read'
+                 GROUP BY resource HAVING NOT bool_or(effect='deny')),
+           EXISTS(SELECT 1 FROM seats)
+    FROM member m CROSS JOIN powers p";
+
+fn label(scope: &str) -> &str {
+    APP_SCOPES
+        .iter()
+        .find(|(key, _)| *key == scope)
+        .map(|(_, value)| *value)
+        .unwrap_or(scope)
+}
+
+fn escape_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn refusal(status: StatusCode, message: &str) -> Response {
+    private((status, Json(json!({"detail": message}))))
+}
+
+fn redirect(location: String) -> Response {
+    private(axum::response::Redirect::to(&location))
+}
+
+fn quoted(text: &str) -> String {
+    url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>()
+}
+
+fn labels(scopes: &[String]) -> Map<String, Value> {
+    scopes
+        .iter()
+        .map(|scope| (scope.clone(), Value::String(label(scope).to_owned())))
+        .collect()
+}
+
+fn selectable(powers: &Powers, scope: &str) -> bool {
+    let (_member, report_read, report_submit, admin, department, company, work_items, seats) =
+        powers;
+    match scope {
+        "entries:read:dept" => *report_read,
+        "interfaces:draft" => *report_read && *report_submit && (*admin || *seats),
+        "entries:write" => *report_read && *report_submit,
+        "interfaces:review" => *admin || *company || (*department && *seats),
+        "work_items:read:dept" => *work_items,
+        "reports:submit" => *report_submit,
+        "collab:read" | "collab:post" => true,
+        "queries:execute" => *admin || *seats,
+        _ => false,
+    }
+}
+
+/// 应用自助取码：码代表不了任何人，攒着也不让人分清哪个是刚才那个。
+pub(super) async fn api_create_code(
+    State(pool): State<PgPool>,
+    Json(input): Json<CodeInput>,
+) -> Response {
+    let mut seen: Vec<String> = Vec::new();
+    for scope in input.scopes.unwrap_or_default() {
+        if !seen.contains(&scope) {
+            seen.push(scope);
+        }
+    }
+    let unknown: Vec<&str> = seen
+        .iter()
+        .map(String::as_str)
+        .filter(|scope| !APP_SCOPES.iter().any(|(key, _)| *key == *scope))
+        .collect();
+    if !unknown.is_empty() {
+        return refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!(
+                "不认识的权限范围：{}；可用的是 {}",
+                unknown.join("、"),
+                APP_SCOPES
+                    .iter()
+                    .map(|(key, _)| *key)
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ),
+        );
+    }
+    let name = input.name.unwrap_or_default().trim().to_owned();
+    if name.is_empty() {
+        return refusal(StatusCode::UNPROCESSABLE_ENTITY, "应用名不能是空的");
+    }
+    let purpose: String = input
+        .purpose
+        .unwrap_or_else(|| "connect".to_owned())
+        .chars()
+        .take(200)
+        .collect();
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let outcome: Result<(String, String, String), sqlx::Error> = async {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT app_id::text, status FROM oams.connected_apps WHERE name = $1",
+        )
+        .bind(&name)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (app_id, status) = match row {
+            Some(row) => row,
+            None => {
+                sqlx::query_as(
+                    "INSERT INTO oams.connected_apps (name, status) VALUES ($1, 'active') RETURNING app_id::text, status",
+                )
+                .bind(&name)
+                .fetch_one(&mut *tx)
+                .await?
+            }
+        };
+        if status != "active" {
+            return Ok((String::new(), String::new(), "该应用已停用".to_owned()));
+        }
+        let pending: (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM oams.app_codes WHERE app_id = $1::text::uuid AND approved_at IS NULL AND expires_at > now()",
+        )
+        .bind(&app_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if pending.0 >= 5 {
+            return Ok((
+                app_id,
+                String::new(),
+                "该应用已有 5 个未使用的码：请先处理，或等待其过期。".to_owned(),
+            ));
+        }
+        let mut code = String::new();
+        for _ in 0..30 {
+            let candidate = format!(
+                "{:06}",
+                sqlx::query_as::<_, (i64,)>("SELECT (floor(random() * 1000000))::bigint")
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .0
+            );
+            let taken: Option<(i64,)> =
+                sqlx::query_as("SELECT 1 FROM oams.app_codes WHERE code = $1")
+                    .bind(&candidate)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if taken.is_none() {
+                code = candidate;
+                break;
+            }
+        }
+        if code.is_empty() {
+            return Ok((app_id, String::new(), "一次性码暂时发不出来，请重试".to_owned()));
+        }
+        sqlx::query(
+            "INSERT INTO oams.app_codes (code, app_id, purpose, requested_scopes, expires_at)
+             VALUES ($1, $2::text::uuid, $3, $4::text[], now() + ($5::double precision) * interval '1 second')",
+        )
+        .bind(&code)
+        .bind(&app_id)
+        .bind(&purpose)
+        .bind(&seen)
+        .bind(APP_CODE_TTL_SECONDS as f64)
+        .execute(&mut *tx)
+        .await?;
+        Ok((app_id, code, String::new()))
+    }
+    .await;
+    if tx.commit().await.is_err() {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let (app_id, code, message) = outcome.unwrap_or_default();
+    if !message.is_empty() {
+        let status = if message.contains("停用") {
+            StatusCode::CONFLICT
+        } else if message.contains("5 个") {
+            StatusCode::TOO_MANY_REQUESTS
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        };
+        return refusal(status, &message);
+    }
+    private((
+        StatusCode::CREATED,
+        Json(json!({
+            "code": code,
+            "app_id": app_id,
+            "app_name": name,
+            "scopes": seen,
+            "scope_labels": labels(&seen),
+            "connect_path": format!("/connect/{code}"),
+            "connect_url": format!("/connect/{code}")
+        })),
+    ))
+}
+
+async fn powers(pool: &PgPool, token: &str) -> Result<Powers, sqlx::Error> {
+    let sql = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS} {POWERS_SQL}");
+    sqlx::query_as::<_, Powers>(&sql)
+        .bind(digest(token))
+        .fetch_one(pool)
+        .await
+}
+
+/// 人打开一次一码的地方：看清是谁、要什么，再决定点不点。
+pub(super) async fn connect_page(
+    State(pool): State<PgPool>,
+    Path(code): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return redirect(format!("/login?next=/connect/{}", quoted(&code)));
+    };
+    let code = code.trim().to_owned();
+    let powers = match powers(&pool, token).await {
+        Ok(powers) => powers,
+        Err(_) => return redirect(format!("/login?next=/connect/{}", quoted(&code))),
+    };
+    let row: Option<CodeRow> = sqlx::query_as(
+        "SELECT c.code, app.app_id::text, c.requested_scopes, app.name, app.status,
+                    COALESCE(c.approved_member_id::text, ''), COALESCE(c.approved_at::text, ''),
+                    c.expires_at > now()
+             FROM oams.app_codes c JOIN oams.connected_apps app USING (app_id) WHERE c.code = $1",
+    )
+    .bind(&code)
+    .fetch_optional(&pool)
+    .await
+    .unwrap_or(None);
+    let reason = match &row {
+        None => Some("此码不存在。".to_owned()),
+        Some((_, _, _, _, status, approved_member, approved, live)) => {
+            if status != "active" {
+                Some("该应用已停用。".to_owned())
+            } else if !approved.is_empty() && *approved_member != powers.0 {
+                Some("此码已由其他成员使用，请让 AI 重新生成。".to_owned())
+            } else if approved.is_empty() && !live {
+                Some("此码已过期，请重新获取。".to_owned())
+            } else {
+                None
+            }
+        }
+    };
+    let requested = row.as_ref().map(|row| row.2.clone()).unwrap_or_default();
+    let allowed: Vec<&str> = requested
+        .iter()
+        .map(String::as_str)
+        .filter(|scope| selectable(&powers, scope))
+        .collect();
+    let form_token = csrf(token, CONNECT_FORM_PURPOSE);
+    let boxes = allowed
+        .iter()
+        .map(|scope| {
+            format!(
+                "<label><input type=\"checkbox\" name=\"scope\" value=\"{scope}\" checked>{}</label>",
+                escape_text(label(scope))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    let body = match &reason {
+        Some(reason) => format!("<p role=\"alert\">{}</p>", escape_text(reason)),
+        None if row.as_ref().is_some_and(|row| !row.6.is_empty()) => {
+            "<p role=\"status\">此码已允许，请在客户端换取授权。</p>".to_owned()
+        }
+        None => format!(
+            "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">{}<label>有效期（天）<select name=\"days\"><option>1</option><option selected>7</option><option>30</option></select></label><button class=\"wh-btn\" type=\"submit\">允许连接</button></form>",
+            if boxes.is_empty() {
+                "（本账号没有可委托的范围）".to_owned()
+            } else {
+                boxes
+            }
+        ),
+    };
+    private((
+        if row.is_some() {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        },
+        Html(format!(
+            "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>连接应用</h1><p>应用：{}（{}）</p><p>申请范围：{}</p>{}<p>确认后只授予本账号当前可委托的权限，可随时断开。</p></main></html>",
+            escape_text(row.as_ref().map(|row| row.3.as_str()).unwrap_or("—")),
+            escape_text(&code),
+            escape_text(
+                &allowed
+                    .iter()
+                    .map(|scope| label(scope))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ),
+            body
+        )),
+    ))
+}
+
+/// 人点「允许」：把范围写进 app_authorizations，并把码标成「已批准」。
+pub(super) async fn connect_approve(
+    State(pool): State<PgPool>,
+    Path(code): Path<String>,
+    headers: HeaderMap,
+    Form(input): Form<ConnectForm>,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return redirect(format!("/login?next=/connect/{}", quoted(&code)));
+    };
+    let code = code.trim().to_owned();
+    let back = format!("/connect/{}", quoted(&code));
+    if !bool::from(subtle::ConstantTimeEq::ct_eq(
+        csrf(token, CONNECT_FORM_PURPOSE).as_bytes(),
+        input.csrf.as_bytes(),
+    )) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let days = input
+        .days
+        .and_then(|days| days.parse().ok())
+        .unwrap_or(APP_DEFAULT_AUTH_DAYS)
+        .clamp(1, APP_MAX_AUTH_DAYS);
+    let powers = match powers(&pool, token).await {
+        Ok(powers) => powers,
+        Err(_) => return redirect(format!("/login?next=/connect/{}", quoted(&code))),
+    };
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let outcome: Result<(String, String), sqlx::Error> = async {
+        let row: Option<CodeLock> = sqlx::query_as(
+            "SELECT c.app_id::text, c.requested_scopes, app.name, app.status,
+                    c.approved_at IS NOT NULL, c.expires_at > now()
+             FROM oams.app_codes c JOIN oams.connected_apps app USING (app_id)
+             WHERE c.code = $1 FOR UPDATE",
+        )
+        .bind(&code)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((app_id, requested, app_name, status, approved, live)) = row else {
+            return Ok((String::new(), "此码不存在".to_owned()));
+        };
+        if status != "active" {
+            return Ok((String::new(), "该应用已停用".to_owned()));
+        }
+        if approved {
+            return Ok((String::new(), String::new()));
+        }
+        if !live {
+            return Ok((String::new(), "此码已过期，请重新获取".to_owned()));
+        }
+        if input.approve_all
+            && (requested.len() != APP_SCOPES.len()
+                || !requested
+                    .iter()
+                    .all(|scope| APP_SCOPES.iter().any(|(key, _)| *key == scope.as_str())))
+        {
+            return Ok((String::new(), "请核对该应用申请的权限".to_owned()));
+        }
+        let selection = if input.approve_all {
+            requested.clone()
+        } else {
+            input.scope.clone()
+        };
+        let mut chosen: Vec<String> = Vec::new();
+        for item in selection {
+            if requested.contains(&item)
+                && selectable(&powers, &item)
+                && !chosen.contains(&item)
+            {
+                chosen.push(item);
+            }
+        }
+        let authorization: (String,) = sqlx::query_as(
+            "INSERT INTO oams.app_authorizations (app_id, member_id, scopes, valid_until, approved_by)
+             VALUES ($1::text::uuid, $2::text::uuid, $3::text[], now() + ($4::double precision) * interval '1 day', $2::text::uuid)
+             RETURNING authorization_id::text",
+        )
+        .bind(&app_id)
+        .bind(&powers.0)
+        .bind(&chosen)
+        .bind(days as f64)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE oams.app_codes SET approved_at = now(), approved_member_id = $2::text::uuid, authorization_id = $3::text::uuid WHERE code = $1",
+        )
+        .bind(&code)
+        .bind(&powers.0)
+        .bind(&authorization.0)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO oams.workforce_audit_events(actor_member_id,event_type,subject_type,subject_id,reason,metadata)
+             VALUES($1::uuid,'app.authorization.granted','app_authorization',$2::uuid,$3,$4::jsonb)",
+        )
+        .bind(&powers.0)
+        .bind(&authorization.0)
+        .bind(format!("允许「{}」代表本人，共 {} 项范围", app_name, chosen.len()))
+        .bind(json!({"app_id": app_id, "scopes": chosen, "days": days}).to_string())
+        .execute(&mut *tx)
+        .await?;
+        Ok((authorization.0, String::new()))
+    }
+    .await;
+    if tx.commit().await.is_err() {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let (_, message) = outcome.unwrap_or_default();
+    if message.is_empty() {
+        redirect(format!("{back}?saved=1"))
+    } else {
+        redirect(format!("{back}?error={}", quoted(&message)))
+    }
+}
+
+/// 拿「人已经点过允许」的码换一张短期票。一个码只换一次，票不会活过人点允许那一下。
+pub(super) async fn api_exchange_token(
+    State(pool): State<PgPool>,
+    Json(input): Json<TokenInput>,
+) -> Response {
+    let code = input.code.unwrap_or_default().trim().to_owned();
+    let row: Option<CodeTicket> =
+        sqlx::query_as(
+            "SELECT app.app_id::text, app.name, c.approved_at IS NOT NULL, c.expires_at > now(),
+                    c.token_issued_at IS NOT NULL, app.status = 'active', c.requested_scopes,
+                    c.authorization_id::text,
+                    COALESCE(a.approved_at > now() - ($2::double precision) * interval '1 second', false)
+             FROM oams.app_codes c
+             JOIN oams.connected_apps app USING (app_id)
+             LEFT JOIN oams.app_authorizations a ON a.authorization_id = c.authorization_id
+             WHERE c.code = $1",
+        )
+        .bind(&code)
+        .bind(APP_TOKEN_EXCHANGE_SECONDS as f64)
+        .fetch_optional(&pool)
+        .await
+        .unwrap_or(None);
+    let Some((
+        app_id,
+        app_name,
+        approved,
+        live,
+        issued,
+        active,
+        requested,
+        authorization_id,
+        in_time,
+    )) = row
+    else {
+        return refusal(StatusCode::NOT_FOUND, "此码不存在");
+    };
+    if issued {
+        return refusal(
+            StatusCode::CONFLICT,
+            "此码已换取过授权：如需重新连接，请再次获取。",
+        );
+    }
+    if !approved {
+        return if live {
+            refusal(StatusCode::CONFLICT, "此码尚无成员授权。")
+        } else {
+            refusal(StatusCode::GONE, "此码已过期，请重新获取。")
+        };
+    }
+    if !in_time {
+        return refusal(
+            StatusCode::GONE,
+            "成员授权后须在 10 分钟内换取授权，此码已作废。",
+        );
+    }
+    if !active {
+        return refusal(StatusCode::CONFLICT, "该应用已停用");
+    }
+    let Some(authorization_id) = authorization_id else {
+        return refusal(StatusCode::FORBIDDEN, "这次授权已经被撤销");
+    };
+    let authorization: Option<(String, Vec<String>, bool, bool)> = sqlx::query_as(
+        "SELECT member_id::text, scopes, revoked_at IS NULL, valid_until > now()
+         FROM oams.app_authorizations WHERE authorization_id = $1::text::uuid",
+    )
+    .bind(&authorization_id)
+    .fetch_optional(&pool)
+    .await
+    .unwrap_or(None);
+    let Some((member_id, scopes, alive, valid)) = authorization else {
+        return refusal(StatusCode::FORBIDDEN, "这次授权已经被撤销");
+    };
+    if !alive {
+        return refusal(StatusCode::FORBIDDEN, "这次授权已经被撤销");
+    }
+    if !valid {
+        return refusal(StatusCode::FORBIDDEN, "这次授权已经到期");
+    }
+    let member: Option<(String,)> = sqlx::query_as(
+        "SELECT display_name FROM oams.workforce_members WHERE member_id = $1::text::uuid",
+    )
+    .bind(&member_id)
+    .fetch_optional(&pool)
+    .await
+    .unwrap_or(None);
+    let token: (String,) =
+        sqlx::query_as("SELECT gen_random_uuid()::text || gen_random_uuid()::text")
+            .fetch_one(&pool)
+            .await
+            .unwrap_or((String::new(),));
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let write: Result<(), sqlx::Error> = async {
+        let version: (i64,) = sqlx::query_as(
+            "SELECT token_version FROM oams.workforce_members WHERE member_id = $1::text::uuid FOR UPDATE",
+        )
+        .bind(&member_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO oams.workforce_sessions (member_id, token_digest, token_version, expires_at, auth_provider)
+             VALUES ($1::text::uuid, $2, $3, (SELECT valid_until FROM oams.app_authorizations WHERE authorization_id = $4::text::uuid), $5)",
+        )
+        .bind(&member_id)
+        .bind(digest(&token.0))
+        .bind(version.0)
+        .bind(&authorization_id)
+        .bind(format!("connected-app:{app_id}"))
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE oams.app_codes SET token_issued_at = now() WHERE code = $1")
+            .bind(&code)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE oams.app_authorizations SET last_token_issued_at = now() WHERE authorization_id = $1::text::uuid",
+        )
+        .bind(&authorization_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO oams.workforce_audit_events(actor_member_id,event_type,subject_type,subject_id,reason,metadata)
+             VALUES($1::uuid,'session.issued','member',$1::text::uuid,$2,$3::jsonb)",
+        )
+        .bind(&member_id)
+        .bind(format!("接入方「{app_name}」凭一次码换取授权"))
+        .bind(json!({"app_id": app_id, "scopes": scopes}).to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    .await;
+    if write.is_err() {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    private((
+        StatusCode::OK,
+        Json(json!({
+            "token": token.0,
+            "app_name": app_name,
+            "member": member.map(|row| row.0),
+            "scopes": scopes,
+            "scope_labels": labels(&scopes),
+            "authorization_id": authorization_id,
+            "requested": requested,
+        })),
+    ))
+}
+
+/// 断开一个应用：与 JSON 出口共用同一行为，票当场吊销。
+async fn revoke(
+    pool: &PgPool,
+    token: &str,
+    authorization_id: &str,
+    reason: String,
+    app_ticket: bool,
+) -> Response {
+    if !canonical_uuid(authorization_id) {
+        return refusal(StatusCode::NOT_FOUND, "没有这条授权");
+    }
+    let sql = format!(
+        "{API_MEMBER}{GRANT_CONTEXT}
+         SELECT a.member_id::text, m.member_id::text, a.scopes, a.revoked_at IS NOT NULL,
+                (a.member_id = m.member_id) OR EXISTS(SELECT 1 FROM company_admin),
+                app.app_id::text, app.name, m.display_name, m.app_id IS NOT NULL
+         FROM member m
+         JOIN oams.app_authorizations a ON a.authorization_id = $2::text::uuid
+         JOIN oams.connected_apps app ON app.app_id = a.app_id"
+    );
+    let row: Option<GrantRow> = match sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            Vec<String>,
+            bool,
+            bool,
+            String,
+            String,
+            String,
+            bool,
+        ),
+    >(&sql)
+    .bind(digest(token))
+    .bind(authorization_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(row) => row,
+        Err(error) => {
+            eprintln!("Rust revoke lookup failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let Some((target, actor, scopes, revoked, allowed, app_id, app_name, who, bearer_app)) = row
+    else {
+        return refusal(StatusCode::NOT_FOUND, "没有这条授权");
+    };
+    if app_ticket && bearer_app && target != actor {
+        return refusal(
+            StatusCode::FORBIDDEN,
+            "本次授权仅可断开自身授权：他人的授权须由本人在工作台断开。",
+        );
+    }
+    if !allowed {
+        return refusal(StatusCode::FORBIDDEN, "只有被代表的本人或公司管理员能撤销");
+    }
+    if revoked {
+        return private((
+            StatusCode::OK,
+            Json(
+                json!({"authorization_id": authorization_id, "revoked": true, "sessions_revoked": 0}),
+            ),
+        ));
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let write: Result<u64, sqlx::Error> = async {
+        sqlx::query(
+            "UPDATE oams.app_authorizations SET revoked_at = now(), revoke_reason = $2 WHERE authorization_id = $1::text::uuid",
+        )
+        .bind(authorization_id)
+        .bind(&reason)
+        .execute(&mut *tx)
+        .await?;
+        let killed = sqlx::query(
+            "UPDATE oams.workforce_sessions SET revoked_at = now()
+             WHERE auth_provider = $1 AND member_id = $2::text::uuid AND revoked_at IS NULL",
+        )
+        .bind(format!("connected-app:{app_id}"))
+        .bind(&target)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        sqlx::query(
+            "INSERT INTO oams.workforce_audit_events(actor_member_id,event_type,subject_type,subject_id,reason,metadata)
+             VALUES($1::uuid,'app.authorization.revoked','app_authorization',$2::uuid,$3,$4::jsonb)",
+        )
+        .bind(&actor)
+        .bind(authorization_id)
+        .bind(format!(
+            "通过 {app_name} 代表 {who} 撤销授权（同时吊销 {killed} 个授权会话）"
+        ))
+        .bind(json!({"app_id": app_id, "scopes": scopes, "sessions_revoked": killed, "reason": reason}).to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(killed)
+    }
+    .await;
+    match write {
+        Ok(killed) => private((
+            StatusCode::OK,
+            Json(
+                json!({"authorization_id": authorization_id, "revoked": true, "sessions_revoked": killed}),
+            ),
+        )),
+        Err(error) => {
+            eprintln!("Rust revoke write failed: {error}");
+            private(StatusCode::SERVICE_UNAVAILABLE)
+        }
+    }
+}
+
+pub(super) async fn api_revoke(
+    State(pool): State<PgPool>,
+    Path(authorization_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<RevokeInput>,
+) -> Response {
+    let Some(token) = page_api_token(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    let reason = input
+        .reason
+        .map(|reason| reason.trim().to_owned())
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or_else(|| "revoked from the API".to_owned());
+    revoke(&pool, token, &authorization_id, reason, true).await
+}
+
+pub(super) async fn web_revoke(
+    State(pool): State<PgPool>,
+    Path(authorization_id): Path<String>,
+    headers: HeaderMap,
+    Form(input): Form<RevokeForm>,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return redirect("/login?next=/apps".to_owned());
+    };
+    if !bool::from(subtle::ConstantTimeEq::ct_eq(
+        csrf(token, APPS_PAGE_PURPOSE).as_bytes(),
+        input.csrf.as_bytes(),
+    )) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    revoke(
+        &pool,
+        token,
+        &authorization_id,
+        "人在「连接 AI」页断开".to_owned(),
+        false,
+    )
+    .await
+}
