@@ -1,7 +1,7 @@
 use super::session::{cookie, digest, private};
 use axum::{
     Form,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{Html, Redirect, Response},
 };
@@ -122,9 +122,16 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
     private(Html(content))
 }
 
+#[derive(Deserialize)]
+pub(super) struct PageView {
+    saved: Option<String>,
+    archived: Option<String>,
+}
+
 pub(super) async fn published(
     State(pool): State<PgPool>,
     Path((org, page)): Path<(String, String)>,
+    Query(view): Query<PageView>,
     headers: HeaderMap,
 ) -> Response {
     if !canonical_uuid(&org) || !canonical_uuid(&page) {
@@ -203,8 +210,15 @@ pub(super) async fn published(
                 }
                 form.push_str("<button>提交</button></form>");
             }
+            let notice = if view.saved.as_deref() == Some("1") {
+                "<p role=\"status\">已保存 1 条记录</p>"
+            } else if view.archived.as_deref() == Some("1") {
+                "<p role=\"status\">已打开当前发布版本</p>"
+            } else {
+                ""
+            };
             private(Html(format!(
-                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>{}</h1>{form}{}</main></html>",
+                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>{}</h1>{notice}{form}{}</main></html>",
                 escape_text(&name),
                 render_recent_records(&records)
             )))

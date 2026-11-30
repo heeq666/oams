@@ -113,7 +113,10 @@ def verify(db, address, member, uploads):
     form = {"csrf": csrf, "title": "样品确认", "status": "完成", "evidence": "示例依据"}
     assert request(address, "POST", page_path, cookie=cookie, form={**form, "csrf": "invalid"})[0] == 403
     assert request(address, "POST", page_path, cookie=cookie, form={**form, "status": "未定义"})[0] == 400
-    assert request(address, "POST", page_path, cookie=cookie, form=form)[0] == 303
+    status, headers, _ = request(address, "POST", page_path, cookie=cookie, form=form)
+    assert status == 303 and headers["location"] == f"{page_path}?saved=1"
+    status, _, saved_html = request(address, "GET", headers["location"], cookie=cookie)
+    assert status == 200 and 'role="status">已保存 1 条记录' in saved_html.decode()
     entry = db.execute(
         "SELECT entry_id, title, status, evidence, reported_by, extra FROM oams.interface_entries WHERE interface_id = %s", (page,),
     ).fetchall()
