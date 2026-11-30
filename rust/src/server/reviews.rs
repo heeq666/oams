@@ -49,7 +49,8 @@ const REVIEW_TARGET: &str = "
 )";
 
 const REVIEW_QUEUE: &str = "
-SELECT i.interface_id::text, i.name, o.name, i.review_stage,
+, awaiting AS (
+SELECT i.interface_id::text AS id, i.name, o.name AS department, i.review_stage, i.updated_at,
        p.admin OR (i.review_stage = 'company' AND p.company)
           OR (i.review_stage = 'department' AND p.department
               AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)) AS actionable
@@ -58,34 +59,31 @@ CROSS JOIN powers p
 WHERE i.status = 'pending' AND (p.department OR p.company) AND
       (p.admin OR p.company OR (i.review_stage = 'department' AND p.department
                               AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))
-ORDER BY actionable DESC, (i.review_stage = 'company') DESC, i.updated_at, i.interface_id";
+)
+SELECT p.department OR p.company, COALESCE((
+    SELECT jsonb_agg(jsonb_build_array(id, name, department, review_stage, actionable)
+      ORDER BY actionable DESC, (review_stage = 'company') DESC, updated_at, id)
+    FROM awaiting
+), '[]'::jsonb)::text FROM powers p CROSS JOIN member";
 
 pub(super) async fn queue(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/reviews"));
     };
-    let query = format!(
-        "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}
-        SELECT p.department OR p.company FROM powers p CROSS JOIN member"
-    );
-    match sqlx::query_scalar::<_, bool>(&query)
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_QUEUE}");
+    let rows = match sqlx::query_as::<_, (bool, String)>(&query)
         .bind(digest(token))
         .fetch_optional(&pool)
         .await
     {
-        Ok(Some(true)) => {}
-        Ok(Some(false)) => return private(StatusCode::FORBIDDEN),
+        Ok(Some((true, rows))) => rows,
+        Ok(Some((false, _))) => return private(StatusCode::FORBIDDEN),
         Ok(None) => return private(Redirect::to("/login?next=/reviews")),
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
-    }
-    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_QUEUE}");
-    let rows = match sqlx::query_as::<_, (String, String, String, String, bool)>(&query)
-        .bind(digest(token))
-        .fetch_all(&pool)
-        .await
-    {
-        Ok(rows) => rows,
-        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    type ReviewRow = (String, String, String, String, bool);
+    let Ok(rows) = serde_json::from_str::<Vec<ReviewRow>>(&rows) else {
+        return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let mut html = String::from(
         "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>待审核 · OAMS</title><main><h1>待审核</h1>",
