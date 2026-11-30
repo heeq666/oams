@@ -270,6 +270,7 @@ def verify(db, address, member, uploads):
     assert request(address, "GET", ai_image_path, bearer=stranger_ai)[0] == 404
     (uploads / str(file_id)).write_bytes(b"x" * len(png))
     assert request(address, "GET", image_path, cookie=cookie)[0] == 404
+    (uploads / str(file_id)).write_bytes(png)
     assert request(address, "POST", ai_path, bearer=ai_token, payload=payload)[0] == 404
     db.execute("UPDATE oams.connected_apps SET status='disabled' WHERE app_id=%s", (ai_app,))
     assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
@@ -394,7 +395,8 @@ def verify(db, address, member, uploads):
         assert status == 200 and "set-cookie" not in headers
         assert "令牌无效" in body.decode() and invalid.encode() not in body
     db.execute("UPDATE oams.interfaces SET status = 'active' WHERE interface_id = %s", (page,))
-    return page_path, issue()[0], str(page), str(escalated)
+    db.execute("UPDATE oams.collab_threads SET status = 'active' WHERE thread_id = %s", (thread,))
+    return page_path, issue()[0], str(page), str(escalated), str(thread), file_id, hashlib.sha256(png).hexdigest()
 
 
 def main(pg_bin, server_path, legacy_schema=None):
@@ -465,16 +467,22 @@ def main(pg_bin, server_path, legacy_schema=None):
                     server.terminate()
                     server.wait(timeout=5)
             script = """
-import hmac, json, sys
+import hashlib, hmac, json, sys
 from fastapi.testclient import TestClient
 from oams.api import app
 from oams.db import connection
 
-path, token, page, escalated = json.load(sys.stdin)
+path, token, page, escalated, thread, file_id, image_digest = json.load(sys.stdin)
 client = TestClient(app, follow_redirects=False)
 response = client.post('/login', data={'token': token, 'next': path})
 assert response.status_code == 302 and response.headers['location'] == path
 assert client.get(path).status_code == 200
+image = client.get(f'/collab/images/{file_id}')
+assert image.status_code == 200 and image.headers['content-type'] == 'image/png'
+assert hashlib.sha256(image.content).hexdigest() == image_digest
+messages = client.get(f'/v1/collab/threads/{thread}/messages', headers={'Authorization': f'Bearer {token}'})
+assert messages.status_code == 200
+assert [(row['seq'], row['reply_to_seq']) for row in messages.json()['messages']] == [(1, None), (2, 1), (3, None), (4, 2)]
 review_csrf = hmac.digest(token.encode(), b'oams:review-form:v1', 'sha256').hex()
 decision = client.post(f'/reviews/{escalated}/approve', data={'csrf': review_csrf, 'note': '同意发布'})
 assert decision.status_code == 303 and decision.headers['location'] == '/reviews?saved=approved'
