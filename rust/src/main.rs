@@ -16,22 +16,35 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let command = args.next();
-    let rest: Vec<_> = args.collect();
     let mut lists = std::collections::HashMap::new();
-    for pair in rest.chunks(2) {
-        let [flag, values] = pair else {
-            return Err("清单必须是 JSON 字符串数组".into());
-        };
+    let mut allow_legacy_fields = false;
+    let mut require_recorded_approval = false;
+    while let Some(flag) = args.next() {
+        if command.as_deref() == Some("check-structure")
+            && flag == "--allow-legacy-fields"
+            && !allow_legacy_fields
+        {
+            allow_legacy_fields = true;
+            continue;
+        }
+        if command.as_deref() == Some("check-structure")
+            && flag == "--require-recorded-approval"
+            && !require_recorded_approval
+        {
+            require_recorded_approval = true;
+            continue;
+        }
         if command.as_deref() != Some("check-structure")
             || !matches!(
                 flag.as_str(),
-                "--known-pages" | "--known-departments" | "--known-positions"
+                "--known-pages" | "--known-departments" | "--known-positions" | "--known-employees"
             )
             || lists.contains_key(flag.as_str())
         {
             return Err("未知或重复的清单选项".into());
         }
-        lists.insert(flag.as_str(), serde_json::from_str::<Vec<String>>(values)?);
+        let values = args.next().ok_or("清单必须是 JSON 字符串数组")?;
+        lists.insert(flag, serde_json::from_str::<Vec<String>>(&values)?);
     }
     let collect = |flag| {
         lists
@@ -43,6 +56,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         collect("--known-departments"),
         collect("--known-positions"),
     );
+    let employees = collect("--known-employees");
     let check: Box<dyn Fn(&Value) -> Value> = match command.as_deref() {
         Some("check-structure") => Box::new(|doc| {
             Value::Array(oams_descriptor::check_structure_with_context(
@@ -51,6 +65,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     pages: pages.as_ref(),
                     departments: departments.as_ref(),
                     positions: positions.as_ref(),
+                    allow_legacy_fields,
+                    require_recorded_approval,
+                    employees: employees.as_ref(),
                 },
             ))
         }),

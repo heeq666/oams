@@ -43,6 +43,9 @@ pub struct ValidationContext<'a> {
     pub departments: Option<&'a HashSet<&'a str>>,
     pub positions: Option<&'a HashSet<&'a str>>,
     pub pages: Option<&'a HashSet<&'a str>>,
+    pub allow_legacy_fields: bool,
+    pub require_recorded_approval: bool,
+    pub employees: Option<&'a HashSet<&'a str>>,
 }
 
 pub fn check_structure_with_context(
@@ -84,7 +87,12 @@ pub fn check_structure_with_context(
         }
         _ => problems.push(json!(["DATA_RULE_VIOLATION", "position_codes"])),
     }
-    fields::check(object, context.pages, &mut problems);
+    fields::check(
+        object,
+        context.pages,
+        context.allow_legacy_fields,
+        &mut problems,
+    );
 
     let status_map = object.get("status_map").and_then(Value::as_object);
     match status_map {
@@ -105,7 +113,7 @@ pub fn check_structure_with_context(
     fields::check_entry_edit(object, &mut problems);
     let field_keys = fields::declared_keys(object);
     let legacy = object.get("schema_version").and_then(Value::as_str) == Some("0.1");
-    let mapped = fields::mapped_keys(object, legacy);
+    let mapped = fields::mapped_keys(object, legacy, context.allow_legacy_fields);
     if legacy {
         for key in CURRENT_ONLY_KEYS {
             if object.contains_key(key) {
@@ -127,6 +135,9 @@ pub fn check_structure_with_context(
         );
     }
     page_rules::check(document, object, &mut problems);
+    if context.require_recorded_approval {
+        review::check_recorded_approval(object, context.employees, &mut problems);
+    }
     metrics::check(object, &field_keys, &mut problems);
     fields::check_aggregate(&mapped, &mut problems);
     problems

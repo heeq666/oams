@@ -347,6 +347,48 @@ def main(binary):
         if actual != reference:
             raise SystemExit("部门和岗位校验结果不一致")
     print(f"{2 * len(org_cases)} 个部门和岗位校验与 Python 一致")
+    legacy_fields = [
+        {"schema_version": version, "fields": [{"key": "field", "label": "字段", "type": "text",
+          "map_to": target, "aggregatable": True, "example": "示例"}]}
+        for version in ("0.1", "0.2")
+        for target in ("org_unit_id", "position_id", "title", "quantity", "unknown")
+    ]
+    result = subprocess.run(
+        [str(Path(binary).resolve()), "check-structure", "--allow-legacy-fields"],
+        input="".join(json.dumps(document) + "\n" for document in legacy_fields),
+        encoding="utf-8", capture_output=True, check=True,
+    )
+    for doc, line in zip(legacy_fields, result.stdout.splitlines(), strict=True):
+        issues = Issues(coded=True)
+        descriptor._check_fields(issues, doc, doc["schema_version"], False)
+        actual = [issue for issue in json.loads(line) if issue[1] == "fields[field]"]
+        if actual != issues:
+            raise SystemExit(f"旧字段词汇校验不一致：{doc!r}")
+    print(f"{len(legacy_fields)} 个旧字段词汇校验与 Python 一致")
+    approval_cases = [
+        {"schema_version": "0.2", "meta": {"visibility": visibility, "review": signature},
+         "capabilities": ["aggregate:read:company"] if company else []}
+        for visibility in ("public", "department")
+        for company in (False, True)
+        for signature in (None, {}, {"status": "approved", "reviewed_by": "ADMIN001"},
+                          {"status": "approved", "reviewed_by": "ADMIN001", "reviewed_at": "2026-11-30"},
+                          {"status": "approved", "reviewed_by": "UNKNOWN", "reviewed_at": "2026-11-30"})
+    ]
+    for employees in (None, [], ["ADMIN001"]):
+        flags = [] if employees is None else ["--known-employees", json.dumps(employees)]
+        result = subprocess.run(
+            [str(Path(binary).resolve()), "check-structure", "--require-recorded-approval", *flags],
+            input="".join(json.dumps(doc) + "\n" for doc in approval_cases),
+            encoding="utf-8", capture_output=True, check=True,
+        )
+        for doc, line in zip(approval_cases, result.stdout.splitlines(), strict=True):
+            issues = descriptor.validate_descriptor(
+                doc, require_recorded_approval=True, known_employee_codes=employees)
+            reference = Counter(message.split(": ", 1)[0] for message in issues)
+            actual = Counter(f"[{code}] {path}" for code, path in json.loads(line))
+            if actual != reference:
+                raise SystemExit(f"审批签名校验不一致：{doc!r}，Rust {actual - reference!r} / Python {reference - actual!r}")
+    print(f"{3 * len(approval_cases)} 个发布签名校验与 Python 一致")
     review_cases = [
         {"descriptor": document, "cross_department": cross_department}
         for document in (None, [], {}, {"visibility": "public"},

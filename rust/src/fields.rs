@@ -17,12 +17,22 @@ pub(super) fn declared_keys(document: &Map<String, Value>) -> HashSet<&str> {
         .collect()
 }
 
-pub(super) fn mapped_keys(document: &Map<String, Value>, legacy: bool) -> HashSet<&str> {
-    let vocab = if legacy {
-        LEGACY_FIELDS
-    } else {
-        CURRENT_FIELDS
-    };
+fn in_vocab(key: &str, legacy: bool, allow_legacy_fields: bool) -> bool {
+    (!legacy
+        && CURRENT_FIELDS
+            .split_ascii_whitespace()
+            .any(|known| known == key))
+        || ((legacy || allow_legacy_fields)
+            && LEGACY_FIELDS
+                .split_ascii_whitespace()
+                .any(|known| known == key))
+}
+
+pub(super) fn mapped_keys(
+    document: &Map<String, Value>,
+    legacy: bool,
+    allow_legacy_fields: bool,
+) -> HashSet<&str> {
     document
         .get("fields")
         .and_then(Value::as_array)
@@ -37,7 +47,7 @@ pub(super) fn mapped_keys(document: &Map<String, Value>, legacy: bool) -> HashSe
         .filter_map(|field| field.get("map_to")?.as_str())
         .filter(|key| {
             !matches!(*key, "sample_status" | "approval_status")
-                && vocab.split_ascii_whitespace().any(|known| known == *key)
+                && in_vocab(key, legacy, allow_legacy_fields)
         })
         .collect()
 }
@@ -53,6 +63,7 @@ pub(super) fn check_aggregate(mapped: &HashSet<&str>, problems: &mut Vec<Value>)
 pub(super) fn check(
     document: &Map<String, Value>,
     known_page_slugs: Option<&HashSet<&str>>,
+    allow_legacy_fields: bool,
     problems: &mut Vec<Value>,
 ) {
     let Some(fields) = document
@@ -63,11 +74,7 @@ pub(super) fn check(
         problems.push(json!(["FIELD_UNMAPPED", "fields"]));
         return;
     };
-    let vocab = if document.get("schema_version").and_then(Value::as_str) == Some("0.1") {
-        LEGACY_FIELDS
-    } else {
-        CURRENT_FIELDS
-    };
+    let legacy = document.get("schema_version").and_then(Value::as_str) == Some("0.1");
     let mut seen = HashSet::new();
     for (index, field) in fields.iter().enumerate() {
         let Some(field) = field.as_object() else {
@@ -94,7 +101,7 @@ pub(super) fn check(
                 }
             }
             Some("sample_status" | "approval_status") => issue("DATA_RULE_VIOLATION"),
-            Some(target) if vocab.split_ascii_whitespace().any(|word| word == target) => {}
+            Some(target) if in_vocab(target, legacy, allow_legacy_fields) => {}
             _ => issue("FIELD_UNMAPPED"),
         }
         match field.get("type").and_then(Value::as_str) {
