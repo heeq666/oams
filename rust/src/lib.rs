@@ -3,6 +3,7 @@ use std::collections::HashSet;
 
 mod fields;
 mod modules;
+mod page_rules;
 mod queries;
 
 const VERSIONS: [&str; 2] = ["0.1", "0.2"];
@@ -86,6 +87,7 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
         queries::check(object, &field_keys, &mut problems);
         modules::check(object.get("modules"), &field_keys, &mut problems);
     }
+    page_rules::check(document, object, &mut problems);
     problems
 }
 

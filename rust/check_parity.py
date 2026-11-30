@@ -32,6 +32,11 @@ def expected(document):
     descriptor._check_actions(problems, document)
     descriptor._check_operations(problems, document)
     descriptor._check_entry_edit(problems, document, fields)
+    hits = []
+    descriptor._walk(document, "$", hits)
+    problems.extend(["DATA_RULE_VIOLATION", path] for path, _ in hits)
+    descriptor._check_visibility(problems, document)
+    descriptor._check_capabilities(problems, document, version)
     descriptor._check_v01_only_legacy(problems, document, version)
     if version != "0.1":
         descriptor._check_queries(problems, document, field_keys)
@@ -54,6 +59,13 @@ def expected(document):
 def cases():
     for value in (None, [], 1, True, "页面", {}):
         yield repr(value), value
+    for visibility in (None, {}, "department", "public", "company", False):
+        for capabilities in (None, {}, [True, "", "entries:write", "entries:write", "unknown"],
+                             list(descriptor.CAPABILITIES), list(descriptor.UNIMPLEMENTED_CAPABILITIES)):
+            yield f"visibility={visibility!r}, capabilities={capabilities!r}", {
+                "schema_version": "0.2", "meta": {"visibility": visibility},
+                "capabilities": capabilities, "rules": {"nested": [{key.upper(): None for key in descriptor.FORBIDDEN_KEYS}]},
+            }
     for queries in (None, {}, [], {"Q": None}, {"all": {}}, {"all": {
         "sort": [], "fields": ["absent"], "filter": [True], "show_mine": 1, "search": None,
         "page_size": True, "extra": "unknown",
