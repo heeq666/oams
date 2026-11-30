@@ -2,6 +2,7 @@ use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
 mod fields;
+mod metrics;
 mod modules;
 mod page_rules;
 mod queries;
@@ -113,6 +114,7 @@ pub fn check_structure_with_context(
         modules::check_legacy(object.get("modules"), &field_keys, &mut problems);
     } else {
         queries::check(object, &field_keys, &mut problems);
+        metrics::check_modules(object, &mut problems);
         modules::check(
             object.get("modules"),
             object.get("fields"),
@@ -122,6 +124,7 @@ pub fn check_structure_with_context(
         );
     }
     page_rules::check(document, object, &mut problems);
+    metrics::check(object, &field_keys, &mut problems);
     fields::check_aggregate(object, &mut problems);
     problems
 }

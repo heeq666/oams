@@ -10,7 +10,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
-from oams import descriptor, modules as module_rules, review
+from oams import descriptor, metrics, modules as module_rules, review
 from export_module_registry import registry_text
 
 
@@ -27,7 +27,7 @@ def expected(document, known_page_slugs=None, *, departments=None, positions=Non
     version = descriptor._check_schema_version(problems, document.get("schema_version"))
     descriptor._check_required_keys(problems, document)
     descriptor._check_department(problems, document, departments, positions)
-    fields, field_keys, _, mapped = descriptor._check_fields(
+    fields, field_keys, by_key, mapped = descriptor._check_fields(
         problems, document, version, True, known_page_slugs)
     descriptor._check_status_map(problems, document)
     descriptor._check_actions(problems, document)
@@ -72,11 +72,27 @@ def expected(document, known_page_slugs=None, *, departments=None, positions=Non
                 spec, _ = declaration
                 for _ in descriptor._checked_module_sources(problems, module, path, spec.layer, field_keys):
                     pass
+    metric_problems = descriptor._Problems(coded=True)
+    descriptor._check_metrics(metric_problems, document, version, by_key)
+    for message in metric_problems:
+        code, detail = message.split("] ", 1)
+        path, _ = detail.split(": ", 1)
+        problems.append([code[1:], path])
     descriptor._check_aggregate(problems, mapped, set())
     return problems
 
 
 def cases():
+    emit = {"metric_key": "dept.OPS.total", "mode": "emit", "from_field": "qty", "agg": "sum"}
+    display = {"metric_key": "dept.OPS.total", "mode": "display"}
+    for bindings in (None, {}, [None], [{}], [emit], [emit, display], [display],
+                     [emit | {"metric_key": "dept.OTHER.total", "agg": "max", "where_status": "待办"}],
+                     [emit | {"metric_key": "dept.OPS.", "from_field": "unknown", "label": " "}],
+                     [emit | {"unit": "单位" * 5, "where": "done"}],
+                     [display | {"agg": "sum", "label": "总计", "extra": True}],
+                     [emit | {"mode": []}]):
+        yield f"metrics {bindings!r}", {"schema_version": "0.2", "org_unit_code": "OPS",
+            "fields": [{"key": "qty", "type": "number", "map_to": "quantity"}], "metrics": bindings}
     for address in (None, "https://example.com/app", "https://[::1]:8443/app", "https://[::1", "http://example.com", "//example.com", "https://name@example.com", "https://example.com/a b", 23):
         for tint in (None, "light", "#abcdef", "#abc"):
             yield f"embed {address!r} {tint!r}", {"schema_version": "0.2", "modules": [
@@ -218,6 +234,8 @@ def cases():
 
 
 def main(binary):
+    if metrics.METRIC_CATALOG:
+        raise SystemExit("平台指标目录已变化，需更新 Rust 指标校验")
     if (ROOT / "rust/module-registry.json").read_text(encoding="utf-8") != registry_text():
         raise SystemExit("模块注册表已变化，请重新运行 rust/export_module_registry.py")
     if {spec.version for spec in module_rules.MODULE_REGISTRY.values()} != {"1.0"}:
@@ -233,9 +251,40 @@ def main(binary):
         raise SystemExit(f"预期 {len(samples)} 条结果，实际 {len(outputs)} 条")
     for (label, document), line in zip(samples, outputs, strict=True):
         actual, reference = json.loads(line), expected(document)
+        # 展示模块的指标引用由下方的完整 Python 校验单独对照。
+        actual = [issue for issue in actual if not (
+            isinstance(issue, list) and issue[0] == "METRIC_UNDEFINED"
+            and issue[1].startswith("modules["))]
         if sorted(actual, key=repr) != sorted(reference, key=repr):
             raise SystemExit(f"{label}: Rust {actual!r} / Python {reference!r}")
     print(f"{len(samples)} 个输入的结构问题代码和位置与 Python 一致")
+    metric_module_cases = [
+        {"schema_version": "0.2", "org_unit_code": "OPS",
+         "status_map": {"完成": "done"},
+         "metrics": [{"metric_key": "dept.OPS.total", "mode": "emit", "agg": "count",
+                      "from_field": "title"}],
+         "fields": [{"key": "title", "type": "text", "map_to": "title"}],
+         "modules": [{"key": "metric", "type": kind, **params}]}
+        for kind, name in descriptor.DISPLAY_METRIC_PARAMS.items()
+        for param in name
+        for value in ("dept.OPS.total", "dept.OTHER.total", "dept.OPS.missing", " ",
+                      ["dept.OPS.total", None])
+        for params in ({param: value}, {"params": {param: value}})
+    ]
+    result = subprocess.run(
+        [str(Path(binary).resolve()), "check-structure"],
+        input="".join(json.dumps(doc) + "\n" for doc in metric_module_cases),
+        encoding="utf-8", capture_output=True, check=True,
+    )
+    for doc, line in zip(metric_module_cases, result.stdout.splitlines(), strict=True):
+        marker = "[METRIC_UNDEFINED] modules["
+        reference = sorted(message.split(": ", 1)[0] for message in descriptor.validate_descriptor(doc)
+                           if message.startswith(marker))
+        actual = sorted(f"[{code}] {path}" for code, path in json.loads(line)
+                        if f"[{code}] {path}".startswith(marker))
+        if actual != reference:
+            raise SystemExit(f"展示模块指标引用不一致：{doc['modules']!r}")
+    print(f"{len(metric_module_cases)} 个展示模块指标引用校验与 Python 一致")
     relation_cases = [
         {"schema_version": "0.2", "fields": [{"key": "ref", "type": "relation",
           "map_to": "parent_ref", "params": {"target": target}}]}
