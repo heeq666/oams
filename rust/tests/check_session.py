@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import select
+import shutil
 import socket
 import subprocess
 import sys
@@ -518,6 +519,7 @@ def main(pg_bin, server_path, legacy_schema=None):
         run([pg_bin / "initdb", "-D", data, "-U", "postgres", "-A", "trust", "--no-locale", "-E", "UTF8"])
         run([pg_bin / "pg_ctl", "-D", data, "-l", directory / "postgres.log",
              "-o", f"-h 127.0.0.1 -p {port} -k ''", "-w", "start"])
+        running_data = data
         try:
             if legacy_schema is None:
                 run([cli, "db", "init"])
@@ -564,6 +566,34 @@ def main(pg_bin, server_path, legacy_schema=None):
                 finally:
                     server.terminate()
                     server.wait(timeout=5)
+            # 停止写入后备份数据库及附件，再从备份恢复到两个新目录。
+            run([pg_bin / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop"])
+            running_data = None
+            backup = directory / "backup"
+            shutil.copytree(data, backup / "data", symlinks=True)
+            shutil.copytree(uploads, backup / "uploads")
+            restored_data = directory / "restored-data"
+            restored_uploads = directory / "restored-uploads"
+            shutil.copytree(backup / "data", restored_data, symlinks=True)
+            shutil.copytree(backup / "uploads", restored_uploads)
+            env["OAMS_UPLOAD_DIR"] = str(restored_uploads)
+            run([pg_bin / "pg_ctl", "-D", restored_data, "-l", directory / "restored-postgres.log",
+                 "-o", f"-h 127.0.0.1 -p {port} -k ''", "-w", "start"])
+            running_data = restored_data
+            with subprocess.Popen([server_path], env=env, stderr=subprocess.PIPE, text=True) as restored_server:
+                try:
+                    assert select.select([restored_server.stderr], [], [], 10)[0], "恢复后的 Rust 服务启动超时"
+                    restored_address = restored_server.stderr.readline().strip().split()[-1]
+                    page_path, token, _, _, thread, file_id, _, image_digest = rollback
+                    cookie = f"oams_session={token}"
+                    assert request(restored_address, "GET", page_path, cookie=cookie)[0] == 200
+                    status, _, image = request(
+                        restored_address, "GET", f"/experimental/collab/dm/{thread}/images/{file_id}", cookie=cookie,
+                    )
+                    assert status == 200 and hashlib.sha256(image).hexdigest() == image_digest
+                finally:
+                    restored_server.terminate()
+                    restored_server.wait(timeout=5)
             script = """
 import hashlib, hmac, json, sys
 from fastapi.testclient import TestClient
@@ -608,8 +638,9 @@ with connection() as db:
             subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env,
                            input=json.dumps(rollback), text=True, check=True)
         finally:
-            run([pg_bin / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop"])
-    print("Rust 登录、发布页读写、审批退回与转审、私聊、AI 授权读写、旧库升级及 Python 回退读写通过")
+            if running_data is not None:
+                run([pg_bin / "pg_ctl", "-D", running_data, "-m", "fast", "-w", "stop"])
+    print("Rust 登录、发布页读写、审批、协作、旧库升级、数据库及附件恢复、Python 回退读写通过")
 
 
 if __name__ == "__main__":
