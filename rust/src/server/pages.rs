@@ -368,7 +368,24 @@ pub(super) async fn published(
     let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}, published(name, descriptor, member_id, can_write, page_id) AS (
         SELECT {PAGE_COLUMNS} {PUBLISHED_SCOPE} AND i.org_unit_id = $2::text::uuid AND i.slug = (SELECT requested.slug FROM oams.interfaces requested
             WHERE requested.interface_id = $3::text::uuid AND requested.org_unit_id = $2::text::uuid
-               AND requested.status IN ('active', 'archived'))), record_stats AS (
+               AND requested.status IN ('active', 'archived'))), record_groups AS (
+         SELECT e.status, CASE WHEN jsonb_typeof(e.extra -> field.key) = 'string' THEN e.extra ->> field.key END AS word,
+                count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode = 'live' AND e.work_item_id IS NOT NULL) AS linked,
+                count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode = 'live' AND e.work_item_id IS NULL) AS unlinked,
+                count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode <> 'live') AS drafts,
+                count(*) FILTER (WHERE e.status_entry <> 'active') AS retracted
+         FROM published p JOIN oams.interfaces current_page ON current_page.interface_id = $3::text::uuid
+         JOIN oams.interfaces version USING (org_unit_id, slug)
+         JOIN oams.interface_entries e ON e.interface_id = version.interface_id
+         LEFT JOIN LATERAL (
+             SELECT f->>'key' AS key FROM jsonb_array_elements(
+                 CASE WHEN jsonb_typeof(current_page.descriptor->'fields') = 'array'
+                      THEN current_page.descriptor->'fields' ELSE '[]'::jsonb END
+             ) f WHERE f->>'map_to' = 'status' LIMIT 1
+         ) field ON true
+         WHERE p.page_id = ($3::text::uuid)::text
+         GROUP BY e.status, word
+        ), record_stats AS (
          SELECT jsonb_build_object(
                     'counted', COALESCE(sum(linked), 0),
                     'counted_unlinked', COALESCE(sum(unlinked), 0),
@@ -378,16 +395,9 @@ pub(super) async fn published(
                 COALESCE(sum(linked + unlinked), 0) AS total,
                 jsonb_object_agg(status, linked + unlinked) FILTER (WHERE status IS NOT NULL) AS by_status
          FROM (
-             SELECT e.status,
-                    count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode = 'live' AND e.work_item_id IS NOT NULL) AS linked,
-                    count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode = 'live' AND e.work_item_id IS NULL) AS unlinked,
-                    count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode <> 'live') AS drafts,
-                    count(*) FILTER (WHERE e.status_entry <> 'active') AS retracted
-             FROM published p JOIN oams.interfaces current_page ON current_page.interface_id = $3::text::uuid
-             JOIN oams.interfaces version USING (org_unit_id, slug)
-             JOIN oams.interface_entries e ON e.interface_id = version.interface_id
-             WHERE p.page_id = ($3::text::uuid)::text
-             GROUP BY e.status
+              SELECT status, sum(linked) AS linked, sum(unlinked) AS unlinked,
+                     sum(drafts) AS drafts, sum(retracted) AS retracted
+              FROM record_groups GROUP BY status
          ) states
         )
         SELECT p.name, p.descriptor, p.can_write, p.page_id, CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
@@ -407,6 +417,8 @@ pub(super) async fn published(
                   ORDER BY e.reported_at DESC, e.entry_id DESC LIMIT 12) entry
         ), '[]'::jsonb)::text ELSE '[]' END,
          totals.counts,
+         COALESCE((SELECT jsonb_agg(jsonb_build_array(status, word, linked + unlinked))
+                   FROM record_groups WHERE linked + unlinked > 0), '[]'::jsonb)::text,
         CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
             SELECT jsonb_agg(jsonb_build_array(
                 binding->>'metric_key',
@@ -451,7 +463,7 @@ pub(super) async fn published(
               AND jsonb_typeof(binding->'metric_key') = 'string' AND btrim(binding->>'metric_key') <> ''
               AND field->>'map_to' IN ('title', 'status', 'blocked_reason', 'progress_value', 'note', 'evidence', 'amount')
         ), '[]'::jsonb)::text ELSE '[]' END FROM published p CROSS JOIN record_stats totals");
-    type PublishedPage = (String, String, bool, String, String, String, String);
+    type PublishedPage = (String, String, bool, String, String, String, String, String);
     match sqlx::query_as::<_, PublishedPage>(&query)
         .bind(digest(token))
         .bind(&org)
@@ -459,7 +471,16 @@ pub(super) async fn published(
         .fetch_optional(&pool)
         .await
     {
-        Ok(Some((name, descriptor, can_write, current, records, counts, metrics))) => {
+        Ok(Some((
+            name,
+            descriptor,
+            can_write,
+            current,
+            records,
+            counts,
+            distribution,
+            metrics,
+        ))) => {
             if !current.eq_ignore_ascii_case(&page) {
                 return private(Redirect::to(&format!(
                     "/departments/{org}/{current}?archived=1"
@@ -475,6 +496,9 @@ pub(super) async fn published(
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
             let Ok(descriptor) = serde_json::from_str::<Value>(&descriptor) else {
+                return private(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            let Ok(distribution) = serde_json::from_str::<Vec<StatusGroup>>(&distribution) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
             let mut form = String::new();
@@ -516,6 +540,8 @@ pub(super) async fn published(
                     .map(|metric| (metric.0.as_str(), metric))
                     .collect(),
                 nav_counter: Cell::new(0),
+                statuses: status_rows(&descriptor, &distribution, false),
+                sample: false,
             };
             let modules = render_modules(
                 descriptor["modules"].as_array().map_or(&[], Vec::as_slice),
@@ -724,7 +750,7 @@ fn progress_count(modules: &Value, depth: usize) -> Option<usize> {
                 match kind {
                     "progress_row" => Some(count + 1),
                     "note_block" | "divider" | "spacer" | "steps" | "metric_card"
-                    | "metric_grid" => Some(count),
+                    | "metric_grid" | "status_chart" => Some(count),
                     _ => None,
                 }
             }
@@ -739,6 +765,98 @@ struct RenderContext<'a> {
     tab: &'a str,
     metrics: HashMap<&'a str, &'a PageMetric>,
     nav_counter: Cell<usize>,
+    statuses: Vec<StatusRow>,
+    sample: bool,
+}
+
+type StatusGroup = (Option<String>, Option<String>, u64);
+
+struct StatusRow {
+    label: String,
+    standard: String,
+    count: u64,
+}
+
+fn status_rows(descriptor: &Value, groups: &[StatusGroup], sample: bool) -> Vec<StatusRow> {
+    let Some(mapping) = descriptor["status_map"].as_object() else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    let mut indexes = HashMap::new();
+    let mut by_standard = HashMap::new();
+    let enum_options = descriptor["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|field| field["map_to"] == "status")
+        .and_then(|field| field["options"].as_array());
+    let ordered_words = enum_options
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(mapping.keys().map(String::as_str));
+    for word in ordered_words {
+        let Some(standard) = mapping.get(word).and_then(Value::as_str) else {
+            continue;
+        };
+        if indexes.contains_key(word) {
+            continue;
+        }
+        let index = rows.len();
+        indexes.insert(word, index);
+        by_standard
+            .entry(standard)
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(index));
+        rows.push(StatusRow {
+            label: word.to_owned(),
+            standard: standard.to_owned(),
+            count: if sample { 12 + index as u64 * 7 } else { 0 },
+        });
+    }
+    for (standard, word, count) in groups {
+        let index = word
+            .as_deref()
+            .and_then(|word| indexes.get(word).copied())
+            .or_else(|| by_standard.get(standard.as_deref()?).copied().flatten());
+        if let Some(index) = index {
+            rows[index].count += count;
+        }
+    }
+    rows
+}
+
+fn render_status_chart(params: &Value, context: &RenderContext<'_>) -> String {
+    let mut html = String::from(
+        "<section class=\"wh-m wh-display wh-status-chart\" data-type=\"status_chart\">",
+    );
+    if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
+        html.push_str(&format!(
+            "<h4 class=\"wh-module-title\">{}</h4>",
+            escape_text(title)
+        ));
+    }
+    if context.sample {
+        html.push_str("<p class=\"wh-meta\">示例数据</p>");
+    }
+    let total: u64 = context.statuses.iter().map(|row| row.count).sum();
+    if total == 0 {
+        html.push_str("<p class=\"wh-empty\">还没有状态数据。</p>");
+    } else {
+        for row in &context.statuses {
+            let tone = match row.standard.as_str() {
+                "planned" => "planned",
+                "in_progress" => "in_progress",
+                "blocked" => "blocked",
+                "done" => "done",
+                _ => "plain",
+            };
+            let bucket = (row.count as f64 / total as f64 * 10.0).round() as u8 * 10;
+            html.push_str(&format!("<div class=\"wh-status-row\"><span class=\"wh-status-label\">{}</span><span class=\"wh-track\"><span class=\"wh-fill wh-fill-{tone} wh-bar-p{bucket}\"></span></span><span class=\"wh-status-value\">{}</span></div>", escape_text(&row.label), row.count));
+        }
+    }
+    html.push_str("</section>");
+    html
 }
 
 fn render_modules(
@@ -796,6 +914,7 @@ fn render_modules(
             "page_nav" => render_page_nav(node, form, depth + 1, context)?,
             "steps" => render_steps(params)?,
             "metric_card" | "metric_grid" => render_metric_module(kind, params, context)?,
+            "status_chart" => render_status_chart(params, context),
             _ => return None,
         };
         Some((kind, html))
@@ -1040,6 +1159,8 @@ pub(super) fn render_review_modules(descriptor: &Value, path: &str, tab: &str) -
     let context = RenderContext {
         path,
         tab,
+        statuses: status_rows(descriptor, &[], true),
+        sample: true,
         metrics: metrics
             .iter()
             .rev()
@@ -1254,8 +1375,24 @@ pub(super) fn escape_text(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{RenderContext, progress_count, render_modules};
+    use super::{RenderContext, progress_count, render_modules, status_rows};
     use serde_json::json;
+
+    #[test]
+    fn status_distribution_does_not_guess_between_department_words() {
+        let descriptor =
+            json!({"status_map":{"等配件":"blocked","等厂商":"blocked","已完成":"done"}});
+        let groups = [
+            (Some("blocked".into()), Some("等配件".into()), 2),
+            (Some("blocked".into()), None, 3),
+            (Some("done".into()), None, 1),
+        ];
+        let rows = status_rows(&descriptor, &groups, false);
+        let count = |label| rows.iter().find(|row| row.label == label).unwrap().count;
+        assert_eq!(count("等配件"), 2);
+        assert_eq!(count("等厂商"), 0);
+        assert_eq!(count("已完成"), 1);
+    }
 
     #[test]
     fn page_navigation_links_to_each_rendered_card() {
