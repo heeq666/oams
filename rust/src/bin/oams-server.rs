@@ -3,6 +3,11 @@ use serde_json::{Value, json};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use std::{env, net::SocketAddr, process::ExitCode, time::Duration};
 
+#[path = "../server/pages.rs"]
+mod pages;
+#[path = "../server/session.rs"]
+mod session;
+
 #[tokio::main]
 async fn main() -> ExitCode {
     if let Err(error) = serve().await {
@@ -26,6 +31,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let address: SocketAddr = env::var("OAMS_RUST_BIND")
         .unwrap_or_else(|_| "127.0.0.1:19080".to_owned())
         .parse()?;
+    if !address.ip().is_loopback() {
+        return Err("Rust 试验服务只支持本机监听".into());
+    }
     let listener = tokio::net::TcpListener::bind(address).await?;
     eprintln!("OAMS Rust 正在监听 {}", listener.local_addr()?);
     axum::serve(listener, router(pool)).await?;
@@ -34,6 +42,11 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 
 fn router(pool: PgPool) -> Router {
     Router::new()
+        .merge(session::routes())
+        .route(
+            "/departments/{org}/{page}",
+            get(pages::published).post(pages::submit),
+        )
         .route(
             "/health/live",
             get(|| async { Json(json!({"status": "ok"})) }),

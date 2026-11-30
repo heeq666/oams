@@ -1,0 +1,261 @@
+use super::session::{cookie, digest, private};
+use axum::{
+    Form,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{Html, Redirect, Response},
+};
+use hmac::{Hmac, Mac};
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::Sha256;
+use sqlx::PgPool;
+
+// 一次查询内核对会话、有效岗位、授权和页面可见性，减少分步查询时状态变化的窗口。
+const READ_PUBLISHED: &str = "
+WITH RECURSIVE member AS (
+    SELECT m.member_id FROM oams.workforce_sessions s
+    JOIN oams.workforce_members m USING (member_id)
+    WHERE s.token_digest = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+      AND m.employment_status = 'active' AND m.token_version = s.token_version
+      AND s.auth_provider NOT LIKE 'connected-app:%'
+), assignments AS (
+    SELECT a.position_id FROM oams.position_assignments a JOIN member m USING (member_id)
+    WHERE a.status IN ('active','scheduled') AND a.starts_at <= now()
+      AND (a.ends_at IS NULL OR now() < a.ends_at)
+), seats AS (
+    SELECT DISTINCT p.org_unit_id FROM assignments a JOIN oams.positions p USING (position_id)
+    WHERE p.status = 'active'
+), ancestors(org_unit_id) AS (
+    SELECT org_unit_id FROM seats
+    UNION
+    SELECT o.parent_org_unit_id FROM oams.org_units o JOIN ancestors a USING (org_unit_id)
+    WHERE o.parent_org_unit_id IS NOT NULL
+), grants AS (
+    SELECT g.resource, g.action, g.effect, g.scope_type, g.scope_org_unit_id
+    FROM oams.permission_grants g CROSS JOIN member m
+    WHERE g.revoked_at IS NULL AND g.valid_from <= now()
+      AND (g.valid_until IS NULL OR now() < g.valid_until)
+      AND ((g.subject_type = 'member' AND g.member_id = m.member_id)
+        OR (g.subject_type = 'position' AND g.position_id IN (SELECT position_id FROM assignments)))
+)";
+
+const SELECT_PUBLISHED: &str = "
+SELECT i.name, i.descriptor::text, m.member_id::text, rights.can_write
+FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id)
+CROSS JOIN member m
+CROSS JOIN LATERAL (SELECT (
+    (EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.grants' AND action = 'manage' AND scope_type = 'all')
+     AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.grants' AND action = 'manage' AND scope_type = 'all' AND effect = 'deny'))
+    OR i.org_unit_id IN (SELECT org_unit_id FROM seats)
+    OR (EXISTS (SELECT 1 FROM grants WHERE scope_type = 'org_unit' AND scope_org_unit_id = i.org_unit_id AND effect = 'allow')
+     AND NOT EXISTS (SELECT 1 FROM grants WHERE scope_type = 'org_unit' AND scope_org_unit_id = i.org_unit_id AND effect = 'deny'))
+    OR (o.unit_type <> 'company' AND NOT EXISTS (SELECT 1 FROM seats)
+      AND EXISTS (SELECT 1 FROM grants WHERE scope_type = 'all' AND effect = 'allow'))
+    ) AS inside, COALESCE((SELECT bool_or(a.can_write) FROM oams.interface_access a
+      WHERE a.owner_org_unit_id = i.org_unit_id AND a.slug = i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)), false) AS shared_write
+) scope
+CROSS JOIN LATERAL (SELECT scope.inside OR scope.shared_write AS can_write) rights
+WHERE i.org_unit_id = $2::text::uuid AND i.interface_id = $3::text::uuid
+  AND i.status = 'active' AND o.status = 'active'
+  AND (SELECT count(DISTINCT action) FROM grants
+       WHERE resource = 'workforce.reports' AND action IN ('read','submit')) = 2
+  AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports'
+                  AND action IN ('read','submit') AND effect = 'deny')
+  AND (
+    rights.can_write
+    OR EXISTS (SELECT 1 FROM oams.interface_access a WHERE a.owner_org_unit_id = i.org_unit_id
+               AND a.slug = i.slug AND a.can_read AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors))
+  )";
+
+pub(super) async fn published(
+    State(pool): State<PgPool>,
+    Path((org, page)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if !canonical_uuid(&org) || !canonical_uuid(&page) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let query = page_query(false);
+    match sqlx::query_as::<_, (String, String, String, bool)>(&query)
+        .bind(digest(token))
+        .bind(org)
+        .bind(page)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some((name, descriptor, _, can_write))) => {
+            let mut form = String::new();
+            if can_write
+                && let Ok(descriptor) = serde_json::from_str(&descriptor)
+                && let Some(options) = simple_status_map(&descriptor)
+            {
+                form = format!(
+                    "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label>标题 <input name=\"title\" required></label><label>状态 <select name=\"status\">",
+                    csrf(token)
+                );
+                for status in options.keys() {
+                    let text = escape_text(status);
+                    form.push_str(&format!("<option>{text}</option>"));
+                }
+                form.push_str("</select></label><label>依据 <input name=\"evidence\" required></label><button>提交</button></form>");
+            }
+            private(Html(format!(
+                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>{}</h1>{form}</main></html>",
+                escape_text(&name)
+            )))
+        }
+        Ok(None) => private(StatusCode::NOT_FOUND),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+fn page_query(lock: bool) -> String {
+    let suffix = if lock { " FOR UPDATE OF i" } else { "" };
+    format!("{READ_PUBLISHED}{SELECT_PUBLISHED}{suffix}")
+}
+
+fn simple_status_map(descriptor: &Value) -> Option<&serde_json::Map<String, Value>> {
+    // 只接管已有定义中这个可验证的子集，其余页面继续由 Python 渲染和写入。
+    let fields = descriptor.get("fields")?.as_array()?;
+    if fields.len() != 3 || descriptor.get("schema_version")?.as_str()? != "0.2" {
+        return None;
+    }
+    let modules = descriptor.get("modules")?.as_array()?;
+    if modules.len() != 1 || modules[0].get("type").and_then(Value::as_str) != Some("progress_row")
+    {
+        return None;
+    }
+    for (target, kind) in [("title", "text"), ("status", "enum"), ("evidence", "text")] {
+        if !fields.iter().any(|field| {
+            field["key"] == target && field["map_to"] == target && field["type"] == kind
+        }) {
+            return None;
+        }
+    }
+    let options = descriptor.get("status_map")?.as_object()?;
+    let field = fields.iter().find(|field| field["key"] == "status")?;
+    let declared = field.get("options")?.as_array()?;
+    if options.is_empty()
+        || !options.iter().all(|(label, target)| {
+            declared.iter().any(|value| value == label.as_str())
+                && matches!(target.as_str(), Some("planned" | "in_progress" | "done"))
+        })
+    {
+        return None;
+    }
+    Some(options)
+}
+
+fn csrf(token: &str) -> String {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("HMAC accepts all key lengths");
+    mac.update(b"oams:interface-form:v1");
+    format!("{:x}", mac.finalize().into_bytes())
+}
+
+#[derive(Deserialize)]
+pub(super) struct Submission {
+    csrf: String,
+    title: String,
+    status: String,
+    evidence: String,
+}
+
+pub(super) async fn submit(
+    State(pool): State<PgPool>,
+    Path((org, page)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(input): Form<Submission>,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if !canonical_uuid(&org) || !canonical_uuid(&page) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    // 固定长度摘要用常量时间比较。
+    let expected = csrf(token);
+    if !bool::from(subtle::ConstantTimeEq::ct_eq(
+        expected.as_bytes(),
+        input.csrf.as_bytes(),
+    )) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    match save(&pool, token, &org, &page, input).await {
+        Ok(StatusCode::SEE_OTHER) => {
+            private(Redirect::to(&format!("/departments/{org}/{page}?saved=1")))
+        }
+        Ok(status) => private(status),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+async fn save(
+    pool: &PgPool,
+    token: &str,
+    org: &str,
+    page: &str,
+    input: Submission,
+) -> Result<StatusCode, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let Some((_, descriptor, member, can_write)) =
+        sqlx::query_as::<_, (String, String, String, bool)>(&page_query(true))
+            .bind(digest(token))
+            .bind(org)
+            .bind(page)
+            .fetch_optional(&mut *tx)
+            .await?
+    else {
+        return Ok(StatusCode::NOT_FOUND);
+    };
+    if !can_write {
+        return Ok(StatusCode::FORBIDDEN);
+    }
+    let Ok(descriptor) = serde_json::from_str(&descriptor) else {
+        return Ok(StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    let Some(options) = simple_status_map(&descriptor) else {
+        return Ok(StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    let (title, evidence) = (input.title.trim(), input.evidence.trim());
+    let department_status = input.status.trim();
+    let Some(status) = options.get(department_status).and_then(Value::as_str) else {
+        return Ok(StatusCode::BAD_REQUEST);
+    };
+    if title.is_empty() || evidence.is_empty() {
+        return Ok(StatusCode::BAD_REQUEST);
+    }
+    sqlx::query("WITH entry AS (
+        INSERT INTO oams.interface_entries (interface_id, title, status, evidence, reported_by, extra)
+        VALUES ($1::text::uuid, $2, $3, $4, $5::text::uuid, jsonb_build_object('status', $6::text))
+        RETURNING entry_id, title, status, note, evidence, reported_at
+    ) INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+      SELECT $5::text::uuid, 'interface_entry.created', 'interface_entry', entry_id,
+             '在部门页面填了一条「' || title || '」（正式）', to_jsonb(entry) FROM entry")
+        .bind(page).bind(title).bind(status).bind(evidence).bind(member).bind(department_status)
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(StatusCode::SEE_OTHER)
+}
+
+fn canonical_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn escape_text(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}

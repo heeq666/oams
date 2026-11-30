@@ -701,8 +701,12 @@ name = "oams-descriptor"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "hmac",
+ "serde",
  "serde_json",
+ "sha2",
  "sqlx",
+ "subtle",
  "tokio",
 ]
 

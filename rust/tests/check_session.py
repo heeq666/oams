@@ -1,0 +1,227 @@
+"""启动独立 PostgreSQL，验证 Rust 网页会话和退出审计。"""
+
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import re
+import secrets
+import select
+import socket
+import subprocess
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+from urllib.parse import urlencode
+
+import psycopg
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def request(address, method, path, *, form=None, cookie=None, fetch_site=None):
+    connection = http.client.HTTPConnection(address, timeout=5)
+    try:
+        headers = {"Cookie": cookie} if cookie else {}
+        if fetch_site is not None:
+            headers["Sec-Fetch-Site"] = fetch_site
+        if form is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        connection.request(method, path, urlencode(form) if form is not None else None, headers)
+        response = connection.getresponse()
+        return response.status, dict(response.getheaders()), response.read()
+    finally:
+        connection.close()
+
+
+def verify(db, address, member):
+    def issue(*, expires="1 hour", revoked=False, version=1, provider="administrator-issued", for_member=member):
+        token = secrets.token_urlsafe(40)
+        session = db.execute(
+            """INSERT INTO oams.workforce_sessions
+               (member_id, token_digest, token_version, issued_at, expires_at, revoked_at, auth_provider)
+               VALUES (%s, %s, %s, now() - interval '2 days', now() + %s::interval,
+                       CASE WHEN %s THEN now() ELSE NULL END, %s) RETURNING session_id""",
+            (for_member, hashlib.sha256(token.encode()).digest(), version, expires, revoked, provider),
+        ).fetchone()[0]
+        return token, session
+
+    assert request(address, "GET", "/login")[0] == 200
+    assert request(address, "GET", "/session")[0] == 401
+    token, session = issue()
+    status, headers, _ = request(address, "POST", "/login", form={"token": token})
+    assert status == 302 and headers["location"] == "/session"
+    assert headers["cache-control"] == "no-store"
+    assert "HttpOnly" in headers["set-cookie"] and "SameSite=Lax" in headers["set-cookie"]
+    cookie = headers["set-cookie"].split(";", 1)[0]
+    status, _, body = request(address, "GET", "/session", cookie=cookie)
+    assert status == 200 and json.loads(body) == {"display_name": "示例管理员"}
+    assert request(address, "POST", "/logout", cookie=cookie, fetch_site="cross-site")[0] == 403
+    assert request(address, "GET", "/session", cookie=cookie)[0] == 200
+    org = db.execute("SELECT org_unit_id FROM oams.org_units WHERE org_code = 'DEMO'").fetchone()[0]
+    page = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor)
+           VALUES (%s, 'example', '<示例页面>', 'active', '0.2', %s) RETURNING interface_id""",
+        (org, psycopg.types.json.Jsonb({
+            "schema_version": "0.2",
+            "interface_id": str(uuid.uuid4()), "name": "示例页面", "org_unit_code": "DEMO",
+            "modules": [{"key": "progress", "type": "progress_row"}],
+            "fields": [
+                {"key": "title", "map_to": "title", "type": "text"},
+                {"key": "status", "map_to": "status", "type": "enum", "options": ["待办", "完成"]},
+                {"key": "evidence", "map_to": "evidence", "type": "text"},
+            ],
+            "status_map": {"待办": "planned", "完成": "done"},
+        })),
+    ).fetchone()[0]
+    page_path = f"/departments/{org}/{page}"
+    assert request(address, "GET", page_path)[0] == 401
+    status, _, body = request(address, "GET", page_path, cookie=cookie)
+    assert status == 200 and "&lt;示例页面&gt;" in body.decode()
+    csrf = re.search(rb'name="csrf" value="([a-f0-9]+)"', body).group(1).decode()
+    form = {"csrf": csrf, "title": "样品确认", "status": "完成", "evidence": "示例依据"}
+    assert request(address, "POST", page_path, cookie=cookie, form={**form, "csrf": "invalid"})[0] == 403
+    assert request(address, "POST", page_path, cookie=cookie, form={**form, "status": "未定义"})[0] == 400
+    assert request(address, "POST", page_path, cookie=cookie, form=form)[0] == 303
+    entry = db.execute(
+        "SELECT entry_id, title, status, evidence, reported_by, extra FROM oams.interface_entries WHERE interface_id = %s", (page,),
+    ).fetchall()
+    assert len(entry) == 1 and entry[0][1:] == ("样品确认", "done", "示例依据", member, {"status": "完成"})
+    assert db.execute(
+        "SELECT actor_member_id FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface_entry.created'",
+        (entry[0][0],),
+    ).fetchall() == [(member,)]
+    department = db.execute(
+        "INSERT INTO oams.org_units (org_code, name, parent_org_unit_id) VALUES ('OTHER', '其他部门', %s) RETURNING org_unit_id",
+        (org,),
+    ).fetchone()[0]
+    position = db.execute(
+        "INSERT INTO oams.positions (position_code, title, org_unit_id) VALUES ('OTHER_LEAD', '部门负责人', %s) RETURNING position_id",
+        (department,),
+    ).fetchone()[0]
+    outsider = db.execute(
+        "INSERT INTO oams.workforce_members (employee_code, display_name, employment_status) VALUES ('OTHER001', '其他部门成员', 'active') RETURNING member_id",
+    ).fetchone()[0]
+    db.execute(
+        "INSERT INTO oams.position_assignments (member_id, position_id, assignment_type, status, starts_at, reason) VALUES (%s, %s, 'primary', 'active', now(), '迁移验证')",
+        (outsider, position),
+    )
+    db.execute(
+        """INSERT INTO oams.permission_grants (subject_type, position_id, resource, action, scope_type, reason)
+           SELECT 'position', %s, 'workforce.reports', action, 'all', '迁移验证'
+           FROM unnest(ARRAY['read', 'submit']) AS action""",
+        (position,),
+    )
+    outsider_token, _ = issue(for_member=outsider)
+    outsider_cookie = f"oams_session={outsider_token}"
+    assert request(address, "GET", page_path, cookie=outsider_cookie)[0] == 404
+    db.execute(
+        "INSERT INTO oams.interface_access (owner_org_unit_id, slug, org_unit_id, can_read, can_base) VALUES (%s, 'example', %s, false, true)",
+        (org, department),
+    )
+    assert request(address, "GET", page_path, cookie=outsider_cookie)[0] == 404
+    db.execute(
+        "UPDATE oams.interface_access SET can_read = true WHERE owner_org_unit_id = %s AND slug = 'example' AND org_unit_id = %s",
+        (org, department),
+    )
+    assert request(address, "GET", page_path, cookie=outsider_cookie)[0] == 200
+    outsider_csrf = hmac.digest(outsider_token.encode(), b"oams:interface-form:v1", "sha256").hex()
+    assert request(address, "POST", page_path, cookie=outsider_cookie, form={**form, "csrf": outsider_csrf})[0] == 403
+    assert db.execute("SELECT count(*) FROM oams.interface_entries WHERE interface_id = %s", (page,)).fetchone()[0] == 1
+    db.execute("UPDATE oams.interfaces SET status = 'draft' WHERE interface_id = %s", (page,))
+    assert request(address, "GET", page_path, cookie=cookie)[0] == 404
+    for _ in range(2):
+        status, headers, _ = request(address, "POST", "/logout", cookie=cookie)
+        assert status == 302 and "Max-Age=0" in headers["set-cookie"]
+    assert request(address, "GET", "/session", cookie=cookie)[0] == 401
+    assert db.execute(
+        "SELECT actor_member_id FROM oams.workforce_audit_events WHERE event_type = 'session.revoked' AND subject_id = %s",
+        (session,),
+    ).fetchall() == [(member,)]
+
+    app = db.execute("INSERT INTO oams.connected_apps (name) VALUES ('示例应用') RETURNING app_id").fetchone()[0]
+    app_token, _ = issue(provider=f"connected-app:{app}")
+    assert request(address, "GET", "/login?" + urlencode({"token": app_token}))[0] == 302
+    db.execute("UPDATE oams.connected_apps SET status='disabled' WHERE app_id = %s", (app,))
+    expired, _ = issue(expires="-1 hour")
+    revoked, _ = issue(revoked=True)
+    rotated, _ = issue(version=2)
+    for invalid in (secrets.token_urlsafe(40), expired, revoked, rotated, app_token):
+        status, headers, body = request(address, "POST", "/login", form={"token": invalid})
+        assert status == 200 and "set-cookie" not in headers
+        assert "令牌无效" in body.decode() and invalid.encode() not in body
+    db.execute("UPDATE oams.interfaces SET status = 'active' WHERE interface_id = %s", (page,))
+    return page_path, issue()[0], str(page)
+
+
+def main(pg_bin, server_path):
+    with tempfile.TemporaryDirectory(prefix="oams-rust-session-") as folder:
+        directory = Path(folder)
+        data = directory / "data"
+        with socket.socket() as port_socket:
+            port_socket.bind(("127.0.0.1", 0))
+            port = port_socket.getsockname()[1]
+        db_url = f"postgresql://postgres@127.0.0.1:{port}/postgres"
+        env = os.environ | {"OAMS_DATABASE_URL": db_url, "OAMS_RUNTIME_DATABASE_URL": "",
+                            "OAMS_RUST_BIND": "127.0.0.1:0", "OAMS_DEV_AUTOLOGIN": ""}
+        cli = ROOT / ".venv/bin/oams"
+
+        def run(args):
+            subprocess.run(args, cwd=ROOT, env=env, check=True, stdout=subprocess.DEVNULL)
+
+        run([pg_bin / "initdb", "-D", data, "-U", "postgres", "-A", "trust", "--no-locale", "-E", "UTF8"])
+        run([pg_bin / "pg_ctl", "-D", data, "-l", directory / "postgres.log",
+             "-o", f"-h 127.0.0.1 -p {port} -k ''", "-w", "start"])
+        try:
+            run([cli, "db", "init"])
+            run([cli, "bootstrap-admin", "--employee-code", "ADMIN001", "--name", "示例管理员",
+                 "--org-code", "DEMO", "--org-name", "示例组织"])
+            # 在独立库还原一个已知旧结构，再验证建表命令补列且保留已有行。
+            with psycopg.connect(db_url) as db:
+                original = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
+                db.execute("ALTER TABLE oams.interface_access DROP COLUMN can_base")
+            run([cli, "db", "init"])
+            run([cli, "db", "init"])
+            with psycopg.connect(db_url) as db:
+                assert db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0] == original
+                db.execute("SELECT can_base FROM oams.interface_access LIMIT 0")
+            env["OAMS_RUNTIME_PASSWORD"] = secrets.token_urlsafe(32)
+            run([cli, "db", "runtime-role", "--role", "oams_rust_verify"])
+            env.pop("OAMS_RUNTIME_PASSWORD")
+            env["OAMS_RUNTIME_DATABASE_URL"] = f"postgresql://oams_rust_verify@127.0.0.1:{port}/postgres"
+            with subprocess.Popen([server_path], env=env, stderr=subprocess.PIPE, text=True) as server:
+                try:
+                    assert select.select([server.stderr], [], [], 10)[0], "Rust 服务启动超时"
+                    address = server.stderr.readline().strip().split()[-1]
+                    with psycopg.connect(db_url, autocommit=True) as db:
+                        member = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
+                        rollback = verify(db, address, member)
+                finally:
+                    server.terminate()
+                    server.wait(timeout=5)
+            script = """
+import json, sys
+from fastapi.testclient import TestClient
+from oams.api import app
+from oams.db import connection
+
+path, token, page = json.load(sys.stdin)
+client = TestClient(app, follow_redirects=False)
+response = client.post('/login', data={'token': token, 'next': path})
+assert response.status_code == 302 and response.headers['location'] == path
+assert client.get(path).status_code == 200
+with connection() as db:
+    rows = db.execute('SELECT title, status, evidence, extra FROM oams.interface_entries WHERE interface_id = %s', (page,)).fetchall()
+    assert rows == [{'title': '样品确认', 'status': 'done', 'evidence': '示例依据', 'extra': {'status': '完成'}}]
+"""
+            subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env,
+                           input=json.dumps(rollback), text=True, check=True)
+        finally:
+            run([pg_bin / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop"])
+    print("Rust 登录、发布页读写、跨部门隔离、审计、旧列升级及 Python 回退读取通过")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
