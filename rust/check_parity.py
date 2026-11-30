@@ -18,6 +18,7 @@ MODULE_TREE_MESSAGES = (
     "exceeds the limit of", ".params: must be an object", "container may only carry",
     "a container must not reference data", "a container must not carry literal text",
     "cannot hold children; only containers can",
+    "does not satisfy module_version",
 )
 
 
@@ -71,6 +72,9 @@ def cases():
                      [{"type": "tabs", "children": [{"type": "grid", "children": [card]}]}],
                      [{"type": kind} for kind in module_rules.MODULE_REGISTRY]):
             yield f"{path.name} modules {tree!r}", dict(page, schema_version="0.2", modules=tree)
+        for requirement in (None, "", False, "1", "v1.0", "^1.0", "^1.1", "~1.0.1", "~1", ">=0.99.99", ">=0001.0", ">=2", "==1.0", "=1.0.0.0", "1.", "= 1.0", "1.0.1", "99999999999999999999999999999999"):
+            tree = [leaf | {"module_version": requirement}]
+            yield f"{path.name} module version {requirement!r}", dict(page, schema_version="0.2", modules=tree)
         for positions in (None, [], {}, "DESIGN_LEAD", False, ["DESIGN_LEAD"]):
             yield f"{path.name} positions {positions!r}", dict(page, position_codes=positions)
         field = {"key": "subject", "label": "标题", "example": "样品", "type": "text",
@@ -104,6 +108,8 @@ def cases():
 
 
 def main(binary):
+    if {spec.version for spec in module_rules.MODULE_REGISTRY.values()} != {"1.0"}:
+        raise SystemExit("模块的实际版本已变化，需更新 Rust 版本校验")
     samples = list(cases())
     result = subprocess.run(
         [str(Path(binary).resolve()), "check-structure"],

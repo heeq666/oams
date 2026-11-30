@@ -36,6 +36,9 @@ fn walk(nodes: &[Value], prefix: &str, depth: usize, problems: &mut Vec<Value>) 
         if container && level > 2 {
             problems.push(json!(["LAYOUT_TOO_DEEP", path]));
         }
+        if !version_matches(node.get("module_version")) {
+            problems.push(json!(["MODULE_NOT_WHITELISTED", path]));
+        }
         let params = node.get("params").filter(|value| !value.is_null());
         if params.is_some_and(|value| !value.is_object()) {
             problems.push(json!(["DATA_RULE_VIOLATION", format!("{path}.params")]));
@@ -75,5 +78,36 @@ fn walk(nodes: &[Value], prefix: &str, depth: usize, problems: &mut Vec<Value>) 
             Some(_) => problems.push(json!(["DATA_RULE_VIOLATION", format!("{path}.children")])),
             None => {}
         }
+    }
+}
+
+// 当前注册模块的实际版本均为 1.0.0，对照程序检查这条约定。
+fn version_matches(requirement: Option<&Value>) -> bool {
+    let Some(requirement) = requirement.filter(|value| !value.is_null()) else {
+        return true;
+    };
+    let Some(raw) = requirement.as_str().map(str::trim) else {
+        return false;
+    };
+    if raw.is_empty() {
+        return true;
+    }
+    let (operator, version) = ["^", "~", ">=", "==", "="]
+        .iter()
+        .find_map(|op| raw.strip_prefix(op).map(|version| (*op, version.trim())))
+        .unwrap_or(("", raw));
+    let digits = version.strip_prefix(['v', 'V']).unwrap_or(version);
+    let mut parts = ["0"; 3];
+    for (index, part) in digits.split('.').enumerate() {
+        if index == parts.len() || part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let part = part.trim_start_matches('0');
+        parts[index] = if part.is_empty() { "0" } else { part };
+    }
+    match operator {
+        ">=" if parts[0] == "0" => true,
+        "" if !version.contains('.') => parts[0] == "1",
+        _ => parts == ["1", "0", "0"],
     }
 }
