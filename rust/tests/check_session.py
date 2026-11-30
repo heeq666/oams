@@ -643,6 +643,10 @@ def verify(db, address, member, uploads):
     status, _, draft_html = request(address, "GET", draft_path, cookie=cookie)
     assert status == 200 and b'/submit-review' in draft_html
     assert request(address, "GET", draft_path, cookie=outsider_cookie)[0] == 404
+    status, _, directory = request(address, "GET", "/departments", cookie=cookie)
+    assert status == 200 and draft_path.encode() in directory and create_path.encode() in directory
+    status, _, directory = request(address, "GET", "/departments", cookie=outsider_cookie)
+    assert status == 200 and draft_path.encode() not in directory and create_path.encode() not in directory
     assert request(address, "POST", create_path, cookie=cookie, form=create_form)[0] == 409
     assert db.execute("SELECT status, version_no, based_on FROM oams.interfaces WHERE interface_id=%s",
                       (draft_id,)).fetchone() == ("draft", 2, page)

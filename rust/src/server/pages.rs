@@ -84,10 +84,22 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
     };
     let query = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}, visible AS (
-            SELECT o.name AS department, i.name, o.org_unit_id::text AS org, i.interface_id::text AS page
+            SELECT o.name AS department, i.name, o.org_unit_id::text AS org, i.interface_id::text AS page, 'active' AS status
             {PUBLISHED_SCOPE}
-        ) SELECT COALESCE((SELECT jsonb_agg(jsonb_build_array(department, name, org, page)
-                  ORDER BY department, name, page) FROM visible), '[]'::jsonb)::text FROM member"
+        ), writable AS (
+            SELECT o.org_unit_id, o.name FROM oams.org_units o
+            WHERE o.status = 'active' AND EXISTS (SELECT 1 FROM report_writer)
+              AND (EXISTS (SELECT 1 FROM company_admin) OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+        ), directory AS (
+            SELECT department, name, org, page, status FROM visible
+            UNION ALL
+            SELECT w.name, i.name, w.org_unit_id::text, i.interface_id::text, i.status
+            FROM writable w JOIN oams.interfaces i USING (org_unit_id) CROSS JOIN member m
+            WHERE i.status IN ('draft', 'pending') AND (i.created_by IS NULL OR i.created_by = m.member_id)
+            UNION ALL
+            SELECT w.name, '新建页面', w.org_unit_id::text, '', 'new' FROM writable w
+        ) SELECT COALESCE((SELECT jsonb_agg(jsonb_build_array(department, name, org, page, status)
+                  ORDER BY department, status, name, page) FROM directory), '[]'::jsonb)::text FROM member"
     );
     let rows = match sqlx::query_scalar::<_, String>(&query)
         .bind(digest(token))
@@ -98,7 +110,7 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
         Ok(None) => return private(Redirect::to("/login?next=/departments")),
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
-    type DirectoryRow = (String, String, String, String);
+    type DirectoryRow = (String, String, String, String, String);
     let Ok(rows) = serde_json::from_str::<Vec<DirectoryRow>>(&rows) else {
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
@@ -109,9 +121,15 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
         content.push_str("<p>暂无可访问的发布页</p>");
     } else {
         content.push_str("<ul>");
-        for (department, name, org, page) in rows {
+        for (department, name, org, page, status) in rows {
+            let (path, state) = match status.as_str() {
+                "new" => (format!("/departments/{org}/new"), ""),
+                "draft" => (format!("/departments/{org}/{page}/draft"), " · 草稿"),
+                "pending" => (format!("/departments/{org}/{page}/draft"), " · 待审核"),
+                _ => (format!("/departments/{org}/{page}"), ""),
+            };
             content.push_str(&format!(
-                "<li>{} · <a href=\"/departments/{org}/{page}\">{}</a></li>",
+                "<li>{} · <a href=\"{path}\">{}</a>{state}</li>",
                 escape_text(&department),
                 escape_text(&name)
             ));
