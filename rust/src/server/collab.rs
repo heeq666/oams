@@ -20,7 +20,7 @@ use tokio::time::{Duration, Instant, sleep};
 const THREAD_ACCESS: &str = "
     FROM oams.collab_threads t CROSS JOIN member m
     LEFT JOIN oams.interfaces i ON i.interface_id = t.interface_id AND i.status = 'active'
-    WHERE t.thread_id = $2::text::uuid AND t.status = 'active' AND ($3 = '' OR t.kind = $3)
+    WHERE t.status = 'active' AND ($3 = '' OR t.kind = $3)
       AND (CASE t.kind
         WHEN 'dm' THEN m.member_id IN (t.member_a, t.member_b)
         WHEN 'manage' THEN EXISTS (SELECT 1 FROM company_admin) OR t.org_unit_id IN (SELECT org_unit_id FROM administered)
@@ -172,7 +172,19 @@ pub(super) async fn image(
     let Some(token) = cookie(&headers) else {
         return private(StatusCode::UNAUTHORIZED);
     };
-    read_image(&pool, path, token, HUMAN_MEMBER).await
+    let (kind, thread, file) = path;
+    read_image(&pool, &kind, Some(&thread), &file, token, HUMAN_MEMBER).await
+}
+
+pub(super) async fn legacy_image(
+    State(pool): State<PgPool>,
+    Path(file): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    read_image(&pool, "", None, &file, token, HUMAN_MEMBER).await
 }
 
 pub(super) async fn ai_image(
@@ -183,20 +195,32 @@ pub(super) async fn ai_image(
     let Some(token) = bearer(&headers) else {
         return private(StatusCode::UNAUTHORIZED);
     };
-    read_image(&pool, path, token, &ai_member_query(false)).await
+    let (kind, thread, file) = path;
+    read_image(
+        &pool,
+        &kind,
+        Some(&thread),
+        &file,
+        token,
+        &ai_member_query(false),
+    )
+    .await
 }
 
 async fn read_image(
     pool: &PgPool,
-    (kind, thread, file): (String, String, String),
+    kind: &str,
+    thread: Option<&str>,
+    file: &str,
     token: &str,
     member_query: &str,
 ) -> Response {
-    if !canonical_uuid(&thread) || !canonical_uuid(&file) {
+    if thread.is_some_and(|thread| !canonical_uuid(thread)) || !canonical_uuid(file) {
         return private(StatusCode::NOT_FOUND);
     }
     let query = format!("{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS},
-        thread AS (SELECT t.thread_id {THREAD_ACCESS})
+        thread AS (SELECT t.thread_id {THREAD_ACCESS}
+            AND t.thread_id = COALESCE($2::text::uuid, (SELECT thread_id FROM oams.collab_message_files WHERE file_id = $4::text::uuid)))
         SELECT f.content_type, f.byte_size, f.sha256
         FROM oams.collab_message_files f JOIN thread USING (thread_id)
         JOIN oams.collab_messages msg ON msg.message_id = f.message_id AND msg.thread_id = f.thread_id
@@ -205,7 +229,7 @@ async fn read_image(
         .bind(digest(token))
         .bind(thread)
         .bind(kind)
-        .bind(&file)
+        .bind(file)
         .fetch_optional(pool)
         .await
     {
@@ -347,7 +371,7 @@ async fn read_messages(
         "SELECT NULL::text AS header"
     };
     let query = format!(
-        "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS}, thread AS (SELECT t.thread_id, t.kind {THREAD_ACCESS}),
+        "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS}, thread AS (SELECT t.thread_id, t.kind {THREAD_ACCESS} AND t.thread_id = $2::text::uuid),
           batch(messages) AS ({MESSAGE_BATCH}{order}{MESSAGE_BATCH_END})
           SELECT batch.messages, header.value FROM batch CROSS JOIN LATERAL ({header}) header(value)"
     );
@@ -813,7 +837,7 @@ async fn store(
     };
     let author_kind = if model.is_some() { "agent" } else { "human" };
     let lock = format!(
-        "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS} SELECT m.member_id::text {THREAD_ACCESS} FOR UPDATE OF t"
+        "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS} SELECT m.member_id::text {THREAD_ACCESS} AND t.thread_id = $2::text::uuid FOR UPDATE OF t"
     );
     let Some(member) = sqlx::query_scalar::<_, String>(&lock)
         .bind(digest(token))

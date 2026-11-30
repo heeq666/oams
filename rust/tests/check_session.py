@@ -209,6 +209,9 @@ def verify(db, address, member, uploads):
     status, headers, image = request(address, "GET", image_path, cookie=cookie)
     assert status == 200 and image == png and headers["content-type"] == "image/png"
     assert headers["x-content-type-options"] == "nosniff"
+    legacy_image = f"/collab/images/{file_id}"
+    assert request(address, "GET", legacy_image, cookie=cookie)[2] == png
+    assert request(address, "GET", legacy_image)[0] == 401
     status, _, body = request(address, "GET", messages_path, cookie=outsider_cookie)
     assert status == 200 and [item["body"] for item in json.loads(body)] == ["示例消息"]
     assert json.loads(body)[0]["attachments"][0]["url"] == image_path
@@ -217,6 +220,7 @@ def verify(db, address, member, uploads):
         "INSERT INTO oams.workforce_members (employee_code, display_name, employment_status) VALUES ('OTHER002', '非会话成员', 'active') RETURNING member_id",
     ).fetchone()[0]
     stranger_token, _ = issue(for_member=stranger)
+    assert request(address, "GET", legacy_image, cookie=f"oams_session={stranger_token}")[0] == 404
     assert request(address, "GET", image_path, cookie=f"oams_session={stranger_token}")[0] == 404
     assert request(address, "GET", messages_path, cookie=f"oams_session={stranger_token}")[0] == 404
     purpose = b"oams:collab-form:v1"

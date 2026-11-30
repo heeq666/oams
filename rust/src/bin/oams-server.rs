@@ -51,6 +51,7 @@ fn router(pool: PgPool) -> Router {
         .route("/reviews", get(reviews::queue))
         .route("/reviews/{page}/preview", get(reviews::preview))
         .route("/v1/collab/threads", get(collab::api_threads))
+        .route("/collab/images/{file}", get(collab::legacy_image))
         .route(
             "/v1/collab/messages",
             axum::routing::post(collab::api_send_target)
