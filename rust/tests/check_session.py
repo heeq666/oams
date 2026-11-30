@@ -393,6 +393,17 @@ def verify(db, address, member, uploads):
         "SELECT actor_member_id, after_state->>'acting' FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface.rejected'",
         (own_pending,),
     ).fetchall() == [(outsider, "department")]
+    public_first = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor, review_stage)
+           VALUES (%s, 'rust-final', 'Rust 终审', 'pending', '0.2', '{"meta":{"visibility":"public"}}', 'company')
+           RETURNING interface_id""", (department,),
+    ).fetchone()[0]
+    public_path = f"/experimental/reviews/{public_first}/approve-first"
+    assert request(address, "POST", public_path, cookie=outsider_cookie, form=outside_review)[0] == 404
+    assert request(address, "POST", public_path, cookie=cookie, form=review_form)[0] == 204
+    assert db.execute(
+        "SELECT status, visibility, review_stage, reviewed_by FROM oams.interfaces WHERE interface_id=%s", (public_first,),
+    ).fetchone() == ("active", "public", "company", member)
     escalated = db.execute(
         """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor)
            VALUES (%s, 'escalate-example', '终审示例', 'pending', '0.2',
@@ -414,6 +425,39 @@ def verify(db, address, member, uploads):
     assert db.execute(
         "SELECT status, review_stage, reviewed_by FROM oams.interfaces WHERE interface_id=%s", (escalated,),
     ).fetchone() == ("pending", "company", None)
+    first = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor)
+           SELECT %s, 'first-approval', '首版示例', 'pending', schema_version, descriptor
+           FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""",
+        (department, page),
+    ).fetchone()[0]
+    approve_path = f"/experimental/reviews/{first}/approve-first"
+    assert request(address, "POST", approve_path, cookie=f"oams_session={stranger_token}",
+                   form={**review_form, "csrf": hmac.digest(stranger_token.encode(), review_purpose, "sha256").hex()})[0] == 404
+    db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
+    try:
+        assert request(address, "POST", approve_path, cookie=outsider_cookie, form=outside_review)[0] == 503
+        assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (first,)).fetchone() == ("pending",)
+    finally:
+        db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
+    assert request(address, "POST", approve_path, cookie=outsider_cookie, form=outside_review)[0] == 204
+    assert request(address, "POST", approve_path, cookie=outsider_cookie, form=outside_review)[0] == 404
+    assert db.execute(
+        """SELECT status, reviewed_by, descriptor->'meta'->'review'->>'reviewed_by'
+           FROM oams.interfaces WHERE interface_id=%s""", (first,),
+    ).fetchone() == ("active", outsider, "OTHER001")
+    assert db.execute(
+        "SELECT actor_member_id, after_state->>'acting' FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.approved'",
+        (first,),
+    ).fetchall() == [(outsider, "department")]
+    replacement = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor, version_no)
+           SELECT org_unit_id, slug, name, 'pending', schema_version, descriptor, version_no + 1
+           FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""", (first,),
+    ).fetchone()[0]
+    assert request(address, "POST", f"/experimental/reviews/{replacement}/approve-first",
+                   cookie=outsider_cookie, form=outside_review)[0] == 404
+    assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (first,)).fetchone() == ("active",)
     assert db.execute(
         "SELECT after_state FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.review_stage_passed'",
         (escalated,),

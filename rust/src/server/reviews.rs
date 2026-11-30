@@ -32,6 +32,7 @@ const REVIEW_TARGET: &str = "
        AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review_company' AND effect = 'deny') AS company
 ), target AS (
     SELECT i.interface_id, m.member_id, i.review_stage, i.version_no, i.descriptor,
+           i.org_unit_id, i.slug, i.based_on,
            EXISTS (SELECT 1 FROM oams.interfaces base WHERE base.interface_id = i.based_on
                    AND base.org_unit_id <> i.org_unit_id) AS cross_department,
            CASE WHEN i.review_stage = 'company' THEN 'company'
@@ -62,11 +63,113 @@ SELECT member_id, 'interface.rejected', 'interface', interface_id, $3,
        jsonb_build_object('to', 'draft', 'review_code', $4::text, 'from_stage', review_stage, 'acting', acting)
 FROM rejected";
 
+const APPROVE_FIRST: &str = "
+SELECT t.member_id::text, w.employee_code, t.review_stage, t.descriptor::text,
+       t.cross_department, t.acting
+FROM target t JOIN oams.workforce_members w USING (member_id)
+WHERE t.version_no = 1 AND t.based_on IS NULL AND w.employee_code <> ''
+  AND NOT EXISTS (SELECT 1 FROM oams.interfaces live
+    WHERE live.org_unit_id = t.org_unit_id AND live.slug = t.slug AND live.status = 'active')";
+
+const ACTIVATE_FIRST: &str = "
+WITH activated AS (
+    UPDATE oams.interfaces SET status = 'active', reviewed_by = $2::text::uuid,
+        reviewed_at = now(), review_note = NULLIF($3, ''), updated_at = now(),
+        visibility = COALESCE($4, visibility),
+        descriptor = jsonb_set(descriptor, '{meta}',
+            (CASE WHEN jsonb_typeof(descriptor->'meta') = 'object' THEN descriptor->'meta' ELSE '{}'::jsonb END)
+            || jsonb_build_object('review', jsonb_build_object('status', 'approved',
+                'reviewed_by', $5::text, 'reviewed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                'stage', review_stage, 'version_no', version_no)))
+    WHERE interface_id = $1::text::uuid
+    RETURNING interface_id, version_no, review_stage
+)
+INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+SELECT $2::text::uuid, 'interface.approved', 'interface', interface_id,
+    COALESCE(NULLIF($3, ''), '审核通过') || '｜首版：没有可对比的在线版本，请按整页审核',
+    jsonb_build_object('to', 'active', 'version_no', version_no,
+                       'stage', review_stage, 'acting', $6::text, 'changes', 0)
+FROM activated";
+
 #[derive(Deserialize)]
 pub(super) struct Decision {
     csrf: String,
+    #[serde(default)]
     note: String,
     reason_code: Option<String>,
+}
+
+pub(super) async fn approve_first(
+    State(pool): State<PgPool>,
+    Path(page): Path<String>,
+    headers: HeaderMap,
+    Form(decision): Form<Decision>,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if !canonical_uuid(&page) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    if !bool::from(
+        csrf(token, b"oams:review-form:v1")
+            .as_bytes()
+            .ct_eq(decision.csrf.as_bytes()),
+    ) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    match activate_first(&pool, token, &page, decision.note.trim()).await {
+        Ok(status) => private(status),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+async fn activate_first(
+    pool: &PgPool,
+    token: &str,
+    page: &str,
+    note: &str,
+) -> Result<StatusCode, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_TARGET}{APPROVE_FIRST}");
+    let Some((member, signer, stage, descriptor, cross_department, acting)) =
+        sqlx::query_as::<_, (String, String, String, String, bool, String)>(&query)
+            .bind(digest(token))
+            .bind(page)
+            .fetch_optional(&mut *tx)
+            .await?
+    else {
+        return Ok(StatusCode::NOT_FOUND);
+    };
+    let Ok(descriptor) = serde_json::from_str::<serde_json::Value>(&descriptor) else {
+        return Ok(StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    if !descriptor.is_object()
+        || (stage == "department"
+            && oams_descriptor::review::needs_company_review(&descriptor, cross_department))
+    {
+        return Ok(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let visibility = descriptor["meta"]["visibility"]
+        .as_str()
+        .or_else(|| {
+            descriptor["meta"]["visibility"]
+                .is_null()
+                .then(|| descriptor["visibility"].as_str())
+                .flatten()
+        })
+        .filter(|value| matches!(*value, "department" | "public"));
+    sqlx::query(ACTIVATE_FIRST)
+        .bind(page)
+        .bind(member)
+        .bind(note)
+        .bind(visibility)
+        .bind(signer)
+        .bind(acting)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(super) async fn reject(
