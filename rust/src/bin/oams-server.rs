@@ -15,6 +15,8 @@ mod progress;
 mod reviews;
 #[path = "../server/session.rs"]
 mod session;
+#[path = "../server/work_items.rs"]
+mod work_items;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -55,6 +57,7 @@ fn router(pool: PgPool) -> Router {
         .route("/pages/{org_code}/{slug}", get(pages::by_slug))
         .route("/v1/pages", get(pages::api_department_pages))
         .route("/v1/me", get(pages::api_me))
+        .route("/v1/work-items", get(work_items::list))
         .route("/v1/interfaces/{id}", get(pages::api_definition))
         .route(
             "/static/oams-modules.css",

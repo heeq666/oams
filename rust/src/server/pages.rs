@@ -208,7 +208,7 @@ pub(super) struct DepartmentPagesQuery {
     org_code: String,
 }
 
-const PAGE_API_MEMBER: &str = "
+pub(super) const API_MEMBER: &str = "
 WITH RECURSIVE member AS (
     SELECT m.member_id, m.display_name, a.app_id, a.name AS app_name
     FROM oams.workforce_sessions s JOIN oams.workforce_members m USING (member_id)
@@ -241,7 +241,7 @@ pub(super) async fn api_me(State(pool): State<PgPool>, headers: HeaderMap) -> Re
     let Some(token) = super::session::bearer(&headers) else {
         return unauthorized("Bearer session required");
     };
-    let sql = format!("{PAGE_API_MEMBER}{GRANT_CONTEXT}, writable AS (
+    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}, writable AS (
         SELECT o.org_unit_id, o.org_code, o.name,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('position_code', p.position_code, 'title', p.title)
                              ORDER BY p.position_code) FROM oams.positions p
@@ -343,7 +343,7 @@ pub(super) async fn api_department_pages(
     let Some(token) = page_api_token(&headers) else {
         return error(StatusCode::UNAUTHORIZED, "需要有效会话令牌");
     };
-    let sql = format!("{PAGE_API_MEMBER}{GRANT_CONTEXT}{PAGE_API_SCOPE}, target AS (
+    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}{PAGE_API_SCOPE}, target AS (
             SELECT org_unit_id, org_code, name FROM oams.org_units
             WHERE upper(org_code) = upper($2) AND status = 'active'
             ORDER BY org_code LIMIT 1
@@ -400,7 +400,7 @@ pub(super) async fn api_definition(
     if !canonical_uuid(&id) {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "页面编号无效");
     }
-    let sql = format!("{PAGE_API_MEMBER}{GRANT_CONTEXT}{PAGE_API_SCOPE}, target AS (
+    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}{PAGE_API_SCOPE}, target AS (
         SELECT i.interface_id, i.org_unit_id, i.slug, i.name, i.status, i.review_stage, i.version_no,
                i.created_by, i.updated_at, i.descriptor,
                EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,

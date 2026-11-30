@@ -564,7 +564,12 @@ def verify(db, address, member, uploads):
     retry = current_client.collab_send(target, "首次发送", agent_model="oams-test", client_msg_id="first-send")
     assert first == retry and first["message"]["seq"] == 1
     assert request(address, "GET", "/v1/pages?org_code=DEMO", bearer=ai_token)[0] == 403
-    db.execute("UPDATE oams.app_authorizations SET scopes=ARRAY['collab:read','collab:post','entries:read:dept'] WHERE app_id=%s AND member_id=%s", (ai_app, member))
+    mine_path = "/v1/work-items?mine=true&open_only=true"
+    assert request(address, "GET", mine_path, bearer=ai_token)[0] == 403
+    status, _, mine = request(address, "GET", mine_path, bearer=outsider_token)
+    assert status == 200 and [row["title"] for row in json.loads(mine)] == ["部门阻塞"]
+    assert request(address, "GET", f"/v1/work-items?org_unit_id={org}", bearer=outsider_token)[0] == 403
+    db.execute("UPDATE oams.app_authorizations SET scopes=ARRAY['collab:read','collab:post','entries:read:dept','work_items:read:dept'] WHERE app_id=%s AND member_id=%s", (ai_app, member))
     assert request(address, "GET", "/v1/pages?org_code=DEMO", bearer=outsider_token)[0] == 403
     assert request(address, "GET", "/v1/pages?org_code=ABSENT", bearer=ai_token)[0] == 422
     mcp_group = db.execute(
@@ -573,6 +578,8 @@ def verify(db, address, member, uploads):
     ).fetchone()[0]
     mcp_target = {"kind": "manage", "org_unit_id": str(mcp_group)}
     asyncio.run(verify_mcp(address, ai_token, uploads.parent, mcp_target, first["message"]["thread_id"]))
+    db.execute("UPDATE oams.app_authorizations SET scopes=array_remove(scopes, 'work_items:read:dept') WHERE app_id=%s AND member_id=%s", (ai_app, member))
+    assert request(address, "GET", mine_path, bearer=ai_token)[0] == 403
     assert db.execute(
         """SELECT m.seq, m.body FROM oams.collab_messages m JOIN oams.collab_threads t USING (thread_id)
            WHERE t.kind = 'manage' AND t.org_unit_id = %s""", (mcp_group,),
@@ -1089,7 +1096,7 @@ async def verify_mcp(address, token, directory, target, thread):
     ticket = directory / "mcp-test-token.json"
     descriptor = os.open(ticket, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        json.dump({"token": token, "scopes": ["collab:read", "collab:post", "entries:read:dept"]}, stream)
+        json.dump({"token": token, "scopes": ["collab:read", "collab:post", "entries:read:dept", "work_items:read:dept"]}, stream)
     server = StdioServerParameters(command=sys.executable, args=["-m", "oams.mcp.server"], cwd=ROOT,
         env={"OAMS_BASE_URL": f"http://{address}", "OAMS_TOKEN_FILE": str(ticket),
              "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(ROOT / "app")})
@@ -1107,6 +1114,8 @@ async def verify_mcp(address, token, directory, target, thread):
 
                 await call("oams_collab_threads", {})
                 departments = await call("oams_departments", {})
+                items = await call("oams_my_work_items", {})
+                assert [item["title"] for item in items["work_items"]] == ["公司待办"]
                 assert any(unit["org_code"] == "DEMO" for unit in departments["org_units"])
                 assert departments["app"]["scope_labels"]["entries:read:dept"] == "读本部门的填报条目"
                 pages = await call("oams_department_pages", {"org_code": "demo"})
@@ -1265,6 +1274,8 @@ assert client.get(blocked_path).status_code == 200
 profile = client.get('/v1/me', headers={'Authorization': f'Bearer {token}'})
 assert profile.status_code == 200
 assert any(unit['org_code'] == 'DEMO' for unit in profile.json()['writable_org_units'])
+items = client.get('/v1/work-items', params={'mine': 'true', 'open_only': 'true'}, headers={'Authorization': f'Bearer {token}'})
+assert items.status_code == 200 and [row['title'] for row in items.json()] == ['公司待办']
 pages = client.get('/v1/pages', params={'org_code': 'demo'})
 assert pages.status_code == 200 and pages.json()['org_unit_code'] == 'DEMO'
 listed = next(row for row in pages.json()['pages'] if row['slug'] == 'example')
