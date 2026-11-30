@@ -151,8 +151,20 @@ pub(super) async fn by_slug(
     Path((org_code, slug)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    let segment = |value: &str| {
+        url::form_urlencoded::byte_serialize(value.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20")
+    };
+    let login = || {
+        let path = format!("/pages/{}/{}", segment(&org_code), segment(&slug));
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("next", &path)
+            .finish();
+        private(Redirect::to(&format!("/login?{query}")))
+    };
     let Some(token) = cookie(&headers) else {
-        return private(Redirect::to("/login?next=/departments"));
+        return login();
     };
     let query = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}, target AS (
@@ -169,20 +181,21 @@ pub(super) async fn by_slug(
                OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))
           AND NOT EXISTS (SELECT 1 FROM oams.interfaces live WHERE live.org_unit_id = i.org_unit_id
                           AND live.slug = i.slug AND live.status = 'active')
-    ) SELECT org, id, draft FROM target"
+     ) SELECT target.org, target.id, target.draft FROM member LEFT JOIN target ON true"
     );
-    match sqlx::query_as::<_, (String, String, bool)>(&query)
+    match sqlx::query_as::<_, (Option<String>, Option<String>, Option<bool>)>(&query)
         .bind(digest(token))
-        .bind(org_code)
-        .bind(slug)
+        .bind(&org_code)
+        .bind(&slug)
         .fetch_optional(&pool)
         .await
     {
-        Ok(Some((org, id, draft))) => {
+        Ok(Some((Some(org), Some(id), Some(draft)))) => {
             let suffix = if draft { "/draft" } else { "" };
             private(Redirect::to(&format!("/departments/{org}/{id}{suffix}")))
         }
-        Ok(None) => private(StatusCode::NOT_FOUND),
+        Ok(Some(_)) => private(StatusCode::NOT_FOUND),
+        Ok(None) => login(),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
 }

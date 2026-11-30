@@ -103,6 +103,13 @@ def verify(db, address, member, uploads):
         })),
     ).fetchone()[0]
     page_path = f"/departments/{org}/{page}"
+    stable_path = "/pages/DEMO/example"
+    status, headers, _ = request(address, "GET", stable_path)
+    assert status == 303
+    assert f'value="{stable_path}"'.encode() in request(address, "GET", headers["location"])[2]
+    assert request(address, "POST", "/login", form={"token": token, "next": stable_path})[1]["location"] == stable_path
+    assert request(address, "GET", stable_path, cookie=cookie)[1]["location"] == page_path
+    assert request(address, "POST", "/login", form={"token": token, "next": "/pages/%2e./other"})[1]["location"] == "/departments"
     status, headers, _ = request(address, "GET", page_path)
     assert status == 303 and headers["location"] == f"/login?next={page_path}"
     status, _, login = request(address, "GET", headers["location"])

@@ -48,6 +48,14 @@ fn login_destination(next: Option<&str>) -> &str {
         return "/collab";
     }
     if let Some(path) = next
+        && let Some(parts) = path.strip_prefix("/pages/")
+        && let Some((org, slug)) = parts.split_once('/')
+        && safe_page_segment(org)
+        && safe_page_segment(slug)
+    {
+        return path;
+    }
+    if let Some(path) = next
         && let Some(parts) = path.strip_prefix("/departments/")
         && let Some((org, page)) = parts.split_once('/')
         && super::pages::canonical_uuid(org)
@@ -56,6 +64,26 @@ fn login_destination(next: Option<&str>) -> &str {
         return path;
     }
     "/departments"
+}
+
+fn safe_page_segment(value: &str) -> bool {
+    let dots = value.to_ascii_lowercase().replace("%2e", ".");
+    if matches!(dots.as_str(), "" | "." | "..") {
+        return false;
+    }
+    let mut bytes = value.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            if !bytes.next().is_some_and(|b| b.is_ascii_hexdigit())
+                || !bytes.next().is_some_and(|b| b.is_ascii_hexdigit())
+            {
+                return false;
+            }
+        } else if !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'_' | b'.' | b'*') {
+            return false;
+        }
+    }
+    true
 }
 
 fn form(invalid: bool, next: &str) -> Response {
