@@ -163,7 +163,28 @@ pub(super) async fn published(
     let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}, published(name, descriptor, member_id, can_write, page_id) AS (
         SELECT {PAGE_COLUMNS} {PUBLISHED_SCOPE} AND i.org_unit_id = $2::text::uuid AND i.slug = (SELECT requested.slug FROM oams.interfaces requested
             WHERE requested.interface_id = $3::text::uuid AND requested.org_unit_id = $2::text::uuid
-              AND requested.status IN ('active', 'archived')))
+               AND requested.status IN ('active', 'archived'))), record_stats AS (
+         SELECT jsonb_build_object(
+                    'counted', COALESCE(sum(linked), 0),
+                    'counted_unlinked', COALESCE(sum(unlinked), 0),
+                    'draft', COALESCE(sum(drafts), 0),
+                    'retracted', COALESCE(sum(retracted), 0)
+                )::text AS counts,
+                COALESCE(sum(linked + unlinked), 0) AS total,
+                jsonb_object_agg(status, linked + unlinked) FILTER (WHERE status IS NOT NULL) AS by_status
+         FROM (
+             SELECT e.status,
+                    count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode = 'live' AND e.work_item_id IS NOT NULL) AS linked,
+                    count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode = 'live' AND e.work_item_id IS NULL) AS unlinked,
+                    count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode <> 'live') AS drafts,
+                    count(*) FILTER (WHERE e.status_entry <> 'active') AS retracted
+             FROM published p JOIN oams.interfaces current_page ON current_page.interface_id = $3::text::uuid
+             JOIN oams.interfaces version USING (org_unit_id, slug)
+             JOIN oams.interface_entries e ON e.interface_id = version.interface_id
+             WHERE p.page_id = ($3::text::uuid)::text
+             GROUP BY e.status
+         ) states
+        )
         SELECT p.name, p.descriptor, p.can_write, p.page_id, CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
             SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.reported_at DESC, entry.entry_id DESC)
             FROM (SELECT e.entry_id, e.reported_at, e.title, COALESCE(e.extra->>status_field.key, e.extra->>'status', e.status) AS status, e.evidence, e.blocked_reason, e.progress_value, e.note
@@ -180,17 +201,7 @@ pub(super) async fn published(
                   WHERE e.status_entry = 'active' AND e.entry_mode = 'live'
                   ORDER BY e.reported_at DESC, e.entry_id DESC LIMIT 12) entry
         ), '[]'::jsonb)::text ELSE '[]' END,
-        CASE WHEN p.page_id = ($3::text::uuid)::text THEN (
-            SELECT jsonb_build_object(
-                'counted', count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode = 'live' AND e.work_item_id IS NOT NULL),
-                'counted_unlinked', count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode = 'live' AND e.work_item_id IS NULL),
-                'draft', count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode <> 'live'),
-                'retracted', count(*) FILTER (WHERE e.status_entry <> 'active')
-            )::text
-            FROM oams.interface_entries e JOIN oams.interfaces version ON version.interface_id = e.interface_id
-            JOIN oams.interfaces current_page ON current_page.interface_id = $3::text::uuid
-               AND current_page.org_unit_id = version.org_unit_id AND current_page.slug = version.slug
-        ) END,
+         totals.counts,
         CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
             SELECT jsonb_agg(jsonb_build_array(
                 COALESCE(NULLIF(btrim(binding->>'label'), ''), NULLIF(field->>'label', ''), binding->>'metric_key'),
@@ -201,17 +212,6 @@ pub(super) async fn published(
                 ELSE trim_scale(computed.value) END)::text
             ) ORDER BY ordinal)
             FROM oams.interfaces current_page
-            CROSS JOIN LATERAL (
-                SELECT COALESCE(sum(n), 0)::bigint AS total,
-                       jsonb_object_agg(status, n) FILTER (WHERE status IS NOT NULL) AS by_status
-                FROM (
-                    SELECT e.status, count(*) AS n FROM oams.interface_entries e
-                    JOIN oams.interfaces version ON version.interface_id = e.interface_id
-                    WHERE version.org_unit_id = current_page.org_unit_id AND version.slug = current_page.slug
-                      AND e.status_entry = 'active' AND e.entry_mode = 'live'
-                    GROUP BY e.status
-                ) states
-            ) totals
             CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(current_page.descriptor->'metrics') = 'array'
                 THEN current_page.descriptor->'metrics' ELSE '[]'::jsonb END) WITH ORDINALITY AS bindings(binding, ordinal)
             CROSS JOIN LATERAL (SELECT item AS field FROM jsonb_array_elements(
@@ -244,8 +244,8 @@ pub(super) async fn published(
               AND binding->>'mode' = 'emit' AND binding->>'agg' IN ('count', 'count_distinct', 'sum', 'avg')
               AND jsonb_typeof(binding->'metric_key') = 'string' AND btrim(binding->>'metric_key') <> ''
               AND field->>'map_to' IN ('title', 'status', 'blocked_reason', 'progress_value', 'note', 'evidence', 'amount')
-        ), '[]'::jsonb)::text ELSE '[]' END FROM published p");
-    type PublishedPage = (String, String, bool, String, String, Option<String>, String);
+        ), '[]'::jsonb)::text ELSE '[]' END FROM published p CROSS JOIN record_stats totals");
+    type PublishedPage = (String, String, bool, String, String, String, String);
     match sqlx::query_as::<_, PublishedPage>(&query)
         .bind(digest(token))
         .bind(&org)
@@ -262,9 +262,7 @@ pub(super) async fn published(
             let Ok(records) = serde_json::from_str::<Vec<RecentRecord>>(&records) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
-            let Some(counts) =
-                counts.and_then(|value| serde_json::from_str::<RecordCounts>(&value).ok())
-            else {
+            let Ok(counts) = serde_json::from_str::<RecordCounts>(&counts) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
             let Ok(metrics) =
