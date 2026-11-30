@@ -311,7 +311,7 @@ pub(super) fn canonical_uuid(value: &str) -> bool {
         })
 }
 
-fn escape_text(value: &str) -> String {
+pub(super) fn escape_text(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")

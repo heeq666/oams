@@ -6,7 +6,7 @@ use axum::{
     Form,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{Html, Redirect, Response},
 };
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -22,14 +22,17 @@ const REASONS: &[&str] = &[
     "DATA_RULE_VIOLATION",
 ];
 
-const REVIEW_TARGET: &str = "
+const REVIEW_POWERS: &str = "
 , powers AS (
     SELECT EXISTS (SELECT 1 FROM company_admin) AS admin,
       EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review')
        AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review' AND effect = 'deny') AS department,
       EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review_company')
        AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review_company' AND effect = 'deny') AS company
-), target AS (
+)";
+
+const REVIEW_TARGET: &str = "
+, target AS (
     SELECT i.interface_id, m.member_id, i.review_stage, i.version_no, i.descriptor,
            i.org_unit_id, i.slug, i.based_on,
            EXISTS (SELECT 1 FROM oams.interfaces base WHERE base.interface_id = i.based_on
@@ -44,6 +47,134 @@ const REVIEW_TARGET: &str = "
             AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))
     FOR UPDATE OF i
 )";
+
+const REVIEW_QUEUE: &str = "
+SELECT i.interface_id::text, i.name, o.name, i.review_stage,
+       p.admin OR (i.review_stage = 'company' AND p.company)
+          OR (i.review_stage = 'department' AND p.department
+              AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)) AS actionable
+FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id)
+CROSS JOIN powers p
+WHERE i.status = 'pending' AND (p.department OR p.company) AND
+      (p.admin OR p.company OR (i.review_stage = 'department' AND p.department
+                              AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))
+ORDER BY actionable DESC, (i.review_stage = 'company') DESC, i.updated_at, i.interface_id";
+
+pub(super) async fn queue(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login?next=/reviews"));
+    };
+    let query = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}
+        SELECT p.department OR p.company FROM powers p CROSS JOIN member"
+    );
+    match sqlx::query_scalar::<_, bool>(&query)
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(true)) => {}
+        Ok(Some(false)) => return private(StatusCode::FORBIDDEN),
+        Ok(None) => return private(Redirect::to("/login?next=/reviews")),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_QUEUE}");
+    let rows = match sqlx::query_as::<_, (String, String, String, String, bool)>(&query)
+        .bind(digest(token))
+        .fetch_all(&pool)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let mut html = String::from(
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>待审核 · OAMS</title><main><h1>待审核</h1>",
+    );
+    if rows.is_empty() {
+        html.push_str("<p>暂无待审核页面</p>");
+    } else {
+        html.push_str("<ul>");
+        for (id, name, department, stage, actionable) in rows {
+            let name = super::pages::escape_text(&name);
+            let department = super::pages::escape_text(&department);
+            let stage = if stage == "company" {
+                "公司终审"
+            } else {
+                "部门初审"
+            };
+            let access = if actionable { "可审核" } else { "仅查看" };
+            let label = if actionable {
+                format!("<a href=\"/reviews/{id}/preview\">{name}</a>")
+            } else {
+                format!("<strong>{name}</strong>")
+            };
+            html.push_str(&format!(
+                "<li data-page=\"{id}\">{label} · {department} · {stage} · {access}</li>"
+            ));
+        }
+        html.push_str("</ul>");
+    }
+    html.push_str("</main></html>");
+    private(Html(html))
+}
+
+pub(super) async fn preview(
+    State(pool): State<PgPool>,
+    Path(page): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login?next=/reviews"));
+    };
+    if !canonical_uuid(&page) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let query = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}
+        SELECT i.name, i.version_no, i.descriptor::text
+        FROM oams.interfaces i CROSS JOIN member CROSS JOIN powers p
+        WHERE i.interface_id = $2::text::uuid AND i.status IN ('pending', 'active')
+          AND (p.admin OR (i.review_stage = 'company' AND p.company)
+            OR (i.review_stage = 'department' AND p.department
+                AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))"
+    );
+    let (name, version, definition) = match sqlx::query_as::<_, (String, i32, String)>(&query)
+        .bind(digest(token))
+        .bind(page)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return private(StatusCode::NOT_FOUND),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let Ok(definition) = serde_json::from_str::<serde_json::Value>(&definition) else {
+        return private(StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    let name = super::pages::escape_text(&name);
+    let mut html = format!(
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>字段预览 · OAMS</title><main><a href=\"/reviews\">待审核</a><h1>{name}</h1><p>第 {version} 版</p><h2>字段预览</h2><dl>"
+    );
+    for field in definition["fields"].as_array().into_iter().flatten() {
+        let label = field["label"]
+            .as_str()
+            .or_else(|| field["key"].as_str())
+            .unwrap_or("未命名字段");
+        let example = &field["example"];
+        let example = match example {
+            serde_json::Value::Null => "—".to_owned(),
+            serde_json::Value::String(value) => value.clone(),
+            value => value.to_string(),
+        };
+        html.push_str(&format!(
+            "<dt>{}</dt><dd>{}</dd>",
+            super::pages::escape_text(label),
+            super::pages::escape_text(&example)
+        ));
+    }
+    html.push_str("</dl></main></html>");
+    private(Html(html))
+}
 
 const REJECT: &str = "
 , rejected AS (
@@ -301,7 +432,7 @@ async fn activate(
         ApprovalMode::Unchanged | ApprovalMode::Revision => APPROVE_REPLACEMENT,
         ApprovalMode::Browser => APPROVE_BROWSER,
     };
-    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_TARGET}{selection}");
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_TARGET}{selection}");
     type Approval = (
         String,
         Option<String>,
@@ -426,7 +557,7 @@ pub(super) async fn reject(
         return private(StatusCode::BAD_REQUEST);
     }
     match sqlx::query(&format!(
-        "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_TARGET}{REJECT}"
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_TARGET}{REJECT}"
     ))
     .bind(digest(token))
     .bind(page)
@@ -471,7 +602,7 @@ async fn escalate_review(
 ) -> Result<StatusCode, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let query = format!(
-        "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_TARGET}
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_TARGET}
         SELECT member_id::text, descriptor::text, cross_department, acting
         FROM target WHERE review_stage = 'department'"
     );

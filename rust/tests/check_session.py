@@ -485,6 +485,19 @@ def verify(db, address, member, uploads):
            RETURNING interface_id""", (department,),
     ).fetchone()[0]
     public_path = f"/reviews/{public_first}/approve"
+    assert request(address, "GET", "/reviews")[1]["location"] == "/login?next=/reviews"
+    assert request(address, "GET", "/reviews", cookie=f"oams_session={stranger_token}")[0] == 403
+    status, _, queue = request(address, "GET", "/reviews", cookie=outsider_cookie)
+    assert status == 200 and str(public_first).encode() not in queue
+    status, _, queue = request(address, "GET", "/reviews", cookie=cookie)
+    assert status == 200 and str(public_first).encode() in queue
+    preview = f"/reviews/{public_first}/preview"
+    assert preview.encode() in queue
+    assert request(address, "GET", preview, cookie=outsider_cookie)[0] == 404
+    assert request(address, "GET", preview, cookie=cookie)[0] == 200
+    status, _, preview_html = request(address, "GET", f"/reviews/{page}/preview", cookie=cookie)
+    assert status == 200 and "字段预览" in preview_html.decode()
+    assert "样品确认" not in preview_html.decode()
     assert request(address, "POST", public_path, cookie=outsider_cookie, form=outside_review)[0] == 404
     status, headers, _ = request(address, "POST", public_path, cookie=cookie, form=review_form)
     assert status == 303 and headers["location"] == "/reviews?saved=approved"

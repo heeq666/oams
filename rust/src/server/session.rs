@@ -38,6 +38,9 @@ struct Login {
 }
 
 fn login_destination(next: Option<&str>) -> &str {
+    if next == Some("/reviews") {
+        return "/reviews";
+    }
     if let Some(path) = next
         && let Some(parts) = path.strip_prefix("/departments/")
         && let Some((org, page)) = parts.split_once('/')
