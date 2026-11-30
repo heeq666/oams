@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::Sha256;
 use sqlx::PgPool;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 // 一次查询内核对会话、有效岗位、授权和页面可见性，减少分步查询时状态变化的窗口。
@@ -514,6 +515,7 @@ pub(super) async fn published(
                 false,
                 &path,
                 view.tab.as_deref().unwrap_or_default(),
+                &Cell::new(0),
             );
             let notice = if view.saved.as_deref() == Some("1") {
                 "<p role=\"status\">已保存 1 条记录</p>"
@@ -705,7 +707,7 @@ fn progress_count(modules: &Value, depth: usize) -> Option<usize> {
             .get("children")
             .filter(|children| !children.is_null());
         match module["type"].as_str()? {
-            "card" | "columns" | "rows" | "grid" | "tabs" => {
+            "card" | "columns" | "rows" | "grid" | "tabs" | "page_nav" => {
                 Some(count + progress_count(children?, depth + 1)?)
             }
             kind if children.is_none_or(|values| values.as_array().is_some_and(Vec::is_empty)) => {
@@ -727,6 +729,7 @@ fn render_modules(
     cells: bool,
     path: &str,
     tab: &str,
+    nav_counter: &Cell<usize>,
 ) -> String {
     if depth >= 8 {
         return String::new();
@@ -756,7 +759,7 @@ fn render_modules(
                 format!("<div class=\"wh-m wh-container wh-spacer wh-spacer-{size}\" data-type=\"spacer\" aria-hidden=\"true\"></div>")
             }
             "card" | "rows" | "columns" | "grid" => {
-                let children = render_modules(node["children"].as_array()?, form, depth + 1, matches!(kind, "columns" | "grid"), path, tab);
+                let children = render_modules(node["children"].as_array()?, form, depth + 1, matches!(kind, "columns" | "grid"), path, tab, nav_counter);
                 if children.is_empty() { return None; }
                 let gap = params["gap"].as_str().filter(|s| matches!(*s, "none" | "sm" | "md" | "lg")).unwrap_or("md");
                 if kind == "card" {
@@ -772,7 +775,8 @@ fn render_modules(
                     format!("<div class=\"wh-m wh-container wh-{kind}{columns} wh-gap-{gap}\" data-type=\"{kind}\">{children}</div>")
                 }
             }
-            "tabs" => render_tabs(node, form, depth + 1, path, tab)?,
+            "tabs" => render_tabs(node, form, depth + 1, path, tab, nav_counter)?,
+            "page_nav" => render_page_nav(node, form, depth + 1, path, tab, nav_counter)?,
             "steps" => render_steps(params)?,
             _ => return None,
         };
@@ -823,7 +827,59 @@ fn render_steps(params: &Value) -> Option<String> {
     Some(html)
 }
 
-fn render_tabs(node: &Value, form: &str, depth: usize, path: &str, tab: &str) -> Option<String> {
+fn render_page_nav(
+    node: &Value,
+    form: &str,
+    depth: usize,
+    path: &str,
+    tab: &str,
+    nav_counter: &Cell<usize>,
+) -> Option<String> {
+    let number = nav_counter.get() + 1;
+    nav_counter.set(number);
+    let mut links = String::new();
+    let mut panes = String::new();
+    for (index, child) in node["children"].as_array()?.iter().enumerate() {
+        if child["type"] != "card" {
+            continue;
+        }
+        let html = render_modules(
+            std::slice::from_ref(child),
+            form,
+            depth,
+            false,
+            path,
+            tab,
+            nav_counter,
+        );
+        if html.is_empty() {
+            continue;
+        }
+        let id = format!("pn-{number}-{}", index + 1);
+        let title = escape_text(child["params"]["title"].as_str().unwrap_or_default());
+        links.push_str(&format!(
+            "<a class=\"wh-pagenav-item\" href=\"#{id}\">{title}</a>"
+        ));
+        panes.push_str(&format!(
+            "<div class=\"wh-pagenav-pane\" id=\"{id}\">{html}</div>"
+        ));
+    }
+    if panes.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "<div class=\"wh-m wh-container wh-pagenav\" data-type=\"page_nav\"><nav class=\"wh-pagenav-items\" aria-label=\"本页导航\">{links}</nav><div class=\"wh-pagenav-panes\">{panes}</div></div>"
+    ))
+}
+
+fn render_tabs(
+    node: &Value,
+    form: &str,
+    depth: usize,
+    path: &str,
+    tab: &str,
+    nav_counter: &Cell<usize>,
+) -> Option<String> {
     let labels = node["params"]["labels"].as_array()?;
     let children = node["children"].as_array()?;
     if children.is_empty() || labels.is_empty() {
@@ -848,7 +904,15 @@ fn render_tabs(node: &Value, form: &str, depth: usize, path: &str, tab: &str) ->
         })
         .unwrap_or_default();
     let pane = children.get(active).map_or_else(String::new, |child| {
-        render_modules(std::slice::from_ref(child), form, depth, false, path, tab)
+        render_modules(
+            std::slice::from_ref(child),
+            form,
+            depth,
+            false,
+            path,
+            tab,
+            nav_counter,
+        )
     });
     if pane.is_empty() && labels.len() == 1 {
         return None;
@@ -1033,13 +1097,35 @@ pub(super) fn escape_text(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{progress_count, render_modules};
+    use super::{Cell, progress_count, render_modules};
     use serde_json::json;
+
+    #[test]
+    fn page_navigation_links_to_each_rendered_card() {
+        let nav = json!({"type":"page_nav","children":[
+            {"type":"card","params":{"title":"<概览>"},"children":[{"type":"note_block","params":{"text":"说明"}}]},
+            {"type":"card","params":{"title":"空段落"},"children":[]}
+        ]});
+        let html = render_modules(
+            &[nav.clone(), nav],
+            "",
+            0,
+            false,
+            "/example",
+            "",
+            &Cell::new(0),
+        );
+        for id in ["pn-1-1", "pn-2-1"] {
+            assert!(html.contains(&format!("href=\"#{id}\">&lt;概览&gt;")));
+            assert_eq!(html.matches(&format!("id=\"{id}\"")).count(), 1);
+        }
+        assert!(!html.contains("空段落"));
+    }
 
     #[test]
     fn steps_mark_the_current_item_and_escape_labels() {
         let node = json!({"type": "steps", "params": {"steps": ["开始", "<复核>"], "current": 9}});
-        let html = render_modules(&[node], "", 0, false, "/example", "");
+        let html = render_modules(&[node], "", 0, false, "/example", "", &Cell::new(0));
         assert!(html.contains("wh-step is-done"));
         assert!(html.contains("wh-step is-current\" aria-current=\"step\""));
         assert!(html.contains("&lt;复核&gt;"));
@@ -1066,7 +1152,15 @@ mod tests {
             ),
             None
         );
-        let html = render_modules(&[wrapped], "<form></form>", 0, false, "/example", "");
+        let html = render_modules(
+            &[wrapped],
+            "<form></form>",
+            0,
+            false,
+            "/example",
+            "",
+            &Cell::new(0),
+        );
         assert!(
             html.contains("<div class=\"wh-cell\"><section class=\"wh-m wh-container wh-card\"")
         );
