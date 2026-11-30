@@ -210,7 +210,7 @@ pub(super) struct DepartmentPagesQuery {
 
 const PAGE_API_MEMBER: &str = "
 WITH RECURSIVE member AS (
-    SELECT m.member_id, a.app_id
+    SELECT m.member_id, m.display_name, a.app_id, a.name AS app_name
     FROM oams.workforce_sessions s JOIN oams.workforce_members m USING (member_id)
     LEFT JOIN oams.connected_apps a ON a.status = 'active' AND s.auth_provider = 'connected-app:' || a.app_id::text
     WHERE s.token_digest = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
@@ -226,6 +226,97 @@ const PAGE_API_SCOPE: &str = "
           AND g.valid_until > now() AND g.scopes && ARRAY['interfaces:draft', 'entries:read:dept']::text[]
     )
 )";
+
+pub(super) async fn api_me(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    use axum::Json;
+    use serde_json::json;
+
+    let unauthorized = |detail| {
+        private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail": detail})),
+        ))
+    };
+    let Some(token) = super::session::bearer(&headers) else {
+        return unauthorized("Bearer session required");
+    };
+    let sql = format!("{PAGE_API_MEMBER}{GRANT_CONTEXT}, writable AS (
+        SELECT o.org_unit_id, o.org_code, o.name,
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('position_code', p.position_code, 'title', p.title)
+                             ORDER BY p.position_code) FROM oams.positions p
+                      WHERE p.org_unit_id=o.org_unit_id AND p.status='active'), '[]'::jsonb) AS positions
+        FROM oams.org_units o WHERE o.status='active' AND EXISTS (SELECT 1 FROM report_writer)
+          AND (EXISTS (SELECT 1 FROM company_admin) OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+    ) SELECT jsonb_build_object(
+        'member_id', m.member_id, 'display_name', m.display_name,
+        'assignments', COALESCE((SELECT jsonb_agg(jsonb_build_object('assignment_id', a.assignment_id,
+            'position_id', a.position_id, 'position_code', p.position_code, 'title', p.title,
+            'assignment_type', a.assignment_type, 'starts_at', a.starts_at, 'ends_at', a.ends_at) ORDER BY a.starts_at)
+            FROM oams.position_assignments a JOIN oams.positions p USING (position_id)
+            WHERE a.member_id=m.member_id AND a.status IN ('active','scheduled') AND a.starts_at <= now()
+              AND (a.ends_at IS NULL OR now() < a.ends_at)), '[]'::jsonb),
+        'writable_org_units', COALESCE((SELECT jsonb_agg(to_jsonb(w) ORDER BY org_code) FROM writable w), '[]'::jsonb),
+        'writable_all', EXISTS (SELECT 1 FROM company_admin) AND EXISTS (SELECT 1 FROM report_writer),
+        'writable_note', CASE
+            WHEN NOT EXISTS (SELECT 1 FROM report_writer) THEN '缺少 workforce.reports 的读与提交权限：无法在任何部门建页'
+            WHEN NOT EXISTS (SELECT 1 FROM writable) THEN '不在任何在用部门内，无法建页：请管理员先指派岗位'
+            WHEN EXISTS (SELECT 1 FROM company_admin) THEN '公司级管理员可在任何在用部门建页'
+            WHEN NOT EXISTS (SELECT 1 FROM seats) AND EXISTS (SELECT 1 FROM grants WHERE resource='workforce.reports'
+                AND action='read' AND scope_type='all' AND effect='allow') THEN '授权覆盖所有在用部门，均可在其中建页'
+            ELSE '仅可在以下部门建页：' || (SELECT string_agg(org_code, '、' ORDER BY org_code) FROM writable) END,
+        'reference_pages', COALESCE((SELECT jsonb_agg(jsonb_build_object('interface_id', i.interface_id,
+            'slug', i.slug, 'name', i.name, 'from_org_unit_id', i.org_unit_id, 'from_org_code', o.org_code,
+            'from_org_name', o.name, 'can_read', a.can_read, 'can_write', a.can_write, 'can_base', a.can_base)
+            ORDER BY o.org_code, i.slug) FROM oams.interface_access a
+            JOIN oams.interfaces i ON i.org_unit_id=a.owner_org_unit_id AND i.slug=a.slug AND i.status='active'
+            JOIN oams.org_units o ON o.org_unit_id=i.org_unit_id
+            WHERE a.org_unit_id IN (SELECT org_unit_id FROM ancestors) AND (a.can_base OR a.can_read)), '[]'::jsonb),
+        'app', (SELECT jsonb_build_object('app_id', m.app_id, 'app_name', m.app_name,
+            'authorization_id', g.authorization_id, 'scopes', COALESCE(g.scopes, ARRAY[]::text[]), 'valid_until', g.valid_until)
+            FROM oams.app_authorizations g WHERE g.app_id=m.app_id AND g.member_id=m.member_id
+                AND g.revoked_at IS NULL AND g.valid_until > now() LIMIT 1)
+    )::text FROM member m");
+    match sqlx::query_scalar::<_, String>(&sql)
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(raw)) => {
+            let Ok(mut result) = serde_json::from_str::<Value>(&raw) else {
+                return private(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            if let Some(app) = result.get_mut("app").filter(|app| app.is_object()) {
+                let labels: serde_json::Map<_, _> = app["scopes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|scope| (scope.to_owned(), json!(scope_label(scope))))
+                    .collect();
+                app["scope_labels"] = Value::Object(labels);
+            }
+            private(Json(result))
+        }
+        Ok(None) => unauthorized("Invalid or expired session"),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+fn scope_label(scope: &str) -> &str {
+    match scope {
+        "entries:read:dept" => "读本部门的填报条目",
+        "interfaces:draft" => "新建草稿页面并送审",
+        "entries:write" => "往本部门页面里填报条目",
+        "interfaces:review" => "代为签署页面审核",
+        "work_items:read:dept" => "读本部门的工作项",
+        "reports:submit" => "代为申报进度",
+        "collab:read" => "读协作室",
+        "collab:post" => "代为发言",
+        "queries:execute" => "执行页面已声明的只读查询",
+        _ => scope,
+    }
+}
 
 fn page_api_token(headers: &HeaderMap) -> Option<&str> {
     if headers

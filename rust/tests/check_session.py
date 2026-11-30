@@ -601,6 +601,12 @@ def verify(db, address, member, uploads):
     assert status == 200
     definition = json.loads(definition)
     assert definition["can_base"] and not definition["can_read"]
+    status, _, profile = request(address, "GET", "/v1/me", bearer=outsider_token)
+    assert status == 200
+    profile = json.loads(profile)
+    assert [unit["org_code"] for unit in profile["writable_org_units"]] == ["OTHER"]
+    reference = next(row for row in profile["reference_pages"] if row["interface_id"] == str(page))
+    assert reference["can_base"] and not reference["can_read"]
     assert request(address, "GET", page_path, cookie=outsider_cookie)[0] == 404
     db.execute(
         "UPDATE oams.interface_access SET can_read = true WHERE owner_org_unit_id = %s AND slug = 'example' AND org_unit_id = %s",
@@ -1100,6 +1106,9 @@ async def verify_mcp(address, token, directory, target, thread):
                     return payload
 
                 await call("oams_collab_threads", {})
+                departments = await call("oams_departments", {})
+                assert any(unit["org_code"] == "DEMO" for unit in departments["org_units"])
+                assert departments["app"]["scope_labels"]["entries:read:dept"] == "读本部门的填报条目"
                 pages = await call("oams_department_pages", {"org_code": "demo"})
                 assert pages["org_unit_code"] == "DEMO"
                 example = next(page for page in pages["pages"] if page["slug"] == "example")
@@ -1253,6 +1262,9 @@ response = client.post('/login', data={'token': token, 'next': path})
 assert response.status_code == 302 and response.headers['location'] == path
 assert client.get(path).status_code == 200
 assert client.get(blocked_path).status_code == 200
+profile = client.get('/v1/me', headers={'Authorization': f'Bearer {token}'})
+assert profile.status_code == 200
+assert any(unit['org_code'] == 'DEMO' for unit in profile.json()['writable_org_units'])
 pages = client.get('/v1/pages', params={'org_code': 'demo'})
 assert pages.status_code == 200 and pages.json()['org_unit_code'] == 'DEMO'
 listed = next(row for row in pages.json()['pages'] if row['slug'] == 'example')
