@@ -886,6 +886,270 @@ pub(super) async fn api_entry_action(
     }
 }
 
+const ENTRY_ACTION_PURPOSE: &[u8] = b"oams:entry-action:v1";
+
+#[derive(Deserialize)]
+pub(super) struct TransitionInput {
+    csrf: String,
+    action: String,
+    #[serde(default)]
+    note: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct TransitionQuery {
+    #[serde(default)]
+    next: Option<String>,
+}
+
+fn return_to(raw: Option<String>, fallback: &str) -> String {
+    let text = raw.unwrap_or_default().trim().to_owned();
+    if !text.starts_with("/departments/")
+        || text.starts_with("//")
+        || text.contains("://")
+        || text.contains('\\')
+        || text
+            .chars()
+            .any(|letter| matches!(letter, '\n' | '\r' | '\t'))
+    {
+        return fallback.to_owned();
+    }
+    text
+}
+
+fn with_query(url: &str, key: &str, value: &str) -> String {
+    let mut pair = url::form_urlencoded::Serializer::new(String::new());
+    pair.append_pair(key, value);
+    match url.split_once('?') {
+        Some((path, query)) => format!("{path}?{query}&{}", pair.finish()),
+        None => format!("{url}?{}", pair.finish()),
+    }
+}
+
+/// 网页上那颗动作按钮：和 API 那条同一份判据，出口是回原地的跳转。
+pub(super) async fn entry_transition(
+    State(pool): State<PgPool>,
+    Path((org, page, entry)): Path<(String, String, String)>,
+    Query(view): Query<TransitionQuery>,
+    headers: HeaderMap,
+    Form(input): Form<TransitionInput>,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if !(canonical_uuid(&org) && canonical_uuid(&page) && canonical_uuid(&entry)) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    if !bool::from(subtle::ConstantTimeEq::ct_eq(
+        csrf(token, ENTRY_ACTION_PURPOSE).as_bytes(),
+        input.csrf.as_bytes(),
+    )) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let base = format!("/departments/{org}/{page}");
+    let target = return_to(view.next, &base);
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+    );
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT i.interface_id::text, i.slug, i.name, i.status, i.descriptor::text,
+                EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope),
+                EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read'
+                      GROUP BY resource HAVING NOT bool_or(effect='deny'))
+                AND EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit'
+                      GROUP BY resource HAVING NOT bool_or(effect='deny')),
+                m.member_id::text, e.entry_id::text, e.title, e.status, e.extra::text
+         FROM member m
+         JOIN oams.interfaces requested ON requested.interface_id = $2::text::uuid
+             AND requested.org_unit_id = $3::text::uuid AND requested.status IN ('active','archived')
+         JOIN oams.interfaces i ON i.org_unit_id = requested.org_unit_id AND i.slug = requested.slug
+         JOIN oams.interface_entries e ON e.interface_id = i.interface_id AND e.entry_id = $4::text::uuid
+         WHERE e.status_entry = 'active'"
+    );
+    let row = match sqlx::query_as::<_, Row>(&sql)
+        .bind(digest(token))
+        .bind(&page)
+        .bind(&org)
+        .bind(&entry)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return private(StatusCode::NOT_FOUND),
+        Err(error) => {
+            eprintln!("Rust transition lookup failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let (
+        version,
+        _slug,
+        _name,
+        status,
+        definition,
+        inside,
+        can_fill,
+        member,
+        entry_id,
+        title,
+        entry_status,
+        extra,
+    ) = row;
+    if !inside {
+        return private((
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"detail": "不在该部门范围内"})),
+        ));
+    }
+    if !can_fill {
+        return private((
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"detail": "改记录状态需要 workforce.reports 读写权限"})),
+        ));
+    }
+    if status == "archived" {
+        return private((
+            StatusCode::CONFLICT,
+            axum::Json(json!({"detail": "该版本已归档，不可继续填写"})),
+        ));
+    }
+    let Ok(definition) = serde_json::from_str::<Value>(&definition) else {
+        return private(StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    let fields = definition["fields"].as_array().cloned().unwrap_or_default();
+    let status_map = definition["status_map"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let status_field = fields
+        .iter()
+        .find(|field| field["map_to"].as_str() == Some("status") && field["key"].is_string())
+        .and_then(|field| field["key"].as_str().map(str::to_owned));
+    let extra = serde_json::from_str::<Value>(&extra.unwrap_or_else(|| "{}".to_owned()))
+        .unwrap_or(Value::Null);
+    let word = status_field
+        .as_ref()
+        .and_then(|key| extra.get(key).and_then(Value::as_str))
+        .map(str::to_owned)
+        .or_else(|| {
+            status_map
+                .iter()
+                .find(|(_, state)| state.as_str() == Some(entry_status.as_str()))
+                .map(|(word, _)| word.to_owned())
+        })
+        .unwrap_or(entry_status.clone());
+    let note = input.note.trim().to_owned();
+    let declared = definition["actions"]
+        .as_array()
+        .and_then(|actions| {
+            actions.iter().find(|candidate| {
+                candidate["key"].as_str() == Some(input.action.as_str())
+                    && candidate["from"].is_array()
+            })
+        })
+        .cloned();
+    let refused = |message: &str| {
+        private(axum::response::Redirect::to(&with_query(
+            &target, "error", message,
+        )))
+    };
+    let Some(declared) = declared else {
+        return refused("该页面没有此动作。");
+    };
+    if !declared["from"]
+        .as_array()
+        .map(|from| {
+            from.iter()
+                .any(|state| state.as_str() == Some(word.as_str()))
+        })
+        .unwrap_or(false)
+    {
+        return refused("该记录当前状态不可执行此动作。");
+    }
+    let target_word = declared["to"].as_str().unwrap_or_default().to_owned();
+    let Some(target_status) = status_map.get(&target_word).and_then(Value::as_str) else {
+        return refused("该页面没有此动作。");
+    };
+    let target_status = target_status.to_owned();
+    if declared["note"].as_bool().unwrap_or(false) && note.is_empty() {
+        return refused("驳回须填写原因：便于查看者了解需修改之处。");
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let write = async {
+        let blocked = (target_status == "blocked").then(|| note.clone());
+        let clear = target_status != "blocked" && entry_status == "blocked";
+        if let Some(key) = &status_field {
+            sqlx::query(
+                "UPDATE oams.interface_entries SET status=$1, extra=jsonb_set(COALESCE(extra,'{}'::jsonb), ARRAY[$2]::text[], to_jsonb($3::text), true), blocked_reason=COALESCE($4, CASE WHEN $5 THEN NULL ELSE blocked_reason END) WHERE entry_id=$6::text::uuid AND interface_id=$7::text::uuid AND status_entry='active'",
+            )
+            .bind(&target_status)
+            .bind(key)
+            .bind(&target_word)
+            .bind(blocked)
+            .bind(clear)
+            .bind(&entry_id)
+            .bind(&version)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                "UPDATE oams.interface_entries SET status=$1, blocked_reason=COALESCE($2, CASE WHEN $3 THEN NULL ELSE blocked_reason END) WHERE entry_id=$4::text::uuid AND interface_id=$5::text::uuid AND status_entry='active'",
+            )
+            .bind(&target_status)
+            .bind(blocked)
+            .bind(clear)
+            .bind(&entry_id)
+            .bind(&version)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO oams.workforce_audit_events(actor_member_id,event_type,subject_type,subject_id,reason,after_state,metadata)
+             VALUES($1::uuid,'interface_entry.transitioned','interface_entry',$2::uuid,$3,$4::jsonb,$5::jsonb)",
+        )
+        .bind(&member)
+        .bind(&entry_id)
+        .bind(if note.is_empty() {
+            format!("把「{}」从「{}」改成「{}」", title, word, target_word)
+        } else {
+            format!("把「{}」从「{}」改成「{}」｜{note}", title, word, target_word)
+        })
+        .bind(json!({"from":word,"to":target_word,"action":input.action}).to_string())
+        .bind(json!({"interface_id":version}).to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(())
+    }
+    .await;
+    match write {
+        Ok(()) => private(axum::response::Redirect::to(&with_query(
+            &target,
+            "saved",
+            "transitioned",
+        ))),
+        Err(error) => {
+            eprintln!("Rust transition write failed: {error}");
+            private(StatusCode::SERVICE_UNAVAILABLE)
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct FileInput {
     filename: Option<String>,
@@ -1830,7 +2094,14 @@ pub(super) async fn published(
                 escape_text(&name),
                 counts.render(),
                 render_metrics(&metrics),
-                render_recent_records(&records)
+                render_recent_records(
+                    &records,
+                    &descriptor,
+                    token,
+                    &org,
+                    &page,
+                    view.tab.as_deref()
+                )
             )))
         }
         Ok(None) => private(StatusCode::NOT_FOUND),
@@ -1884,6 +2155,7 @@ impl RecordCounts {
 
 #[derive(Deserialize)]
 struct RecentRecord {
+    entry_id: Option<String>,
     title: Option<String>,
     status: Option<String>,
     evidence: Option<String>,
@@ -1892,12 +2164,50 @@ struct RecentRecord {
     note: Option<String>,
 }
 
-fn render_recent_records(records: &[RecentRecord]) -> String {
+fn row_actions(descriptor: &Value, word: &str) -> Vec<(String, String)> {
+    descriptor["actions"]
+        .as_array()
+        .map(|actions| {
+            actions
+                .iter()
+                .filter(|action| {
+                    action["from"]
+                        .as_array()
+                        .map(|from| from.iter().any(|state| state.as_str() == Some(word)))
+                        .unwrap_or(false)
+                })
+                .filter_map(|action| {
+                    let key = action["key"].as_str()?.to_owned();
+                    let label = action
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&key)
+                        .to_owned();
+                    Some((key, label))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn render_recent_records(
+    records: &[RecentRecord],
+    descriptor: &Value,
+    token: &str,
+    org: &str,
+    page: &str,
+    tab: Option<&str>,
+) -> String {
     if records.is_empty() {
         return "<section><h2>最近记录</h2><p>暂无正式记录</p></section>".into();
     }
+    let token = csrf(token, ENTRY_ACTION_PURPOSE);
+    let mut next = format!("/departments/{org}/{page}");
+    if let Some(tab) = tab.filter(|tab| !tab.is_empty()) {
+        next = format!("{next}?tab={tab}");
+    }
     let mut html = String::from(
-        "<section><h2>最近记录</h2><table><thead><tr><th scope=\"col\">标题</th><th scope=\"col\">状态</th><th scope=\"col\">依据</th></tr></thead><tbody>",
+        "<section><h2>最近记录</h2><table><thead><tr><th scope=\"col\">标题</th><th scope=\"col\">状态</th><th scope=\"col\">依据</th><th scope=\"col\">操作</th></tr></thead><tbody>",
     );
     for record in records {
         html.push_str("<tr>");
@@ -1922,6 +2232,25 @@ fn render_recent_records(records: &[RecentRecord]) -> String {
             html.push_str("<br>备注：");
             html.push_str(&escape_text(note));
         }
+        html.push_str("</td><td>");
+        let word = record.status.as_deref().unwrap_or("");
+        let mut buttons = String::new();
+        for (key, label) in row_actions(descriptor, word) {
+            let href = format!(
+                "/departments/{org}/{page}/entries/{}/transition?next={}",
+                record.entry_id.as_deref().unwrap_or(""),
+                url::form_urlencoded::byte_serialize(next.as_bytes()).collect::<String>()
+            );
+            buttons.push_str(&format!(
+                "<form method=\"post\" action=\"{href}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"action\" value=\"{key}\"><button class=\"wh-btn-sm\" type=\"submit\">{}</button></form>",
+                escape_text(&label)
+            ));
+        }
+        html.push_str(&if buttons.is_empty() {
+            "—".into()
+        } else {
+            buttons
+        });
         html.push_str("</td></tr>");
     }
     html.push_str("</tbody></table></section>");

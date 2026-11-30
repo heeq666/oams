@@ -273,6 +273,28 @@ def verify(db, address, member, uploads):
     accepted = json.loads(act({"action": "accept"})[2])
     assert (accepted["from_word"], accepted["to_word"], accepted["status"]) == ("待办", "处理中", "in_progress")
     assert accepted["url"] == f"/departments/{org}/{action_page}" and accepted["changed"]
+
+    # 网页行上的那颗按钮：令牌与地址由页面给出，点了走同一份判据，做完回原地。
+    cookie = f"oams_session={token}"
+    page_html = request(address, "GET", f"/departments/{org}/{action_page}", cookie=cookie)[2].decode()
+    assert "驳回" in page_html and f"/entries/{action_entry}/transition?next=" in page_html
+    action_token = re.search(r'name="csrf" value="([^"]+)"', page_html).group(1)
+    transition_path = (f"/departments/{org}/{action_page}/entries/{action_entry}/transition"
+                       f"?next=/departments/{org}/{action_page}?tab=fill")
+    transitioned = request(address, "POST", transition_path,
+        form={"csrf": action_token, "action": "reject", "note": "网页驳回"}, cookie=cookie)
+    assert transitioned[0] == 303, transitioned[:2]
+    assert transitioned[1]["location"].startswith(f"/departments/{org}/{action_page}?tab=fill") and "saved=transitioned" in transitioned[1]["location"]
+    moved = db.execute("SELECT status, blocked_reason FROM oams.interface_entries WHERE entry_id=%s",
+        (action_entry,)).fetchone()
+    assert moved == ("blocked", "网页驳回")
+    assert request(address, "POST", transition_path, form={"csrf": "forged", "action": "resume", "note": "x"},
+        cookie=cookie)[0] == 403
+    assert request(address, "POST", transition_path, form={"csrf": action_token, "action": "resume", "note": "x"},
+        cookie=f"oams_session={outsider_token}")[0] == 403
+    offside = request(address, "POST", f"/departments/{org}/{action_page}/entries/{action_entry}/transition?next=https://evil",
+        form={"csrf": action_token, "action": "resume", "note": "x"}, cookie=cookie)
+    assert offside[0] == 303 and offside[1]["location"] == f"/departments/{org}/{action_page}?saved=transitioned"
     assert db.execute(
         "SELECT status, extra, blocked_reason FROM oams.interface_entries WHERE entry_id = %s", (action_entry,),
     ).fetchone() == ("in_progress", {"stage": "处理中"}, None)
