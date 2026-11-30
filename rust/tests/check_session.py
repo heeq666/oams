@@ -1,6 +1,7 @@
 """启动独立 PostgreSQL，验证 Rust 网页会话和退出审计。"""
 
 import base64
+import asyncio
 import hashlib
 import hmac
 import http.client
@@ -385,10 +386,31 @@ def verify(db, address, member, uploads):
     replay = current_client.collab_post(compat_group, "兼容接口示例", agent_model="oams-test",
                                         client_msg_id="compat-retry", reply_to_seq=1,
                                         image=image_send["image"], mentions=["OTHER001"])
-    assert original == replay and original["thread_id"] == compat_group
+    assert original == replay
+    original = original["message"]
+    assert original["thread_id"] == compat_group
     assert original["author_kind"] == "agent" and original["author_id"] == str(member)
     assert original["reply_to_seq"] == 1 and original["mentions"] == [str(outsider)]
     assert original["attachments"][0]["filename"] == "sent.png"
+    target = {"kind": "manage", "org_unit_id": str(empty_group)}
+    assert request(address, "POST", "/v1/collab/messages", bearer=ai_token, payload={
+        "target": target, "agent_model": "oams-test", "body": "首次发送", "mentions": ["UNKNOWN999"],
+    })[0] == 400
+    assert db.execute("SELECT count(*) FROM oams.collab_threads WHERE org_unit_id=%s", (empty_group,)).fetchone() == (0,)
+    first = current_client.collab_send(target, "首次发送", agent_model="oams-test", client_msg_id="first-send")
+    retry = current_client.collab_send(target, "首次发送", agent_model="oams-test", client_msg_id="first-send")
+    assert first == retry and first["message"]["seq"] == 1
+    db.execute("UPDATE oams.app_authorizations SET scopes=ARRAY['collab:read','collab:post'] WHERE app_id=%s AND member_id=%s", (ai_app, member))
+    mcp_group = db.execute(
+        "INSERT INTO oams.org_units (org_code, name, parent_org_unit_id) VALUES ('MCP_TEST', 'MCP 示例部门', %s) RETURNING org_unit_id",
+        (org,),
+    ).fetchone()[0]
+    mcp_target = {"kind": "manage", "org_unit_id": str(mcp_group)}
+    asyncio.run(verify_mcp(address, ai_token, uploads.parent, mcp_target, first["message"]["thread_id"]))
+    assert db.execute(
+        """SELECT m.seq, m.body FROM oams.collab_messages m JOIN oams.collab_threads t USING (thread_id)
+           WHERE t.kind = 'manage' AND t.org_unit_id = %s""", (mcp_group,),
+    ).fetchall() == [(1, "MCP 示例消息")]
     db.execute("UPDATE oams.app_authorizations SET revoked_at=now() WHERE app_id=%s AND member_id=%s", (ai_app, member))
     assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
     assert request(address, "POST", ai_path, bearer=ai_token, payload=payload)[0] == 404
@@ -610,6 +632,37 @@ def verify(db, address, member, uploads):
     assert "旧版正式记录" in page_html.decode() and "其他部门记录" not in page_html.decode()
     db.execute("UPDATE oams.collab_threads SET status = 'active' WHERE thread_id = %s", (thread,))
     return page_path, reading_token, str(page), str(escalated), str(thread), file_id, sent_id, hashlib.sha256(png).hexdigest()
+
+
+async def verify_mcp(address, token, directory, target, thread):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    ticket = directory / "mcp-test-token.json"
+    descriptor = os.open(ticket, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        json.dump({"token": token, "scopes": ["collab:read", "collab:post"]}, stream)
+    server = StdioServerParameters(command=sys.executable, args=["-m", "oams.mcp.server"], cwd=ROOT,
+        env={"OAMS_BASE_URL": f"http://{address}", "OAMS_TOKEN_FILE": str(ticket),
+             "PYTHONDONTWRITEBYTECODE": "1"})
+    try:
+        async with stdio_client(server) as (reader, writer):
+            async with ClientSession(reader, writer) as client:
+                await client.initialize()
+
+                async def call(name, args):
+                    result = await client.call_tool(name, args, read_timeout_seconds=8)
+                    assert not result.is_error
+                    payload = json.loads(result.content[0].text)
+                    assert payload["ok"], payload.get("error")
+                    return payload
+
+                await call("oams_collab_threads", {})
+                await call("oams_collab_read", {"thread_id": thread})
+                await call("oams_collab_post", {"target": target, "body": "MCP 示例消息",
+                    "agent_model": "test-mcp", "client_msg_id": "mcp-smoke"})
+    finally:
+        ticket.unlink()
 
 
 def main(pg_bin, server_path, legacy_schema=None):

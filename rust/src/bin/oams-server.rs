@@ -49,6 +49,11 @@ fn router(pool: PgPool) -> Router {
         .merge(session::routes())
         .route("/v1/collab/threads", get(collab::api_threads))
         .route(
+            "/v1/collab/messages",
+            axum::routing::post(collab::api_send_target)
+                .layer(axum::extract::DefaultBodyLimit::max(7_100_000)),
+        )
+        .route(
             "/v1/collab/threads/{thread}/messages",
             get(collab::api_messages)
                 .post(collab::api_send)

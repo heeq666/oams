@@ -412,6 +412,26 @@ pub(super) struct AgentMessage {
 }
 
 #[derive(Deserialize)]
+pub(super) struct TargetMessage {
+    target: ThreadTarget,
+    #[serde(flatten)]
+    message: AgentMessage,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ThreadTarget {
+    Manage { org_unit_id: String },
+    Fill { interface_id: String },
+    Dm { peer_member_id: String },
+}
+
+enum Destination<'a> {
+    Existing(&'a str, &'a str),
+    Target(ThreadTarget),
+}
+
+#[derive(Deserialize)]
 struct ImageInput {
     filename: String,
     content_base64: String,
@@ -487,7 +507,14 @@ pub(super) async fn ai_send(
     headers: HeaderMap,
     Json(input): Json<AgentMessage>,
 ) -> Response {
-    send_agent_message(&pool, (&kind, &thread), &headers, input, false).await
+    send_agent_message(
+        &pool,
+        Destination::Existing(&kind, &thread),
+        &headers,
+        input,
+        false,
+    )
+    .await
 }
 
 pub(super) async fn api_send(
@@ -496,12 +523,34 @@ pub(super) async fn api_send(
     headers: HeaderMap,
     Json(input): Json<AgentMessage>,
 ) -> Response {
-    send_agent_message(&pool, ("", &thread), &headers, input, true).await
+    send_agent_message(
+        &pool,
+        Destination::Existing("", &thread),
+        &headers,
+        input,
+        true,
+    )
+    .await
+}
+
+pub(super) async fn api_send_target(
+    State(pool): State<PgPool>,
+    headers: HeaderMap,
+    Json(input): Json<TargetMessage>,
+) -> Response {
+    send_agent_message(
+        &pool,
+        Destination::Target(input.target),
+        &headers,
+        input.message,
+        true,
+    )
+    .await
 }
 
 async fn send_agent_message(
     pool: &PgPool,
-    thread: (&str, &str),
+    thread: Destination<'_>,
     headers: &HeaderMap,
     input: AgentMessage,
     compatible: bool,
@@ -556,7 +605,7 @@ pub(super) async fn send(
     }
     send_message(
         &pool,
-        (&kind, &thread),
+        Destination::Existing(&kind, &thread),
         &token,
         Outgoing {
             body: &input.body,
@@ -639,11 +688,11 @@ async fn browser_message(
 
 async fn send_message(
     pool: &PgPool,
-    thread: (&str, &str),
+    thread: Destination<'_>,
     token: &str,
     mut message: Outgoing<'_>,
 ) -> Response {
-    if !canonical_uuid(thread.1) {
+    if matches!(thread, Destination::Existing(_, id) if !canonical_uuid(id)) {
         return private(StatusCode::NOT_FOUND);
     }
     if message.mentions.len() > 50 || message.mentions.iter().any(|value| value.contains('\0')) {
@@ -663,17 +712,79 @@ async fn send_message(
     {
         return private(StatusCode::BAD_REQUEST);
     }
+    let compatible = message.compatible;
     match store(pool, token, thread, message).await {
-        Ok(Ok((status, message))) => private((status, Json(message))),
+        Ok(Ok((status, message))) => private((
+            status,
+            Json(if compatible {
+                json!({"message": message})
+            } else {
+                message
+            }),
+        )),
         Ok(Err(status)) => private(status),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
+async fn resolve_target(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    member_query: &str,
+    token: &str,
+    target: ThreadTarget,
+) -> Result<Result<(&'static str, String), StatusCode>, sqlx::Error> {
+    // Keep authorization and the unique-index conflict target specific to each room kind.
+    let (kind, id, insert, lookup) = match target {
+        ThreadTarget::Manage { org_unit_id } => ("manage", org_unit_id,
+            "INSERT INTO oams.collab_threads (kind, org_unit_id, title)
+             SELECT 'manage', o.org_unit_id, o.name || ' · 管理群' FROM oams.org_units o CROSS JOIN member
+             WHERE o.org_unit_id = $2::text::uuid AND (EXISTS (SELECT 1 FROM company_admin)
+                OR o.org_unit_id IN (SELECT org_unit_id FROM administered))
+             ON CONFLICT (org_unit_id) WHERE kind = 'manage' DO NOTHING",
+            "SELECT thread_id::text FROM oams.collab_threads WHERE kind = 'manage' AND org_unit_id = $2::text::uuid AND EXISTS (SELECT 1 FROM member)"),
+        ThreadTarget::Fill { interface_id } => ("fill", interface_id,
+            "INSERT INTO oams.collab_threads (kind, interface_id, title)
+             SELECT 'fill', i.interface_id, i.name || ' · 交流群' FROM oams.interfaces i CROSS JOIN member
+             WHERE i.interface_id = $2::text::uuid AND i.status = 'active' AND (EXISTS (SELECT 1 FROM company_admin)
+                OR i.org_unit_id IN (SELECT org_unit_id FROM administered)
+                OR i.position_id IN (SELECT position_id FROM assignments))
+             ON CONFLICT (interface_id) WHERE kind = 'fill' DO NOTHING",
+            "SELECT thread_id::text FROM oams.collab_threads WHERE kind = 'fill' AND interface_id = $2::text::uuid AND EXISTS (SELECT 1 FROM member)"),
+        ThreadTarget::Dm { peer_member_id } => ("dm", peer_member_id,
+            "INSERT INTO oams.collab_threads (kind, member_a, member_b)
+             SELECT 'dm', least(m.member_id, peer.member_id), greatest(m.member_id, peer.member_id)
+             FROM member m JOIN oams.workforce_members peer ON peer.member_id = $2::text::uuid
+             WHERE m.member_id <> peer.member_id
+             ON CONFLICT (member_a, member_b) WHERE kind = 'dm' DO NOTHING",
+            "SELECT t.thread_id::text FROM oams.collab_threads t CROSS JOIN member m WHERE t.kind = 'dm'
+             AND t.member_a = least(m.member_id, $2::text::uuid) AND t.member_b = greatest(m.member_id, $2::text::uuid)"),
+    };
+    if !canonical_uuid(&id) {
+        return Ok(Err(StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    let digest = digest(token);
+    sqlx::query(&format!(
+        "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS} {insert}"
+    ))
+    .bind(&digest)
+    .bind(&id)
+    .execute(&mut **tx)
+    .await?;
+    // A fresh statement can see the winner of a concurrent insert.
+    let thread = sqlx::query_scalar::<_, String>(&format!("{member_query} {lookup}"))
+        .bind(&digest)
+        .bind(&id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    Ok(thread
+        .map(|thread| (kind, thread))
+        .ok_or(StatusCode::NOT_FOUND))
+}
+
 async fn store(
     pool: &PgPool,
     token: &str,
-    (kind, thread): (&str, &str),
+    destination: Destination<'_>,
     message: Outgoing<'_>,
 ) -> Result<Result<(StatusCode, Value), StatusCode>, sqlx::Error> {
     let Outgoing {
@@ -689,6 +800,17 @@ async fn store(
     // 先锁住会话，再用下一条语句读取序号，与 Python 的发送顺序一致。
     let ai_query = model.map(|_| ai_member_query(true));
     let member_query = ai_query.as_deref().unwrap_or(HUMAN_MEMBER);
+    let resolved;
+    let (kind, thread) = match destination {
+        Destination::Existing(kind, thread) => (kind, thread),
+        Destination::Target(target) => {
+            match resolve_target(&mut tx, member_query, token, target).await? {
+                Ok(value) => resolved = value,
+                Err(status) => return Ok(Err(status)),
+            }
+            (resolved.0, resolved.1.as_str())
+        }
+    };
     let author_kind = if model.is_some() { "agent" } else { "human" };
     let lock = format!(
         "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS} SELECT m.member_id::text {THREAD_ACCESS} FOR UPDATE OF t"
