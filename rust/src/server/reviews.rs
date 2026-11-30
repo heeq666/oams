@@ -116,9 +116,15 @@ pub(super) async fn queue(State(pool): State<PgPool>, headers: HeaderMap) -> Res
     private(Html(html))
 }
 
+#[derive(Deserialize)]
+pub(super) struct PreviewView {
+    tab: Option<String>,
+}
+
 pub(super) async fn preview(
     State(pool): State<PgPool>,
     Path(page): Path<String>,
+    axum::extract::Query(view): axum::extract::Query<PreviewView>,
     headers: HeaderMap,
 ) -> Response {
     let Some(token) = cookie(&headers) else {
@@ -155,8 +161,13 @@ pub(super) async fn preview(
         return private(StatusCode::UNPROCESSABLE_ENTITY);
     };
     let name = super::pages::escape_text(&name);
+    let modules = super::pages::render_review_modules(
+        &definition,
+        &format!("/reviews/{page}/preview"),
+        view.tab.as_deref().unwrap_or_default(),
+    );
     let mut html = format!(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>字段预览 · OAMS</title><main><a href=\"/reviews\">待审核</a><h1>{name}</h1><p>第 {version} 版</p><h2>字段预览</h2><dl>"
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>页面预览 · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css\"><main><a href=\"/reviews\">待审核</a><h1>{name}</h1><p>第 {version} 版</p>{modules}<h2>字段预览</h2><dl>"
     );
     for field in definition["fields"].as_array().into_iter().flatten() {
         let label = field["label"]

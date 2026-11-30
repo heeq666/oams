@@ -683,6 +683,13 @@ def verify(db, address, member, uploads):
     assert status == 200 and "字段预览" in preview_html.decode()
     assert "样品确认" not in preview_html.decode()
     assert b'action="/reviews/' not in preview_html
+    preview_path = f"/reviews/{blocked_page}/preview"
+    status, _, overview_preview = request(address, "GET", preview_path, cookie=cookie)
+    assert status == 200 and "概览说明" in overview_preview.decode()
+    assert f'href="{preview_path}?tab=report"' in overview_preview.decode()
+    status, _, report_preview = request(address, "GET", preview_path + "?tab=report", cookie=cookie)
+    assert status == 200 and "&lt;说明&gt;" in report_preview.decode()
+    assert b"<form" not in report_preview and "等待样品" not in report_preview.decode()
     assert request(address, "POST", public_path, cookie=outsider_cookie, form=outside_review)[0] == 404
     status, headers, _ = request(address, "POST", public_path, cookie=cookie, form=review_form)
     assert status == 303 and headers["location"] == "/reviews?saved=approved"

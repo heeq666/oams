@@ -974,6 +974,10 @@ fn render_tabs(
                     "<span class=\"wh-tab is-on\" aria-current=\"page\">{label}</span>"
                 ));
             } else {
+                if path.is_empty() {
+                    html.push_str(&format!("<span class=\"wh-tab\">{label}</span>"));
+                    continue;
+                }
                 let suffix = if index == 0 {
                     String::new()
                 } else {
@@ -996,6 +1000,20 @@ fn render_tabs(
     }
     html.push_str("</div>");
     Some(html)
+}
+
+pub(super) fn render_review_modules(descriptor: &Value, path: &str, tab: &str) -> String {
+    let context = RenderContext {
+        path,
+        tab,
+        ..RenderContext::default()
+    };
+    let modules: &[Value] = descriptor["modules"].as_array().map_or(&[], Vec::as_slice);
+    let content = render_modules(modules, "", 0, false, &context);
+    if content.is_empty() {
+        return content;
+    }
+    format!("<div class=\"wh-interface\"><div class=\"wh-interface-body\">{content}</div></div>")
 }
 
 pub(super) fn csrf(token: &str, purpose: &[u8]) -> String {
