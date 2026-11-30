@@ -48,6 +48,14 @@ fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
         .route(
+            "/experimental/collab/{kind}/{thread}/images/{file}",
+            get(collab::image),
+        )
+        .route(
+            "/experimental/ai/collab/{kind}/{thread}/images/{file}",
+            get(collab::ai_image),
+        )
+        .route(
             "/experimental/ai/collab/{kind}/{thread}/messages",
             get(collab::ai_messages).post(collab::ai_send),
         )

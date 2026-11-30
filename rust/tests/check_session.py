@@ -1,5 +1,6 @@
 """启动独立 PostgreSQL，验证 Rust 网页会话和退出审计。"""
 
+import base64
 import hashlib
 import hmac
 import http.client
@@ -15,6 +16,7 @@ import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 import psycopg
@@ -43,7 +45,7 @@ def request(address, method, path, *, form=None, cookie=None, fetch_site=None, b
         connection.close()
 
 
-def verify(db, address, member):
+def verify(db, address, member, uploads):
     def issue(*, expires="1 hour", revoked=False, version=1, provider="administrator-issued", for_member=member):
         token = secrets.token_urlsafe(40)
         session = db.execute(
@@ -133,13 +135,27 @@ def verify(db, address, member):
         "INSERT INTO oams.collab_messages (thread_id, seq, author_id, body) VALUES (%s, 1, %s, '示例消息')",
         (thread, outsider),
     )
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lqkAAAAASUVORK5CYII=")
+    from oams.files import save_collab
+
+    message_id = db.execute("SELECT message_id FROM oams.collab_messages WHERE thread_id=%s AND seq=1",
+                            (thread,)).fetchone()[0]
+    with patch.dict(os.environ, {"OAMS_UPLOAD_DIR": str(uploads)}):
+        with psycopg.connect(db.info.dsn, row_factory=psycopg.rows.dict_row) as writer:
+            file_id = save_collab(writer, message_id=message_id, filename="test.png", data=png)["file_id"]
+    image_path = f"/experimental/collab/dm/{thread}/images/{file_id}"
+    status, headers, image = request(address, "GET", image_path, cookie=cookie)
+    assert status == 200 and image == png and headers["content-type"] == "image/png"
+    assert headers["x-content-type-options"] == "nosniff"
     status, _, body = request(address, "GET", messages_path, cookie=outsider_cookie)
     assert status == 200 and [item["body"] for item in json.loads(body)] == ["示例消息"]
+    assert json.loads(body)[0]["attachments"][0]["url"] == image_path
     assert json.loads(request(address, "GET", messages_path + "?before_seq=1", cookie=cookie)[2]) == []
     stranger = db.execute(
         "INSERT INTO oams.workforce_members (employee_code, display_name, employment_status) VALUES ('OTHER002', '非会话成员', 'active') RETURNING member_id",
     ).fetchone()[0]
     stranger_token, _ = issue(for_member=stranger)
+    assert request(address, "GET", image_path, cookie=f"oams_session={stranger_token}")[0] == 404
     assert request(address, "GET", messages_path, cookie=f"oams_session={stranger_token}")[0] == 404
     purpose = b"oams:collab-form:v1"
     def message_form(ticket):
@@ -161,6 +177,8 @@ def verify(db, address, member):
         assert request(address, "POST", group_path, cookie=cookie, form=message_form(token))[0] == 201
         assert request(address, "POST", group_path, cookie=f"oams_session={stranger_token}", form=message_form(stranger_token))[0] == 404
     assert request(address, "GET", groups["fill"], cookie=outsider_cookie)[0] == 200
+    wrong_thread_image = groups["fill"].removesuffix("/messages") + f"/images/{file_id}"
+    assert request(address, "GET", wrong_thread_image, cookie=cookie)[0] == 404
     assert request(address, "GET", groups["manage"], cookie=outsider_cookie)[0] == 404
     db.execute(
         """INSERT INTO oams.permission_grants (subject_type, position_id, resource, action, scope_type, reason)
@@ -226,6 +244,12 @@ def verify(db, address, member):
     status, _, body = request(address, "GET", ai_path, bearer=ai_token)
     assert status == 200 and [item["seq"] for item in json.loads(body)] == [1, 2, 3, 4]
     assert [item["reply_to_seq"] for item in json.loads(body)] == [None, 1, None, 2]
+    ai_image_path = image_path.replace("/experimental/", "/experimental/ai/", 1)
+    assert json.loads(body)[0]["attachments"][0]["url"] == ai_image_path
+    assert request(address, "GET", ai_image_path, bearer=ai_token)[2] == png
+    assert request(address, "GET", ai_image_path, bearer=stranger_ai)[0] == 404
+    (uploads / str(file_id)).write_bytes(b"x" * len(png))
+    assert request(address, "GET", image_path, cookie=cookie)[0] == 404
     assert request(address, "POST", ai_path, bearer=ai_token, payload=payload)[0] == 404
     db.execute("UPDATE oams.connected_apps SET status='disabled' WHERE app_id=%s", (ai_app,))
     assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
@@ -356,13 +380,16 @@ def verify(db, address, member):
 def main(pg_bin, server_path, legacy_schema=None):
     with tempfile.TemporaryDirectory(prefix="oams-rust-session-") as folder:
         directory = Path(folder)
+        uploads = directory / "uploads"
+        uploads.mkdir()
         data = directory / "data"
         with socket.socket() as port_socket:
             port_socket.bind(("127.0.0.1", 0))
             port = port_socket.getsockname()[1]
         db_url = f"postgresql://postgres@127.0.0.1:{port}/postgres"
         env = os.environ | {"OAMS_DATABASE_URL": db_url, "OAMS_RUNTIME_DATABASE_URL": "",
-                            "OAMS_RUST_BIND": "127.0.0.1:0", "OAMS_DEV_AUTOLOGIN": ""}
+                            "OAMS_RUST_BIND": "127.0.0.1:0", "OAMS_DEV_AUTOLOGIN": "",
+                            "OAMS_UPLOAD_DIR": str(uploads)}
         cli = ROOT / ".venv/bin/oams"
 
         def run(args):
@@ -413,7 +440,7 @@ def main(pg_bin, server_path, legacy_schema=None):
                     address = server.stderr.readline().strip().split()[-1]
                     with psycopg.connect(db_url, autocommit=True) as db:
                         member = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
-                        rollback = verify(db, address, member)
+                        rollback = verify(db, address, member, uploads)
                 finally:
                     server.terminate()
                     server.wait(timeout=5)

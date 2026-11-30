@@ -10,8 +10,10 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use subtle::ConstantTimeEq;
+use tokio::io::AsyncReadExt;
 
 const THREAD_ACCESS: &str = "
     FROM oams.collab_threads t CROSS JOIN member m
@@ -48,9 +50,15 @@ SELECT COALESCE(jsonb_agg(to_jsonb(message) ORDER BY message.seq)
        FILTER (WHERE message.message_id IS NOT NULL), '[]'::jsonb)::text
 FROM thread LEFT JOIN LATERAL (
     SELECT m.message_id, m.seq, m.body, m.created_at, m.reply_to_seq,
-           m.author_kind, m.agent_model, w.display_name AS author_name
+           m.author_kind, m.agent_model, w.display_name AS author_name,
+           CASE WHEN f.file_id IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(
+               jsonb_build_object('file_id', f.file_id, 'filename', f.filename,
+                   'content_type', f.content_type, 'byte_size', f.byte_size,
+                   'url', $5::text || $3 || '/' || $2 || '/images/' || f.file_id::text))
+           END AS attachments
     FROM oams.collab_messages m
     LEFT JOIN oams.workforce_members w ON w.member_id = m.author_id
+    LEFT JOIN oams.collab_message_files f ON f.message_id = m.message_id AND f.thread_id = m.thread_id
     WHERE m.thread_id = thread.thread_id AND ($4::bigint IS NULL OR m.seq < $4)
     ORDER BY m.seq DESC LIMIT 30
 ) message ON true
@@ -84,6 +92,89 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .ok()?
         .split_once(' ')?;
     (scheme.eq_ignore_ascii_case("bearer") && super::session::valid_token(token)).then_some(token)
+}
+
+pub(super) async fn image(
+    State(pool): State<PgPool>,
+    Path(path): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    read_image(&pool, path, token, HUMAN_MEMBER).await
+}
+
+pub(super) async fn ai_image(
+    State(pool): State<PgPool>,
+    Path(path): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    read_image(&pool, path, token, &ai_member_query(false)).await
+}
+
+async fn read_image(
+    pool: &PgPool,
+    (kind, thread, file): (String, String, String),
+    token: &str,
+    member_query: &str,
+) -> Response {
+    if !canonical_uuid(&thread) || !canonical_uuid(&file) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let query = format!("{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS},
+        thread AS (SELECT t.thread_id {THREAD_ACCESS})
+        SELECT f.content_type, f.byte_size, f.sha256
+        FROM oams.collab_message_files f JOIN thread USING (thread_id)
+        JOIN oams.collab_messages msg ON msg.message_id = f.message_id AND msg.thread_id = f.thread_id
+        WHERE f.file_id = $4::text::uuid");
+    let (mime, size, expected) = match sqlx::query_as::<_, (String, i32, String)>(&query)
+        .bind(digest(token))
+        .bind(thread)
+        .bind(kind)
+        .bind(&file)
+        .fetch_optional(pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return private(StatusCode::NOT_FOUND),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp")
+        || !(1..=5_242_880).contains(&size)
+    {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let directory = std::env::var_os("OAMS_UPLOAD_DIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(
+            || std::path::PathBuf::from(".local-uploads"),
+            std::path::PathBuf::from,
+        );
+    let Ok(source) = tokio::fs::File::open(directory.join(file.to_ascii_lowercase())).await else {
+        return private(StatusCode::NOT_FOUND);
+    };
+    let mut bytes = Vec::with_capacity(size as usize);
+    if source
+        .take(size as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .is_err()
+        || bytes.len() != size as usize
+        || format!("{:x}", Sha256::digest(&bytes)) != expected
+    {
+        return private(StatusCode::NOT_FOUND);
+    }
+    private((
+        [
+            (header::CONTENT_TYPE, mime.as_str()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -140,6 +231,11 @@ async fn read_messages(
         .bind(thread)
         .bind(kind)
         .bind(cursor.before_seq)
+        .bind(if member_query == HUMAN_MEMBER {
+            "/experimental/collab/"
+        } else {
+            "/experimental/ai/collab/"
+        })
         .fetch_optional(pool)
         .await
     {
