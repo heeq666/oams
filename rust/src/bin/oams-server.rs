@@ -63,7 +63,9 @@ fn router(pool: PgPool) -> Router {
         )
         .route(
             "/experimental/collab/{kind}/{thread}/messages",
-            get(collab::messages).post(collab::send),
+            get(collab::messages)
+                .post(collab::send)
+                .layer(axum::extract::DefaultBodyLimit::max(5_300_000)),
         )
         .route(
             "/reviews/{page}/reject",

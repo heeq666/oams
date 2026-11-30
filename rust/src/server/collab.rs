@@ -4,7 +4,7 @@ use super::{
 };
 use axum::{
     Form, Json,
-    extract::{Path, Query, State},
+    extract::{FromRequest, Multipart, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, header},
     response::Response,
 };
@@ -329,6 +329,13 @@ impl ImageInput {
             return None;
         }
         let bytes = STANDARD.decode(self.content_base64).ok()?;
+        Attachment::new(&self.filename, bytes)
+    }
+}
+
+impl Attachment {
+    fn new(filename: &str, bytes: Vec<u8>) -> Option<Self> {
+        const LIMIT: usize = 5 * 1024 * 1024;
         if bytes.len() > LIMIT {
             return None;
         }
@@ -341,8 +348,7 @@ impl ImageInput {
         } else {
             return None;
         };
-        let name: String = self
-            .filename
+        let name: String = filename
             .trim()
             .rsplit(['/', '\\'])
             .next()
@@ -400,32 +406,101 @@ pub(super) async fn ai_send(
 pub(super) async fn send(
     State(pool): State<PgPool>,
     Path((kind, thread)): Path<(String, String)>,
-    headers: HeaderMap,
-    Form(input): Form<MessageForm>,
+    request: Request,
 ) -> Response {
-    let Some(token) = cookie(&headers) else {
+    let Some(token) = cookie(request.headers()).map(str::to_owned) else {
         return private(StatusCode::UNAUTHORIZED);
     };
     if !canonical_uuid(&thread) {
         return private(StatusCode::NOT_FOUND);
     }
-    let expected = csrf(token, b"oams:collab-form:v1");
+    let (input, attachment) = match browser_message(request, &pool).await {
+        Ok(input) => input,
+        Err(status) => return private(status),
+    };
+    let expected = csrf(&token, b"oams:collab-form:v1");
     if !bool::from(expected.as_bytes().ct_eq(input.csrf.as_bytes())) {
         return private(StatusCode::FORBIDDEN);
     }
     send_message(
         &pool,
         (&kind, &thread),
-        token,
+        &token,
         Outgoing {
             body: &input.body,
             key: input.client_msg_id.as_deref(),
             model: None,
             reply_to_seq: input.reply_to_seq,
-            attachment: None,
+            attachment,
         },
     )
     .await
+}
+
+async fn browser_message(
+    request: Request,
+    pool: &PgPool,
+) -> Result<(MessageForm, Option<Attachment>), StatusCode> {
+    let multipart = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("multipart/form-data"))
+        });
+    if !multipart {
+        return Form::<MessageForm>::from_request(request, pool)
+            .await
+            .map(|Form(form)| (form, None))
+            .map_err(|error| error.status());
+    }
+    let mut parts = Multipart::from_request(request, pool)
+        .await
+        .map_err(|error| error.status())?;
+    let mut form = MessageForm {
+        csrf: String::new(),
+        body: String::new(),
+        client_msg_id: None,
+        reply_to_seq: None,
+    };
+    let mut attachment = None;
+    let mut seen = std::collections::HashSet::new();
+    while let Some(part) = parts.next_field().await.map_err(|error| error.status())? {
+        let name = part.name().unwrap_or_default().to_owned();
+        if !matches!(
+            name.as_str(),
+            "body" | "csrf" | "client_msg_id" | "reply_to_seq" | "image"
+        ) {
+            continue;
+        }
+        if !seen.insert(name.clone()) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if name == "image" {
+            let filename = part.file_name().ok_or(StatusCode::BAD_REQUEST)?.to_owned();
+            let bytes = part.bytes().await.map_err(|error| error.status())?;
+            if !filename.is_empty() || !bytes.is_empty() {
+                attachment = Some(
+                    Attachment::new(&filename, bytes.to_vec()).ok_or(StatusCode::BAD_REQUEST)?,
+                );
+            }
+            continue;
+        }
+        let value = part.text().await.map_err(|error| error.status())?;
+        match name.as_str() {
+            "body" => form.body = value,
+            "csrf" => form.csrf = value,
+            "client_msg_id" => form.client_msg_id = Some(value),
+            "reply_to_seq" if !value.is_empty() => {
+                form.reply_to_seq = Some(value.parse().map_err(|_| StatusCode::BAD_REQUEST)?)
+            }
+            _ => {}
+        }
+    }
+    Ok((form, attachment))
 }
 
 async fn send_message(

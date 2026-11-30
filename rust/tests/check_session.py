@@ -25,7 +25,7 @@ import psycopg
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def request(address, method, path, *, form=None, cookie=None, fetch_site=None, bearer=None, payload=None):
+def request(address, method, path, *, form=None, cookie=None, fetch_site=None, bearer=None, payload=None, image=None):
     connection = http.client.HTTPConnection(address, timeout=5)
     try:
         headers = {"Cookie": cookie} if cookie else {}
@@ -36,6 +36,14 @@ def request(address, method, path, *, form=None, cookie=None, fetch_site=None, b
         if form is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         body = urlencode(form) if form is not None else None
+        if image is not None:
+            boundary = uuid.uuid4().hex
+            headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+            body = b"".join(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+                for key, value in form.items()
+            ) + (f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="browser.png"\r\n'
+                 f'Content-Type: image/png\r\n\r\n').encode() + image + f"\r\n--{boundary}--\r\n".encode()
         if payload is not None:
             headers["Content-Type"] = "application/json"
             body = json.dumps(payload)
@@ -178,6 +186,16 @@ def verify(db, address, member, uploads):
         assert request(address, "POST", group_path, cookie=cookie, form=message_form(token))[0] == 201
         assert request(address, "POST", group_path, cookie=f"oams_session={stranger_token}", form=message_form(stranger_token))[0] == 404
     assert request(address, "GET", groups["fill"], cookie=outsider_cookie)[0] == 200
+    browser_form = {**message_form(token), "client_msg_id": "browser-image", "body": ""}
+    assert request(address, "POST", groups["fill"], cookie=cookie,
+                   form={**browser_form, "csrf": "invalid"}, image=png)[0] == 403
+    assert request(address, "POST", groups["fill"], cookie=cookie, form=browser_form, image=b"invalid")[0] == 400
+    assert request(address, "POST", groups["fill"], cookie=cookie, form=browser_form, image=png)[0] == 201
+    assert request(address, "POST", groups["fill"], cookie=cookie, form=browser_form, image=png)[0] == 200
+    status, _, batch = request(address, "GET", groups["fill"], cookie=cookie)
+    attachment = json.loads(batch)[-1]["attachments"][0]
+    assert status == 200 and attachment["filename"] == "browser.png"
+    assert request(address, "GET", attachment["url"], cookie=cookie)[2] == png
     wrong_thread_image = groups["fill"].removesuffix("/messages") + f"/images/{file_id}"
     assert request(address, "GET", wrong_thread_image, cookie=cookie)[0] == 404
     assert request(address, "GET", groups["manage"], cookie=outsider_cookie)[0] == 404
