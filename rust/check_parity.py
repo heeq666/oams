@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from collections import Counter
 
 import yaml
 
@@ -253,6 +254,12 @@ def main(binary):
         raise SystemExit(f"预期 {len(samples)} 条结果，实际 {len(outputs)} 条")
     for (label, document), line in zip(samples, outputs, strict=True):
         actual, reference = json.loads(line), expected(document)
+        if isinstance(document, dict) and document.get("schema_version") != "0.1":
+            full = Counter(message.split(": ", 1)[0]
+                           for message in descriptor.validate_descriptor(document))
+            rust = Counter(f"[{code}] {path}" for code, path in actual)
+            if rust != full:
+                raise SystemExit(f"{label}: 完整校验差异 Rust {rust - full!r} / Python {full - rust!r}")
         # 展示指标使用下方的完整 Python 校验对照。
         actual = [issue for issue in actual if not (
             isinstance(issue, list) and issue[0] == "METRIC_UNDEFINED"
