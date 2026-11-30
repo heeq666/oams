@@ -39,7 +39,11 @@ pub(super) fn check_aggregate(document: &Map<String, Value>, problems: &mut Vec<
     }
 }
 
-pub(super) fn check(document: &Map<String, Value>, problems: &mut Vec<Value>) {
+pub(super) fn check(
+    document: &Map<String, Value>,
+    known_page_slugs: Option<&HashSet<&str>>,
+    problems: &mut Vec<Value>,
+) {
     let Some(fields) = document
         .get("fields")
         .and_then(Value::as_array)
@@ -88,7 +92,7 @@ pub(super) fn check(document: &Map<String, Value>, problems: &mut Vec<Value>) {
                     .split_ascii_whitespace()
                     .any(|word| word == kind) =>
             {
-                for _ in 0..type_issues(kind, field) {
+                for _ in 0..type_issues(kind, field, known_page_slugs) {
                     issue("DATA_RULE_VIOLATION");
                 }
             }
@@ -169,7 +173,11 @@ pub(crate) fn truthy(value: &Value) -> bool {
     }
 }
 
-fn type_issues(kind: &str, field: &Map<String, Value>) -> usize {
+fn type_issues(
+    kind: &str,
+    field: &Map<String, Value>,
+    known_page_slugs: Option<&HashSet<&str>>,
+) -> usize {
     let params = field.get("params").and_then(Value::as_object);
     let param = |name| params.and_then(|params| params.get(name));
     match kind {
@@ -208,7 +216,11 @@ fn type_issues(kind: &str, field: &Map<String, Value>) -> usize {
                 param("seq_width").is_some_and(|value| !matches!(value.as_u64(), Some(1..=10))),
             )
         }
-        "relation" => usize::from(param("target").and_then(nonblank).is_none()),
+        "relation" => usize::from(
+            !param("target")
+                .and_then(nonblank)
+                .is_some_and(|target| known_page_slugs.is_none_or(|slugs| slugs.contains(target))),
+        ),
         _ => 0,
     }
 }

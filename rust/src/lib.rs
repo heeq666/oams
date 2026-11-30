@@ -33,6 +33,14 @@ const CURRENT_ONLY_KEYS: [&str; 5] = [
 
 /// 检查文档结构、状态映射和记录流转声明，供迁移对照使用。
 pub fn check_structure(document: &Value) -> Vec<Value> {
+    check_structure_with_pages(document, None)
+}
+
+/// `None` 表示未提供发布页清单；空清单表示本部门尚无发布页。
+pub fn check_structure_with_pages(
+    document: &Value,
+    known_page_slugs: Option<&HashSet<&str>>,
+) -> Vec<Value> {
     let Some(object) = document.as_object() else {
         return vec![json!("NOT_OBJECT")];
     };
@@ -57,7 +65,7 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
     {
         problems.push(json!(["DATA_RULE_VIOLATION", "position_codes"]));
     }
-    fields::check(object, &mut problems);
+    fields::check(object, known_page_slugs, &mut problems);
 
     let status_map = object.get("status_map").and_then(Value::as_object);
     match status_map {

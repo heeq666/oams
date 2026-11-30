@@ -19,7 +19,7 @@ class Issues(descriptor._Problems):
         self.append([code, path])
 
 
-def expected(document):
+def expected(document, known_page_slugs=None):
     if not isinstance(document, dict):
         assert descriptor.validate_descriptor(document) == ["descriptor must be a JSON object"]
         return ["NOT_OBJECT"]
@@ -27,7 +27,8 @@ def expected(document):
     version = descriptor._check_schema_version(problems, document.get("schema_version"))
     descriptor._check_required_keys(problems, document)
     descriptor._check_department(problems, document, None, None)
-    fields, field_keys, _, mapped = descriptor._check_fields(problems, document, version, True)
+    fields, field_keys, _, mapped = descriptor._check_fields(
+        problems, document, version, True, known_page_slugs)
     descriptor._check_status_map(problems, document)
     descriptor._check_actions(problems, document)
     descriptor._check_operations(problems, document)
@@ -235,6 +236,22 @@ def main(binary):
         if sorted(actual, key=repr) != sorted(reference, key=repr):
             raise SystemExit(f"{label}: Rust {actual!r} / Python {reference!r}")
     print(f"{len(samples)} 个输入的结构问题代码和位置与 Python 一致")
+    relation_cases = [
+        {"schema_version": "0.2", "fields": [{"key": "ref", "type": "relation",
+          "map_to": "parent_ref", "params": {"target": target}}]}
+        for target in (None, "", "orders", "other", " orders ")
+    ]
+    for pages in ([], ["orders"]):
+        result = subprocess.run(
+            [str(Path(binary).resolve()), "check-structure", "--known-pages", json.dumps(pages)],
+            input="".join(json.dumps(document) + "\n" for document in relation_cases),
+            encoding="utf-8", capture_output=True, check=True,
+        )
+        actual = [sorted(json.loads(line), key=repr) for line in result.stdout.splitlines()]
+        reference = [sorted(expected(doc, set(pages)), key=repr) for doc in relation_cases]
+        if actual != reference:
+            raise SystemExit(f"关联字段校验结果不一致：{pages!r}")
+    print(f"{2 * len(relation_cases)} 个发布页关联校验与 Python 一致")
     review_cases = [
         {"descriptor": document, "cross_department": cross_department}
         for document in (None, [], {}, {"visibility": "public"},
