@@ -29,4 +29,4 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python rust/check_parity.py rust/target/debu
 
 服务骨架 `oams-server` 已迁移两个健康接口。`/health/live` 检查服务进程，`/health/ready` 检查数据库连接。数据库不可用时后者返回 HTTP 503。服务优先读取运行时数据库配置 `OAMS_RUNTIME_DATABASE_URL`，未配置时读取 `OAMS_DATABASE_URL`。开发时默认只在 `127.0.0.1:19080` 监听，可用 `OAMS_RUST_BIND` 调整。
 
-模块声明已核对编号是否重复、必填参数是否存在、是否声明了多余参数。下一批补齐跨模块引用、查询声明、字段关联目标、完整诊断，以及模块版本的 Unicode 边界行为，再接登录与发布页读取。登录与写入验收使用隔离数据库和低权限运行账号，核对部门隔离与审计后再进入 Windows 试用。
+模块声明已核对编号是否重复、必填参数是否存在、是否声明了多余参数。只读查询已核对声明格式、字段引用和列表或看板引用。下一批补齐其他跨模块引用、字段关联目标、完整诊断，以及模块版本的 Unicode 边界行为，再接登录与发布页读取。登录与写入验收使用隔离数据库和低权限运行账号，核对部门隔离与审计后再进入 Windows 试用。

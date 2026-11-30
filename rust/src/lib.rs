@@ -3,6 +3,7 @@ use std::collections::HashSet;
 
 mod fields;
 mod modules;
+mod queries;
 
 const VERSIONS: [&str; 2] = ["0.1", "0.2"];
 const REQUIRED_KEYS: [&str; 9] = [
@@ -80,6 +81,7 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
         }
         check_legacy_modules(object.get("modules"), "modules", &mut problems);
     } else {
+        queries::check(object, &mut problems);
         modules::check(object.get("modules"), &mut problems);
     }
     problems
@@ -142,7 +144,7 @@ fn check_operations(operations: Option<&Value>, problems: &mut Vec<Value>) {
             issue(invalid, "");
         }
         let key = operation.get("key").and_then(Value::as_str);
-        match key.filter(|key| is_operation_key(key)) {
+        match key.filter(|key| is_declaration_key(key)) {
             None => issue(invalid, ".key"),
             Some(key) if !seen.insert(key) => issue("OPERATION_DUPLICATE_KEY", ".key"),
             Some(_) => {}
@@ -163,7 +165,7 @@ fn check_operations(operations: Option<&Value>, problems: &mut Vec<Value>) {
     }
 }
 
-fn is_operation_key(key: &str) -> bool {
+fn is_declaration_key(key: &str) -> bool {
     let mut bytes = key.bytes();
     key.len() <= 64
         && bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())

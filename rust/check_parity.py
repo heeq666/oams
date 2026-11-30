@@ -27,12 +27,15 @@ def expected(document):
     version = descriptor._check_schema_version(problems, document.get("schema_version"))
     descriptor._check_required_keys(problems, document)
     descriptor._check_department(problems, document, None, None)
-    descriptor._check_fields(problems, document, version, True)
+    _, field_keys, _, _ = descriptor._check_fields(problems, document, version, True)
     descriptor._check_status_map(problems, document)
     descriptor._check_actions(problems, document)
     descriptor._check_operations(problems, document)
     descriptor._check_v01_only_legacy(problems, document, version)
     if version != "0.1":
+        descriptor._check_queries(problems, document, field_keys)
+        queries = document.get("queries")
+        descriptor._check_query_references(problems, document.get("modules"), queries if isinstance(queries, dict) else {})
         for message in module_rules.validate_module_tree(document.get("modules")):
             code, detail = message.split("] ", 1)
             path, _ = detail.split(": ", 1)
@@ -46,6 +49,13 @@ def expected(document):
 def cases():
     for value in (None, [], 1, True, "页面", {}):
         yield repr(value), value
+    for queries in (None, {}, [], {"Q": None}, {"all": {}}, {"all": {
+        "sort": [], "fields": ["absent"], "filter": [True], "show_mine": 1, "search": None,
+        "page_size": True, "extra": "unknown",
+    }}):
+        for key in (None, "all", "missing", ["all"], {}):
+            yield f"queries {queries!r}, ref {key!r}", {"schema_version": "0.2", "queries": queries,
+                "modules": [{"key": "records", "type": "record_list", "params": {"query_key": key}}]}
     for kind, spec in module_rules.MODULE_REGISTRY.items():
         for name, rule in spec.params.items():
             if not isinstance(rule, dict):

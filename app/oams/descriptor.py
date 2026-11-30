@@ -1254,11 +1254,11 @@ def fields_by_key(fields: list[dict], key: str) -> dict | None:
 def _check_query_references(problems: _Problems, modules: Any,
                            queries: dict[str, Any]) -> None:
     for module, path in _iter_modules(modules):
-        if module.get("type") not in {"record_list", "board"}:
+        if module.get("type") not in ("record_list", "board"):
             continue
         params = _module_params(module)
         key = params.get("query_key")
-        if key and key not in queries:
+        if key and (not isinstance(key, str) or key not in queries):
             problems.add("DATA_RULE_VIOLATION", f"{path}.params.query_key",
                          f"references unknown query {key!r}")
 
