@@ -38,6 +38,9 @@ struct Login {
 }
 
 fn login_destination(next: Option<&str>) -> &str {
+    if next == Some("/progress") {
+        return "/progress";
+    }
     if next == Some("/reviews") {
         return "/reviews";
     }

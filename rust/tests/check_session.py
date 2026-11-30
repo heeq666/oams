@@ -203,6 +203,28 @@ def verify(db, address, member, uploads):
     )
     outsider_token, _ = issue(for_member=outsider)
     outsider_cookie = f"oams_session={outsider_token}"
+    company_position = db.execute(
+        "SELECT position_id FROM oams.positions WHERE org_unit_id = %s", (org,),
+    ).fetchone()[0]
+    db.execute(
+        """INSERT INTO oams.work_items (org_unit_id, position_id, title, status, blocked_reason, needs_decision)
+           VALUES (%s, %s, '公司待办', 'planned', NULL, false),
+                  (%s, %s, '部门阻塞', 'blocked', '等待样品', true),
+                  (%s, %s, '部门已完成', 'done', NULL, false)""",
+        (org, company_position, department, position, department, position),
+    )
+    assert request(address, "GET", "/progress", cookie=outsider_cookie)[0] == 403
+    db.execute(
+        """INSERT INTO oams.permission_grants (subject_type, position_id, resource, action, scope_type, reason)
+           VALUES ('position', %s, 'workforce.work_items', 'read', 'all', '迁移验证')""",
+        (position,),
+    )
+    status, _, html = request(address, "GET", "/progress", cookie=outsider_cookie)
+    assert status == 200
+    assert '<th scope="row">全公司</th><td>2</td><td>1</td><td>1</td><td>2</td><td>1</td>' in html.decode()
+    assert '<th scope="row">其他部门</th><td>1</td><td>1</td><td>1</td><td>1</td><td>1</td>' in html.decode()
+    assert '<th scope="row">示例组织</th>' not in html.decode()
+    assert request(address, "GET", "/progress?stale_days=0", cookie=cookie)[0] == 422
     thread = db.execute(
         "INSERT INTO oams.collab_threads (kind, member_a, member_b) VALUES ('dm', %s, %s) RETURNING thread_id",
         tuple(sorted((member, outsider))),
@@ -1106,7 +1128,7 @@ def main(pg_bin, server_path, legacy_schema=None):
             script = """
 import hashlib, hmac, json, sys
 from fastapi.testclient import TestClient
-from oams.api import app, entry_state_counts, rollup_entries
+from oams.api import app, build_board, entry_state_counts, rollup_entries
 from oams.db import connection
 
 path, token, page, escalated, thread, file_id, sent_id, image_digest, blocked_path, blocked_page = json.load(sys.stdin)
@@ -1128,6 +1150,11 @@ review_csrf = hmac.digest(token.encode(), b'oams:review-form:v1', 'sha256').hex(
 decision = client.post(f'/reviews/{escalated}/approve', data={'csrf': review_csrf, 'note': '同意发布'})
 assert decision.status_code == 303 and decision.headers['location'] == '/reviews?saved=approved'
 with connection() as db:
+    keys = ('open_items', 'blocked', 'needs_decision', 'never_reported', 'overdue')
+    boards = {row['org_code']: build_board(db, row['org_unit_id'])['summary']
+              for row in db.execute("SELECT org_unit_id, org_code FROM oams.org_units WHERE org_code IN ('DEMO', 'OTHER')")}
+    assert [boards['OTHER'][key] for key in keys] == [1, 1, 1, 1, 1]
+    assert [sum(board[key] for board in boards.values()) for key in keys] == [2, 1, 1, 2, 1]
     assert entry_state_counts(db, page) == {'counted': 0, 'counted_unlinked': 2, 'draft': 1, 'retracted': 1}
     assert rollup_entries(db, page, 'dept.DEMO.total', company=False)['value'] == 2
     assert rollup_entries(db, page, 'dept.DEMO.done', company=False)['value'] == 1

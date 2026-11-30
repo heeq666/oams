@@ -9,6 +9,8 @@ mod collab;
 mod export;
 #[path = "../server/pages.rs"]
 mod pages;
+#[path = "../server/progress.rs"]
+mod progress;
 #[path = "../server/reviews.rs"]
 mod reviews;
 #[path = "../server/session.rs"]
@@ -50,6 +52,7 @@ fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
         .route("/departments", get(pages::directory))
+        .route("/progress", get(progress::center))
         .route(
             "/departments/{org}/pages/{slug}/export",
             get(export::download),
