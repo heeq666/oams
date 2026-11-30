@@ -317,6 +317,72 @@ def verify(db, address, member, uploads):
         ).fetchone() == ("in_progress", None)
     finally:
         db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
+    demo_position = db.execute(
+        "SELECT position_code FROM oams.positions WHERE org_unit_id = %s AND status = 'active' LIMIT 1", (org,),
+    ).fetchone()[0]
+    descriptor = {
+        "schema_version": "0.2",
+        "interface_id": str(uuid.uuid4()),
+        "name": "接口建页示例",
+        "org_unit_code": "DEMO",
+        "position_codes": [demo_position],
+        "modules": [{"key": "fill", "type": "progress_row", "params": {"title": "填报"}}],
+        "fields": [{"key": "title", "map_to": "title", "type": "text", "label": "标题",
+                    "aggregatable": True, "example": "样品"},
+                   {"key": "status", "map_to": "status", "type": "enum", "options": ["待办"],
+                    "label": "状态", "aggregatable": True, "example": "待办"},
+                   {"key": "evidence", "map_to": "evidence", "type": "text", "label": "依据",
+                    "aggregatable": True, "example": "照片"}],
+        "status_map": {"待办": "planned"},
+        "rules": [],
+        "meta": {"visibility": "department"},
+    }
+    db.execute("UPDATE oams.app_authorizations SET scopes=array_append(scopes,'interfaces:draft') WHERE app_id=%s AND member_id=%s",
+               (submit_app, member))
+    def create(body, bearer=submit_token):
+        return request(address, "POST", "/v1/interfaces", bearer=bearer, payload=body)
+
+    base = {"slug": "api-draft", "name": "接口建页示例", "descriptor": descriptor}
+    assert create({"name": "接口建页示例", "descriptor": descriptor})[0] == 422
+    assert create({"slug": "api-draft", "descriptor": descriptor})[0] == 422
+    assert create({**base, "descriptor": "not json"})[0] == 422
+    assert create({**base, "descriptor": [1]})[0] == 422
+    assert create({**base, "position_id": "nope"})[0] == 422
+    no_org = {key: value for key, value in descriptor.items() if key != "org_unit_code"}
+    assert create({**base, "descriptor": no_org})[0] == 422
+    assert create({**base, "descriptor": {**no_org, "org_unit_code": "ABSENT"}})[0] == 422
+    assert create(base, bearer=outsider_token)[0] == 403
+    assert create(base, bearer=read_only_token)[0] == 403
+    probe = create(base)
+    assert probe[0] == 201, probe[2].decode()
+    created = json.loads(probe[2])
+    assert (created["status"], created["version_no"], created["slug"]) == ("draft", 1, "api-draft")
+    assert created["url"] == f"/departments/{org}/{created['interface_id']}"
+    assert db.execute(
+        "SELECT status, visibility, version_no, created_by, schema_version FROM oams.interfaces WHERE interface_id = %s",
+        (created["interface_id"],),
+    ).fetchone() == ("draft", "department", 1, member, "0.2")
+    assert db.execute(
+        "SELECT reason, after_state, metadata FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface.created'",
+        (created["interface_id"],),
+    ).fetchone() == (
+        "通过 填报示例 代表 示例管理员 新建了页面草稿「接口建页示例」",
+        {"slug": "api-draft", "version_no": 1, "app_id": str(submit_app)},
+        {"app_id": str(submit_app), "slug": "api-draft"},
+    )
+    assert json.loads(create({**base, "slug": "api-draft-string", "descriptor": json.dumps(descriptor)})[2])["status"] == "draft"
+    duplicate = create(base)
+    assert duplicate[0] == 409, duplicate[2].decode()
+    duplicate = json.loads(duplicate[2])
+    assert duplicate["error"] == "该页面已有一版在修改或待审核" and duplicate["interface_id"] == created["interface_id"], (duplicate, created)
+    bad = json.loads(create({**base, "slug": "api-bad", "descriptor": {**descriptor, "status_map": {}}})[2])
+    assert bad["error"] == "描述符没通过校验" and any("status_map" in json.dumps(problem) for problem in bad["problems"])
+    db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
+    try:
+        assert create({**base, "slug": "api-audit", "name": "审计失败页"})[0] == 503
+        assert db.execute("SELECT count(*) FROM oams.interfaces WHERE slug = 'api-audit'").fetchone() == (0,)
+    finally:
+        db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
     png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lqkAAAAASUVORK5CYII=")
     png64 = base64.b64encode(png).decode()
     pdf64 = base64.b64encode(b"%PDF-1.4\n").decode()

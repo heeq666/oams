@@ -63,6 +63,10 @@ fn router(pool: PgPool) -> Router {
             get(work_items::reports).post(work_items::submit_report),
         )
         .route("/v1/interfaces/{id}", get(pages::api_definition))
+        .route(
+            "/v1/interfaces",
+            axum::routing::post(reviews::api_create_interface),
+        )
         .route("/v1/interfaces/{id}/entries", get(pages::api_entries))
         .route(
             "/v1/interfaces/{id}/entries",

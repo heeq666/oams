@@ -1,9 +1,9 @@
 use super::{
-    pages::{GRANT_CONTEXT, HUMAN_MEMBER, canonical_uuid, csrf},
+    pages::{API_MEMBER, GRANT_CONTEXT, HUMAN_MEMBER, canonical_uuid, csrf, page_api_token},
     session::{cookie, digest, private},
 };
 use axum::{
-    Form,
+    Form, Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{Html, Redirect, Response},
@@ -502,6 +502,287 @@ fn draft_problems(
             axum::Json(serde_json::json!({"error": "页面定义未通过校验", "problems": problems})),
         ))
     })
+}
+
+#[derive(Deserialize)]
+pub(super) struct CreateInput {
+    slug: Option<String>,
+    name: Option<String>,
+    descriptor: Option<serde_json::Value>,
+    position_id: Option<String>,
+    org_unit_id: Option<String>,
+    org_unit_code: Option<String>,
+}
+
+/// 应用建一张草稿页：和页面里「新建页面」同一个校验，只是出口换成 JSON。
+/// 部门线索的取法：请求体显式给的 > descriptor 顶层 > descriptor.meta。
+pub(super) async fn api_create_interface(
+    State(pool): State<PgPool>,
+    headers: HeaderMap,
+    Json(input): Json<CreateInput>,
+) -> Response {
+    use axum::Json;
+    use serde_json::{Value, json};
+    let error = |status, detail| private((status, Json(json!({"error":detail}))));
+    let Some(token) = page_api_token(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail":"需要会话令牌"})),
+        ));
+    };
+    let slug = input.slug.unwrap_or_default().trim().to_owned();
+    let name = input.name.unwrap_or_default().trim().to_owned();
+    if slug.is_empty() || name.is_empty() {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "slug 和 name 都是必填的");
+    }
+    let descriptor = match input.descriptor {
+        Some(Value::String(text)) => match serde_json::from_str::<Value>(&text) {
+            Ok(value) => value,
+            Err(_) => {
+                return error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "descriptor 不是合法的 JSON",
+                );
+            }
+        },
+        Some(value) => value,
+        None => {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "descriptor 要是一个 JSON 对象",
+            );
+        }
+    };
+    if !descriptor.is_object() {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "descriptor 要是一个 JSON 对象",
+        );
+    }
+    let position = input.position_id.unwrap_or_default().trim().to_owned();
+    let position = (!position.is_empty()).then_some(position);
+    if position.as_ref().is_some_and(|id| !canonical_uuid(id)) {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "position_id 不是合法的编号",
+        );
+    }
+    let sql = format!("{API_MEMBER}{GRANT_CONTEXT} SELECT m.member_id::text,m.display_name,m.app_id::text,m.app_name,
+        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read' GROUP BY resource HAVING NOT bool_or(effect='deny')),
+        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit' GROUP BY resource HAVING NOT bool_or(effect='deny')),
+        m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id AND g.member_id=m.member_id
+            AND g.revoked_at IS NULL AND g.valid_until>now() AND 'interfaces:draft'=ANY(g.scopes))
+        FROM member m");
+    type Access = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        bool,
+        bool,
+        bool,
+    );
+    let access = match sqlx::query_as::<_, Access>(&sql)
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return private(StatusCode::UNAUTHORIZED),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let (member, display, app_id, app_name, can_read, can_submit, app_allowed) = access;
+    if !can_read || !can_submit {
+        return error(
+            StatusCode::FORBIDDEN,
+            "建页面需要 workforce.reports 读写权限",
+        );
+    }
+    if !app_allowed {
+        return error(
+            StatusCode::FORBIDDEN,
+            "该接入方未获授权「新建草稿页面并送审」",
+        );
+    }
+    let hint = input
+        .org_unit_id
+        .filter(|value| !value.trim().is_empty())
+        .or(input.org_unit_code.filter(|value| !value.trim().is_empty()))
+        .or(descriptor
+            .get("org_unit_code")
+            .and_then(Value::as_str)
+            .map(str::to_owned))
+        .or(descriptor
+            .get("meta")
+            .and_then(|meta| meta.get("org_unit_code"))
+            .and_then(Value::as_str)
+            .map(str::to_owned))
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let Some(hint) = hint else {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "未指明页面所属部门：请在请求体提供 org_unit_code（或 org_unit_id），或写进 descriptor 的顶层 org_unit_code。",
+        );
+    };
+    let org = match sqlx::query_as::<_, (String,)>(
+        "SELECT org_unit_id::text FROM oams.org_units WHERE org_code=$1 AND status='active'",
+    )
+    .bind(&hint)
+    .fetch_optional(&pool)
+    .await
+    {
+        Ok(Some(row)) => row.0,
+        Ok(None) => {
+            if !canonical_uuid(&hint) {
+                let message =
+                    format!("部门不存在：{hint}——请提供部门的 org_code（如 IT）或 org_unit_id");
+                return error(StatusCode::UNPROCESSABLE_ENTITY, &message);
+            }
+            match sqlx::query_as::<_, (String,)>(
+                "SELECT org_unit_id::text FROM oams.org_units WHERE org_unit_id=$1::text::uuid AND status='active'",
+            )
+            .bind(&hint)
+            .fetch_optional(&pool)
+            .await
+            {
+                Ok(Some(row)) => row.0,
+                Ok(None) => {
+                    let message = format!("部门不存在：{hint}——请提供部门的 org_code（如 IT）或 org_unit_id");
+                    return error(StatusCode::UNPROCESSABLE_ENTITY, &message);
+                }
+                Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+            }
+        }
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let inside = match sqlx::query_as::<_, (bool,)>(
+        &format!("{API_MEMBER}{GRANT_CONTEXT} SELECT $2::text::uuid IN (SELECT org_unit_id FROM department_scope) OR EXISTS (SELECT 1 FROM company_admin)"),
+    )
+    .bind(digest(token))
+    .bind(&org)
+    .fetch_optional(&pool)
+    .await
+    {
+        Ok(Some(row)) => row.0,
+        Ok(None) => return private(StatusCode::UNAUTHORIZED),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    if !inside {
+        return error(StatusCode::FORBIDDEN, "不在该部门范围内");
+    }
+    let (departments, positions, pages) = match sqlx::query_as::<_, (Vec<String>, Vec<String>, Vec<String>)>(
+        "SELECT ARRAY(SELECT org_code FROM oams.org_units WHERE status='active'),
+                ARRAY(SELECT position_code FROM oams.positions WHERE status='active'),
+                ARRAY(SELECT slug FROM oams.interfaces WHERE status='active' AND org_unit_id=$1::text::uuid)",
+    )
+    .bind(&org)
+    .fetch_one(&pool)
+    .await
+    {
+        Ok(row) => row,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let departments = departments.iter().map(String::as_str).collect();
+    let positions = positions.iter().map(String::as_str).collect();
+    let pages = pages.iter().map(String::as_str).collect();
+    let problems = oams_descriptor::check_structure_with_context(
+        &descriptor,
+        oams_descriptor::ValidationContext {
+            departments: Some(&departments),
+            positions: Some(&positions),
+            pages: Some(&pages),
+            ..Default::default()
+        },
+    );
+    if !problems.is_empty() {
+        return private((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": "描述符没通过校验", "problems": problems})),
+        ));
+    }
+    if let Some(id) = &position {
+        let owned = sqlx::query_as::<_, (bool,)>(
+            "SELECT EXISTS(SELECT 1 FROM oams.positions WHERE position_id=$1::text::uuid AND org_unit_id=$2::text::uuid AND status='active')",
+        )
+        .bind(id)
+        .bind(&org)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or((false,));
+        if !owned.0 {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "position_id 不是该部门在用的岗位",
+            );
+        }
+    }
+    let open = sqlx::query_as::<_, (String,)>(
+        "SELECT interface_id::text FROM oams.interfaces WHERE org_unit_id=$1::text::uuid AND slug=$2 AND status IN ('draft','pending') ORDER BY version_no DESC LIMIT 1",
+    )
+    .bind(&org)
+    .bind(&slug)
+    .fetch_optional(&pool)
+    .await;
+    match open {
+        Ok(Some(row)) => {
+            return private((
+                StatusCode::CONFLICT,
+                Json(json!({"error": "该页面已有一版在修改或待审核", "interface_id": row.0})),
+            ));
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("Rust open version check failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let created = async {
+        let row = sqlx::query_as::<_, (String, i32)>(
+            "WITH live AS (SELECT interface_id FROM oams.interfaces WHERE org_unit_id=$1::text::uuid AND slug=$2 AND status='active'),
+             created AS (INSERT INTO oams.interfaces (org_unit_id,slug,name,status,visibility,schema_version,descriptor,position_id,version_no,based_on,created_by,updated_by)
+                 VALUES ($1::text::uuid,$2,$3,'draft','department',$4,$5::text::jsonb,$6::text::uuid,
+                         (SELECT COALESCE(max(version_no),0)+1 FROM oams.interfaces WHERE org_unit_id=$1::text::uuid AND slug=$2),
+                         (SELECT interface_id FROM live),$7::text::uuid,$7::text::uuid)
+                 RETURNING interface_id, version_no)
+             , audited AS (INSERT INTO oams.workforce_audit_events (actor_member_id,event_type,subject_type,subject_id,reason,after_state,metadata)
+                 SELECT $7::text::uuid,'interface.created','interface',c.interface_id,
+                        '通过 ' || $8 || ' 代表 ' || $9 || ' 新建了页面草稿「' || $3 || '」',
+                        jsonb_build_object('slug',$2,'version_no',c.version_no,'app_id',$10::text),
+                        jsonb_build_object('app_id',$10::text,'slug',$2) FROM created c)
+             SELECT c.interface_id::text, c.version_no FROM created c")
+            .bind(&org).bind(&slug).bind(&name)
+            .bind(descriptor.get("schema_version").and_then(Value::as_str).unwrap_or("0.1"))
+            .bind(descriptor.to_string())
+            .bind(position.as_deref())
+            .bind(&member)
+            .bind(app_name.unwrap_or_else(|| "接入方".to_owned()))
+            .bind(if display.is_empty() { "该成员".to_owned() } else { display })
+            .bind(app_id)
+            .fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(row)
+    }
+    .await;
+    match created {
+        Ok((interface_id, version)) => private((
+            StatusCode::CREATED,
+            Json(json!({
+                "interface_id":interface_id,"org_unit_id":org,"slug":slug,"name":name,
+                "status":"draft","version_no":version,
+                "url":format!("/departments/{org}/{interface_id}")
+            })),
+        )),
+        Err(error) => {
+            eprintln!("Rust draft creation failed: {error}");
+            private(StatusCode::SERVICE_UNAVAILABLE)
+        }
+    }
 }
 
 #[derive(Deserialize)]

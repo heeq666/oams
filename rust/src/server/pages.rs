@@ -330,7 +330,7 @@ fn scope_label(scope: &str) -> &str {
     }
 }
 
-fn page_api_token(headers: &HeaderMap) -> Option<&str> {
+pub(super) fn page_api_token(headers: &HeaderMap) -> Option<&str> {
     if headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -1092,11 +1092,8 @@ pub(super) async fn api_attach_file(
         Ok::<_, std::io::Error>(())
     }
     .await;
-    if stored.is_err() {
-        eprintln!(
-            "Rust evidence write failed: {error:?}",
-            error = stored.unwrap_err()
-        );
+    if let Err(error) = stored {
+        eprintln!("Rust evidence write failed: {error}");
         let _ = tokio::fs::remove_file(&temp).await;
         return private(StatusCode::SERVICE_UNAVAILABLE);
     }
@@ -1124,11 +1121,8 @@ pub(super) async fn api_attach_file(
         Ok::<_, sqlx::Error>(())
     }
     .await;
-    if write.is_err() {
-        eprintln!(
-            "Rust evidence audit failed: {error:?}",
-            error = write.unwrap_err()
-        );
+    if let Err(error) = write {
+        eprintln!("Rust evidence audit failed: {error}");
         let _ = tokio::fs::remove_file(&target).await;
         return private(StatusCode::SERVICE_UNAVAILABLE);
     }
