@@ -58,6 +58,12 @@ def expected(document):
         descriptor._check_tabs(problems, document.get("modules"))
         descriptor._check_record_modules(problems, document.get("modules"), field_keys)
         descriptor._check_sub_lists(problems, document.get("modules"), fields)
+        descriptor._check_board(problems, document.get("modules"), fields)
+        status = document.get("status_map")
+        words = set(descriptor.STANDARD_STATUSES)
+        if isinstance(status, dict):
+            words.update(status)
+        descriptor._check_notices(problems, document.get("modules"), fields, words)
         for module, path in descriptor._iter_modules(document.get("modules")):
             declaration = descriptor._check_module_declaration(problems, module, path, seen)
             if declaration is not None:
@@ -69,6 +75,19 @@ def expected(document):
 
 
 def cases():
+    for params in ({}, {"field": "qty", "age_hours": 24}, {"field": "missing", "op": "wrong"},
+                   {"field": "qty", "op": "lt", "value": 5, "text": "共 {count} 条"},
+                   {"age_hours": 24, "text": "待跟进", "status_in": ["待办", "done", "\u3000", 3, "不存在"]}):
+        yield f"notice {params!r}", {"schema_version": "0.2", "status_map": {"待办": "planned"},
+            "fields": [{"key": "qty", "type": "number", "map_to": "quantity"}],
+            "modules": [{"key": "notice", "type": "notice_rule", "params": params}]}
+    for target, options in (("status", None), ("display_only", ["甲"]), ("display_only", []), ("display_only", True)):
+        for group in (None, "missing", "state", [], "\u3000"):
+            yield f"board {target} {options!r} {group!r}", {"schema_version": "0.2", "fields": [
+                {"key": "state", "map_to": target, "type": "enum", "options": options},
+            ], "modules": [{"key": "board", "type": "board", "params": {
+                "group_by": group, "fields": ["state", "missing", None],
+            }}]}
     card = {"key": "detail", "type": "card", "params": {"title": "详情"}}
     nav = {"key": "nav", "type": "page_nav"}
     tabs = {"key": "tabs", "type": "tabs", "children": [card, card | {"key": "next"}]}

@@ -82,6 +82,7 @@ pub(super) fn check(
     modules: Option<&Value>,
     fields: Option<&Value>,
     field_keys: &HashSet<&str>,
+    status_map: Option<&serde_json::Map<String, Value>>,
     problems: &mut Vec<Value>,
 ) {
     match modules.and_then(Value::as_array) {
@@ -97,6 +98,8 @@ pub(super) fn check(
                 .filter(|(key, _)| !key.is_empty())
                 .collect();
             check_sub_lists(nodes, "modules", &field_map, problems);
+            check_boards(nodes, "modules", &field_map, problems);
+            check_notices(nodes, "modules", &field_map, status_map, problems);
             walk(nodes, "modules", 0, problems);
             if nodes
                 .iter()
@@ -501,6 +504,160 @@ fn check_sub_lists(
         }
         if let Some(children) = node.get("children").and_then(Value::as_array) {
             check_sub_lists(children, &format!("{path}.children"), fields, problems);
+        }
+    }
+}
+
+fn check_boards(
+    nodes: &[Value],
+    prefix: &str,
+    fields: &HashMap<&str, &Value>,
+    problems: &mut Vec<Value>,
+) {
+    for (index, node) in nodes.iter().enumerate() {
+        let Some(node) = node.as_object() else {
+            continue;
+        };
+        let path = module_path(prefix, node, index);
+        if node.get("type").and_then(Value::as_str) == Some("board") {
+            let params = node.get("params").and_then(Value::as_object);
+            let param = |name| {
+                params
+                    .and_then(|params| params.get(name))
+                    .filter(|value| !value.is_null())
+            };
+            let group_issue = match param("group_by") {
+                None => Some("DATA_RULE_VIOLATION"),
+                Some(value) if value.is_string() => match nonblank(value) {
+                    None => Some("DATA_RULE_VIOLATION"),
+                    Some(key) => match fields.get(key) {
+                        None => Some("FIELD_UNKNOWN"),
+                        Some(field) if field["map_to"] == "status" => None,
+                        Some(field)
+                            if field["type"] == "enum"
+                                && field["options"].as_array().is_some_and(|options| {
+                                    options.iter().any(|option| {
+                                        !option.is_string() || nonblank(option).is_some()
+                                    })
+                                }) =>
+                        {
+                            None
+                        }
+                        _ => Some("DATA_RULE_VIOLATION"),
+                    },
+                },
+                _ => None, // 参数类型由注册表校验。
+            };
+            if let Some(code) = group_issue {
+                problems.push(json!([code, format!("{path}.params.group_by")]));
+            }
+            match param("fields") {
+                Some(Value::Array(keys)) => {
+                    for (index, key) in keys.iter().enumerate() {
+                        let code = match nonblank(key) {
+                            None => "DATA_RULE_VIOLATION",
+                            Some(key) if !fields.contains_key(key) => "FIELD_UNKNOWN",
+                            _ => continue,
+                        };
+                        problems.push(json!([code, format!("{path}.params.fields[{index}]")]));
+                    }
+                }
+                Some(_) => problems.push(json!([
+                    "DATA_RULE_VIOLATION",
+                    format!("{path}.params.fields")
+                ])),
+                None => {}
+            }
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            check_boards(children, &format!("{path}.children"), fields, problems);
+        }
+    }
+}
+
+fn check_notices(
+    nodes: &[Value],
+    prefix: &str,
+    fields: &HashMap<&str, &Value>,
+    status_map: Option<&serde_json::Map<String, Value>>,
+    problems: &mut Vec<Value>,
+) {
+    for (index, node) in nodes.iter().enumerate() {
+        let Some(node) = node.as_object() else {
+            continue;
+        };
+        let path = module_path(prefix, node, index);
+        if node.get("type").and_then(Value::as_str) == Some("notice_rule") {
+            let params = node.get("params").and_then(Value::as_object);
+            let param = |key| params.and_then(|params| params.get(key));
+            let field = param("field")
+                .filter(|value| truthy(value))
+                .map(|value| {
+                    value.as_str().map_or_else(
+                        || value.to_string(),
+                        |text| text.trim_matches(super::python_whitespace).to_owned(),
+                    )
+                })
+                .filter(|value| !value.is_empty());
+            let age = param("age_hours")
+                .and_then(Value::as_u64)
+                .is_some_and(|age| age > 0);
+            let mut issue =
+                |code, suffix: &str| problems.push(json!([code, format!("{path}.params{suffix}")]));
+            if field.is_some() == age {
+                issue("DATA_RULE_VIOLATION", "");
+            } else {
+                if let Some(field) = field {
+                    match fields.get(field.as_str()) {
+                        None => issue("FIELD_UNKNOWN", ".field"),
+                        Some(field)
+                            if !matches!(
+                                field["type"].as_str(),
+                                Some("number" | "money" | "date")
+                            ) =>
+                        {
+                            issue("DATA_RULE_VIOLATION", ".field")
+                        }
+                        _ => {}
+                    }
+                    if !matches!(
+                        param("op")
+                            .and_then(Value::as_str)
+                            .map(|text| text.trim_matches(super::python_whitespace)),
+                        Some("gt" | "lt" | "eq" | "ne")
+                    ) {
+                        issue("DATA_RULE_VIOLATION", ".op");
+                    }
+                    if param("value").is_none() {
+                        issue("DATA_RULE_VIOLATION", ".value");
+                    }
+                }
+                if param("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.contains("{count}"))
+                {
+                    issue("DATA_RULE_VIOLATION", ".text");
+                }
+                if let Some(words) = param("status_in").and_then(Value::as_array) {
+                    for (index, word) in words.iter().enumerate() {
+                        if !nonblank(word).is_some_and(|word| {
+                            super::STATUSES.contains(&word)
+                                || status_map.is_some_and(|map| map.contains_key(word))
+                        }) {
+                            issue("DATA_RULE_VIOLATION", &format!(".status_in[{index}]"));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            check_notices(
+                children,
+                &format!("{path}.children"),
+                fields,
+                status_map,
+                problems,
+            );
         }
     }
 }

@@ -976,7 +976,7 @@ def _check_board(problems: _Problems, modules: Any, fields: list[dict]) -> None:
     if not isinstance(modules, list):
         return
     by_key = {field["key"]: field for field in fields
-              if isinstance(field, dict) and field.get("key")}
+              if isinstance(field, dict) and isinstance(field.get("key"), str) and field["key"]}
     for node, path in _iter_modules(modules):
         if node.get("type") != "board":
             continue
@@ -995,9 +995,9 @@ def _check_board(problems: _Problems, modules: Any, fields: list[dict]) -> None:
                 problems.add("DATA_RULE_VIOLATION", f"{path}.params.group_by",
                              f"看板要按状态或选项字段分列：「{field.get('label') or group}」"
                              "不是这种字段，写它分不出列")
-            elif (str(field.get("map_to") or "") != "status"
-                  and not [option for option in (field.get("options") or [])
-                           if str(option).strip()]):
+            elif (field.get("map_to") != "status"
+                  and not (isinstance(field.get("options"), list)
+                           and any(str(option).strip() for option in field["options"]))):
                 problems.add("DATA_RULE_VIOLATION", f"{path}.params.group_by",
                              f"「{field.get('label') or group}」还没有选项，看板分不出列")
         if listed is None:
@@ -1031,7 +1031,7 @@ def _check_notices(problems: _Problems, modules: Any, fields: list[dict],
     if not isinstance(modules, list):
         return
     by_key = {field["key"]: field for field in fields
-              if isinstance(field, dict) and field.get("key")}
+              if isinstance(field, dict) and isinstance(field.get("key"), str) and field["key"]}
     for node, path in _iter_modules(modules):
         if node.get("type") != "notice_rule":
             continue

@@ -91,6 +91,7 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
             object.get("modules"),
             object.get("fields"),
             &field_keys,
+            status_map,
             &mut problems,
         );
     }
