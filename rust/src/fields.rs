@@ -17,9 +17,13 @@ pub(super) fn declared_keys(document: &Map<String, Value>) -> HashSet<&str> {
         .collect()
 }
 
-pub(super) fn check_aggregate(document: &Map<String, Value>, problems: &mut Vec<Value>) {
-    // 两个已支持版本都只从已声明字段取得这三个汇总值。
-    let mapped: HashSet<_> = document
+pub(super) fn mapped_keys(document: &Map<String, Value>, legacy: bool) -> HashSet<&str> {
+    let vocab = if legacy {
+        LEGACY_FIELDS
+    } else {
+        CURRENT_FIELDS
+    };
+    document
         .get("fields")
         .and_then(Value::as_array)
         .into_iter()
@@ -31,7 +35,14 @@ pub(super) fn check_aggregate(document: &Map<String, Value>, problems: &mut Vec<
                 .is_some_and(|key| !key.is_empty())
         })
         .filter_map(|field| field.get("map_to")?.as_str())
-        .collect();
+        .filter(|key| {
+            !matches!(*key, "sample_status" | "approval_status")
+                && vocab.split_ascii_whitespace().any(|known| known == *key)
+        })
+        .collect()
+}
+
+pub(super) fn check_aggregate(mapped: &HashSet<&str>, problems: &mut Vec<Value>) {
     for required in ["title", "status", "evidence"] {
         if !mapped.contains(required) {
             problems.push(json!(["FIELD_UNMAPPED", "aggregate"]));

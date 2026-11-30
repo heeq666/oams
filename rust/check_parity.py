@@ -70,6 +70,8 @@ def expected(document, known_page_slugs=None, *, departments=None, positions=Non
             declaration = descriptor._check_module_declaration(problems, module, path, seen)
             if declaration is not None:
                 spec, _ = declaration
+                descriptor._check_lookup_and_image(
+                    problems, spec.key, module_rules.module_params(module), path, mapped)
                 for _ in descriptor._checked_module_sources(problems, module, path, spec.layer, field_keys):
                     pass
     metric_problems = descriptor._Problems(coded=True)
@@ -251,7 +253,7 @@ def main(binary):
         raise SystemExit(f"预期 {len(samples)} 条结果，实际 {len(outputs)} 条")
     for (label, document), line in zip(samples, outputs, strict=True):
         actual, reference = json.loads(line), expected(document)
-        # 展示模块的指标引用由下方的完整 Python 校验单独对照。
+        # 展示指标使用下方的完整 Python 校验对照。
         actual = [issue for issue in actual if not (
             isinstance(issue, list) and issue[0] == "METRIC_UNDEFINED"
             and issue[1].startswith("modules["))]
@@ -285,6 +287,29 @@ def main(binary):
         if actual != reference:
             raise SystemExit(f"展示模块指标引用不一致：{doc['modules']!r}")
     print(f"{len(metric_module_cases)} 个展示模块指标引用校验与 Python 一致")
+    cases_lookup = [(kind, params) for kind, options in (
+        ("external_lookup", ({}, {"source": "valid", "sections": ["items"]},
+                            {"source": "Bad", "sections": ["items", "items"]})),
+        ("lookup_box", ({}, {"key_field": "title"}, {"key_field": "unknown"})),
+        ("image_block", ({"src": src} for src in ("", "/images/demo", "//example.com/a",
+                                                   "https://example.com/a", "https://[::1"))),
+    ) for params in options]
+    documents = [{"schema_version": "0.2", "status_map": {"完成": "done"},
+        "fields": [{"key": "title", "type": "text", "map_to": "title"}],
+        "modules": [{"key": "fixture", "type": kind, "params": params}]}
+        for kind, params in cases_lookup]
+    result = subprocess.run([str(Path(binary).resolve()), "check-structure"],
+        input="".join(json.dumps(doc) + "\n" for doc in documents),
+        encoding="utf-8", capture_output=True, check=True)
+    for doc, line in zip(documents, result.stdout.splitlines(), strict=True):
+        marker = "[DATA_RULE_VIOLATION] modules[fixture].params."
+        reference = sorted(message.split(": ", 1)[0] for message in descriptor.validate_descriptor(doc)
+                           if message.startswith(marker))
+        actual = sorted(f"[{code}] {path}" for code, path in json.loads(line)
+                        if f"[{code}] {path}".startswith(marker))
+        if actual != reference:
+            raise SystemExit(f"查件或图片来源规则不一致：{doc['modules']!r}")
+    print(f"{len(documents)} 个查件和图片来源校验与 Python 一致")
     relation_cases = [
         {"schema_version": "0.2", "fields": [{"key": "ref", "type": "relation",
           "map_to": "parent_ref", "params": {"target": target}}]}

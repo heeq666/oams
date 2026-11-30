@@ -14,6 +14,106 @@ fn contains(words: &str, word: &str) -> bool {
     words.split_ascii_whitespace().any(|item| item == word)
 }
 
+pub(super) fn check_lookup_and_images(
+    nodes: Option<&Value>,
+    mapped: &HashSet<&str>,
+    problems: &mut Vec<Value>,
+) {
+    check_lookup_nodes(nodes, "modules", mapped, problems);
+}
+
+fn check_lookup_nodes(
+    nodes: Option<&Value>,
+    prefix: &str,
+    mapped: &HashSet<&str>,
+    problems: &mut Vec<Value>,
+) {
+    let Some(nodes) = nodes.and_then(Value::as_array) else {
+        return;
+    };
+    for (index, node) in nodes.iter().enumerate() {
+        let Some(node) = node.as_object() else {
+            continue;
+        };
+        let path = module_path(prefix, node, index);
+        let param = |key| {
+            node.get("params")
+                .and_then(|params| params.get(key))
+                .or_else(|| node.get(key))
+        };
+        let mut issue = |name| {
+            problems.push(json!([
+                "DATA_RULE_VIOLATION",
+                format!("{path}.params.{name}")
+            ]))
+        };
+        match node.get("type").and_then(Value::as_str) {
+            Some("external_lookup") => {
+                if !param("source").is_some_and(lookup_identifier) {
+                    issue("source");
+                }
+                if !param("sections")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| {
+                        let mut seen = HashSet::new();
+                        (1..=6).contains(&items.len())
+                            && items
+                                .iter()
+                                .all(|item| lookup_identifier(item) && seen.insert(item.as_str()))
+                    })
+                {
+                    issue("sections");
+                }
+            }
+            Some("lookup_box") => {
+                let key = param("key_field").map_or(Some("order_no"), Value::as_str);
+                if key
+                    .map(|key| key.trim_matches(super::python_whitespace))
+                    .is_some_and(|key| !key.is_empty() && !mapped.contains(key))
+                {
+                    issue("key_field");
+                }
+            }
+            Some("image_block") => {
+                if let Some(source) = param("src").and_then(nonblank)
+                    && !image_source(source.trim_matches(super::python_whitespace))
+                {
+                    issue("src");
+                }
+            }
+            _ => {}
+        }
+        check_lookup_nodes(
+            node.get("children"),
+            &format!("{path}.children"),
+            mapped,
+            problems,
+        );
+    }
+}
+
+fn lookup_identifier(value: &Value) -> bool {
+    let Some(key) = value.as_str() else {
+        return false;
+    };
+    let mut bytes = key.bytes();
+    key.len() <= 48
+        && bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn image_source(source: &str) -> bool {
+    if source.starts_with('/') {
+        return !source.starts_with("//");
+    }
+    if let Some((scheme, rest)) = source.split_once(':')
+        && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+    {
+        return !rest.starts_with("//[") || url::Url::parse(source).is_ok();
+    }
+    false
+}
+
 pub(super) fn check_legacy(
     modules: Option<&Value>,
     fields: &HashSet<&str>,

@@ -1192,43 +1192,7 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
                                  f"{key!r} 既不是目录里的平台指标，也不是本页 emit 的指标"
                                  f"（后者须以 {own_prefix or 'dept.<CODE>.'} 开头并在本页声明）")
 
-        # 查件框按一个标准字段查本页条目：那个字段必须真的被这一页的某个字段映射到，
-        # 否则输入框问的是一个这页根本不记录的字段——查不到不是「本页没有这个单号」，
-        # 是配置错了。只查映射关系，不查数据（渲染器那侧也不许查库）。
-        if spec.key == "external_lookup":
-            source = params.get("source")
-            sections = params.get("sections")
-            def valid_key(value):
-                return isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,47}", value)
-            if not valid_key(source):
-                problems.add("DATA_RULE_VIOLATION", f"{path}.params.source", "填写已登记的数据源名称")
-            if (not isinstance(sections, list) or not 1 <= len(sections) <= 6
-                    or not all(valid_key(key) for key in sections) or len(set(sections)) != len(sections)):
-                problems.add("DATA_RULE_VIOLATION", f"{path}.params.sections", "填写 1 至 6 个不同的分区名称")
-
-        if spec.key == "lookup_box":
-            raw_key_field = params.get("key_field")
-            named = raw_key_field.strip() if isinstance(raw_key_field, str) else ""
-            if named and named not in mapped_fields:
-                problems.add("DATA_RULE_VIOLATION", f"{path}.params.key_field",
-                             f"key_field {named!r} 没有任何字段映射到它；查件框只能查这一页"
-                             f"记下来的标准字段（本页已映射：{sorted(mapped_fields)}）")
-
-        # 图片块（image_block）：地址认 http/https 外链，也认本站取图口 `/images/<id>`
-        # （与 `/files/<id>` 同一道门，打开时再判一次「你能不能读这一页」）。别的一律
-        # 不收：`javascript:` / `data:` 在渲染时也会被丢掉（render.image_src 兜一层），
-        # 但作者不该靠兜底才知道自己写错了；`//host/path` 看着像本站其实是别人的域名，
-        # 同样不收。条目数据里的地址（image_url 字段）校验不到，那一层的兜底在渲染器里。
-        if spec.key == "image_block":
-            raw_src = params.get("src")
-            named = raw_src.strip() if isinstance(raw_src, str) else ""
-            if named:
-                scheme = urlsplit(named).scheme.lower()
-                same_site = not scheme and named.startswith("/") and not named.startswith("//")
-                if scheme not in ("http", "https") and not same_site:
-                    problems.add("DATA_RULE_VIOLATION", f"{path}.params.src",
-                                 "图片地址只能用 http/https 外链或本站的 /images/<id>；这里写的是 "
-                                 f"{named[:40]!r}，留空并改用本页映射到 image_url 的字段也行")
+        _check_lookup_and_image(problems, spec.key, params, path, mapped_fields)
 
         # source_fields must name fields this interface declares. A container
         # carrying source_fields was already refused by the structural gate; do not
@@ -1246,6 +1210,41 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
             map_to = first_field_by_key.get(source, {}).get("map_to")
             if map_to in STANDARD_FIELD_VOCAB:
                 produced.add(map_to)
+
+
+def _check_lookup_and_image(problems: _Problems, kind: str, params: dict, path: str,
+                            mapped_fields: set[str]) -> None:
+    if kind == "external_lookup":
+        def valid_key(value):
+            return isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,47}", value)
+
+        if not valid_key(params.get("source")):
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.source", "填写已登记的数据源名称")
+        sections = params.get("sections")
+        if (not isinstance(sections, list) or not 1 <= len(sections) <= 6
+                or not all(valid_key(key) for key in sections) or len(set(sections)) != len(sections)):
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.sections", "填写 1 至 6 个不同的分区名称")
+    elif kind == "lookup_box":
+        raw = params.get("key_field")
+        named = raw.strip() if isinstance(raw, str) else ""
+        if named and named not in mapped_fields:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.key_field",
+                         f"key_field {named!r} 没有任何字段映射到它；查件框只能查这一页"
+                         f"记下来的标准字段（本页已映射：{sorted(mapped_fields)}）")
+    elif kind == "image_block":
+        raw = params.get("src")
+        named = raw.strip() if isinstance(raw, str) else ""
+        if not named:
+            return
+        try:
+            scheme = urlsplit(named).scheme.lower()
+        except ValueError:
+            scheme = "invalid"
+        same_site = not scheme and named.startswith("/") and not named.startswith("//")
+        if scheme not in ("http", "https") and not same_site:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params.src",
+                         "图片地址只能用 http/https 外链或本站的 /images/<id>；这里写的是 "
+                         f"{named[:40]!r}，留空并改用本页映射到 image_url 的字段也行")
 
 
 def _checked_module_sources(problems: _Problems, module: dict, path: str,

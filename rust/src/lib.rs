@@ -104,7 +104,9 @@ pub fn check_structure_with_context(
     check_operations(object.get("operations"), &mut problems);
     fields::check_entry_edit(object, &mut problems);
     let field_keys = fields::declared_keys(object);
-    if object.get("schema_version").and_then(Value::as_str) == Some("0.1") {
+    let legacy = object.get("schema_version").and_then(Value::as_str) == Some("0.1");
+    let mapped = fields::mapped_keys(object, legacy);
+    if legacy {
         for key in CURRENT_ONLY_KEYS {
             if object.contains_key(key) {
                 problems.push(json!(["DATA_RULE_VIOLATION", key]));
@@ -115,6 +117,7 @@ pub fn check_structure_with_context(
     } else {
         queries::check(object, &field_keys, &mut problems);
         metrics::check_modules(object, &mut problems);
+        modules::check_lookup_and_images(object.get("modules"), &mapped, &mut problems);
         modules::check(
             object.get("modules"),
             object.get("fields"),
@@ -125,7 +128,7 @@ pub fn check_structure_with_context(
     }
     page_rules::check(document, object, &mut problems);
     metrics::check(object, &field_keys, &mut problems);
-    fields::check_aggregate(object, &mut problems);
+    fields::check_aggregate(&mapped, &mut problems);
     problems
 }
 
