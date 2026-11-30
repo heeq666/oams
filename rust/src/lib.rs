@@ -73,6 +73,7 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
     }
     check_actions(object.get("actions"), status_map, &mut problems);
     check_operations(object.get("operations"), &mut problems);
+    fields::check_entry_edit(object, &mut problems);
     if object.get("schema_version").and_then(Value::as_str) == Some("0.1") {
         for key in CURRENT_ONLY_KEYS {
             if object.contains_key(key) {

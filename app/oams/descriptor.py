@@ -473,7 +473,8 @@ def _check_entry_edit(problems: _Problems, descriptor: dict, fields: list[dict])
         problems.add("DATA_RULE_VIOLATION", "entry_edit.fields",
                      "可编辑字段要写成非空字段 key 列表")
         return
-    by_key = {field.get("key"): field for field in fields if isinstance(field, dict)}
+    by_key = {field["key"]: field for field in fields
+              if isinstance(field, dict) and isinstance(field.get("key"), str)}
     seen = set()
     for index, key in enumerate(listed):
         path = f"entry_edit.fields[{index}]"
@@ -487,9 +488,11 @@ def _check_entry_edit(problems: _Problems, descriptor: dict, fields: list[dict])
         field = by_key.get(key)
         if field is None:
             problems.add("FIELD_UNKNOWN", path, f"这一页没有字段 {key!r}")
-        elif (field.get("map_to") in {"status", DISPLAY_ONLY}
-              or (field.get("map_to") not in STANDARD_FIELD_VOCAB
-                  and field.get("map_to") not in (ENTRY_EDIT_FIELDS - {"extra"}))):
+            continue
+        target = field.get("map_to")
+        if (not isinstance(target, str) or target in ("status", DISPLAY_ONLY)
+                or (target not in STANDARD_FIELD_VOCAB
+                    and target not in (ENTRY_EDIT_FIELDS - {"extra"}))):
             problems.add("DATA_RULE_VIOLATION", path,
                          f"字段「{field.get('label') or key}」不在主记录可编辑范围内")
 

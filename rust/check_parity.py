@@ -27,10 +27,11 @@ def expected(document):
     version = descriptor._check_schema_version(problems, document.get("schema_version"))
     descriptor._check_required_keys(problems, document)
     descriptor._check_department(problems, document, None, None)
-    _, field_keys, _, _ = descriptor._check_fields(problems, document, version, True)
+    fields, field_keys, _, _ = descriptor._check_fields(problems, document, version, True)
     descriptor._check_status_map(problems, document)
     descriptor._check_actions(problems, document)
     descriptor._check_operations(problems, document)
+    descriptor._check_entry_edit(problems, document, fields)
     descriptor._check_v01_only_legacy(problems, document, version)
     if version != "0.1":
         descriptor._check_queries(problems, document, field_keys)
@@ -93,6 +94,11 @@ def cases():
             yield f"{path.name} positions {positions!r}", dict(page, position_codes=positions)
         field = {"key": "subject", "label": "标题", "example": "样品", "type": "text",
                  "map_to": "title", "aggregatable": True}
+        for edit in (None, [], {}, {"fields": []}, {"fields": ["subject"]},
+                     {"fields": ["subject", "subject", "missing", [], "\x1f"], "extra": True}):
+            for target in ("title", "status", "display_only", ["title"]):
+                yield f"{path.name} edit {edit!r} {target!r}", dict(page, entry_edit=edit,
+                    fields=[dict(field, key=[]), dict(field, map_to=target)])
         for fields in (None, [], [False], [{}], [dict(field, key=[])], [dict(field, key={"bad": 1})],
                        [dict(field, key=4)], [field, field],
                        [dict(field, map_to="display_only")], [dict(field, map_to="sample_status")],

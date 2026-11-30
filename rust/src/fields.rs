@@ -73,6 +73,58 @@ pub(super) fn check(document: &Map<String, Value>, problems: &mut Vec<Value>) {
     }
 }
 
+pub(super) fn check_entry_edit(document: &Map<String, Value>, problems: &mut Vec<Value>) {
+    let Some(edit) = document.get("entry_edit").filter(|value| !value.is_null()) else {
+        return;
+    };
+    let Some(edit) = edit.as_object() else {
+        problems.push(json!(["DATA_RULE_VIOLATION", "entry_edit"]));
+        return;
+    };
+    if edit.keys().any(|key| key != "fields") {
+        problems.push(json!(["DATA_RULE_VIOLATION", "entry_edit"]));
+    }
+    let Some(listed) = edit
+        .get("fields")
+        .and_then(Value::as_array)
+        .filter(|list| !list.is_empty())
+    else {
+        problems.push(json!(["DATA_RULE_VIOLATION", "entry_edit.fields"]));
+        return;
+    };
+    let fields: std::collections::HashMap<_, _> = document
+        .get("fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|field| Some((field.get("key")?.as_str()?, field)))
+        .collect();
+    let mut seen = HashSet::new();
+    for (index, key) in listed.iter().enumerate() {
+        let path = format!("entry_edit.fields[{index}]");
+        let Some(key) = nonblank(key).filter(|key| seen.insert(*key)) else {
+            problems.push(json!(["DATA_RULE_VIOLATION", path]));
+            continue;
+        };
+        let Some(field) = fields.get(key) else {
+            problems.push(json!(["FIELD_UNKNOWN", path]));
+            continue;
+        };
+        if !field
+            .get("map_to")
+            .and_then(Value::as_str)
+            .is_some_and(|target| {
+                target != "status"
+                    && CURRENT_FIELDS
+                        .split_ascii_whitespace()
+                        .any(|word| word == target)
+            })
+        {
+            problems.push(json!(["DATA_RULE_VIOLATION", path]));
+        }
+    }
+}
+
 pub(crate) fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
