@@ -1139,7 +1139,7 @@ def main(pg_bin, server_path, legacy_schema=None):
                     restored_server.terminate()
                     restored_server.wait(timeout=5)
             script = """
-import hashlib, hmac, json, sys
+import csv, hashlib, hmac, io, json, sys
 from fastapi.testclient import TestClient
 from oams.api import app, build_board, entry_state_counts, rollup_entries
 from oams.db import connection
@@ -1150,6 +1150,12 @@ response = client.post('/login', data={'token': token, 'next': path})
 assert response.status_code == 302 and response.headers['location'] == path
 assert client.get(path).status_code == 200
 assert client.get(blocked_path).status_code == 200
+export = client.get('/departments/DEMO/pages/example/export')
+assert export.status_code == 200
+exported = list(csv.reader(io.StringIO(export.content.decode('utf-8-sig'))))
+assert exported[0] == ['title', 'status', 'evidence', '上报时间', '填报方式', '记录编号']
+assert {row[0] for row in exported[1:]} == {'样品确认', '旧版正式记录', '草稿不显示'}
+assert next(row for row in exported[1:] if row[0] == '样品确认')[1:3] == ['完成', '示例依据']
 image = client.get(f'/collab/images/{file_id}')
 assert image.status_code == 200 and image.headers['content-type'] == 'image/png'
 assert hashlib.sha256(image.content).hexdigest() == image_digest
@@ -1172,6 +1178,8 @@ with connection() as db:
     assert rollup_entries(db, page, 'dept.DEMO.total', company=False)['value'] == 2
     assert rollup_entries(db, page, 'dept.DEMO.done', company=False)['value'] == 1
     assert rollup_entries(db, page, 'dept.DEMO.blocked', company=False)['value'] == 0
+    assert rollup_entries(db, page, 'dept.DEMO.distinct', company=False)['value'] == 2
+    assert rollup_entries(db, page, 'dept.DEMO.empty', company=False)['value'] is None
     blocked = db.execute('''SELECT status, blocked_reason, progress_value, note, extra
         FROM oams.interface_entries WHERE interface_id = %s''', (blocked_page,)).fetchone()
     assert blocked == {'status': 'blocked', 'blocked_reason': '等待样品', 'progress_value': 45,
