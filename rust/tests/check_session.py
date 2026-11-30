@@ -124,6 +124,8 @@ def verify(db, address, member, uploads):
         """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor)
            SELECT org_unit_id, 'blocked-example', '阻塞填报示例', 'active', schema_version,
                   descriptor || jsonb_build_object(
+                      'modules', jsonb_build_array(jsonb_build_object('key', 'wrap', 'type', 'card',
+                          'params', jsonb_build_object('title', '进度'), 'children', descriptor->'modules')),
                       'fields', jsonb_set(jsonb_set(descriptor->'fields', '{1,key}', '"stage"'), '{1,options}', '["待办","完成","卡住"]')
                           || '[{"key":"blocked_reason","map_to":"blocked_reason","type":"text"},{"key":"progress_value","map_to":"progress_value","type":"percent"},{"key":"memo","map_to":"note","type":"text"}]'::jsonb,
                       'status_map', (descriptor->'status_map') || '{"卡住":"blocked"}'::jsonb)

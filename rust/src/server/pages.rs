@@ -277,11 +277,7 @@ fn progress_form(descriptor: &Value) -> Option<ProgressForm<'_>> {
     if descriptor.get("schema_version")?.as_str()? != "0.2" {
         return None;
     }
-    let modules = descriptor.get("modules")?.as_array()?;
-    if modules.len() != 1 || modules[0].get("type").and_then(Value::as_str) != Some("progress_row")
-    {
-        return None;
-    }
+    single_progress_module(descriptor.get("modules")?, 0)?;
     let mut mapped = HashMap::new();
     let mut keys = HashSet::new();
     for field in fields {
@@ -334,6 +330,26 @@ fn progress_form(descriptor: &Value) -> Option<ProgressForm<'_>> {
         options,
         ordered_options,
     })
+}
+
+fn single_progress_module(modules: &Value, container_depth: usize) -> Option<()> {
+    let [module] = modules.as_array()?.as_slice() else {
+        return None;
+    };
+    let children = module
+        .get("children")
+        .filter(|children| !children.is_null());
+    match module.get("type")?.as_str()? {
+        "progress_row"
+            if children.is_none_or(|children| children.as_array().is_some_and(Vec::is_empty)) =>
+        {
+            Some(())
+        }
+        "card" | "columns" | "rows" | "grid" if container_depth < 2 => {
+            single_progress_module(children?, container_depth + 1)
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn csrf(token: &str, purpose: &[u8]) -> String {
@@ -469,4 +485,29 @@ pub(super) fn escape_text(value: &str) -> String {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::single_progress_module;
+    use serde_json::json;
+
+    #[test]
+    fn recognizes_only_a_single_progress_module_within_the_layout_limit() {
+        let progress = json!({"type": "progress_row"});
+        let wrapped =
+            json!({"type": "columns", "children": [{"type": "card", "children": [progress]}]});
+        assert!(single_progress_module(&json!([wrapped]), 0).is_some());
+        assert!(single_progress_module(&json!([wrapped, {"type": "record_list"}]), 0).is_none());
+        assert!(
+            single_progress_module(&json!([{"type": "rows", "children": [wrapped]}]), 0).is_none()
+        );
+        assert!(
+            single_progress_module(
+                &json!([{"type": "progress_row", "children": [{"type": "record_list"}]}]),
+                0
+            )
+            .is_none()
+        );
+    }
 }
