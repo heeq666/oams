@@ -627,6 +627,23 @@ def verify(db, address, member, uploads):
         "SELECT after_state->>'changes', reason FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.approved'",
         (changed,),
     ).fetchall() == [("1", "补充处理依据｜1 处提示级变化（叫法、顺序之类）")]
+    from_reference = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor, version_no, based_on)
+           SELECT current.org_unit_id, current.slug, reference.name, 'pending', reference.schema_version,
+                  reference.descriptor, current.version_no + 1, reference.interface_id
+           FROM oams.interfaces current CROSS JOIN oams.interfaces reference
+           WHERE current.interface_id = %s AND reference.interface_id = %s RETURNING interface_id""",
+        (changed, first),
+    ).fetchone()[0]
+    status, headers, _ = request(address, "POST", f"/reviews/{from_reference}/approve",
+                                  cookie=outsider_cookie, form=outside_review)
+    assert status == 303 and headers["location"] == "/reviews?saved=approved"
+    assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (changed,)).fetchone() == ("archived",)
+    assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (from_reference,)).fetchone() == ("active",)
+    assert db.execute(
+        "SELECT after_state->>'changes', reason FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.approved'",
+        (from_reference,),
+    ).fetchall() == [("0", "补充处理依据｜这一版与在线版本没有差异")]
     assert db.execute(
         "SELECT after_state FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.review_stage_passed'",
         (escalated,),
