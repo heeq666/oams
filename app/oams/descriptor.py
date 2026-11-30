@@ -1077,6 +1077,41 @@ def _check_notices(problems: _Problems, modules: Any, fields: list[dict],
                                  f"{sorted(status_words)}）")
 
 
+def _check_module_declaration(problems: _Problems, module: dict, path: str,
+                              seen_keys: dict[str, str]):
+    key = module.get("key")
+    if not isinstance(key, str) or not key.strip():
+        problems.add("DATA_RULE_VIOLATION", path, "key is required")
+    else:
+        if key in seen_keys:
+            problems.add("DATA_RULE_VIOLATION", path,
+                         f"duplicate module key {key!r}, already used at {seen_keys[key]}")
+        seen_keys[key] = path
+
+    spec = get_module(module.get("type"))
+    if spec is None:
+        return None
+    written = written_param_names(module)
+    for name, declaration in spec.params.items():
+        if isinstance(declaration, dict) and declaration.get("required") and name not in written:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params",
+                         f"{spec.name}的 {name} 是必填的，你没写")
+    for name in _module_params(module):
+        if name not in spec.params:
+            problems.add("DATA_RULE_VIOLATION", f"{path}.params",
+                         f"{spec.name}没有名为 {name!r} 的参数"
+                         f"（能写的是 {sorted(spec.params)}）")
+    # 容器的顶层字段已由 validate_module_tree 按更严格的规则检查。
+    if spec.layer != "container":
+        unknown = sorted(set(module) - MODULE_NODE_KEYS - set(spec.params))
+        if unknown:
+            problems.add("DATA_RULE_VIOLATION", path,
+                         f"unknown key(s) {unknown} on module {spec.key!r}; a module node "
+                         f"carries {sorted(MODULE_NODE_KEYS)} plus its declared params "
+                         f"{sorted(spec.params)}")
+    return spec, written
+
+
 def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
                        field_keys: set[str], mapped_fields: set[str],
                        produced: set[str], strict_v02: bool,
@@ -1102,56 +1137,12 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
 
     seen_keys: dict[str, str] = {}
     for module, path in _iter_modules(modules):
-        key = module.get("key")
-        mtype = module.get("type")
-        if not isinstance(key, str) or not key.strip():
-            problems.add("DATA_RULE_VIOLATION", path, "key is required")
-        else:
-            if key in seen_keys:
-                problems.add("DATA_RULE_VIOLATION", path,
-                             f"duplicate module key {key!r}, already used at {seen_keys[key]}")
-            seen_keys[key] = path
-
-        spec = get_module(mtype)
-        if spec is None:
-            # validate_module_tree already reported the whitelist failure; a node
-            # we cannot identify carries no further rules worth guessing at.
+        declaration = _check_module_declaration(problems, module, path, seen_keys)
+        if declaration is None:
             continue
-
-        nested = _module_params(module)
+        spec, written = declaration
+        mtype = spec.key
         params = module_params(module)
-        written = written_param_names(module)
-        for name, declaration in spec.params.items():
-            if isinstance(declaration, dict) and declaration.get("required") and name not in written:
-                problems.add("DATA_RULE_VIOLATION", f"{path}.params",
-                             f"{spec.name}的 {name} 是必填的，你没写")
-        for name in nested:
-            if name not in spec.params:
-                problems.add("DATA_RULE_VIOLATION", f"{path}.params",
-                             f"{spec.name}没有名为 {name!r} 的参数"
-                             f"（能写的是 {sorted(spec.params)}）")
-        # A declaration is a promise: a value outside it must be refused. Flat keys
-        # are a legal way to write a declared param (`rows: 3` beside params.columns)
-        # and are validated exactly like the nested shape -- silently ignoring a key
-        # is what made an author believe `rows: 3` had taken effect.
-        #
-        # Containers are excluded on purpose, not by oversight: validate_module_tree
-        # (called above, in this same pass) already refuses any container key outside
-        # CONTAINER_ALLOWED_KEYS -- key/type/order/children/params/module_version --
-        # and that set is *stricter* than MODULE_NODE_KEYS: a container may not carry
-        # source_fields or aggregatable at all. Re-checking containers here would
-        # report every bad key twice and would loosen the stricter rule to this one.
-        # tests/test_descriptor_v02.py locks both halves of that sentence.
-        if spec.layer != "container":
-            unknown = sorted(set(module) - MODULE_NODE_KEYS - set(spec.params))
-            if unknown:
-                problems.add("DATA_RULE_VIOLATION", path,
-                             f"unknown key(s) {unknown} on module {spec.key!r}; a module node "
-                             f"carries {sorted(MODULE_NODE_KEYS)} plus its declared params "
-                             f"{sorted(spec.params)}")
-        # Param shapes are checked by validate_module_tree (called above), so this
-        # pass never reports them twice; here we only say which params are missing
-        # or not declared at all.
 
         # A display module may show a platform metric **or one this page emits itself**
         # (contract §2). Cross-department keys are not a display concern: they are

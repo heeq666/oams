@@ -37,6 +37,9 @@ def expected(document):
             code, detail = message.split("] ", 1)
             path, _ = detail.split(": ", 1)
             problems.append([code[1:], path])
+        seen = {}
+        for module, path in descriptor._iter_modules(document.get("modules")):
+            descriptor._check_module_declaration(problems, module, path, seen)
     return problems
 
 
@@ -66,6 +69,7 @@ def cases():
         leaf = {"key": "leaf", "type": "note_block"}
         card = {"type": "card", "children": [leaf]}
         for tree in (None, [], {}, [{"type": []}], [leaf | {"children": [card]}],
+                     [leaf, leaf], [leaf | {"typo": "x", "params": {"other": 1}}],
                      [card | {"params": []}], [card | {"children": "invalid"}],
                      [card | {"source_fields": ["title"], "params": {"text": "示例"}}],
                      [{"type": "columns", "children": [{"type": "grid", "children": [card]}]}],

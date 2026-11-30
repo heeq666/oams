@@ -1,5 +1,6 @@
 use super::{fields::truthy, module_path, nonblank};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 const ALLOWED_CONTAINER_KEYS: &str = "key type order children params module_version";
@@ -14,7 +15,10 @@ fn contains(words: &str, word: &str) -> bool {
 
 pub(super) fn check(modules: Option<&Value>, problems: &mut Vec<Value>) {
     match modules.and_then(Value::as_array) {
-        Some(nodes) if !nodes.is_empty() => walk(nodes, "modules", 0, problems),
+        Some(nodes) if !nodes.is_empty() => {
+            walk(nodes, "modules", 0, problems);
+            check_declarations(nodes, "modules", &mut HashSet::new(), problems);
+        }
         _ => problems.push(json!(["MODULE_NOT_WHITELISTED", "modules"])),
     }
 }
@@ -30,7 +34,7 @@ fn walk(nodes: &[Value], prefix: &str, depth: usize, problems: &mut Vec<Value>) 
         };
         let path = module_path(prefix, node, index);
         let kind = node.get("type").and_then(Value::as_str).unwrap_or_default();
-        let Some(spec) = REGISTRY.get(kind) else {
+        let Some(spec) = REGISTRY["modules"].get(kind) else {
             problems.push(json!(["MODULE_NOT_WHITELISTED", path]));
             continue;
         };
@@ -95,6 +99,58 @@ fn walk(nodes: &[Value], prefix: &str, depth: usize, problems: &mut Vec<Value>) 
             }
             Some(_) => problems.push(json!(["DATA_RULE_VIOLATION", format!("{path}.children")])),
             None => {}
+        }
+    }
+}
+
+fn check_declarations<'a>(
+    nodes: &'a [Value],
+    prefix: &str,
+    seen: &mut HashSet<&'a str>,
+    problems: &mut Vec<Value>,
+) {
+    for (index, node) in nodes.iter().enumerate() {
+        let Some(node) = node.as_object() else {
+            continue;
+        };
+        let path = module_path(prefix, node, index);
+        if !node
+            .get("key")
+            .and_then(nonblank)
+            .is_some_and(|key| seen.insert(key))
+        {
+            problems.push(json!(["DATA_RULE_VIOLATION", path]));
+        }
+        let kind = node.get("type").and_then(Value::as_str).unwrap_or_default();
+        if let Some(spec) = REGISTRY["modules"].get(kind) {
+            let nested = node.get("params").and_then(Value::as_object);
+            let params = spec["params"].as_object().expect("模块参数必须是对象");
+            let params_path = format!("{path}.params");
+            for (key, rule) in params {
+                if rule["required"] == true
+                    && !node.contains_key(key)
+                    && !nested.is_some_and(|nested| nested.contains_key(key))
+                {
+                    problems.push(json!(["DATA_RULE_VIOLATION", params_path]));
+                }
+            }
+            if let Some(nested) = nested {
+                for _ in nested.keys().filter(|key| !params.contains_key(*key)) {
+                    problems.push(json!(["DATA_RULE_VIOLATION", params_path]));
+                }
+            }
+            let standard_keys = REGISTRY["node_keys"].as_array().expect("模块键必须是列表");
+            if spec["layer"] != "container"
+                && node.keys().any(|key| {
+                    !params.contains_key(key)
+                        && !standard_keys.iter().any(|known| known == key.as_str())
+                })
+            {
+                problems.push(json!(["DATA_RULE_VIOLATION", path]));
+            }
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            check_declarations(children, &format!("{path}.children"), seen, problems);
         }
     }
 }
