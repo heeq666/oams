@@ -358,7 +358,7 @@ def _check_fields(problems: _Problems, descriptor: dict, version: str,
             problems.add("FIELD_UNMAPPED", f"fields[{index}]", "must be an object")
             continue
         key = field.get("key")
-        if not key:
+        if not isinstance(key, str) or not key:
             problems.add("FIELD_UNMAPPED", f"fields[{index}]", "key is required")
             continue
         if key in field_keys:

@@ -26,6 +26,7 @@ def expected(document):
     version = descriptor._check_schema_version(problems, document.get("schema_version"))
     descriptor._check_required_keys(problems, document)
     descriptor._check_department(problems, document, None, None)
+    descriptor._check_fields(problems, document, version, True)
     descriptor._check_status_map(problems, document)
     descriptor._check_actions(problems, document)
     descriptor._check_operations(problems, document)
@@ -49,6 +50,16 @@ def cases():
             yield f"{path.name} {version} nested", dict(page, schema_version=version, modules=nested)
         for positions in (None, [], {}, "DESIGN_LEAD", False, ["DESIGN_LEAD"]):
             yield f"{path.name} positions {positions!r}", dict(page, position_codes=positions)
+        field = {"key": "subject", "label": "标题", "example": "样品", "type": "text",
+                 "map_to": "title", "aggregatable": True}
+        for fields in (None, [], [False], [{}], [dict(field, key=[])], [dict(field, key={"bad": 1})],
+                       [dict(field, key=4)], [field, field],
+                       [dict(field, map_to="display_only")], [dict(field, map_to="sample_status")],
+                       [dict(field, map_to="org_unit_id")], [dict(field, type="multi_enum", options=["a，b", "a，b", "", 3])],
+                       [dict(field, type="auto_no", params={"prefix": "前" * 21, "seq_width": True})],
+                       [dict(field, type="money", params={"currency": "XXX"})], [dict(field, type="relation")]):
+            for version in ("0.1", "0.2"):
+                yield f"{path.name} {version} fields {fields!r}", dict(page, schema_version=version, fields=fields)
         for mapping in ({}, [], "done", None, {"测试": "done"},
                         {"乙": None, "甲": [], "丙": True, "丁": "unknown", "通过": "done"}):
             yield f"{path.name} mapping {mapping!r}", dict(page, status_map=mapping)

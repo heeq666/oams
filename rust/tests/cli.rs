@@ -22,7 +22,7 @@ fn check(input: &str) -> Output {
 fn responds_once_per_document() {
     let output = check(concat!(
         "null\n",
-        r#"{"schema_version":"0.2","interface_id":"test","name":"示例","org_unit_code":"DEMO","position_codes":["DEMO_LEAD"],"modules":[],"fields":[],"status_map":{"完成":"done"},"rules":{},"meta":{}}"#,
+        r#"{"schema_version":"0.2","interface_id":"test","name":"示例","org_unit_code":"DEMO","position_codes":["DEMO_LEAD"],"modules":[],"fields":[{"key":"name","label":"标题","type":"text","map_to":"title","aggregatable":true,"example":"样品"}],"status_map":{"完成":"done"},"rules":{},"meta":{}}"#,
         "\n",
     ));
     assert!(output.status.success());

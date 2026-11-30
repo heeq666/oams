@@ -1,6 +1,8 @@
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
+mod fields;
+
 const VERSIONS: [&str; 2] = ["0.1", "0.2"];
 const REQUIRED_KEYS: [&str; 9] = [
     "interface_id",
@@ -51,6 +53,7 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
     {
         problems.push(json!(["DATA_RULE_VIOLATION", "position_codes"]));
     }
+    fields::check(object, &mut problems);
 
     let status_map = object.get("status_map").and_then(Value::as_object);
     match status_map {

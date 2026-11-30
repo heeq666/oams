@@ -1,0 +1,129 @@
+use super::nonblank;
+use serde_json::{Map, Value, json};
+use std::collections::HashSet;
+
+const LEGACY_FIELDS: &str = "work_item_id title org_unit_id position_id status blocked_reason needs_decision progress_value note evidence";
+const CURRENT_FIELDS: &str = "style_code skc_code color sku_code wave category brand designer style_position supplier_code material_code order_no count quantity amount percent ratio duration metric_value planned_at due_at completed_at reported_at status_since status sample_status approval_status title note evidence evidence_url image_url file work_item_id parent_ref blocked_reason needs_decision progress_value";
+const FIELD_TYPES: &str = "text number percent date enum link file member multi_enum money bool email phone auto_no relation";
+
+pub(super) fn check(document: &Map<String, Value>, problems: &mut Vec<Value>) {
+    let Some(fields) = document
+        .get("fields")
+        .and_then(Value::as_array)
+        .filter(|list| !list.is_empty())
+    else {
+        problems.push(json!(["FIELD_UNMAPPED", "fields"]));
+        return;
+    };
+    let vocab = if document.get("schema_version").and_then(Value::as_str) == Some("0.1") {
+        LEGACY_FIELDS
+    } else {
+        CURRENT_FIELDS
+    };
+    let mut seen = HashSet::new();
+    for (index, field) in fields.iter().enumerate() {
+        let Some(field) = field.as_object() else {
+            problems.push(json!(["FIELD_UNMAPPED", format!("fields[{index}]")]));
+            continue;
+        };
+        let Some(key) = field
+            .get("key")
+            .and_then(Value::as_str)
+            .filter(|key| !key.is_empty())
+        else {
+            problems.push(json!(["FIELD_UNMAPPED", format!("fields[{index}]")]));
+            continue;
+        };
+        let path = format!("fields[{key}]");
+        let mut issue = |code| problems.push(json!([code, path]));
+        if !seen.insert(key) {
+            issue("FIELD_UNMAPPED");
+        }
+        match field.get("map_to").and_then(Value::as_str) {
+            Some("display_only") => {
+                if field.get("aggregatable").and_then(Value::as_bool) != Some(false) {
+                    issue("DATA_RULE_VIOLATION");
+                }
+            }
+            Some("sample_status" | "approval_status") => issue("DATA_RULE_VIOLATION"),
+            Some(target) if vocab.split_ascii_whitespace().any(|word| word == target) => {}
+            _ => issue("FIELD_UNMAPPED"),
+        }
+        match field.get("type").and_then(Value::as_str) {
+            Some(kind)
+                if FIELD_TYPES
+                    .split_ascii_whitespace()
+                    .any(|word| word == kind) =>
+            {
+                for _ in 0..type_issues(kind, field) {
+                    issue("DATA_RULE_VIOLATION");
+                }
+            }
+            _ => issue("DATA_RULE_VIOLATION"),
+        }
+        if !field.get("label").is_some_and(truthy) {
+            issue("DATA_RULE_VIOLATION");
+        }
+        if !field.contains_key("aggregatable") {
+            issue("DATA_RULE_VIOLATION");
+        }
+        if !field.get("example").is_some_and(truthy) {
+            issue("DATA_RULE_VIOLATION");
+        }
+    }
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_f64() != Some(0.0),
+        Value::String(value) => !value.is_empty(),
+        Value::Array(value) => !value.is_empty(),
+        Value::Object(value) => !value.is_empty(),
+    }
+}
+
+fn type_issues(kind: &str, field: &Map<String, Value>) -> usize {
+    let params = field.get("params").and_then(Value::as_object);
+    let param = |name| params.and_then(|params| params.get(name));
+    match kind {
+        "enum" | "multi_enum" => {
+            let Some(options) = field
+                .get("options")
+                .and_then(Value::as_array)
+                .filter(|options| !options.is_empty())
+            else {
+                return 1;
+            };
+            let mut seen = HashSet::new();
+            options
+                .iter()
+                .map(|option| {
+                    let Some(option) = nonblank(option) else {
+                        return 1;
+                    };
+                    usize::from(kind == "multi_enum" && option.contains([',', '，']))
+                        + usize::from(!seen.insert(option))
+                })
+                .sum()
+        }
+        "money" => usize::from(param("currency").is_some_and(|value| {
+            !matches!(
+                value.as_str(),
+                Some("CNY" | "USD" | "EUR" | "JPY" | "HKD" | "GBP")
+            )
+        })),
+        "auto_no" => {
+            usize::from(
+                !param("prefix")
+                    .and_then(nonblank)
+                    .is_some_and(|prefix| prefix.chars().count() <= 20),
+            ) + usize::from(
+                param("seq_width").is_some_and(|value| !matches!(value.as_u64(), Some(1..=10))),
+            )
+        }
+        "relation" => usize::from(param("target").and_then(nonblank).is_none()),
+        _ => 0,
+    }
+}
