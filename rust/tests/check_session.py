@@ -22,7 +22,7 @@ import psycopg
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def request(address, method, path, *, form=None, cookie=None, fetch_site=None, bearer=None):
+def request(address, method, path, *, form=None, cookie=None, fetch_site=None, bearer=None, payload=None):
     connection = http.client.HTTPConnection(address, timeout=5)
     try:
         headers = {"Cookie": cookie} if cookie else {}
@@ -32,7 +32,11 @@ def request(address, method, path, *, form=None, cookie=None, fetch_site=None, b
             headers["Sec-Fetch-Site"] = fetch_site
         if form is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
-        connection.request(method, path, urlencode(form) if form is not None else None, headers)
+        body = urlencode(form) if form is not None else None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(payload)
+        connection.request(method, path, body, headers)
         response = connection.getresponse()
         return response.status, dict(response.getheaders()), response.read()
     finally:
@@ -167,15 +171,30 @@ def verify(db, address, member):
         db.execute("""INSERT INTO oams.app_authorizations (app_id, member_id, scopes, valid_until, approved_by)
                       VALUES (%s, %s, ARRAY['collab:post'], now() + interval '1 hour', %s)""", (ai_app, target, target))
     assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
+    payload = {"body": "示例 AI 代发", "agent_model": "oams-test", "client_msg_id": "ai-retry"}
+    assert request(address, "POST", ai_path, bearer=ai_token, payload={**payload, "agent_model": " "})[0] == 400
+    assert request(address, "POST", ai_path, bearer=stranger_ai, payload=payload)[0] == 404
+    for expected in (201, 200):
+        status, _, body = request(address, "POST", ai_path, bearer=ai_token, payload=payload)
+        assert status == expected and json.loads(body) == {"seq": 4}
+    assert db.execute(
+        "SELECT author_id, author_kind, agent_model FROM oams.collab_messages WHERE thread_id=%s AND seq=4",
+        (thread,),
+    ).fetchone() == (member, "agent", "oams-test")
     db.execute("UPDATE oams.app_authorizations SET scopes=ARRAY['collab:read'] WHERE app_id=%s", (ai_app,))
     assert request(address, "GET", ai_path, bearer=stranger_ai)[0] == 404
     status, _, body = request(address, "GET", ai_path, bearer=ai_token)
-    assert status == 200 and [item["seq"] for item in json.loads(body)] == [1, 2, 3]
+    assert status == 200 and [item["seq"] for item in json.loads(body)] == [1, 2, 3, 4]
+    assert request(address, "POST", ai_path, bearer=ai_token, payload=payload)[0] == 404
     db.execute("UPDATE oams.connected_apps SET status='disabled' WHERE app_id=%s", (ai_app,))
     assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
+    db.execute("UPDATE oams.app_authorizations SET scopes=ARRAY['collab:post'] WHERE app_id=%s AND member_id=%s", (ai_app, member))
+    assert request(address, "POST", ai_path, bearer=ai_token, payload=payload)[0] == 404
     db.execute("UPDATE oams.connected_apps SET status='active' WHERE app_id=%s", (ai_app,))
     db.execute("UPDATE oams.app_authorizations SET revoked_at=now() WHERE app_id=%s AND member_id=%s", (ai_app, member))
     assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
+    assert request(address, "POST", ai_path, bearer=ai_token, payload=payload)[0] == 404
+    assert db.execute("SELECT count(*) FROM oams.collab_messages WHERE thread_id=%s", (thread,)).fetchone() == (4,)
     db.execute("UPDATE oams.collab_threads SET status = 'closed' WHERE thread_id = %s", (thread,))
     assert request(address, "GET", messages_path, cookie=cookie)[0] == 404
     assert request(address, "POST", messages_path, cookie=cookie, form=message_form(token))[0] == 404
@@ -383,7 +402,7 @@ with connection() as db:
                            input=json.dumps(rollback), text=True, check=True)
         finally:
             run([pg_bin / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop"])
-    print("Rust 登录、发布页读写、审核、私聊、AI 授权读取、旧库升级及 Python 回退读写通过")
+    print("Rust 登录、发布页读写、审批退回与转审、私聊、AI 授权读写、旧库升级及 Python 回退读写通过")
 
 
 if __name__ == "__main__":

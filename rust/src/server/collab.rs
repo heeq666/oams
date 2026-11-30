@@ -41,8 +41,25 @@ WITH member AS (
       AND a.status = 'active'
       AND EXISTS (SELECT 1 FROM oams.app_authorizations g
         WHERE g.app_id = a.app_id AND g.member_id = s.member_id AND g.revoked_at IS NULL
-          AND g.valid_until > now() AND 'collab:read' = ANY(g.scopes))
-)";
+          AND g.valid_until > now() AND ";
+
+fn ai_member_query(send: bool) -> String {
+    let scope = if send {
+        "'collab:post'"
+    } else {
+        "'collab:read'"
+    };
+    format!("{AI_MEMBER}{scope} = ANY(g.scopes)))")
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, token) = headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .split_once(' ')?;
+    (scheme.eq_ignore_ascii_case("bearer") && super::session::valid_token(token)).then_some(token)
+}
 
 #[derive(Deserialize)]
 pub(super) struct Cursor {
@@ -67,17 +84,10 @@ pub(super) async fn ai_messages(
     Query(cursor): Query<Cursor>,
     headers: HeaderMap,
 ) -> Response {
-    let Some((_, token)) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, token)| {
-            scheme.eq_ignore_ascii_case("bearer") && super::session::valid_token(token)
-        })
-    else {
+    let Some(token) = bearer(&headers) else {
         return private(StatusCode::UNAUTHORIZED);
     };
-    read_messages(&pool, &thread, cursor, token, AI_MEMBER).await
+    read_messages(&pool, &thread, cursor, token, &ai_member_query(false)).await
 }
 
 async fn read_messages(
@@ -113,6 +123,37 @@ pub(super) struct MessageForm {
     client_msg_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub(super) struct AgentMessage {
+    body: String,
+    client_msg_id: Option<String>,
+    agent_model: String,
+}
+
+pub(super) async fn ai_send(
+    State(pool): State<PgPool>,
+    Path(thread): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<AgentMessage>,
+) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    let model = input.agent_model.trim();
+    if model.is_empty() || model.chars().count() > 120 || model.chars().any(char::is_control) {
+        return private(StatusCode::BAD_REQUEST);
+    }
+    send_text(
+        &pool,
+        &thread,
+        token,
+        &input.body,
+        input.client_msg_id.as_deref(),
+        Some(model),
+    )
+    .await
+}
+
 pub(super) async fn send(
     State(pool): State<PgPool>,
     Path(thread): Path<String>,
@@ -129,19 +170,37 @@ pub(super) async fn send(
     if !bool::from(expected.as_bytes().ct_eq(input.csrf.as_bytes())) {
         return private(StatusCode::FORBIDDEN);
     }
-    let body = input.body.trim();
+    send_text(
+        &pool,
+        &thread,
+        token,
+        &input.body,
+        input.client_msg_id.as_deref(),
+        None,
+    )
+    .await
+}
+
+async fn send_text(
+    pool: &PgPool,
+    thread: &str,
+    token: &str,
+    body: &str,
+    key: Option<&str>,
+    model: Option<&str>,
+) -> Response {
+    if !canonical_uuid(thread) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let body = body.trim();
     if body.is_empty() || body.chars().count() > 4000 || body.contains('\0') {
         return private(StatusCode::BAD_REQUEST);
     }
-    let key = input
-        .client_msg_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|key| !key.is_empty());
+    let key = key.map(str::trim).filter(|key| !key.is_empty());
     if key.is_some_and(|key| key.chars().count() > 100 || key.contains('\0')) {
         return private(StatusCode::BAD_REQUEST);
     }
-    match store(&pool, token, &thread, body, key).await {
+    match store(pool, token, thread, body, key, model).await {
         Ok(Ok((status, seq))) => private((status, Json(json!({"seq": seq})))),
         Ok(Err(status)) => private(status),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
@@ -154,11 +213,15 @@ async fn store(
     thread: &str,
     body: &str,
     key: Option<&str>,
+    model: Option<&str>,
 ) -> Result<Result<(StatusCode, i64), StatusCode>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     // 先锁住会话，再用下一条语句读取序号，与 Python 的发送顺序一致。
+    let ai_query = model.map(|_| ai_member_query(true));
+    let member_query = ai_query.as_deref().unwrap_or(HUMAN_GRANTS);
+    let author_kind = if model.is_some() { "agent" } else { "human" };
     let lock = format!(
-        "{HUMAN_GRANTS}
+        "{member_query}
         SELECT m.member_id::text FROM oams.collab_threads t CROSS JOIN member m
         WHERE t.thread_id = $2::text::uuid AND t.kind = 'dm' AND t.status = 'active'
           AND m.member_id IN (t.member_a, t.member_b) FOR UPDATE OF t"
@@ -174,12 +237,15 @@ async fn store(
 
     if let Some(key) = key
         && let Some((seq, own)) = sqlx::query_as::<_, (i64, bool)>(
-            "SELECT seq, COALESCE(author_id = $3::text::uuid, false) FROM oams.collab_messages
+            "SELECT seq, COALESCE(author_id = $3::text::uuid AND author_kind = $4
+                    AND agent_model IS NOT DISTINCT FROM $5, false) FROM oams.collab_messages
              WHERE thread_id = $1::text::uuid AND client_msg_id = $2",
         )
         .bind(thread)
         .bind(key)
         .bind(&member)
+        .bind(author_kind)
+        .bind(model)
         .fetch_optional(&mut *tx)
         .await?
     {
@@ -190,14 +256,16 @@ async fn store(
         };
     }
     let seq = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO oams.collab_messages (thread_id, seq, author_id, body, client_msg_id)
-         SELECT $1::text::uuid, COALESCE(max(seq), 0) + 1, $2::text::uuid, $3, $4
+        "INSERT INTO oams.collab_messages (thread_id, seq, author_id, body, client_msg_id, author_kind, agent_model)
+         SELECT $1::text::uuid, COALESCE(max(seq), 0) + 1, $2::text::uuid, $3, $4, $5, $6
          FROM oams.collab_messages WHERE thread_id = $1::text::uuid RETURNING seq",
     )
     .bind(thread)
     .bind(member)
     .bind(body)
     .bind(key)
+    .bind(author_kind)
+    .bind(model)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
