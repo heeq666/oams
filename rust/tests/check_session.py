@@ -515,8 +515,7 @@ def verify(db, address, member, uploads):
                    '{"meta":{"visibility":"public"}}') RETURNING interface_id""",
         (department,),
     ).fetchone()[0]
-    escalate_path = f"/experimental/reviews/{escalated}/escalate"
-    plain_path = f"/experimental/reviews/{own_pending}/escalate"
+    escalate_path = f"/reviews/{escalated}/approve"
     db.execute("UPDATE oams.interfaces SET created_by=%s WHERE interface_id=%s", (outsider, own_pending))
     submission = f"/departments/{department}/{own_pending}/submit-review"
     purpose = b"oams:page-form:v1"
@@ -537,7 +536,6 @@ def verify(db, address, member, uploads):
         "SELECT actor_member_id, after_state FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.review_requested'",
         (own_pending,),
     ).fetchall() == [(outsider, {"from": "draft", "to": "pending"})]
-    assert request(address, "POST", plain_path, cookie=outsider_cookie, form=outside_review)[0] == 422
     withdrawal = submission.replace("submit-review", "withdraw-review")
     # 这份草稿保留了上一轮的退回意见，重新送审后仍不能撤回。
     assert request(address, "POST", withdrawal, cookie=outsider_cookie, form=submit_form)[0] == 404
@@ -572,7 +570,7 @@ def verify(db, address, member, uploads):
            FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""",
         (department, page),
     ).fetchone()[0]
-    approve_path = f"/experimental/reviews/{first}/approve-first"
+    approve_path = f"/reviews/{first}/approve"
     assert request(address, "POST", approve_path, cookie=f"oams_session={stranger_token}",
                    form={**review_form, "csrf": hmac.digest(stranger_token.encode(), review_purpose, "sha256").hex()})[0] == 404
     db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
@@ -581,7 +579,7 @@ def verify(db, address, member, uploads):
         assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (first,)).fetchone() == ("pending",)
     finally:
         db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
-    assert request(address, "POST", approve_path, cookie=outsider_cookie, form=outside_review)[0] == 204
+    assert request(address, "POST", approve_path, cookie=outsider_cookie, form=outside_review)[0] == 303
     assert request(address, "POST", approve_path, cookie=outsider_cookie, form=outside_review)[0] == 404
     assert db.execute(
         """SELECT status, reviewed_by, descriptor->'meta'->'review'->>'reviewed_by'
@@ -596,14 +594,7 @@ def verify(db, address, member, uploads):
            SELECT org_unit_id, slug, name, 'pending', schema_version, descriptor, version_no + 1
            FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""", (first,),
     ).fetchone()[0]
-    assert request(address, "POST", f"/experimental/reviews/{replacement}/approve-first",
-                   cookie=outsider_cookie, form=outside_review)[0] == 404
-    assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (first,)).fetchone() == ("active",)
-    revision_path = f"/experimental/reviews/{replacement}/approve-unchanged-revision"
-    db.execute("UPDATE oams.interfaces SET descriptor = descriptor || '{\"name\":\"改版示例\"}'::jsonb WHERE interface_id=%s", (replacement,))
-    assert request(address, "POST", revision_path, cookie=outsider_cookie, form=outside_review)[0] == 422
-    assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (first,)).fetchone() == ("active",)
-    db.execute("UPDATE oams.interfaces SET descriptor = (SELECT descriptor FROM oams.interfaces WHERE interface_id=%s) WHERE interface_id=%s", (first, replacement))
+    revision_path = f"/reviews/{replacement}/approve"
     db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
     try:
         assert request(address, "POST", revision_path, cookie=outsider_cookie, form=outside_review)[0] == 503
@@ -611,7 +602,7 @@ def verify(db, address, member, uploads):
         assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (replacement,)).fetchone() == ("pending",)
     finally:
         db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
-    assert request(address, "POST", revision_path, cookie=outsider_cookie, form=outside_review)[0] == 204
+    assert request(address, "POST", revision_path, cookie=outsider_cookie, form=outside_review)[0] == 303
     assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (first,)).fetchone() == ("archived",)
     assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (replacement,)).fetchone() == ("active",)
     old_link = f"/departments/{department}/{first}"

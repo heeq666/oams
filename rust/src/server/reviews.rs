@@ -318,23 +318,6 @@ async fn change_request(
     }
 }
 
-const APPROVE_FIRST: &str = "
-SELECT t.member_id::text, w.employee_code, t.review_stage, t.descriptor::text,
-       t.cross_department, t.acting, NULL::text, NULL::text
-FROM target t JOIN oams.workforce_members w USING (member_id)
-WHERE t.version_no = 1 AND t.based_on IS NULL AND w.employee_code <> ''
-  AND NOT EXISTS (SELECT 1 FROM oams.interfaces live
-    WHERE live.org_unit_id = t.org_unit_id AND live.slug = t.slug AND live.status = 'active')";
-
-const APPROVE_REPLACEMENT: &str = "
-SELECT t.member_id::text, w.employee_code, t.review_stage, t.descriptor::text,
-       t.cross_department, t.acting, live.interface_id::text, live.descriptor::text
-FROM target t JOIN oams.workforce_members w USING (member_id)
-JOIN oams.interfaces live ON live.org_unit_id = t.org_unit_id AND live.slug = t.slug AND live.status = 'active'
-WHERE t.version_no > 1 AND w.employee_code <> ''
-  AND (t.based_on IS NULL OR t.based_on = live.interface_id)
-FOR UPDATE OF live";
-
 const APPROVE_BROWSER: &str = "
 SELECT t.member_id::text, w.employee_code, t.review_stage, t.descriptor::text,
        t.cross_department, t.acting, live.interface_id::text,
@@ -375,56 +358,11 @@ pub(super) struct Decision {
     reason_code: Option<String>,
 }
 
-pub(super) async fn approve_first(
-    State(pool): State<PgPool>,
-    Path(page): Path<String>,
-    headers: HeaderMap,
-    Form(decision): Form<Decision>,
-) -> Response {
-    approve(pool, page, headers, decision, ApprovalMode::First).await
-}
-
-pub(super) async fn approve_unchanged_revision(
-    State(pool): State<PgPool>,
-    Path(page): Path<String>,
-    headers: HeaderMap,
-    Form(decision): Form<Decision>,
-) -> Response {
-    approve(pool, page, headers, decision, ApprovalMode::Unchanged).await
-}
-
-pub(super) async fn approve_revision(
-    State(pool): State<PgPool>,
-    Path(page): Path<String>,
-    headers: HeaderMap,
-    Form(decision): Form<Decision>,
-) -> Response {
-    approve(pool, page, headers, decision, ApprovalMode::Revision).await
-}
-
-#[derive(Clone, Copy)]
-enum ApprovalMode {
-    First,
-    Unchanged,
-    Revision,
-    Browser,
-}
-
 pub(super) async fn approve_browser(
     State(pool): State<PgPool>,
     Path(page): Path<String>,
     headers: HeaderMap,
     Form(decision): Form<Decision>,
-) -> Response {
-    approve(pool, page, headers, decision, ApprovalMode::Browser).await
-}
-
-async fn approve(
-    pool: PgPool,
-    page: String,
-    headers: HeaderMap,
-    decision: Decision,
-    mode: ApprovalMode,
 ) -> Response {
     let Some(token) = cookie(&headers) else {
         return private(StatusCode::UNAUTHORIZED);
@@ -439,13 +377,11 @@ async fn approve(
     ) {
         return private(StatusCode::FORBIDDEN);
     }
-    match activate(&pool, token, &page, decision.note.trim(), mode).await {
-        Ok(StatusCode::NO_CONTENT) if matches!(mode, ApprovalMode::Browser) => {
+    match activate(&pool, token, &page, decision.note.trim()).await {
+        Ok(StatusCode::NO_CONTENT) => {
             private(axum::response::Redirect::to("/reviews?saved=approved"))
         }
-        Ok(StatusCode::ACCEPTED) if matches!(mode, ApprovalMode::Browser) => {
-            private(axum::response::Redirect::to("/reviews?saved=passed"))
-        }
+        Ok(StatusCode::ACCEPTED) => private(axum::response::Redirect::to("/reviews?saved=passed")),
         Ok(status) => private(status),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
@@ -456,15 +392,10 @@ async fn activate(
     token: &str,
     page: &str,
     note: &str,
-    mode: ApprovalMode,
 ) -> Result<StatusCode, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let selection = match mode {
-        ApprovalMode::First => APPROVE_FIRST,
-        ApprovalMode::Unchanged | ApprovalMode::Revision => APPROVE_REPLACEMENT,
-        ApprovalMode::Browser => APPROVE_BROWSER,
-    };
-    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_TARGET}{selection}");
+    let query =
+        format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_TARGET}{APPROVE_BROWSER}");
     type Approval = (
         String,
         Option<String>,
@@ -493,9 +424,6 @@ async fn activate(
     if stage == "department"
         && oams_descriptor::review::needs_company_review(&descriptor, cross_department)
     {
-        if !matches!(mode, ApprovalMode::Browser) {
-            return Ok(StatusCode::UNPROCESSABLE_ENTITY);
-        }
         record_escalation(&mut tx, page, &member, note, &acting).await?;
         tx.commit().await?;
         return Ok(StatusCode::ACCEPTED);
@@ -516,10 +444,7 @@ async fn activate(
         let Ok(old) = serde_json::from_str::<serde_json::Value>(&old_descriptor) else {
             return Ok(StatusCode::UNPROCESSABLE_ENTITY);
         };
-        if !old.is_object()
-            || (matches!(mode, ApprovalMode::Unchanged)
-                && !same_definition(old.clone(), descriptor.clone()))
-        {
+        if !old.is_object() {
             return Ok(StatusCode::UNPROCESSABLE_ENTITY);
         }
         let summary = oams_descriptor::review::summarize_revision(&old, &descriptor);
@@ -549,18 +474,6 @@ async fn activate(
         .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-fn same_definition(mut previous: serde_json::Value, mut candidate: serde_json::Value) -> bool {
-    for definition in [&mut previous, &mut candidate] {
-        if let Some(meta) = definition
-            .get_mut("meta")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            meta.remove("review");
-        }
-    }
-    previous == candidate
 }
 
 pub(super) async fn reject(
@@ -604,60 +517,6 @@ pub(super) async fn reject(
         Ok(_) => private(StatusCode::NOT_FOUND),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
-}
-
-pub(super) async fn escalate(
-    State(pool): State<PgPool>,
-    Path(page): Path<String>,
-    headers: HeaderMap,
-    Form(decision): Form<Decision>,
-) -> Response {
-    let Some(token) = cookie(&headers) else {
-        return private(StatusCode::UNAUTHORIZED);
-    };
-    if !canonical_uuid(&page) {
-        return private(StatusCode::NOT_FOUND);
-    }
-    let expected = csrf(token, b"oams:review-form:v1");
-    if !bool::from(expected.as_bytes().ct_eq(decision.csrf.as_bytes())) {
-        return private(StatusCode::FORBIDDEN);
-    }
-    match escalate_review(&pool, token, &page, decision.note.trim()).await {
-        Ok(status) => private(status),
-        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
-    }
-}
-
-async fn escalate_review(
-    pool: &PgPool,
-    token: &str,
-    page: &str,
-    note: &str,
-) -> Result<StatusCode, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let query = format!(
-        "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_TARGET}
-        SELECT member_id::text, descriptor::text, cross_department, acting
-        FROM target WHERE review_stage = 'department'"
-    );
-    let Some((member, descriptor, cross_department, acting)) =
-        sqlx::query_as::<_, (String, String, bool, String)>(&query)
-            .bind(digest(token))
-            .bind(page)
-            .fetch_optional(&mut *tx)
-            .await?
-    else {
-        return Ok(StatusCode::NOT_FOUND);
-    };
-    let Ok(descriptor) = serde_json::from_str(&descriptor) else {
-        return Ok(StatusCode::UNPROCESSABLE_ENTITY);
-    };
-    if !oams_descriptor::review::needs_company_review(&descriptor, cross_department) {
-        return Ok(StatusCode::UNPROCESSABLE_ENTITY);
-    }
-    record_escalation(&mut tx, page, &member, note, &acting).await?;
-    tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn record_escalation(
