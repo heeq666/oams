@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::Sha256;
 use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
 
 // 一次查询内核对会话、有效岗位、授权和页面可见性，减少分步查询时状态变化的窗口。
 pub(super) const HUMAN_MEMBER: &str = "
@@ -140,9 +141,15 @@ pub(super) async fn published(
               AND requested.status IN ('active', 'archived')))
         SELECT p.name, p.descriptor, p.can_write, p.page_id, CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
             SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.reported_at DESC, entry.entry_id DESC)
-            FROM (SELECT e.entry_id, e.reported_at, e.title, COALESCE(e.extra->>'status', e.status) AS status, e.evidence, e.blocked_reason, e.progress_value
+            FROM (SELECT e.entry_id, e.reported_at, e.title, COALESCE(e.extra->>status_field.key, e.extra->>'status', e.status) AS status, e.evidence, e.blocked_reason, e.progress_value
                   FROM oams.interface_entries e
                   JOIN oams.interfaces version ON version.interface_id = e.interface_id
+                  LEFT JOIN LATERAL (
+                      SELECT field->>'key' AS key FROM jsonb_array_elements(
+                          CASE WHEN jsonb_typeof(version.descriptor->'fields') = 'array'
+                               THEN version.descriptor->'fields' ELSE '[]'::jsonb END
+                      ) field WHERE field->>'map_to' = 'status' LIMIT 1
+                  ) status_field ON true
                   JOIN oams.interfaces current_page ON current_page.interface_id = $3::text::uuid
                      AND current_page.org_unit_id = version.org_unit_id AND current_page.slug = version.slug
                   WHERE e.status_entry = 'active' AND e.entry_mode = 'live'
@@ -167,25 +174,27 @@ pub(super) async fn published(
             let mut form = String::new();
             if can_write
                 && let Ok(descriptor) = serde_json::from_str(&descriptor)
-                && let Some((options, has_blocked_reason, has_progress)) =
-                    simple_status_map(&descriptor)
+                && let Some(fields) = progress_form(&descriptor)
             {
                 form = format!(
-                    "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label>标题 <input name=\"title\" required></label><label>状态 <select name=\"status\">",
-                    csrf(token, b"oams:interface-form:v1")
+                    "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label>标题 <input name=\"{}\" required></label><label>状态 <select name=\"{}\">",
+                    csrf(token, b"oams:interface-form:v1"),
+                    fields.title,
+                    fields.status
                 );
-                for status in options.keys() {
+                for status in fields.options.keys() {
                     let text = escape_text(status);
                     form.push_str(&format!("<option>{text}</option>"));
                 }
-                form.push_str(
-                    "</select></label><label>依据 <input name=\"evidence\" required></label>",
-                );
-                if has_blocked_reason {
-                    form.push_str("<label>阻塞原因 <input name=\"blocked_reason\"></label>");
+                form.push_str(&format!(
+                    "</select></label><label>依据 <input name=\"{}\" required></label>",
+                    fields.evidence
+                ));
+                if let Some(key) = fields.blocked_reason {
+                    form.push_str(&format!("<label>阻塞原因 <input name=\"{key}\"></label>"));
                 }
-                if has_progress {
-                    form.push_str("<label>完成进度（%） <input name=\"progress_value\" type=\"number\" min=\"0\" max=\"100\" step=\"1\"></label>");
+                if let Some(key) = fields.progress {
+                    form.push_str(&format!("<label>完成进度（%） <input name=\"{key}\" type=\"number\" min=\"0\" max=\"100\" step=\"1\"></label>"));
                 }
                 form.push_str("<button>提交</button></form>");
             }
@@ -241,22 +250,19 @@ fn render_recent_records(records: &[RecentRecord]) -> String {
     html
 }
 
-fn simple_status_map(descriptor: &Value) -> Option<(&serde_json::Map<String, Value>, bool, bool)> {
+struct ProgressForm<'a> {
+    title: &'a str,
+    status: &'a str,
+    evidence: &'a str,
+    blocked_reason: Option<&'a str>,
+    progress: Option<&'a str>,
+    options: &'a serde_json::Map<String, Value>,
+}
+
+fn progress_form(descriptor: &Value) -> Option<ProgressForm<'_>> {
     // 只接管已有定义中这个可验证的子集，其余页面继续由 Python 渲染和写入。
     let fields = descriptor.get("fields")?.as_array()?;
-    let has_blocked_reason = fields.iter().any(|field| {
-        field["key"] == "blocked_reason"
-            && field["map_to"] == "blocked_reason"
-            && field["type"] == "text"
-    });
-    let has_progress = fields.iter().any(|field| {
-        field["key"] == "progress_value"
-            && field["map_to"] == "progress_value"
-            && matches!(field["type"].as_str(), Some("number" | "percent"))
-    });
-    if fields.len() != 3 + usize::from(has_blocked_reason) + usize::from(has_progress)
-        || descriptor.get("schema_version")?.as_str()? != "0.2"
-    {
+    if descriptor.get("schema_version")?.as_str()? != "0.2" {
         return None;
     }
     let modules = descriptor.get("modules")?.as_array()?;
@@ -264,26 +270,50 @@ fn simple_status_map(descriptor: &Value) -> Option<(&serde_json::Map<String, Val
     {
         return None;
     }
-    for (target, kind) in [("title", "text"), ("status", "enum"), ("evidence", "text")] {
-        if !fields.iter().any(|field| {
-            field["key"] == target && field["map_to"] == target && field["type"] == kind
-        }) {
+    let mut mapped = HashMap::new();
+    let mut keys = HashSet::new();
+    for field in fields {
+        let key = field.get("key")?.as_str()?;
+        let target = field.get("map_to")?.as_str()?;
+        if key.is_empty()
+            || key == "csrf"
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            || !keys.insert(key)
+            || !matches!(
+                (target, field.get("type")?.as_str()?),
+                ("title" | "evidence" | "blocked_reason", "text")
+                    | ("status", "enum")
+                    | ("progress_value", "number" | "percent")
+            )
+            || mapped.insert(target, field).is_some()
+        {
             return None;
         }
     }
+    let key = |target| mapped.get(target).and_then(|field| field["key"].as_str());
+    let blocked_reason = key("blocked_reason");
     let options = descriptor.get("status_map")?.as_object()?;
-    let field = fields.iter().find(|field| field["key"] == "status")?;
+    let field = mapped.get("status")?;
     let declared = field.get("options")?.as_array()?;
     if options.is_empty()
         || !options.iter().all(|(label, target)| {
             declared.iter().any(|value| value == label.as_str())
                 && (matches!(target.as_str(), Some("planned" | "in_progress" | "done"))
-                    || (has_blocked_reason && target.as_str() == Some("blocked")))
+                    || (blocked_reason.is_some() && target.as_str() == Some("blocked")))
         })
     {
         return None;
     }
-    Some((options, has_blocked_reason, has_progress))
+    Some(ProgressForm {
+        title: key("title")?,
+        status: key("status")?,
+        evidence: key("evidence")?,
+        blocked_reason,
+        progress: key("progress_value"),
+        options,
+    })
 }
 
 pub(super) fn csrf(token: &str, purpose: &[u8]) -> String {
@@ -293,23 +323,11 @@ pub(super) fn csrf(token: &str, purpose: &[u8]) -> String {
     format!("{:x}", mac.finalize().into_bytes())
 }
 
-#[derive(Deserialize)]
-pub(super) struct Submission {
-    csrf: String,
-    title: String,
-    status: String,
-    evidence: String,
-    #[serde(default)]
-    blocked_reason: String,
-    #[serde(default)]
-    progress_value: String,
-}
-
 pub(super) async fn submit(
     State(pool): State<PgPool>,
     Path((org, page)): Path<(String, String)>,
     headers: HeaderMap,
-    Form(input): Form<Submission>,
+    Form(input): Form<HashMap<String, String>>,
 ) -> Response {
     let Some(token) = cookie(&headers) else {
         return private(StatusCode::UNAUTHORIZED);
@@ -321,7 +339,7 @@ pub(super) async fn submit(
     let expected = csrf(token, b"oams:interface-form:v1");
     if !bool::from(subtle::ConstantTimeEq::ct_eq(
         expected.as_bytes(),
-        input.csrf.as_bytes(),
+        input.get("csrf").map_or("", String::as_str).as_bytes(),
     )) {
         return private(StatusCode::FORBIDDEN);
     }
@@ -339,7 +357,7 @@ async fn save(
     token: &str,
     org: &str,
     page: &str,
-    input: Submission,
+    input: HashMap<String, String>,
 ) -> Result<StatusCode, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let query = format!(
@@ -361,22 +379,32 @@ async fn save(
     let Ok(descriptor) = serde_json::from_str(&descriptor) else {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY);
     };
-    let Some((options, has_blocked_reason, has_progress)) = simple_status_map(&descriptor) else {
+    let Some(fields) = progress_form(&descriptor) else {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY);
     };
-    let (title, evidence) = (input.title.trim(), input.evidence.trim());
-    let department_status = input.status.trim();
-    let Some(status) = options.get(department_status).and_then(Value::as_str) else {
+    let value = |key| input.get(key).map_or("", |value| value.trim());
+    let (title, evidence) = (value(fields.title), value(fields.evidence));
+    let department_status = value(fields.status);
+    let Some(status) = fields
+        .options
+        .get(department_status)
+        .and_then(Value::as_str)
+    else {
         return Ok(StatusCode::BAD_REQUEST);
     };
-    let blocked_reason =
-        Some(input.blocked_reason.trim()).filter(|reason| has_blocked_reason && !reason.is_empty());
+    let blocked_reason = fields
+        .blocked_reason
+        .map(value)
+        .filter(|reason| !reason.is_empty());
     if title.is_empty() || evidence.is_empty() || (status == "blocked" && blocked_reason.is_none())
     {
         return Ok(StatusCode::BAD_REQUEST);
     }
-    let progress = input.progress_value.trim();
-    let progress = if has_progress && !progress.is_empty() {
+    let progress = fields
+        .progress
+        .map(value)
+        .filter(|progress| !progress.is_empty());
+    let progress = if let Some(progress) = progress {
         match progress.parse::<i32>() {
             Ok(value @ 0..=100) => Some(value),
             _ => return Ok(StatusCode::BAD_REQUEST),
@@ -386,13 +414,13 @@ async fn save(
     };
     sqlx::query("WITH entry AS (
         INSERT INTO oams.interface_entries (interface_id, title, status, evidence, reported_by, extra, blocked_reason, progress_value)
-        VALUES ($1::text::uuid, $2, $3, $4, $5::text::uuid, jsonb_build_object('status', $6::text), $7, $8)
+        VALUES ($1::text::uuid, $2, $3, $4, $5::text::uuid, jsonb_build_object($9::text, $6::text), $7, $8)
         RETURNING entry_id, title, status, note, evidence, reported_at
     ) INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
       SELECT $5::text::uuid, 'interface_entry.created', 'interface_entry', entry_id,
              '在部门页面填了一条「' || title || '」（正式）', to_jsonb(entry) FROM entry")
         .bind(page).bind(title).bind(status).bind(evidence).bind(member).bind(department_status).bind(blocked_reason).bind(progress)
-        .execute(&mut *tx).await?;
+         .bind(fields.status).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(StatusCode::SEE_OTHER)
 }

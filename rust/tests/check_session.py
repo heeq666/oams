@@ -124,7 +124,7 @@ def verify(db, address, member, uploads):
         """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor)
            SELECT org_unit_id, 'blocked-example', '阻塞填报示例', 'active', schema_version,
                   descriptor || jsonb_build_object(
-                      'fields', jsonb_set(descriptor->'fields', '{1,options}', '["待办","完成","卡住"]')
+                      'fields', jsonb_set(jsonb_set(descriptor->'fields', '{1,key}', '"stage"'), '{1,options}', '["待办","完成","卡住"]')
                           || '[{"key":"blocked_reason","map_to":"blocked_reason","type":"text"},{"key":"progress_value","map_to":"progress_value","type":"percent"}]'::jsonb,
                       'status_map', (descriptor->'status_map') || '{"卡住":"blocked"}'::jsonb)
            FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""", (page,),
@@ -133,7 +133,8 @@ def verify(db, address, member, uploads):
     status, _, blocked_html = request(address, "GET", blocked_path, cookie=cookie)
     assert status == 200 and b'name="blocked_reason"' in blocked_html
     assert b'name="progress_value"' in blocked_html
-    blocked_form = {**form, "status": "卡住"}
+    assert b'name="stage"' in blocked_html
+    blocked_form = {**form, "stage": "卡住"}
     assert request(address, "POST", blocked_path, cookie=cookie, form=blocked_form)[0] == 400
     with_reason = {**blocked_form, "blocked_reason": "等待样品"}
     assert request(address, "POST", blocked_path, cookie=cookie,
@@ -141,11 +142,12 @@ def verify(db, address, member, uploads):
     assert request(address, "POST", blocked_path, cookie=cookie,
                    form={**with_reason, "progress_value": "45"})[0] == 303
     assert db.execute(
-        "SELECT status, blocked_reason, progress_value FROM oams.interface_entries WHERE interface_id = %s", (blocked_page,),
-    ).fetchall() == [("blocked", "等待样品", 45)]
+        "SELECT status, blocked_reason, progress_value, extra FROM oams.interface_entries WHERE interface_id = %s", (blocked_page,),
+    ).fetchall() == [("blocked", "等待样品", 45, {"stage": "卡住"})]
     status, _, blocked_html = request(address, "GET", blocked_path, cookie=cookie)
     assert status == 200 and "阻塞原因：等待样品" in blocked_html.decode()
     assert "完成进度：45%" in blocked_html.decode()
+    assert "<td>卡住<br>" in blocked_html.decode()
     assert db.execute(
         "SELECT actor_member_id FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface_entry.created'",
         (entry[0][0],),
