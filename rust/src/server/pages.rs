@@ -144,6 +144,7 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
 pub(super) struct PageView {
     saved: Option<String>,
     archived: Option<String>,
+    tab: Option<String>,
 }
 
 pub(super) async fn by_slug(
@@ -505,7 +506,15 @@ pub(super) async fn published(
                 }
                 form.push_str("<button>提交</button></form>");
             }
-            let modules = render_modules(&descriptor["modules"], &form, 0, false);
+            let path = format!("/departments/{org}/{page}");
+            let modules = render_modules(
+                descriptor["modules"].as_array().map_or(&[], Vec::as_slice),
+                &form,
+                0,
+                false,
+                &path,
+                view.tab.as_deref().unwrap_or_default(),
+            );
             let notice = if view.saved.as_deref() == Some("1") {
                 "<p role=\"status\">已保存 1 条记录</p>"
             } else if view.archived.as_deref() == Some("1") {
@@ -696,7 +705,7 @@ fn progress_count(modules: &Value, depth: usize) -> Option<usize> {
             .get("children")
             .filter(|children| !children.is_null());
         match module["type"].as_str()? {
-            "card" | "columns" | "rows" | "grid" => {
+            "card" | "columns" | "rows" | "grid" | "tabs" => {
                 Some(count + progress_count(children?, depth + 1)?)
             }
             kind if children.is_none_or(|values| values.as_array().is_some_and(Vec::is_empty)) => {
@@ -711,13 +720,17 @@ fn progress_count(modules: &Value, depth: usize) -> Option<usize> {
     })
 }
 
-fn render_modules(nodes: &Value, form: &str, depth: usize, cells: bool) -> String {
+fn render_modules(
+    nodes: &[Value],
+    form: &str,
+    depth: usize,
+    cells: bool,
+    path: &str,
+    tab: &str,
+) -> String {
     if depth >= 8 {
         return String::new();
     }
-    let Some(nodes) = nodes.as_array() else {
-        return String::new();
-    };
     let mut nodes: Vec<_> = nodes.iter().collect();
     if depth == 0 {
         nodes.sort_by_key(|node| node["order"].as_i64().unwrap_or_default());
@@ -743,7 +756,7 @@ fn render_modules(nodes: &Value, form: &str, depth: usize, cells: bool) -> Strin
                 format!("<div class=\"wh-m wh-container wh-spacer wh-spacer-{size}\" data-type=\"spacer\" aria-hidden=\"true\"></div>")
             }
             "card" | "rows" | "columns" | "grid" => {
-                let children = render_modules(&node["children"], form, depth + 1, matches!(kind, "columns" | "grid"));
+                let children = render_modules(node["children"].as_array()?, form, depth + 1, matches!(kind, "columns" | "grid"), path, tab);
                 if children.is_empty() { return None; }
                 let gap = params["gap"].as_str().filter(|s| matches!(*s, "none" | "sm" | "md" | "lg")).unwrap_or("md");
                 if kind == "card" {
@@ -759,6 +772,7 @@ fn render_modules(nodes: &Value, form: &str, depth: usize, cells: bool) -> Strin
                     format!("<div class=\"wh-m wh-container wh-{kind}{columns} wh-gap-{gap}\" data-type=\"{kind}\">{children}</div>")
                 }
             }
+            "tabs" => render_tabs(node, form, depth + 1, path, tab)?,
             _ => return None,
         };
         Some((kind, html))
@@ -785,6 +799,70 @@ fn render_modules(nodes: &Value, form: &str, depth: usize, cells: bool) -> Strin
         .collect()
 }
 
+fn render_tabs(node: &Value, form: &str, depth: usize, path: &str, tab: &str) -> Option<String> {
+    let labels = node["params"]["labels"].as_array()?;
+    let children = node["children"].as_array()?;
+    if children.is_empty() || labels.is_empty() {
+        return None;
+    }
+    let keys: Vec<_> = (0..labels.len())
+        .map(|index| {
+            node["params"]["keys"][index]
+                .as_str()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map_or_else(|| (index + 1).to_string(), str::to_owned)
+        })
+        .collect();
+    let tab = tab.trim();
+    let active = keys
+        .iter()
+        .position(|key| key == tab)
+        .or_else(|| {
+            let index = tab.parse::<usize>().ok()?.checked_sub(1)?;
+            (index < labels.len()).then_some(index)
+        })
+        .unwrap_or_default();
+    let pane = children.get(active).map_or_else(String::new, |child| {
+        render_modules(std::slice::from_ref(child), form, depth, false, path, tab)
+    });
+    if pane.is_empty() && labels.len() == 1 {
+        return None;
+    }
+    let mut html = String::from("<div class=\"wh-m wh-container wh-tabs\" data-type=\"tabs\">");
+    if labels.len() > 1 {
+        html.push_str("<nav class=\"wh-tabbar\" aria-label=\"子页\">");
+        for (index, (label, key)) in labels.iter().zip(&keys).enumerate() {
+            let label = escape_text(label.as_str().unwrap_or_default());
+            if index == active {
+                html.push_str(&format!(
+                    "<span class=\"wh-tab is-on\" aria-current=\"page\">{label}</span>"
+                ));
+            } else {
+                let suffix = if index == 0 {
+                    String::new()
+                } else {
+                    format!(
+                        "?{}",
+                        url::form_urlencoded::Serializer::new(String::new())
+                            .append_pair("tab", key)
+                            .finish()
+                    )
+                };
+                html.push_str(&format!(
+                    "<a class=\"wh-tab\" href=\"{path}{suffix}\">{label}</a>"
+                ));
+            }
+        }
+        html.push_str("</nav>");
+    }
+    if !pane.is_empty() {
+        html.push_str(&format!("<div class=\"wh-tabpanel\">{pane}</div>"));
+    }
+    html.push_str("</div>");
+    Some(html)
+}
+
 pub(super) fn csrf(token: &str, purpose: &[u8]) -> String {
     let mut mac =
         Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("HMAC accepts all key lengths");
@@ -795,6 +873,7 @@ pub(super) fn csrf(token: &str, purpose: &[u8]) -> String {
 pub(super) async fn submit(
     State(pool): State<PgPool>,
     Path((org, page)): Path<(String, String)>,
+    Query(view): Query<PageView>,
     headers: HeaderMap,
     Form(input): Form<HashMap<String, String>>,
 ) -> Response {
@@ -814,7 +893,15 @@ pub(super) async fn submit(
     }
     match save(&pool, token, &org, &page, input).await {
         Ok(StatusCode::SEE_OTHER) => {
-            private(Redirect::to(&format!("/departments/{org}/{page}?saved=1")))
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            query.append_pair("saved", "1");
+            if let Some(tab) = view.tab.as_deref().filter(|tab| !tab.is_empty()) {
+                query.append_pair("tab", tab);
+            }
+            private(Redirect::to(&format!(
+                "/departments/{org}/{page}?{}",
+                query.finish()
+            )))
         }
         Ok(status) => private(status),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
@@ -946,7 +1033,7 @@ mod tests {
             ),
             None
         );
-        let html = render_modules(&json!([wrapped]), "<form></form>", 0, false);
+        let html = render_modules(&[wrapped], "<form></form>", 0, false, "/example", "");
         assert!(
             html.contains("<div class=\"wh-cell\"><section class=\"wh-m wh-container wh-card\"")
         );

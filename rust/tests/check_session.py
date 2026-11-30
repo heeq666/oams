@@ -149,6 +149,20 @@ def verify(db, address, member, uploads):
            FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""", (page,),
     ).fetchone()[0]
     blocked_path = f"/departments/{org}/{blocked_page}"
+    db.execute(
+        """UPDATE oams.interfaces SET descriptor = jsonb_set(descriptor, '{modules}',
+            jsonb_build_array(jsonb_build_object('type', 'tabs',
+                'params', '{"labels":["概览","填报"],"keys":["overview","report"]}'::jsonb,
+                'children', jsonb_build_array(jsonb_build_object('type', 'note_block',
+                'params', jsonb_build_object('text', '概览说明'))) || (descriptor->'modules'))))
+            WHERE interface_id = %s""", (blocked_page,),
+    )
+    status, _, overview = request(address, "GET", blocked_path, cookie=cookie)
+    assert status == 200 and "概览说明" in overview.decode() and b"<form" not in overview
+    assert f'href="{blocked_path}?tab=report"' in overview.decode()
+    status, _, tab = request(address, "GET", blocked_path + "?tab=2", cookie=cookie)
+    assert status == 200 and b"<form" in tab and "概览说明" not in tab.decode()
+    blocked_path += "?tab=report"
     status, _, blocked_html = request(address, "GET", blocked_path, cookie=cookie)
     assert status == 200 and b'name="blocked_reason"' in blocked_html
     assert '<h3 class="wh-card-title">进度</h3>' in blocked_html.decode()
@@ -163,8 +177,9 @@ def verify(db, address, member, uploads):
     with_reason = {**blocked_form, "blocked_reason": "等待样品"}
     assert request(address, "POST", blocked_path, cookie=cookie,
                    form={**with_reason, "progress_value": "101"})[0] == 400
-    assert request(address, "POST", blocked_path, cookie=cookie,
-                   form={**with_reason, "progress_value": "45", "memo": "<复核中>"})[0] == 303
+    status, headers, _ = request(address, "POST", blocked_path, cookie=cookie,
+                                 form={**with_reason, "progress_value": "45", "memo": "<复核中>"})
+    assert status == 303 and headers["location"] == blocked_path.replace("?tab=", "?saved=1&tab=")
     assert db.execute(
         "SELECT status, blocked_reason, progress_value, extra FROM oams.interface_entries WHERE interface_id = %s", (blocked_page,),
     ).fetchall() == [("blocked", "等待样品", 45, {"stage": "卡住"})]
