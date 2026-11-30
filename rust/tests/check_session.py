@@ -614,6 +614,31 @@ def verify(db, address, member, uploads):
                        ("evidence", "text", "依据", {}))],
         "status_map": {"待办": "planned"}, "rules": {}, "meta": {"visibility": "department"},
     }
+    create_path = f"/departments/{org}/new"
+    create_form = {"csrf": admin_form["review_csrf"], "slug": "example", "name": "新版草稿",
+                   "descriptor_text": json.dumps({**definition, "org_unit_code": "DEMO"})}
+    assert request(address, "POST", create_path, cookie=outsider_cookie,
+                   form={**create_form, "csrf": submit_form["review_csrf"]})[0] == 404
+    assert request(address, "POST", create_path, cookie=cookie,
+                   form={**create_form, "descriptor_text": "{}"})[0] == 422
+    db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
+    try:
+        assert request(address, "POST", create_path, cookie=cookie, form=create_form)[0] == 503
+        assert db.execute(
+            "SELECT count(*) FROM oams.interfaces WHERE org_unit_id=%s AND slug='example' AND status='draft'",
+            (org,),
+        ).fetchone() == (0,)
+    finally:
+        db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
+    status, _, draft_body = request(address, "POST", create_path, cookie=cookie, form=create_form)
+    assert status == 201
+    draft_id = json.loads(draft_body)["interface_id"]
+    assert request(address, "POST", create_path, cookie=cookie, form=create_form)[0] == 409
+    assert db.execute("SELECT status, version_no, based_on FROM oams.interfaces WHERE interface_id=%s",
+                      (draft_id,)).fetchone() == ("draft", 2, page)
+    assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (page,)).fetchone() == ("active",)
+    assert db.execute("SELECT actor_member_id FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.created'",
+                      (draft_id,)).fetchall() == [(member,)]
     related = {**definition, "fields": [*definition["fields"], {
         "key": "link", "label": "关联记录", "type": "relation", "map_to": "parent_ref",
         "aggregatable": False, "example": "示例记录", "params": {"target": "example"},
@@ -761,7 +786,7 @@ def verify(db, address, member, uploads):
         (escalated,),
     ).fetchall() == [({"from": "department", "to": "company", "stage": "department",
                      "version_no": 1, "acting": "department"},)]
-    db.execute("UPDATE oams.interfaces SET status = 'draft' WHERE interface_id = %s", (page,))
+    db.execute("UPDATE oams.interfaces SET status = 'archived' WHERE interface_id = %s", (page,))
     assert request(address, "GET", page_path, cookie=cookie)[0] == 404
     assert request(address, "GET", groups["fill"], cookie=cookie)[0] == 404
     for _ in range(2):
@@ -796,7 +821,7 @@ def verify(db, address, member, uploads):
            VALUES (%s, '撤回不显示', %s, 'retracted', %s, now())""", (page, member, member),
     )
     reading_token = issue()[0]
-    for owner, slug, title, version in ((org, "example", "旧版正式记录", 2),
+    for owner, slug, title, version in ((org, "example", "旧版正式记录", 0),
                                         (department, "example", "其他部门记录", 1)):
         db.execute(
             """WITH old_page AS (

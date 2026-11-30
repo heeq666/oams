@@ -48,6 +48,10 @@ fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
         .route("/departments", get(pages::directory))
+        .route(
+            "/departments/{org}/new",
+            axum::routing::post(reviews::create_draft),
+        )
         .route("/reviews", get(reviews::queue))
         .route("/reviews/{page}/preview", get(reviews::preview))
         .route("/v1/collab/threads", get(collab::api_threads))

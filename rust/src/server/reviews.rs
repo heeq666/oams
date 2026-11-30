@@ -251,6 +251,162 @@ WHERE i.interface_id = $2::text::uuid AND i.org_unit_id = $3::text::uuid
 FOR UPDATE OF i";
 
 #[derive(Deserialize)]
+pub(super) struct NewDraft {
+    csrf: String,
+    slug: String,
+    name: String,
+    descriptor_text: String,
+    #[serde(default)]
+    position_id: String,
+    #[serde(default)]
+    based_on: String,
+}
+
+pub(super) async fn create_draft(
+    State(pool): State<PgPool>,
+    Path(org): Path<String>,
+    headers: HeaderMap,
+    Form(input): Form<NewDraft>,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if !canonical_uuid(&org) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    if !bool::from(
+        csrf(token, b"oams:page-form:v1")
+            .as_bytes()
+            .ct_eq(input.csrf.as_bytes()),
+    ) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let slug = input.slug.trim();
+    let name = input.name.trim();
+    let position = Some(input.position_id.trim()).filter(|value| !value.is_empty());
+    let basis = Some(input.based_on.trim()).filter(|value| !value.is_empty());
+    if slug.is_empty()
+        || slug.len() > 64
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        || name.is_empty()
+        || name.contains('\0')
+        || name.chars().count() > 120
+        || position.is_some_and(|id| !canonical_uuid(id))
+        || basis.is_some_and(|id| !canonical_uuid(id))
+    {
+        return private(StatusCode::BAD_REQUEST);
+    }
+    let Ok(definition) = serde_json::from_str(&input.descriptor_text) else {
+        return private(StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    let Ok(mut tx) = pool.begin().await else {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let digest = digest(token);
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}
+        SELECT ARRAY(SELECT org_code FROM oams.org_units WHERE status='active'),
+               ARRAY(SELECT position_code FROM oams.positions WHERE status='active'),
+               ARRAY(SELECT slug FROM oams.interfaces WHERE status='active' AND org_unit_id=o.org_unit_id)
+          FROM oams.org_units o CROSS JOIN member
+         WHERE o.org_unit_id=$2::text::uuid AND o.status='active' AND EXISTS (SELECT 1 FROM report_writer)
+           AND (EXISTS (SELECT 1 FROM company_admin) OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope))");
+    let (departments, positions, pages) =
+        match sqlx::query_as::<_, (Vec<String>, Vec<String>, Vec<String>)>(&query)
+            .bind(&digest)
+            .bind(&org)
+            .fetch_optional(&mut *tx)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => return private(StatusCode::NOT_FOUND),
+            Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+        };
+    if let Some(error) = draft_problems(&definition, &departments, &positions, &pages) {
+        return error;
+    }
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}
+        , candidate AS (
+            SELECT o.org_unit_id, m.member_id, COALESCE($7::text::uuid, live.interface_id) AS basis,
+                   (SELECT coalesce(max(i.version_no), 0) + 1 FROM oams.interfaces i
+                    WHERE i.org_unit_id=o.org_unit_id AND i.slug=$3) AS version
+            FROM oams.org_units o CROSS JOIN member m
+            LEFT JOIN oams.interfaces live ON live.org_unit_id=o.org_unit_id AND live.slug=$3 AND live.status='active'
+            WHERE o.org_unit_id=$2::text::uuid AND o.status='active' AND EXISTS (SELECT 1 FROM report_writer)
+              AND (EXISTS (SELECT 1 FROM company_admin) OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+              AND ($6::text IS NULL OR EXISTS (SELECT 1 FROM oams.positions p
+                   WHERE p.position_id=$6::text::uuid AND p.org_unit_id=o.org_unit_id AND p.status='active'))
+              AND ($7::text IS NULL OR EXISTS (SELECT 1 FROM oams.interfaces src
+                   WHERE src.interface_id=$7::text::uuid AND src.status='active' AND src.org_unit_id<>o.org_unit_id
+                   AND (src.visibility='public' OR EXISTS (SELECT 1 FROM company_admin)
+                     OR src.org_unit_id IN (SELECT org_unit_id FROM department_scope)
+                     OR EXISTS (SELECT 1 FROM oams.interface_access a WHERE a.owner_org_unit_id=src.org_unit_id
+                          AND a.slug=src.slug AND a.can_base AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)))))
+        ), created AS (
+            INSERT INTO oams.interfaces (org_unit_id, slug, name, schema_version, descriptor, position_id,
+                                         version_no, based_on, created_by, updated_by)
+            SELECT org_unit_id, $3, $4, ($5::text::jsonb)->>'schema_version', $5::text::jsonb,
+                   $6::text::uuid, version, basis, member_id, member_id FROM candidate
+            RETURNING interface_id, created_by, based_on, version_no
+        ), audited AS (
+            INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+            SELECT created_by, 'interface.created', 'interface', interface_id, '在部门工作台新建了页面草稿「' || $4 || '」',
+                   jsonb_build_object('slug', $3::text, 'version_no', version_no, 'based_on', based_on) FROM created
+        ) SELECT interface_id::text FROM created");
+    match sqlx::query_scalar::<_, String>(&query)
+        .bind(digest)
+        .bind(&org)
+        .bind(slug)
+        .bind(name)
+        .bind(definition.to_string())
+        .bind(position)
+        .bind(basis)
+        .fetch_optional(&mut *tx)
+        .await
+    {
+        Ok(Some(page)) => match tx.commit().await {
+            Ok(()) => private((
+                StatusCode::CREATED,
+                axum::Json(serde_json::json!({"interface_id": page})),
+            )),
+            Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+        },
+        Ok(None) => private(StatusCode::NOT_FOUND),
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+            private(StatusCode::CONFLICT)
+        }
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+fn draft_problems(
+    definition: &serde_json::Value,
+    departments: &[String],
+    positions: &[String],
+    pages: &[String],
+) -> Option<Response> {
+    let departments = departments.iter().map(String::as_str).collect();
+    let positions = positions.iter().map(String::as_str).collect();
+    let pages = pages.iter().map(String::as_str).collect();
+    let problems = oams_descriptor::check_structure_with_context(
+        definition,
+        oams_descriptor::ValidationContext {
+            departments: Some(&departments),
+            positions: Some(&positions),
+            pages: Some(&pages),
+            ..Default::default()
+        },
+    );
+    (!problems.is_empty()).then(|| {
+        private((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            axum::Json(serde_json::json!({"error": "页面定义未通过校验", "problems": problems})),
+        ))
+    })
+}
+
+#[derive(Deserialize)]
 pub(super) struct ReviewSubmission {
     review_csrf: String,
 }
@@ -333,25 +489,8 @@ async fn change_request(
         let Ok(definition) = serde_json::from_str(&definition) else {
             return private(StatusCode::UNPROCESSABLE_ENTITY);
         };
-        let departments = departments.iter().map(String::as_str).collect();
-        let positions = positions.iter().map(String::as_str).collect();
-        let pages = pages.iter().map(String::as_str).collect();
-        let problems = oams_descriptor::check_structure_with_context(
-            &definition,
-            oams_descriptor::ValidationContext {
-                departments: Some(&departments),
-                positions: Some(&positions),
-                pages: Some(&pages),
-                ..Default::default()
-            },
-        );
-        if !problems.is_empty() {
-            return private((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                axum::Json(serde_json::json!({
-                    "error": "页面定义未通过校验", "problems": problems,
-                })),
-            ));
+        if let Some(error) = draft_problems(&definition, &departments, &positions, &pages) {
+            return error;
         }
     }
     let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REQUEST_TRANSITION}");
