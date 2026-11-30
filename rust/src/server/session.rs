@@ -41,6 +41,9 @@ fn login_destination(next: Option<&str>) -> &str {
     if next == Some("/reviews") {
         return "/reviews";
     }
+    if next == Some("/collab") {
+        return "/collab";
+    }
     if let Some(path) = next
         && let Some(parts) = path.strip_prefix("/departments/")
         && let Some((org, page)) = parts.split_once('/')

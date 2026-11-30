@@ -6,7 +6,7 @@ use axum::{
     Form, Json,
     extract::{FromRequest, Multipart, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, header},
-    response::Response,
+    response::{Html, Redirect, Response},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -164,6 +164,48 @@ pub(super) async fn api_threads(State(pool): State<PgPool>, headers: HeaderMap) 
     }
 }
 
+pub(super) async fn browser_threads(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login?next=/collab"));
+    };
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{COLLAB_GRANTS}{VISIBLE_THREADS}");
+    let body = match sqlx::query_scalar::<_, String>(&query)
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(body)) => body,
+        Ok(None) => return private(Redirect::to("/login?next=/collab")),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let Ok(list) = serde_json::from_str::<Value>(&body) else {
+        return private(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let mut html = String::from(
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>协作室 · OAMS</title><main><a href=\"/departments\">部门页面</a><h1>协作室</h1><ul>",
+    );
+    let mut has_rooms = false;
+    for room in list["threads"].as_array().into_iter().flatten() {
+        let Some(id) = room["thread_id"].as_str().filter(|id| canonical_uuid(id)) else {
+            continue;
+        };
+        let title = super::pages::escape_text(room["title"].as_str().unwrap_or("会话"));
+        let unread = room["unread"].as_u64().unwrap_or(0);
+        has_rooms = true;
+        html.push_str(&format!("<li><a href=\"/collab/threads/{id}\">{title}</a>"));
+        if unread != 0 {
+            html.push_str(&format!(" · {unread} 条未读"));
+        }
+        html.push_str("</li>");
+    }
+    html.push_str("</ul>");
+    if !has_rooms {
+        html.push_str("<p>暂无会话</p>");
+    }
+    html.push_str("</main></html>");
+    private(Html(html))
+}
+
 pub(super) async fn image(
     State(pool): State<PgPool>,
     Path(path): Path<(String, String, String)>,
@@ -293,7 +335,15 @@ pub(super) async fn messages(
     let Some(token) = cookie(&headers) else {
         return private(StatusCode::UNAUTHORIZED);
     };
-    read_messages(&pool, (&kind, &thread), cursor, token, HUMAN_MEMBER, false).await
+    read_messages(
+        &pool,
+        (&kind, &thread),
+        cursor,
+        token,
+        HUMAN_MEMBER,
+        MessageView::Batch,
+    )
+    .await
 }
 
 pub(super) async fn ai_messages(
@@ -311,7 +361,7 @@ pub(super) async fn ai_messages(
         cursor,
         token,
         &ai_member_query(false),
-        false,
+        MessageView::Batch,
     )
     .await
 }
@@ -331,9 +381,35 @@ pub(super) async fn api_messages(
         cursor,
         token,
         &ai_member_query(false),
-        true,
+        MessageView::Api,
     )
     .await
+}
+
+pub(super) async fn browser_thread(
+    State(pool): State<PgPool>,
+    Path(thread): Path<String>,
+    Query(cursor): Query<Cursor>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login?next=/collab"));
+    };
+    read_messages(
+        &pool,
+        ("", &thread),
+        cursor,
+        token,
+        HUMAN_MEMBER,
+        MessageView::Browser,
+    )
+    .await
+}
+
+enum MessageView {
+    Batch,
+    Api,
+    Browser,
 }
 
 async fn read_messages(
@@ -342,12 +418,12 @@ async fn read_messages(
     cursor: Cursor,
     token: &str,
     member_query: &str,
-    compatible: bool,
+    view: MessageView,
 ) -> Response {
     if !canonical_uuid(thread) {
         return private(StatusCode::NOT_FOUND);
     }
-    let invalid_cursor = if compatible {
+    let invalid_cursor = if matches!(view, MessageView::Api) {
         StatusCode::UNPROCESSABLE_ENTITY
     } else {
         StatusCode::BAD_REQUEST
@@ -365,7 +441,7 @@ async fn read_messages(
     if wait > 10 || (wait > 0 && cursor.after_seq.is_none()) {
         return private(invalid_cursor);
     }
-    let header = if compatible {
+    let header = if !matches!(view, MessageView::Batch) {
         COMPAT_HEADER
     } else {
         "SELECT NULL::text AS header"
@@ -404,7 +480,10 @@ async fn read_messages(
         if !messages.is_empty() || remaining.is_zero() {
             return if let Some(header) = header {
                 match serde_json::from_str::<Value>(&header) {
-                    Ok(thread) => private(Json(json!({"thread": thread, "messages": messages}))),
+                    Ok(info) if matches!(view, MessageView::Browser) => {
+                        render_thread(thread, token, &info, &messages)
+                    }
+                    Ok(info) => private(Json(json!({"thread": info, "messages": messages}))),
                     Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
                 }
             } else {
@@ -413,6 +492,48 @@ async fn read_messages(
         }
         sleep(remaining.min(Duration::from_secs(1))).await;
     }
+}
+
+fn render_thread(thread: &str, token: &str, info: &Value, messages: &[Value]) -> Response {
+    use super::pages::escape_text;
+    let title = escape_text(info["title"].as_str().unwrap_or("会话"));
+    let mut html = format!(
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{title} · OAMS</title><main><a href=\"/collab\">协作室</a><h1>{title}</h1>"
+    );
+    if let Some(seq) = messages
+        .first()
+        .and_then(|message| message["seq"].as_i64())
+        .filter(|seq| *seq > 1)
+    {
+        html.push_str(&format!("<a href=\"?before_seq={seq}\">更早的消息</a>"));
+    }
+    if messages.is_empty() {
+        html.push_str("<p>暂无消息</p>");
+    }
+    for message in messages {
+        let author = escape_text(message["author_name"].as_str().unwrap_or("系统"));
+        let text = escape_text(message["body"].as_str().unwrap_or_default()).replace('\n', "<br>");
+        html.push_str(&format!("<article><strong>{author}</strong>"));
+        if message["author_kind"] == "agent" {
+            let model = escape_text(message["agent_model"].as_str().unwrap_or_default());
+            html.push_str(&format!(" · AI 代发 {model}"));
+        }
+        html.push_str(&format!("<p>{text}</p>"));
+        for attachment in message["attachments"].as_array().into_iter().flatten() {
+            if let Some(id) = attachment["file_id"]
+                .as_str()
+                .filter(|id| canonical_uuid(id))
+            {
+                html.push_str(&format!(
+                    "<p><a href=\"/collab/images/{id}\">查看图片</a></p>"
+                ));
+            }
+        }
+        html.push_str("</article>");
+    }
+    let csrf = csrf(token, b"oams:collab-form:v1");
+    html.push_str(&format!("<form method=\"post\" action=\"/collab/threads/{thread}\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>消息 <textarea name=\"body\" maxlength=\"4000\"></textarea></label><label>图片 <input type=\"file\" name=\"image\" accept=\"image/png,image/jpeg,image/webp\"></label><button type=\"submit\">发送</button></form></main></html>"));
+    private(Html(html))
 }
 
 #[derive(Deserialize)]
@@ -613,13 +734,35 @@ pub(super) async fn send(
     Path((kind, thread)): Path<(String, String)>,
     request: Request,
 ) -> Response {
+    send_browser_message(&pool, &kind, &thread, request).await
+}
+
+pub(super) async fn browser_send(
+    State(pool): State<PgPool>,
+    Path(thread): Path<String>,
+    request: Request,
+) -> Response {
+    let response = send_browser_message(&pool, "", &thread, request).await;
+    if response.status().is_success() {
+        private(Redirect::to(&format!("/collab/threads/{thread}")))
+    } else {
+        response
+    }
+}
+
+async fn send_browser_message(
+    pool: &PgPool,
+    kind: &str,
+    thread: &str,
+    request: Request,
+) -> Response {
     let Some(token) = cookie(request.headers()).map(str::to_owned) else {
         return private(StatusCode::UNAUTHORIZED);
     };
-    if !canonical_uuid(&thread) {
+    if !canonical_uuid(thread) {
         return private(StatusCode::NOT_FOUND);
     }
-    let (input, attachment) = match browser_message(request, &pool).await {
+    let (input, attachment) = match browser_message(request, pool).await {
         Ok(input) => input,
         Err(status) => return private(status),
     };
@@ -628,8 +771,8 @@ pub(super) async fn send(
         return private(StatusCode::FORBIDDEN);
     }
     send_message(
-        &pool,
-        Destination::Existing(&kind, &thread),
+        pool,
+        Destination::Existing(kind, thread),
         &token,
         Outgoing {
             body: &input.body,

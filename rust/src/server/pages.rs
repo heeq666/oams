@@ -103,7 +103,7 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let mut content = String::from(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>部门页面 · OAMS</title><main><h1>部门页面</h1>",
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>部门页面 · OAMS</title><main><h1>部门页面</h1><a href=\"/collab\">协作室</a>",
     );
     if rows.is_empty() {
         content.push_str("<p>暂无可访问的发布页</p>");

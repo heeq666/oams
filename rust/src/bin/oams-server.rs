@@ -51,6 +51,13 @@ fn router(pool: PgPool) -> Router {
         .route("/reviews", get(reviews::queue))
         .route("/reviews/{page}/preview", get(reviews::preview))
         .route("/v1/collab/threads", get(collab::api_threads))
+        .route("/collab", get(collab::browser_threads))
+        .route(
+            "/collab/threads/{thread}",
+            get(collab::browser_thread)
+                .post(collab::browser_send)
+                .layer(axum::extract::DefaultBodyLimit::max(5_300_000)),
+        )
         .route("/collab/images/{file}", get(collab::legacy_image))
         .route(
             "/v1/collab/messages",

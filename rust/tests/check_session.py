@@ -215,11 +215,18 @@ def verify(db, address, member, uploads):
     status, _, body = request(address, "GET", messages_path, cookie=outsider_cookie)
     assert status == 200 and [item["body"] for item in json.loads(body)] == ["示例消息"]
     assert json.loads(body)[0]["attachments"][0]["url"] == image_path
+    browser_path = f"/collab/threads/{thread}"
+    status, _, rooms_page = request(address, "GET", "/collab", cookie=cookie)
+    assert status == 200 and browser_path.encode() in rooms_page
+    status, _, thread_page = request(address, "GET", browser_path, cookie=cookie)
+    assert status == 200 and "示例消息" in thread_page.decode() and legacy_image.encode() in thread_page
+    browser_csrf = re.search(rb'name="csrf" value="([a-f0-9]+)"', thread_page).group(1).decode()
     assert json.loads(request(address, "GET", messages_path + "?before_seq=1", cookie=cookie)[2]) == []
     stranger = db.execute(
         "INSERT INTO oams.workforce_members (employee_code, display_name, employment_status) VALUES ('OTHER002', '非会话成员', 'active') RETURNING member_id",
     ).fetchone()[0]
     stranger_token, _ = issue(for_member=stranger)
+    assert request(address, "GET", browser_path, cookie=f"oams_session={stranger_token}")[0] == 404
     assert request(address, "GET", legacy_image, cookie=f"oams_session={stranger_token}")[0] == 404
     assert request(address, "GET", image_path, cookie=f"oams_session={stranger_token}")[0] == 404
     assert request(address, "GET", messages_path, cookie=f"oams_session={stranger_token}")[0] == 404
@@ -249,8 +256,14 @@ def verify(db, address, member, uploads):
     assert request(address, "POST", groups["fill"], cookie=cookie, form=browser_form, image=b"invalid")[0] == 400
     assert request(address, "POST", groups["fill"], cookie=cookie, form=browser_form, image=png)[0] == 201
     assert request(address, "POST", groups["fill"], cookie=cookie, form=browser_form, image=png)[0] == 200
+    fill_browser = f'/collab/threads/{groups["fill"].split("/")[-2]}'
+    status, headers, _ = request(address, "POST", fill_browser, cookie=cookie,
+                                  form={"csrf": browser_csrf, "body": "网页发送示例"})
+    assert status == 303 and headers["location"] == fill_browser
+    assert "网页发送示例" in request(address, "GET", fill_browser, cookie=cookie)[2].decode()
     status, _, batch = request(address, "GET", groups["fill"], cookie=cookie)
-    attachment = json.loads(batch)[-1]["attachments"][0]
+    attachment, = (attachment for message in json.loads(batch)
+                   for attachment in message["attachments"] if attachment["filename"] == "browser.png")
     assert status == 200 and attachment["filename"] == "browser.png"
     assert request(address, "GET", attachment["url"], cookie=cookie)[2] == png
     wrong_thread_image = groups["fill"].removesuffix("/messages") + f"/images/{file_id}"
