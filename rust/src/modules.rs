@@ -1,9 +1,12 @@
-use super::{fields::truthy, module_path};
+use super::{fields::truthy, module_path, nonblank};
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 
-const CONTAINERS: &str = "columns rows grid card tabs divider spacer page_nav";
-const LEAVES: &str = "progress_row table sub_list timeline blocker_list metric_input evidence_gallery image_block metric_card metric_grid flow_strip status_chart rank_list activity_feed record_list board notice_rule record_detail note_block embed_frame steps lookup_box external_lookup";
 const ALLOWED_CONTAINER_KEYS: &str = "key type order children params module_version";
+static REGISTRY: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../module-registry.json"))
+        .expect("模块注册表必须是合法 JSON")
+});
 
 fn contains(words: &str, word: &str) -> bool {
     words.split_ascii_whitespace().any(|item| item == word)
@@ -27,11 +30,11 @@ fn walk(nodes: &[Value], prefix: &str, depth: usize, problems: &mut Vec<Value>) 
         };
         let path = module_path(prefix, node, index);
         let kind = node.get("type").and_then(Value::as_str).unwrap_or_default();
-        let container = contains(CONTAINERS, kind);
-        if !container && !contains(LEAVES, kind) {
+        let Some(spec) = REGISTRY.get(kind) else {
             problems.push(json!(["MODULE_NOT_WHITELISTED", path]));
             continue;
-        }
+        };
+        let container = spec["layer"] == "container";
         let level = depth + usize::from(container && !matches!(kind, "page_nav" | "tabs"));
         if container && level > 2 {
             problems.push(json!(["LAYOUT_TOO_DEEP", path]));
@@ -42,6 +45,21 @@ fn walk(nodes: &[Value], prefix: &str, depth: usize, problems: &mut Vec<Value>) 
         let params = node.get("params").filter(|value| !value.is_null());
         if params.is_some_and(|value| !value.is_object()) {
             problems.push(json!(["DATA_RULE_VIOLATION", format!("{path}.params")]));
+        }
+        if let Some(rules) = spec["params"].as_object() {
+            for (name, rule) in rules {
+                let nested = params.and_then(|params| params.get(name));
+                if nested
+                    .or_else(|| node.get(name))
+                    .is_some_and(|value| !param_matches(rule, value))
+                {
+                    let section = if nested.is_some() { ".params" } else { "" };
+                    problems.push(json!([
+                        "DATA_RULE_VIOLATION",
+                        format!("{path}{section}.{name}")
+                    ]));
+                }
+            }
         }
         let children = node.get("children").filter(|value| !value.is_null());
         if !container {
@@ -78,6 +96,42 @@ fn walk(nodes: &[Value], prefix: &str, depth: usize, problems: &mut Vec<Value>) 
             Some(_) => problems.push(json!(["DATA_RULE_VIOLATION", format!("{path}.children")])),
             None => {}
         }
+    }
+}
+
+fn param_matches(rule: &Value, value: &Value) -> bool {
+    match rule["type"].as_str() {
+        Some("int") => {
+            (value.is_i64() || value.is_u64())
+                && value.as_f64().is_some_and(|number| {
+                    rule["minimum"]
+                        .as_f64()
+                        .is_none_or(|minimum| number >= minimum)
+                        && rule["maximum"]
+                            .as_f64()
+                            .is_none_or(|maximum| number <= maximum)
+                })
+        }
+        Some("number") => value.is_number(),
+        Some("str") => {
+            value.is_string()
+                && rule["choices"]
+                    .as_array()
+                    .is_none_or(|choices| choices.is_empty() || choices.contains(value))
+        }
+        Some("bool") => value.is_boolean(),
+        Some("list[str]") => value
+            .as_array()
+            .is_some_and(|items| items.iter().all(Value::is_string)),
+        Some("list[{key,label}]") => value.as_array().is_some_and(|items| {
+            items.iter().all(|item| {
+                item.get("key").and_then(nonblank).is_some()
+                    && item
+                        .get("label")
+                        .is_none_or(|label| label.is_null() || label.is_string())
+            })
+        }),
+        _ => true,
     }
 }
 

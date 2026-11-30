@@ -11,15 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
 from oams import descriptor, modules as module_rules
-
-MODULE_TREE_MESSAGES = (
-    "must be a list of module objects", "must contain at least one module",
-    "module must be an object", "was retired in schema", "is not a registered module",
-    "exceeds the limit of", ".params: must be an object", "container may only carry",
-    "a container must not reference data", "a container must not carry literal text",
-    "cannot hold children; only containers can",
-    "does not satisfy module_version",
-)
+from export_module_registry import registry_text
 
 
 class Issues(descriptor._Problems):
@@ -42,16 +34,24 @@ def expected(document):
     descriptor._check_v01_only_legacy(problems, document, version)
     if version != "0.1":
         for message in module_rules.validate_module_tree(document.get("modules")):
-            if any(fragment in message for fragment in MODULE_TREE_MESSAGES):
-                code, detail = message.split("] ", 1)
-                path, _ = detail.split(": ", 1)
-                problems.append([code[1:], path])
+            code, detail = message.split("] ", 1)
+            path, _ = detail.split(": ", 1)
+            problems.append([code[1:], path])
     return problems
 
 
 def cases():
     for value in (None, [], 1, True, "页面", {}):
         yield repr(value), value
+    for kind, spec in module_rules.MODULE_REGISTRY.items():
+        for name, rule in spec.params.items():
+            if not isinstance(rule, dict):
+                continue
+            for value in (None, False, 1, 0.5, "示例", [], ["标题"], [{"key": "title"}], {}):
+                flat = {"type": kind, name: value}
+                nested = {"type": kind, name: rule.get("default"), "params": {name: value}}
+                for node in (flat, nested):
+                    yield f"{kind}.{name} {node!r}", {"schema_version": "0.2", "modules": [node]}
     for path in sorted((ROOT / "examples").glob("*.yaml")):
         page = yaml.safe_load(path.read_text(encoding="utf-8"))
         yield path.name, page
@@ -108,6 +108,8 @@ def cases():
 
 
 def main(binary):
+    if (ROOT / "rust/module-registry.json").read_text(encoding="utf-8") != registry_text():
+        raise SystemExit("模块注册表已变化，请重新运行 rust/export_module_registry.py")
     if {spec.version for spec in module_rules.MODULE_REGISTRY.values()} != {"1.0"}:
         raise SystemExit("模块的实际版本已变化，需更新 Rust 版本校验")
     samples = list(cases())
