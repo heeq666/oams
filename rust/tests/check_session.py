@@ -311,6 +311,25 @@ def verify(db, address, member, uploads):
     status, _, body = request(address, "GET", ai_path, bearer=ai_token)
     assert status == 200 and [item["seq"] for item in json.loads(body)] == [1, 2, 3, 4]
     assert [item["reply_to_seq"] for item in json.loads(body)] == [None, 1, None, 2]
+    from oams.mcp.live import LiveConfig, OamsLive
+
+    current_client = OamsLive(LiveConfig(f"http://{address}", ai_token, uploads / "unused.json"))
+    batch = current_client.collab_messages(str(thread), after_seq=1, limit=2)
+    assert batch["thread"] == {"thread_id": str(thread), "kind": "dm", "kind_label": "私聊",
+                               "title": "其他部门成员", "subtitle": "", "member_count": None}
+    assert [item["seq"] for item in batch["messages"]] == [2, 3]
+    assert batch["messages"][0]["author_id"] == str(member)
+    for kind, title, subtitle, count in (("manage", "其他部门", "", 1),
+                                         ("fill", "<示例页面>", "示例组织", 0)):
+        group = groups[kind].split("/")[-2]
+        batch = current_client.collab_messages(group, limit=1)
+        assert batch["thread"]["kind"] == kind
+        assert (batch["thread"]["title"], batch["thread"]["subtitle"],
+                batch["thread"]["member_count"]) == (title, subtitle, count)
+        assert len(batch["messages"]) == 1
+    compat_path = f"/v1/collab/threads/{thread}/messages"
+    assert request(address, "GET", compat_path + "?after_seq=-1", bearer=ai_token)[0] == 422
+    assert request(address, "GET", compat_path, bearer=stranger_ai)[0] == 404
     assert json.loads(body)[-1]["mentions"] == [str(outsider), str(member)]
     for cursor, expected in (("after_seq=1&limit=2", [2, 3]), ("after_seq=3&limit=2", [4]),
                              ("before_seq=4&limit=2", [2, 3]), ("limit=2", [3, 4])):

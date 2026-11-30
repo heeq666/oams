@@ -20,7 +20,7 @@ use tokio::time::{Duration, Instant, sleep};
 const THREAD_ACCESS: &str = "
     FROM oams.collab_threads t CROSS JOIN member m
     LEFT JOIN oams.interfaces i ON i.interface_id = t.interface_id AND i.status = 'active'
-    WHERE t.thread_id = $2::text::uuid AND t.status = 'active' AND t.kind = $3
+    WHERE t.thread_id = $2::text::uuid AND t.status = 'active' AND ($3 = '' OR t.kind = $3)
       AND (CASE t.kind
         WHEN 'dm' THEN m.member_id IN (t.member_a, t.member_b)
         WHEN 'manage' THEN EXISTS (SELECT 1 FROM company_admin) OR t.org_unit_id IN (SELECT org_unit_id FROM administered)
@@ -43,12 +43,12 @@ const MESSAGE_BATCH: &str = "
 SELECT COALESCE(jsonb_agg(to_jsonb(message) ORDER BY message.seq)
        FILTER (WHERE message.message_id IS NOT NULL), '[]'::jsonb)::text
 FROM thread LEFT JOIN LATERAL (
-    SELECT m.message_id, m.seq, m.body, m.created_at, m.reply_to_seq, m.mentions,
+    SELECT m.message_id, m.thread_id, m.author_id, m.seq, m.body, m.created_at, m.reply_to_seq, m.mentions,
            m.author_kind, m.agent_model, w.display_name AS author_name,
            CASE WHEN f.file_id IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(
                jsonb_build_object('file_id', f.file_id, 'filename', f.filename,
                    'content_type', f.content_type, 'byte_size', f.byte_size,
-                   'url', $5::text || $3 || '/' || $2 || '/images/' || f.file_id::text))
+                    'url', $5::text || thread.kind || '/' || $2 || '/images/' || f.file_id::text))
            END AS attachments
     FROM oams.collab_messages m
     LEFT JOIN oams.workforce_members w ON w.member_id = m.author_id
@@ -58,7 +58,25 @@ FROM thread LEFT JOIN LATERAL (
 const MESSAGES_AFTER: &str = " AND m.seq > $4::bigint ORDER BY m.seq ASC";
 const MESSAGES_BEFORE: &str = " AND m.seq < $4::bigint ORDER BY m.seq DESC";
 const MESSAGES_LATEST: &str = " AND $4::bigint IS NULL ORDER BY m.seq DESC";
-const MESSAGE_BATCH_END: &str = " LIMIT $6) message ON true GROUP BY thread.thread_id";
+const MESSAGE_BATCH_END: &str = " LIMIT $6) message ON true GROUP BY thread.thread_id, thread.kind";
+
+const COMPAT_HEADER: &str = "
+SELECT jsonb_build_object('thread_id', t.thread_id, 'kind', t.kind,
+  'kind_label', CASE t.kind WHEN 'dm' THEN '私聊' WHEN 'manage' THEN '管理群' ELSE '交流群' END,
+  'title', CASE t.kind WHEN 'dm' THEN COALESCE(peer.display_name, '私聊')
+                       WHEN 'manage' THEN COALESCE(dept.name, '管理群')
+                       ELSE COALESCE(i.name, '交流群') END,
+  'subtitle', CASE WHEN t.kind = 'fill' THEN COALESCE(dept.name, '') ELSE '' END,
+  'member_count', CASE WHEN t.kind <> 'dm' THEN (
+      SELECT count(DISTINCT a.member_id) FROM oams.position_assignments a JOIN oams.positions p USING (position_id)
+      WHERE p.org_unit_id = dept.org_unit_id AND a.status IN ('active', 'scheduled')
+        AND a.starts_at <= now() AND (a.ends_at IS NULL OR now() < a.ends_at)
+        AND (t.kind = 'manage' OR i.position_id IS NULL OR p.position_id = i.position_id)
+  ) END)::text
+FROM thread allowed JOIN oams.collab_threads t USING (thread_id) CROSS JOIN member m
+LEFT JOIN oams.interfaces i ON i.interface_id = t.interface_id
+LEFT JOIN oams.org_units dept ON dept.org_unit_id = CASE WHEN t.kind = 'manage' THEN t.org_unit_id ELSE i.org_unit_id END
+LEFT JOIN oams.workforce_members peer ON peer.member_id = CASE WHEN t.member_a = m.member_id THEN t.member_b ELSE t.member_a END";
 
 const AI_MEMBER: &str = "
 WITH RECURSIVE member AS (
@@ -195,7 +213,7 @@ pub(super) async fn messages(
     let Some(token) = cookie(&headers) else {
         return private(StatusCode::UNAUTHORIZED);
     };
-    read_messages(&pool, (&kind, &thread), cursor, token, HUMAN_MEMBER).await
+    read_messages(&pool, (&kind, &thread), cursor, token, HUMAN_MEMBER, false).await
 }
 
 pub(super) async fn ai_messages(
@@ -213,6 +231,27 @@ pub(super) async fn ai_messages(
         cursor,
         token,
         &ai_member_query(false),
+        false,
+    )
+    .await
+}
+
+pub(super) async fn api_messages(
+    State(pool): State<PgPool>,
+    Path(thread): Path<String>,
+    Query(cursor): Query<Cursor>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    read_messages(
+        &pool,
+        ("", &thread),
+        cursor,
+        token,
+        &ai_member_query(false),
+        true,
     )
     .await
 }
@@ -223,25 +262,38 @@ async fn read_messages(
     cursor: Cursor,
     token: &str,
     member_query: &str,
+    compatible: bool,
 ) -> Response {
     if !canonical_uuid(thread) {
         return private(StatusCode::NOT_FOUND);
     }
+    let invalid_cursor = if compatible {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::BAD_REQUEST
+    };
     let (order, boundary) = match (cursor.after_seq, cursor.before_seq) {
         (Some(seq), None) => (MESSAGES_AFTER, Some(seq)),
         (None, Some(seq)) => (MESSAGES_BEFORE, Some(seq)),
         (None, None) => (MESSAGES_LATEST, None),
-        (Some(_), Some(_)) => return private(StatusCode::BAD_REQUEST),
+        (Some(_), Some(_)) => return private(invalid_cursor),
     };
     if boundary.is_some_and(|seq| seq < 0) {
-        return private(StatusCode::BAD_REQUEST);
+        return private(invalid_cursor);
     }
     let wait = cursor.wait_seconds.unwrap_or(0);
     if wait > 10 || (wait > 0 && cursor.after_seq.is_none()) {
-        return private(StatusCode::BAD_REQUEST);
+        return private(invalid_cursor);
     }
+    let header = if compatible {
+        COMPAT_HEADER
+    } else {
+        "SELECT NULL::text AS header"
+    };
     let query = format!(
-        "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS}, thread AS (SELECT t.thread_id {THREAD_ACCESS}) {MESSAGE_BATCH}{order}{MESSAGE_BATCH_END}"
+        "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS}, thread AS (SELECT t.thread_id, t.kind {THREAD_ACCESS}),
+          batch(messages) AS ({MESSAGE_BATCH}{order}{MESSAGE_BATCH_END})
+          SELECT batch.messages, header.value FROM batch CROSS JOIN LATERAL ({header}) header(value)"
     );
     let prefix = if member_query == HUMAN_MEMBER {
         "/experimental/collab/"
@@ -251,7 +303,7 @@ async fn read_messages(
     let token_digest = digest(token);
     let deadline = Instant::now() + Duration::from_secs(wait);
     loop {
-        let body = match sqlx::query_scalar::<_, String>(&query)
+        let (body, header) = match sqlx::query_as::<_, (String, Option<String>)>(&query)
             .bind(&token_digest)
             .bind(thread)
             .bind(kind)
@@ -270,7 +322,14 @@ async fn read_messages(
         };
         let remaining = deadline.saturating_duration_since(Instant::now());
         if !messages.is_empty() || remaining.is_zero() {
-            return private(Json(messages));
+            return if let Some(header) = header {
+                match serde_json::from_str::<Value>(&header) {
+                    Ok(thread) => private(Json(json!({"thread": thread, "messages": messages}))),
+                    Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+                }
+            } else {
+                private(Json(messages))
+            };
         }
         sleep(remaining.min(Duration::from_secs(1))).await;
     }
