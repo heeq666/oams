@@ -17,31 +17,41 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let command = args.next();
     let rest: Vec<_> = args.collect();
-    let known_page_slugs: Option<HashSet<_>> = match rest.as_slice() {
-        [flag, slugs]
-            if command.as_deref() == Some("check-structure") && flag == "--known-pages" =>
-        {
-            Some(
-                serde_json::from_str::<Vec<String>>(slugs)?
-                    .into_iter()
-                    .collect(),
+    let mut lists = std::collections::HashMap::new();
+    for pair in rest.chunks(2) {
+        let [flag, values] = pair else {
+            return Err("清单必须是 JSON 字符串数组".into());
+        };
+        if command.as_deref() != Some("check-structure")
+            || !matches!(
+                flag.as_str(),
+                "--known-pages" | "--known-departments" | "--known-positions"
             )
+            || lists.contains_key(flag.as_str())
+        {
+            return Err("未知或重复的清单选项".into());
         }
-        [] => None,
-        _ => {
-            return Err(
-                "已发布页面清单用法：check-structure --known-pages '[\"page-slug\"]'".into(),
-            );
-        }
+        lists.insert(flag.as_str(), serde_json::from_str::<Vec<String>>(values)?);
+    }
+    let collect = |flag| {
+        lists
+            .get(flag)
+            .map(|values| values.iter().map(String::as_str).collect::<HashSet<_>>())
     };
-    let pages = known_page_slugs
-        .as_ref()
-        .map(|slugs| slugs.iter().map(String::as_str).collect());
+    let (pages, departments, positions) = (
+        collect("--known-pages"),
+        collect("--known-departments"),
+        collect("--known-positions"),
+    );
     let check: Box<dyn Fn(&Value) -> Value> = match command.as_deref() {
         Some("check-structure") => Box::new(|doc| {
-            Value::Array(oams_descriptor::check_structure_with_pages(
+            Value::Array(oams_descriptor::check_structure_with_context(
                 doc,
-                pages.as_ref(),
+                oams_descriptor::ValidationContext {
+                    pages: pages.as_ref(),
+                    departments: departments.as_ref(),
+                    positions: positions.as_ref(),
+                },
             ))
         }),
         Some("check-review-stage") => Box::new(|input| {

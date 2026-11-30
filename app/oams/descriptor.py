@@ -257,14 +257,14 @@ def _check_department(problems: _Problems, descriptor: dict,
                       known_position_codes: set[str] | None) -> None:
     if known_org_unit_codes is not None:
         code = descriptor.get("org_unit_code")
-        if code is not None and code not in known_org_unit_codes:
+        if code is not None and (not isinstance(code, str) or code not in known_org_unit_codes):
             problems.add("DATA_RULE_VIOLATION", "org_unit_code", f"unknown department {code!r}")
     positions = descriptor.get("position_codes") or []
     if not isinstance(positions, list) or not positions:
         problems.add("DATA_RULE_VIOLATION", "position_codes", "must list at least one position")
     elif known_position_codes is not None:
         for position in positions:
-            if position not in known_position_codes:
+            if not isinstance(position, str) or position not in known_position_codes:
                 problems.add("DATA_RULE_VIOLATION", "position_codes", f"unknown position {position!r}")
 
 

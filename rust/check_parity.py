@@ -19,14 +19,14 @@ class Issues(descriptor._Problems):
         self.append([code, path])
 
 
-def expected(document, known_page_slugs=None):
+def expected(document, known_page_slugs=None, *, departments=None, positions=None):
     if not isinstance(document, dict):
         assert descriptor.validate_descriptor(document) == ["descriptor must be a JSON object"]
         return ["NOT_OBJECT"]
     problems = Issues(coded=True)
     version = descriptor._check_schema_version(problems, document.get("schema_version"))
     descriptor._check_required_keys(problems, document)
-    descriptor._check_department(problems, document, None, None)
+    descriptor._check_department(problems, document, departments, positions)
     fields, field_keys, _, mapped = descriptor._check_fields(
         problems, document, version, True, known_page_slugs)
     descriptor._check_status_map(problems, document)
@@ -252,6 +252,22 @@ def main(binary):
         if actual != reference:
             raise SystemExit(f"关联字段校验结果不一致：{pages!r}")
     print(f"{2 * len(relation_cases)} 个发布页关联校验与 Python 一致")
+    org_cases = [{"schema_version": "0.2", "org_unit_code": org, "position_codes": positions}
+                 for org in ("OPS", "OTHER", None, {})
+                 for positions in (["LEAD"], ["UNKNOWN", [], "LEAD"], [])]
+    for departments, positions in (([], []), (["OPS"], ["LEAD"])):
+        result = subprocess.run(
+            [str(Path(binary).resolve()), "check-structure", "--known-departments",
+             json.dumps(departments), "--known-positions", json.dumps(positions)],
+            input="".join(json.dumps(document) + "\n" for document in org_cases),
+            encoding="utf-8", capture_output=True, check=True,
+        )
+        actual = [sorted(json.loads(line), key=repr) for line in result.stdout.splitlines()]
+        reference = [sorted(expected(doc, departments=set(departments), positions=set(positions)), key=repr)
+                     for doc in org_cases]
+        if actual != reference:
+            raise SystemExit("部门和岗位校验结果不一致")
+    print(f"{2 * len(org_cases)} 个部门和岗位校验与 Python 一致")
     review_cases = [
         {"descriptor": document, "cross_department": cross_department}
         for document in (None, [], {}, {"visibility": "public"},

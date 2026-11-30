@@ -33,13 +33,20 @@ const CURRENT_ONLY_KEYS: [&str; 5] = [
 
 /// 检查文档结构、状态映射和记录流转声明，供迁移对照使用。
 pub fn check_structure(document: &Value) -> Vec<Value> {
-    check_structure_with_pages(document, None)
+    check_structure_with_context(document, ValidationContext::default())
 }
 
-/// `None` 表示未提供发布页清单；空清单表示本部门尚无发布页。
-pub fn check_structure_with_pages(
+/// `None` 表示不核对该清单；空集合表示该清单没有任何有效项目。
+#[derive(Default)]
+pub struct ValidationContext<'a> {
+    pub departments: Option<&'a HashSet<&'a str>>,
+    pub positions: Option<&'a HashSet<&'a str>>,
+    pub pages: Option<&'a HashSet<&'a str>>,
+}
+
+pub fn check_structure_with_context(
     document: &Value,
-    known_page_slugs: Option<&HashSet<&str>>,
+    context: ValidationContext<'_>,
 ) -> Vec<Value> {
     let Some(object) = document.as_object() else {
         return vec![json!("NOT_OBJECT")];
@@ -58,14 +65,25 @@ pub fn check_structure_with_pages(
             problems.push(json!(["DATA_RULE_VIOLATION", key]));
         }
     }
-    if !object
-        .get("position_codes")
-        .and_then(Value::as_array)
-        .is_some_and(|positions| !positions.is_empty())
+    if let Some(known) = context.departments
+        && let Some(code) = object.get("org_unit_code").filter(|code| !code.is_null())
+        && !code.as_str().is_some_and(|code| known.contains(code))
     {
-        problems.push(json!(["DATA_RULE_VIOLATION", "position_codes"]));
+        problems.push(json!(["DATA_RULE_VIOLATION", "org_unit_code"]));
     }
-    fields::check(object, known_page_slugs, &mut problems);
+    match object.get("position_codes").and_then(Value::as_array) {
+        Some(positions) if !positions.is_empty() => {
+            if let Some(known) = context.positions {
+                for position in positions {
+                    if !position.as_str().is_some_and(|code| known.contains(code)) {
+                        problems.push(json!(["DATA_RULE_VIOLATION", "position_codes"]));
+                    }
+                }
+            }
+        }
+        _ => problems.push(json!(["DATA_RULE_VIOLATION", "position_codes"])),
+    }
+    fields::check(object, context.pages, &mut problems);
 
     let status_map = object.get("status_map").and_then(Value::as_object);
     match status_map {
