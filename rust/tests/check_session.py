@@ -130,6 +130,53 @@ def verify(db, address, member):
     outsider_csrf = hmac.digest(outsider_token.encode(), b"oams:interface-form:v1", "sha256").hex()
     assert request(address, "POST", page_path, cookie=outsider_cookie, form={**form, "csrf": outsider_csrf})[0] == 403
     assert db.execute("SELECT count(*) FROM oams.interface_entries WHERE interface_id = %s", (page,)).fetchone()[0] == 1
+    # 故意让审计写入失败，验证记录不会单独落库。
+    db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
+    try:
+        assert request(address, "POST", page_path, cookie=cookie, form=form)[0] == 503
+        assert db.execute(
+            "SELECT count(*) FROM oams.interface_entries WHERE interface_id = %s", (page,),
+        ).fetchone()[0] == 1
+    finally:
+        db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
+    pending = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor, review_stage)
+           VALUES (%s, 'pending-example', '待审示例', 'pending', '0.2', '{}', 'company') RETURNING interface_id""",
+        (org,),
+    ).fetchone()[0]
+    review_path = f"/reviews/{pending}/reject"
+    review_purpose = b"oams:review-form:v1"
+    review_form = {"csrf": hmac.digest(token.encode(), review_purpose, "sha256").hex(),
+                   "note": "补充处理依据", "reason_code": "DATA_RULE_VIOLATION"}
+    outside_review = {**review_form, "csrf": hmac.digest(outsider_token.encode(), review_purpose, "sha256").hex()}
+    assert request(address, "POST", review_path, cookie=outsider_cookie, form=outside_review)[0] == 404
+    assert request(address, "POST", review_path, cookie=cookie, form={**review_form, "csrf": csrf})[0] == 403
+    assert request(address, "POST", review_path, cookie=cookie, form=review_form)[0] == 204
+    assert request(address, "POST", review_path, cookie=cookie, form=review_form)[0] == 404
+    assert db.execute("SELECT status, review_stage, reviewed_by FROM oams.interfaces WHERE interface_id = %s", (pending,)).fetchone() == ("draft", "department", member)
+    assert db.execute("SELECT after_state FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface.rejected'", (pending,)).fetchall() == [({"to": "draft", "review_code": "DATA_RULE_VIOLATION", "from_stage": "company", "acting": "company"},)]
+    db.execute(
+        """INSERT INTO oams.permission_grants (subject_type, position_id, resource, action, scope_type, reason)
+           VALUES ('position', %s, 'workforce.interfaces', 'review', 'all', '迁移验证')""",
+        (position,),
+    )
+    own_pending = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor)
+           VALUES (%s, 'department-review', '部门待审示例', 'pending', '0.2', '{}') RETURNING interface_id""",
+        (department,),
+    ).fetchone()[0]
+    own_review_path = f"/reviews/{own_pending}/reject"
+    db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
+    try:
+        assert request(address, "POST", own_review_path, cookie=outsider_cookie, form=outside_review)[0] == 503
+        assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id = %s", (own_pending,)).fetchone() == ("pending",)
+    finally:
+        db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
+    assert request(address, "POST", own_review_path, cookie=outsider_cookie, form=outside_review)[0] == 204
+    assert db.execute(
+        "SELECT actor_member_id, after_state->>'acting' FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface.rejected'",
+        (own_pending,),
+    ).fetchall() == [(outsider, "department")]
     db.execute("UPDATE oams.interfaces SET status = 'draft' WHERE interface_id = %s", (page,))
     assert request(address, "GET", page_path, cookie=cookie)[0] == 404
     for _ in range(2):
@@ -220,7 +267,7 @@ with connection() as db:
                            input=json.dumps(rollback), text=True, check=True)
         finally:
             run([pg_bin / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop"])
-    print("Rust 登录、发布页读写、跨部门隔离、审计、旧列升级及 Python 回退读取通过")
+    print("Rust 登录、发布页读写、审核退回、部门隔离、审计、旧列升级及 Python 回退读取通过")
 
 
 if __name__ == "__main__":

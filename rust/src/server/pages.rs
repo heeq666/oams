@@ -12,7 +12,7 @@ use sha2::Sha256;
 use sqlx::PgPool;
 
 // 一次查询内核对会话、有效岗位、授权和页面可见性，减少分步查询时状态变化的窗口。
-const READ_PUBLISHED: &str = "
+pub(super) const HUMAN_GRANTS: &str = "
 WITH RECURSIVE member AS (
     SELECT m.member_id FROM oams.workforce_sessions s
     JOIN oams.workforce_members m USING (member_id)
@@ -95,7 +95,7 @@ pub(super) async fn published(
             {
                 form = format!(
                     "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label>标题 <input name=\"title\" required></label><label>状态 <select name=\"status\">",
-                    csrf(token)
+                    csrf(token, b"oams:interface-form:v1")
                 );
                 for status in options.keys() {
                     let text = escape_text(status);
@@ -115,7 +115,7 @@ pub(super) async fn published(
 
 fn page_query(lock: bool) -> String {
     let suffix = if lock { " FOR UPDATE OF i" } else { "" };
-    format!("{READ_PUBLISHED}{SELECT_PUBLISHED}{suffix}")
+    format!("{HUMAN_GRANTS}{SELECT_PUBLISHED}{suffix}")
 }
 
 fn simple_status_map(descriptor: &Value) -> Option<&serde_json::Map<String, Value>> {
@@ -150,10 +150,10 @@ fn simple_status_map(descriptor: &Value) -> Option<&serde_json::Map<String, Valu
     Some(options)
 }
 
-fn csrf(token: &str) -> String {
+pub(super) fn csrf(token: &str, purpose: &[u8]) -> String {
     let mut mac =
         Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("HMAC accepts all key lengths");
-    mac.update(b"oams:interface-form:v1");
+    mac.update(purpose);
     format!("{:x}", mac.finalize().into_bytes())
 }
 
@@ -178,7 +178,7 @@ pub(super) async fn submit(
         return private(StatusCode::NOT_FOUND);
     }
     // 固定长度摘要用常量时间比较。
-    let expected = csrf(token);
+    let expected = csrf(token, b"oams:interface-form:v1");
     if !bool::from(subtle::ConstantTimeEq::ct_eq(
         expected.as_bytes(),
         input.csrf.as_bytes(),
@@ -242,7 +242,7 @@ async fn save(
     Ok(StatusCode::SEE_OTHER)
 }
 
-fn canonical_uuid(value: &str) -> bool {
+pub(super) fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(index, byte)| {
             if matches!(index, 8 | 13 | 18 | 23) {

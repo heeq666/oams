@@ -5,6 +5,8 @@ use std::{env, net::SocketAddr, process::ExitCode, time::Duration};
 
 #[path = "../server/pages.rs"]
 mod pages;
+#[path = "../server/reviews.rs"]
+mod reviews;
 #[path = "../server/session.rs"]
 mod session;
 
@@ -43,6 +45,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
+        .route(
+            "/reviews/{page}/reject",
+            axum::routing::post(reviews::reject),
+        )
         .route(
             "/departments/{org}/{page}",
             get(pages::published).post(pages::submit),

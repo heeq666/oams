@@ -10,7 +10,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
-from oams import descriptor, modules as module_rules
+from oams import descriptor, modules as module_rules, review
 from export_module_registry import registry_text
 
 
@@ -172,6 +172,26 @@ def main(binary):
         if sorted(actual, key=repr) != sorted(reference, key=repr):
             raise SystemExit(f"{label}: Rust {actual!r} / Python {reference!r}")
     print(f"{len(samples)} 个输入的结构问题代码和位置与 Python 一致")
+    review_cases = [
+        {"descriptor": document, "cross_department": cross_department}
+        for document in (None, [], {}, {"visibility": "public"},
+                         {"visibility": "public", "meta": {"visibility": None}},
+                         {"visibility": "public", "meta": {"visibility": "department"}},
+                         {"capabilities": "aggregate:read:company"},
+                         {"capabilities": ["aggregate:read:company"]},
+                         {"capabilities": ["entries:write"]})
+        for cross_department in (False, True)
+    ]
+    result = subprocess.run(
+        [str(Path(binary).resolve()), "check-review-stage"],
+        input="".join(json.dumps(case) + "\n" for case in review_cases),
+        encoding="utf-8", capture_output=True, check=True,
+    )
+    actual = [json.loads(line) for line in result.stdout.splitlines()]
+    expected_stages = [review.needs_company_review(**case) for case in review_cases]
+    if actual != expected_stages:
+        raise SystemExit("公司终审判定结果与 Python 不一致")
+    print(f"{len(review_cases)} 个公司终审判定与 Python 一致")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ mod fields;
 mod modules;
 mod page_rules;
 mod queries;
+pub mod review;
 
 const VERSIONS: [&str; 2] = ["0.1", "0.2"];
 const REQUIRED_KEYS: [&str; 9] = [
