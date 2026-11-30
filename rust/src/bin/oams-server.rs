@@ -84,6 +84,14 @@ fn router(pool: PgPool) -> Router {
             get(pages::published).post(pages::submit),
         )
         .route(
+            "/departments/{org}/{page}/submit-review",
+            axum::routing::post(reviews::submit_review),
+        )
+        .route(
+            "/departments/{org}/{page}/withdraw-review",
+            axum::routing::post(reviews::withdraw_review),
+        )
+        .route(
             "/health/live",
             get(|| async { Json(json!({"status": "ok"})) }),
         )

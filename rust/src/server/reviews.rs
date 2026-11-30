@@ -63,6 +63,116 @@ SELECT member_id, 'interface.rejected', 'interface', interface_id, $3,
        jsonb_build_object('to', 'draft', 'review_code', $4::text, 'from_stage', review_stage, 'acting', acting)
 FROM rejected";
 
+const REQUEST_TRANSITION: &str = "
+, changed AS (
+    UPDATE oams.interfaces i SET status = $5, review_stage = 'department',
+           review_note = CASE WHEN $5 = 'pending' THEN NULL ELSE i.review_note END,
+           updated_at = now()
+    FROM member m, oams.org_units o
+    WHERE i.interface_id = $2::text::uuid AND i.org_unit_id = $3::text::uuid
+      AND i.status = $4 AND o.org_unit_id = i.org_unit_id AND o.status = 'active'
+      AND (CASE WHEN $5 = 'pending' THEN i.created_by IS NULL OR i.created_by = m.member_id
+                ELSE i.reviewed_at IS NULL END)
+      AND (SELECT count(DISTINCT action) FROM grants
+           WHERE resource = 'workforce.reports' AND action IN ('read','submit')) = 2
+      AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports'
+                      AND action IN ('read','submit') AND effect = 'deny')
+      AND (
+          i.org_unit_id IN (SELECT org_unit_id FROM seats)
+          OR EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.grants' AND action = 'manage' AND scope_type = 'all'
+                     GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
+          OR EXISTS (SELECT 1 FROM grants WHERE scope_type = 'org_unit' AND scope_org_unit_id = i.org_unit_id
+                     GROUP BY scope_org_unit_id HAVING NOT bool_or(effect = 'deny'))
+          OR (o.unit_type <> 'company' AND NOT EXISTS (SELECT 1 FROM seats)
+              AND EXISTS (SELECT 1 FROM grants WHERE scope_type = 'all' AND effect = 'allow'))
+      )
+    RETURNING i.interface_id, m.member_id
+)
+INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+SELECT member_id, $6, 'interface', interface_id, $7, jsonb_build_object('from', $4::text, 'to', $5::text)
+FROM changed";
+
+#[derive(Deserialize)]
+pub(super) struct ReviewSubmission {
+    review_csrf: String,
+}
+
+pub(super) async fn submit_review(
+    State(pool): State<PgPool>,
+    Path((org, page)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(input): Form<ReviewSubmission>,
+) -> Response {
+    change_request(pool, org, page, headers, input, false).await
+}
+
+pub(super) async fn withdraw_review(
+    State(pool): State<PgPool>,
+    Path((org, page)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(input): Form<ReviewSubmission>,
+) -> Response {
+    change_request(pool, org, page, headers, input, true).await
+}
+
+async fn change_request(
+    pool: PgPool,
+    org: String,
+    page: String,
+    headers: HeaderMap,
+    input: ReviewSubmission,
+    withdraw: bool,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if !canonical_uuid(&page) || !canonical_uuid(&org) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    if !bool::from(
+        csrf(token, b"oams:page-form:v1")
+            .as_bytes()
+            .ct_eq(input.review_csrf.as_bytes()),
+    ) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let (from, to, event, reason, saved) = if withdraw {
+        (
+            "pending",
+            "draft",
+            "interface.review_withdrawn",
+            "撤回了送审，页面回到草稿",
+            "withdrawn",
+        )
+    } else {
+        (
+            "draft",
+            "pending",
+            "interface.review_requested",
+            "提交了页面送审，等待公司审核",
+            "review",
+        )
+    };
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REQUEST_TRANSITION}");
+    match sqlx::query(&query)
+        .bind(digest(token))
+        .bind(&page)
+        .bind(&org)
+        .bind(from)
+        .bind(to)
+        .bind(event)
+        .bind(reason)
+        .execute(&pool)
+        .await
+    {
+        Ok(result) if result.rows_affected() == 1 => private(axum::response::Redirect::to(
+            &format!("/departments/{org}/{page}?saved={saved}"),
+        )),
+        Ok(_) => private(StatusCode::NOT_FOUND),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
 const APPROVE_FIRST: &str = "
 SELECT t.member_id::text, w.employee_code, t.review_stage, t.descriptor::text,
        t.cross_department, t.acting

@@ -419,8 +419,42 @@ def verify(db, address, member, uploads):
     ).fetchone()[0]
     escalate_path = f"/experimental/reviews/{escalated}/escalate"
     plain_path = f"/experimental/reviews/{own_pending}/escalate"
-    db.execute("UPDATE oams.interfaces SET status='pending' WHERE interface_id=%s", (own_pending,))
+    db.execute("UPDATE oams.interfaces SET created_by=%s WHERE interface_id=%s", (outsider, own_pending))
+    submission = f"/departments/{department}/{own_pending}/submit-review"
+    purpose = b"oams:page-form:v1"
+    submit_form = {"review_csrf": hmac.digest(outsider_token.encode(), purpose, "sha256").hex()}
+    admin_form = {"review_csrf": hmac.digest(token.encode(), purpose, "sha256").hex()}
+    assert request(address, "POST", submission, cookie=cookie, form=admin_form)[0] == 404
+    assert request(address, "POST", submission, cookie=outsider_cookie,
+                   form={"review_csrf": outside_review["csrf"]})[0] == 403
+    db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
+    try:
+        assert request(address, "POST", submission, cookie=outsider_cookie, form=submit_form)[0] == 503
+        assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (own_pending,)).fetchone() == ("draft",)
+    finally:
+        db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
+    assert request(address, "POST", submission, cookie=outsider_cookie, form=submit_form)[0] == 303
+    assert request(address, "POST", submission, cookie=outsider_cookie, form=submit_form)[0] == 404
+    assert db.execute(
+        "SELECT actor_member_id, after_state FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.review_requested'",
+        (own_pending,),
+    ).fetchall() == [(outsider, {"from": "draft", "to": "pending"})]
     assert request(address, "POST", plain_path, cookie=outsider_cookie, form=outside_review)[0] == 422
+    withdrawal = submission.replace("submit-review", "withdraw-review")
+    # 这份草稿保留了上一轮的退回意见，重新送审后仍不能撤回。
+    assert request(address, "POST", withdrawal, cookie=outsider_cookie, form=submit_form)[0] == 404
+    new_draft = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id, slug, name, schema_version, descriptor, created_by)
+           VALUES (%s, 'withdraw-example', '撤回示例', '0.2', '{}', %s) RETURNING interface_id""",
+        (department, outsider),
+    ).fetchone()[0]
+    new_path = f"/departments/{department}/{new_draft}"
+    assert request(address, "POST", new_path + "/submit-review", cookie=outsider_cookie, form=submit_form)[0] == 303
+    status, headers, _ = request(address, "POST", new_path + "/withdraw-review", cookie=outsider_cookie, form=submit_form)
+    assert status == 303 and headers["location"] == new_path + "?saved=withdrawn"
+    assert request(address, "POST", new_path + "/withdraw-review", cookie=outsider_cookie, form=submit_form)[0] == 404
+    assert db.execute("SELECT status, review_stage FROM oams.interfaces WHERE interface_id=%s", (new_draft,)).fetchone() == ("draft", "department")
+    assert db.execute("SELECT after_state FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.review_withdrawn'", (new_draft,)).fetchall() == [({"from": "pending", "to": "draft"},)]
     db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
     try:
         assert request(address, "POST", escalate_path, cookie=outsider_cookie, form=outside_review)[0] == 503
