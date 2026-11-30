@@ -750,7 +750,7 @@ fn progress_count(modules: &Value, depth: usize) -> Option<usize> {
                 match kind {
                     "progress_row" => Some(count + 1),
                     "note_block" | "divider" | "spacer" | "steps" | "metric_card"
-                    | "metric_grid" | "status_chart" => Some(count),
+                    | "metric_grid" | "status_chart" | "flow_strip" => Some(count),
                     _ => None,
                 }
             }
@@ -915,6 +915,7 @@ fn render_modules(
             "steps" => render_steps(params)?,
             "metric_card" | "metric_grid" => render_metric_module(kind, params, context)?,
             "status_chart" => render_status_chart(params, context),
+            "flow_strip" => render_flow_strip(params, context),
             _ => return None,
         };
         Some((kind, html))
@@ -987,6 +988,54 @@ fn render_metric_module(kind: &str, params: &Value, context: &RenderContext<'_>)
     Some(format!(
         "<section class=\"wh-m wh-display wh-metric-grid wh-columns-{columns} wh-gap-md\" data-type=\"metric_grid\">{cells}</section>"
     ))
+}
+
+fn render_flow_strip(params: &Value, context: &RenderContext<'_>) -> String {
+    let labels = params["labels"].as_array().map_or(&[][..], Vec::as_slice);
+    let keys = params["metrics"].as_array().map_or(&[][..], Vec::as_slice);
+    let stages = labels.len().max(keys.len());
+    let mut html =
+        String::from("<section class=\"wh-m wh-display wh-flow-strip\" data-type=\"flow_strip\">");
+    if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
+        html.push_str(&format!(
+            "<h4 class=\"wh-module-title\">{}</h4>",
+            escape_text(title)
+        ));
+    }
+    if stages == 0 {
+        html.push_str("<p class=\"wh-empty\">还没有绑定流程指标。</p>");
+    }
+    for index in 0..stages {
+        if index > 0 {
+            html.push_str("<svg class=\"wh-icon wh-icon-arrow\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/></svg>");
+        }
+        let key = keys
+            .get(index)
+            .and_then(Value::as_str)
+            .filter(|key| !key.is_empty());
+        let metric = key.and_then(|key| context.metrics.get(key));
+        let label = labels
+            .get(index)
+            .and_then(Value::as_str)
+            .or_else(|| metric.map(|metric| metric.1.as_str()))
+            .unwrap_or_default();
+        let value = metric.and_then(|metric| metric.3.as_deref());
+        let unit = metric
+            .filter(|_| value.is_some())
+            .map(|metric| metric.2.as_str())
+            .unwrap_or_default();
+        let attribute = key
+            .map(|key| format!(" data-metric=\"{}\"", escape_text(key)))
+            .unwrap_or_default();
+        let suffix = if unit.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", escape_text(unit))
+        };
+        html.push_str(&format!("<span class=\"wh-stage\"{attribute}><span class=\"wh-stage-label\">{}</span><span class=\"wh-stage-value\">{}{suffix}</span></span>", escape_text(label), escape_text(value.unwrap_or("—"))));
+    }
+    html.push_str("</section>");
+    html
 }
 
 fn render_steps(params: &Value) -> Option<String> {
