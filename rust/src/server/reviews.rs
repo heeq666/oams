@@ -1,5 +1,5 @@
 use super::{
-    pages::{HUMAN_GRANTS, canonical_uuid, csrf},
+    pages::{GRANT_CONTEXT, HUMAN_MEMBER, canonical_uuid, csrf},
     session::{cookie, digest, private},
 };
 use axum::{
@@ -94,13 +94,15 @@ pub(super) async fn reject(
     if note.is_empty() || code.is_some_and(|value| !REASONS.contains(&value)) {
         return private(StatusCode::BAD_REQUEST);
     }
-    match sqlx::query(&format!("{HUMAN_GRANTS}{REVIEW_TARGET}{REJECT}"))
-        .bind(digest(token))
-        .bind(page)
-        .bind(note)
-        .bind(code)
-        .execute(&pool)
-        .await
+    match sqlx::query(&format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_TARGET}{REJECT}"
+    ))
+    .bind(digest(token))
+    .bind(page)
+    .bind(note)
+    .bind(code)
+    .execute(&pool)
+    .await
     {
         Ok(result) if result.rows_affected() == 1 => private(StatusCode::NO_CONTENT),
         Ok(_) => private(StatusCode::NOT_FOUND),
@@ -138,7 +140,7 @@ async fn escalate_review(
 ) -> Result<StatusCode, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let query = format!(
-        "{HUMAN_GRANTS}{REVIEW_TARGET}
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_TARGET}
         SELECT member_id::text, descriptor::text, cross_department, version_no, acting
         FROM target WHERE review_stage = 'department'"
     );

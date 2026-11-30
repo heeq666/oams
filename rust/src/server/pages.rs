@@ -12,14 +12,17 @@ use sha2::Sha256;
 use sqlx::PgPool;
 
 // 一次查询内核对会话、有效岗位、授权和页面可见性，减少分步查询时状态变化的窗口。
-pub(super) const HUMAN_GRANTS: &str = "
+pub(super) const HUMAN_MEMBER: &str = "
 WITH RECURSIVE member AS (
     SELECT m.member_id FROM oams.workforce_sessions s
     JOIN oams.workforce_members m USING (member_id)
     WHERE s.token_digest = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
       AND m.employment_status = 'active' AND m.token_version = s.token_version
       AND s.auth_provider NOT LIKE 'connected-app:%'
-), assignments AS (
+)";
+
+pub(super) const GRANT_CONTEXT: &str = "
+, assignments AS (
     SELECT a.position_id FROM oams.position_assignments a JOIN member m USING (member_id)
     WHERE a.status IN ('active','scheduled') AND a.starts_at <= now()
       AND (a.ends_at IS NULL OR now() < a.ends_at)
@@ -115,7 +118,7 @@ pub(super) async fn published(
 
 fn page_query(lock: bool) -> String {
     let suffix = if lock { " FOR UPDATE OF i" } else { "" };
-    format!("{HUMAN_GRANTS}{SELECT_PUBLISHED}{suffix}")
+    format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{SELECT_PUBLISHED}{suffix}")
 }
 
 fn simple_status_map(descriptor: &Value) -> Option<&serde_json::Map<String, Value>> {

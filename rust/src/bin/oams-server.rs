@@ -48,11 +48,11 @@ fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
         .route(
-            "/experimental/ai/collab/dm/{thread}/messages",
+            "/experimental/ai/collab/{kind}/{thread}/messages",
             get(collab::ai_messages).post(collab::ai_send),
         )
         .route(
-            "/experimental/collab/dm/{thread}/messages",
+            "/experimental/collab/{kind}/{thread}/messages",
             get(collab::messages).post(collab::send),
         )
         .route(

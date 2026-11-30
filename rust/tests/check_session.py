@@ -146,6 +146,28 @@ def verify(db, address, member):
         return {"csrf": hmac.digest(ticket.encode(), purpose, "sha256").hex(),
                 "body": "示例回复", "client_msg_id": "example-retry"}
 
+    groups = {}
+    db.execute("UPDATE oams.interfaces SET position_id=%s WHERE interface_id=%s", (position, page))
+    for kind, owner in (("manage", department), ("fill", page)):
+        group = db.execute(
+            """INSERT INTO oams.collab_threads (kind, org_unit_id, interface_id)
+               VALUES (%s, %s, %s) RETURNING thread_id""",
+            (kind, owner if kind == "manage" else None, owner if kind == "fill" else None),
+        ).fetchone()[0]
+        group_path = groups[kind] = f"/experimental/collab/{kind}/{group}/messages"
+        assert request(address, "GET", group_path, cookie=cookie)[0] == 200
+        assert request(address, "GET", group_path, cookie=f"oams_session={stranger_token}")[0] == 404
+        assert request(address, "GET", f"/experimental/collab/dm/{group}/messages", cookie=cookie)[0] == 404
+        assert request(address, "POST", group_path, cookie=cookie, form=message_form(token))[0] == 201
+        assert request(address, "POST", group_path, cookie=f"oams_session={stranger_token}", form=message_form(stranger_token))[0] == 404
+    assert request(address, "GET", groups["fill"], cookie=outsider_cookie)[0] == 200
+    assert request(address, "GET", groups["manage"], cookie=outsider_cookie)[0] == 404
+    db.execute(
+        """INSERT INTO oams.permission_grants (subject_type, position_id, resource, action, scope_type, reason)
+           VALUES ('position', %s, 'workforce.work_items', 'manage', 'all', '迁移验证')""", (position,),
+    )
+    assert request(address, "GET", groups["manage"], cookie=outsider_cookie)[0] == 200
+
     assert request(address, "POST", messages_path, cookie=f"oams_session={stranger_token}", form=message_form(stranger_token))[0] == 404
     status, _, body = request(address, "POST", messages_path, cookie=cookie, form=message_form(token))
     assert status == 201 and json.loads(body) == {"seq": 2}
@@ -172,6 +194,11 @@ def verify(db, address, member):
                       VALUES (%s, %s, ARRAY['collab:post'], now() + interval '1 hour', %s)""", (ai_app, target, target))
     assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
     payload = {"body": "示例 AI 代发", "agent_model": "oams-test", "client_msg_id": "ai-retry"}
+    ai_groups = [path.replace('/experimental/collab/', '/experimental/ai/collab/')
+                 for path in groups.values()]
+    for group_path in ai_groups:
+        assert request(address, "POST", group_path, bearer=ai_token, payload=payload)[0] == 201
+        assert request(address, "POST", group_path, bearer=stranger_ai, payload=payload)[0] == 404
     assert request(address, "POST", ai_path, bearer=ai_token, payload={**payload, "agent_model": " "})[0] == 400
     assert request(address, "POST", ai_path, bearer=stranger_ai, payload=payload)[0] == 404
     for expected in (201, 200):
@@ -183,6 +210,9 @@ def verify(db, address, member):
     ).fetchone() == (member, "agent", "oams-test")
     db.execute("UPDATE oams.app_authorizations SET scopes=ARRAY['collab:read'] WHERE app_id=%s", (ai_app,))
     assert request(address, "GET", ai_path, bearer=stranger_ai)[0] == 404
+    for group_path in ai_groups:
+        assert request(address, "GET", group_path, bearer=ai_token)[0] == 200
+        assert request(address, "GET", group_path, bearer=stranger_ai)[0] == 404
     status, _, body = request(address, "GET", ai_path, bearer=ai_token)
     assert status == 200 and [item["seq"] for item in json.loads(body)] == [1, 2, 3, 4]
     assert request(address, "POST", ai_path, bearer=ai_token, payload=payload)[0] == 404
@@ -287,6 +317,7 @@ def verify(db, address, member):
                      "version_no": 1, "acting": "department"},)]
     db.execute("UPDATE oams.interfaces SET status = 'draft' WHERE interface_id = %s", (page,))
     assert request(address, "GET", page_path, cookie=cookie)[0] == 404
+    assert request(address, "GET", groups["fill"], cookie=cookie)[0] == 404
     for _ in range(2):
         status, headers, _ = request(address, "POST", "/logout", cookie=cookie)
         assert status == 302 and "Max-Age=0" in headers["set-cookie"]

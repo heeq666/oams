@@ -1,5 +1,5 @@
 use super::{
-    pages::{HUMAN_GRANTS, canonical_uuid, csrf},
+    pages::{GRANT_CONTEXT, HUMAN_MEMBER, canonical_uuid, csrf},
     session::{cookie, digest, private},
 };
 use axum::{
@@ -13,12 +13,37 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use subtle::ConstantTimeEq;
 
+const THREAD_ACCESS: &str = "
+    FROM oams.collab_threads t CROSS JOIN member m
+    LEFT JOIN oams.interfaces i ON i.interface_id = t.interface_id AND i.status = 'active'
+    WHERE t.thread_id = $2::text::uuid AND t.status = 'active' AND t.kind = $3
+      AND (CASE t.kind
+        WHEN 'dm' THEN m.member_id IN (t.member_a, t.member_b)
+        WHEN 'manage' THEN EXISTS (SELECT 1 FROM company_admin) OR t.org_unit_id IN (SELECT org_unit_id FROM administered)
+        WHEN 'fill' THEN i.interface_id IS NOT NULL AND (
+            EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM administered)
+            OR i.position_id IN (SELECT position_id FROM assignments))
+        ELSE false END)";
+
+const COLLAB_GRANTS: &str = "
+, company_admin AS (
+    SELECT 1 FROM grants WHERE resource = 'workforce.grants' AND action = 'manage' AND scope_type = 'all'
+    GROUP BY resource HAVING NOT bool_or(effect = 'deny')
+), administered AS (
+    SELECT o.org_unit_id FROM oams.org_units o
+    WHERE EXISTS (
+      SELECT 1 FROM grants WHERE action = 'manage' AND resource IN (
+        'workforce.work_items', 'workforce.members', 'workforce.interfaces', 'workforce.positions',
+        'workforce.assignments', 'workforce.org_units', 'workforce.grants')
+      GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
+      AND (o.org_unit_id IN (SELECT org_unit_id FROM seats)
+        OR EXISTS (SELECT 1 FROM grants WHERE scope_type = 'org_unit' AND scope_org_unit_id = o.org_unit_id
+                   GROUP BY scope_org_unit_id HAVING NOT bool_or(effect = 'deny'))
+        OR (o.status = 'active' AND o.unit_type <> 'company' AND NOT EXISTS (SELECT 1 FROM seats)
+            AND EXISTS (SELECT 1 FROM grants WHERE scope_type = 'all' AND effect = 'allow')))
+)";
+
 const MESSAGES: &str = "
-, thread AS (
-    SELECT t.thread_id FROM oams.collab_threads t CROSS JOIN member m
-    WHERE t.thread_id = $2::text::uuid AND t.kind = 'dm' AND t.status = 'active'
-      AND m.member_id IN (t.member_a, t.member_b)
-)
 SELECT COALESCE(jsonb_agg(to_jsonb(message) ORDER BY message.seq)
        FILTER (WHERE message.message_id IS NOT NULL), '[]'::jsonb)::text
 FROM thread LEFT JOIN LATERAL (
@@ -26,13 +51,13 @@ FROM thread LEFT JOIN LATERAL (
            m.author_kind, m.agent_model, w.display_name AS author_name
     FROM oams.collab_messages m
     LEFT JOIN oams.workforce_members w ON w.member_id = m.author_id
-    WHERE m.thread_id = thread.thread_id AND ($3::bigint IS NULL OR m.seq < $3)
+    WHERE m.thread_id = thread.thread_id AND ($4::bigint IS NULL OR m.seq < $4)
     ORDER BY m.seq DESC LIMIT 30
 ) message ON true
 GROUP BY thread.thread_id";
 
 const AI_MEMBER: &str = "
-WITH member AS (
+WITH RECURSIVE member AS (
     SELECT s.member_id FROM oams.workforce_sessions s
     JOIN oams.workforce_members m USING (member_id)
     JOIN oams.connected_apps a ON s.auth_provider = 'connected-app:' || a.app_id::text
@@ -68,31 +93,38 @@ pub(super) struct Cursor {
 
 pub(super) async fn messages(
     State(pool): State<PgPool>,
-    Path(thread): Path<String>,
+    Path((kind, thread)): Path<(String, String)>,
     Query(cursor): Query<Cursor>,
     headers: HeaderMap,
 ) -> Response {
     let Some(token) = cookie(&headers) else {
         return private(StatusCode::UNAUTHORIZED);
     };
-    read_messages(&pool, &thread, cursor, token, HUMAN_GRANTS).await
+    read_messages(&pool, (&kind, &thread), cursor, token, HUMAN_MEMBER).await
 }
 
 pub(super) async fn ai_messages(
     State(pool): State<PgPool>,
-    Path(thread): Path<String>,
+    Path((kind, thread)): Path<(String, String)>,
     Query(cursor): Query<Cursor>,
     headers: HeaderMap,
 ) -> Response {
     let Some(token) = bearer(&headers) else {
         return private(StatusCode::UNAUTHORIZED);
     };
-    read_messages(&pool, &thread, cursor, token, &ai_member_query(false)).await
+    read_messages(
+        &pool,
+        (&kind, &thread),
+        cursor,
+        token,
+        &ai_member_query(false),
+    )
+    .await
 }
 
 async fn read_messages(
     pool: &PgPool,
-    thread: &str,
+    (kind, thread): (&str, &str),
     cursor: Cursor,
     token: &str,
     member_query: &str,
@@ -100,9 +132,13 @@ async fn read_messages(
     if !canonical_uuid(thread) {
         return private(StatusCode::NOT_FOUND);
     }
-    match sqlx::query_scalar::<_, String>(&format!("{member_query}{MESSAGES}"))
+    let query = format!(
+        "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS}, thread AS (SELECT t.thread_id {THREAD_ACCESS}) {MESSAGES}"
+    );
+    match sqlx::query_scalar::<_, String>(&query)
         .bind(digest(token))
         .bind(thread)
+        .bind(kind)
         .bind(cursor.before_seq)
         .fetch_optional(pool)
         .await
@@ -132,7 +168,7 @@ pub(super) struct AgentMessage {
 
 pub(super) async fn ai_send(
     State(pool): State<PgPool>,
-    Path(thread): Path<String>,
+    Path((kind, thread)): Path<(String, String)>,
     headers: HeaderMap,
     Json(input): Json<AgentMessage>,
 ) -> Response {
@@ -145,7 +181,7 @@ pub(super) async fn ai_send(
     }
     send_text(
         &pool,
-        &thread,
+        (&kind, &thread),
         token,
         &input.body,
         input.client_msg_id.as_deref(),
@@ -156,7 +192,7 @@ pub(super) async fn ai_send(
 
 pub(super) async fn send(
     State(pool): State<PgPool>,
-    Path(thread): Path<String>,
+    Path((kind, thread)): Path<(String, String)>,
     headers: HeaderMap,
     Form(input): Form<MessageForm>,
 ) -> Response {
@@ -172,7 +208,7 @@ pub(super) async fn send(
     }
     send_text(
         &pool,
-        &thread,
+        (&kind, &thread),
         token,
         &input.body,
         input.client_msg_id.as_deref(),
@@ -183,13 +219,13 @@ pub(super) async fn send(
 
 async fn send_text(
     pool: &PgPool,
-    thread: &str,
+    thread: (&str, &str),
     token: &str,
     body: &str,
     key: Option<&str>,
     model: Option<&str>,
 ) -> Response {
-    if !canonical_uuid(thread) {
+    if !canonical_uuid(thread.1) {
         return private(StatusCode::NOT_FOUND);
     }
     let body = body.trim();
@@ -210,7 +246,7 @@ async fn send_text(
 async fn store(
     pool: &PgPool,
     token: &str,
-    thread: &str,
+    (kind, thread): (&str, &str),
     body: &str,
     key: Option<&str>,
     model: Option<&str>,
@@ -218,17 +254,15 @@ async fn store(
     let mut tx = pool.begin().await?;
     // 先锁住会话，再用下一条语句读取序号，与 Python 的发送顺序一致。
     let ai_query = model.map(|_| ai_member_query(true));
-    let member_query = ai_query.as_deref().unwrap_or(HUMAN_GRANTS);
+    let member_query = ai_query.as_deref().unwrap_or(HUMAN_MEMBER);
     let author_kind = if model.is_some() { "agent" } else { "human" };
     let lock = format!(
-        "{member_query}
-        SELECT m.member_id::text FROM oams.collab_threads t CROSS JOIN member m
-        WHERE t.thread_id = $2::text::uuid AND t.kind = 'dm' AND t.status = 'active'
-          AND m.member_id IN (t.member_a, t.member_b) FOR UPDATE OF t"
+        "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS} SELECT m.member_id::text {THREAD_ACCESS} FOR UPDATE OF t"
     );
     let Some(member) = sqlx::query_scalar::<_, String>(&lock)
         .bind(digest(token))
         .bind(thread)
+        .bind(kind)
         .fetch_optional(&mut *tx)
         .await?
     else {
