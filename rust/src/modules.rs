@@ -235,7 +235,10 @@ fn walk(nodes: &[Value], prefix: &str, depth: usize, problems: &mut Vec<Value>) 
         if container && level > 2 {
             problems.push(json!(["LAYOUT_TOO_DEEP", path]));
         }
-        if !version_matches(node.get("module_version")) {
+        if !version_matches(
+            node.get("module_version"),
+            spec["version"].as_str().unwrap_or_default(),
+        ) {
             problems.push(json!(["MODULE_NOT_WHITELISTED", path]));
         }
         let params = node.get("params").filter(|value| !value.is_null());
@@ -851,12 +854,17 @@ fn param_matches(rule: &Value, value: &Value) -> bool {
     }
 }
 
-// 当前注册模块的实际版本均为 1.0.0，对照程序检查这条约定。
-fn version_matches(requirement: Option<&Value>) -> bool {
+fn version_matches(requirement: Option<&Value>, actual: &str) -> bool {
     let Some(requirement) = requirement.filter(|value| !value.is_null()) else {
         return true;
     };
-    let Some(raw) = requirement.as_str().map(str::trim) else {
+    fn trim(value: &str) -> &str {
+        value.trim_matches(super::python_whitespace)
+    }
+    let Some(raw) = requirement
+        .as_str()
+        .map(|value| value.trim_matches(super::python_whitespace))
+    else {
         return false;
     };
     if raw.is_empty() {
@@ -864,20 +872,71 @@ fn version_matches(requirement: Option<&Value>) -> bool {
     }
     let (operator, version) = ["^", "~", ">=", "==", "="]
         .iter()
-        .find_map(|op| raw.strip_prefix(op).map(|version| (*op, version.trim())))
+        .find_map(|op| raw.strip_prefix(op).map(|version| (*op, trim(version))))
         .unwrap_or(("", raw));
-    let digits = version.strip_prefix(['v', 'V']).unwrap_or(version);
-    let mut parts = ["0"; 3];
-    for (index, part) in digits.split('.').enumerate() {
-        if index == parts.len() || part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        let part = part.trim_start_matches('0');
-        parts[index] = if part.is_empty() { "0" } else { part };
-    }
+    let (Some(locked), Some(actual)) = (version_parts(version), version_parts(trim(actual))) else {
+        return false;
+    };
+    let order = actual
+        .iter()
+        .zip(&locked)
+        .map(|(a, b)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))
+        .find(|order| !order.is_eq())
+        .unwrap_or(std::cmp::Ordering::Equal);
     match operator {
-        ">=" if parts[0] == "0" => true,
-        "" if !version.contains('.') => parts[0] == "1",
-        _ => parts == ["1", "0", "0"],
+        "^" => actual[0] == locked[0] && !order.is_lt(),
+        "~" => actual[..2] == locked[..2] && !order.is_lt(),
+        ">=" => !order.is_lt(),
+        "" if !version.contains('.') => actual[0] == locked[0],
+        _ => order.is_eq(),
+    }
+}
+
+fn version_parts(version: &str) -> Option<[String; 3]> {
+    let digits = version.strip_prefix(['v', 'V']).unwrap_or(version);
+    let mut parts = std::array::from_fn(|_| String::from("0"));
+    for (index, part) in digits.split('.').enumerate() {
+        if index == parts.len() || part.is_empty() {
+            return None;
+        }
+        let normalized: String = part.chars().map(decimal_digit).collect::<Option<_>>()?;
+        let significant = normalized.trim_start_matches('0');
+        if !significant.is_empty() {
+            parts[index] = significant.to_owned();
+        }
+    }
+    Some(parts)
+}
+
+fn decimal_digit(character: char) -> Option<char> {
+    // Unicode 16.0 Decimal_Number blocks; each entry starts a run of ten digits.
+    const ZEROES: &[u32] = &[
+        0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
+        0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+        0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
+        0xff10, 0x104a0, 0x10d30, 0x10d40, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450,
+        0x114d0, 0x11650, 0x116c0, 0x116d0, 0x116da, 0x11730, 0x118e0, 0x11950, 0x11bf0, 0x11c50,
+        0x11d50, 0x11da0, 0x11f50, 0x16130, 0x16a60, 0x16ac0, 0x16b50, 0x16d70, 0x1ccf0, 0x1d7ce,
+        0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e5f1, 0x1e950, 0x1fbf0,
+    ];
+    let code = u32::from(character);
+    let index = ZEROES
+        .partition_point(|zero| *zero <= code)
+        .checked_sub(1)?;
+    let digit = code - ZEROES[index];
+    char::from_digit(digit, 10)
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::version_matches;
+    use serde_json::json;
+
+    #[test]
+    fn compares_the_registered_version() {
+        assert!(version_matches(Some(&json!("^２.٣.0")), "2.10.1"));
+        assert!(version_matches(Some(&json!("~2.10")), "2.10.1"));
+        assert!(!version_matches(Some(&json!("~2.3")), "2.10.1"));
+        assert!(!version_matches(Some(&json!("^2")), "3.0"));
     }
 }

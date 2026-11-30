@@ -190,7 +190,7 @@ def cases():
                      [{"type": "tabs", "children": [{"type": "grid", "children": [card]}]}],
                      [{"type": kind} for kind in module_rules.MODULE_REGISTRY]):
             yield f"{path.name} modules {tree!r}", dict(page, schema_version="0.2", modules=tree)
-        for requirement in (None, "", False, "1", "v1.0", "^1.0", "^1.1", "~1.0.1", "~1", ">=0.99.99", ">=0001.0", ">=2", "==1.0", "=1.0.0.0", "1.", "= 1.0", "1.0.1", "99999999999999999999999999999999"):
+        for requirement in (None, "", False, "1", "v1.0", "^1.0", "^1.1", "~1.0.1", "~1", ">=0.99.99", ">=0001.0", ">=2", "==1.0", "=1.0.0.0", "1.", "= 1.0", "1.0.1", "99999999999999999999999999999999", "\x1c^\u3000１.٠\u001f", "~१.१", "².0", "𝟏.𝟎"):
             tree = [leaf | {"module_version": requirement}]
             yield f"{path.name} module version {requirement!r}", dict(page, schema_version="0.2", modules=tree)
         for positions in (None, [], {}, "DESIGN_LEAD", False, ["DESIGN_LEAD"]):
@@ -241,8 +241,6 @@ def main(binary):
         raise SystemExit("平台指标目录已变化，需更新 Rust 指标校验")
     if (ROOT / "rust/module-registry.json").read_text(encoding="utf-8") != registry_text():
         raise SystemExit("模块注册表已变化，请重新运行 rust/export_module_registry.py")
-    if {spec.version for spec in module_rules.MODULE_REGISTRY.values()} != {"1.0"}:
-        raise SystemExit("模块的实际版本已变化，需更新 Rust 版本校验")
     samples = list(cases())
     result = subprocess.run(
         [str(Path(binary).resolve()), "check-structure"],
