@@ -95,7 +95,13 @@ def verify(db, address, member, uploads):
         })),
     ).fetchone()[0]
     page_path = f"/departments/{org}/{page}"
-    assert request(address, "GET", page_path)[0] == 401
+    status, headers, _ = request(address, "GET", page_path)
+    assert status == 303 and headers["location"] == f"/login?next={page_path}"
+    status, _, login = request(address, "GET", headers["location"])
+    assert status == 200 and f'name="next" value="{page_path}"'.encode() in login
+    status, headers, _ = request(address, "POST", "/login", form={"token": token, "next": page_path})
+    assert status == 302 and headers["location"] == page_path
+    assert request(address, "POST", "/login", form={"token": token, "next": "//example.com"})[1]["location"] == "/session"
     status, _, body = request(address, "GET", page_path, cookie=cookie)
     assert status == 200 and "&lt;示例页面&gt;" in body.decode()
     csrf = re.search(rb'name="csrf" value="([a-f0-9]+)"', body).group(1).decode()

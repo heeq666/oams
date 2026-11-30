@@ -76,12 +76,14 @@ pub(super) async fn published(
     Path((org, page)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(token) = cookie(&headers) else {
-        return private(StatusCode::UNAUTHORIZED);
-    };
     if !canonical_uuid(&org) || !canonical_uuid(&page) {
         return private(StatusCode::NOT_FOUND);
     }
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to(&format!(
+            "/login?next=/departments/{org}/{page}"
+        )));
+    };
     let query = page_query(false);
     match sqlx::query_as::<_, (String, String, String, bool)>(&query)
         .bind(digest(token))

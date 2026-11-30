@@ -30,7 +30,7 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python rust/check_parity.py rust/target/debu
 
 服务骨架 `oams-server` 已迁移两个健康接口。`/health/live` 检查服务进程，`/health/ready` 检查数据库连接。数据库不可用时后者返回 HTTP 503。服务优先读取运行时数据库配置 `OAMS_RUNTIME_DATABASE_URL`，未配置时读取 `OAMS_DATABASE_URL`。试验服务仅监听本机，默认 `127.0.0.1:19080`，可用 `OAMS_RUST_BIND` 调整本机地址和端口。
 
-Rust 试验服务已接通令牌登录、当前会话和退出。它使用现有会话表和审计表，登录成功进入 `/session`。用低权限数据库角色验证了令牌到期、吊销、版本更新、接入应用停用，以及重复退出只留一条审计。复核命令为 `.venv/bin/python rust/tests/check_session.py <PostgreSQL bin 目录> rust/target/debug/oams-server`，脚本会创建并关闭独立测试库。
+Rust 试验服务已接通令牌登录、当前会话和退出。它使用现有会话表和审计表，登录后回到原发布页，直接登录默认进入 `/session`。外部跳转地址不接受，返回原页仍需通过部门权限检查。用低权限数据库角色验证了令牌到期、吊销、版本更新、接入应用停用，以及重复退出只留一条审计。复核命令为 `.venv/bin/python rust/tests/check_session.py <PostgreSQL bin 目录> rust/target/debug/oams-server`，脚本会创建并关闭独立测试库。
 
 Rust 已跑通单个进度模块的发布页和单条记录提交，范围限标题、状态、依据三字段。读写使用同一套部门权限判断，记录和审计在同一事务写入。隔离库演练覆盖跨部门拒绝、仅参考和只读共享。用历史建表脚本创建旧库并预置记录，重复运行建表升级命令后核对旧记录与新增结构。停止 Rust 后由 Python 打开页面、读写记录、完成终审，并读取原图和 Rust 写入的回复。复核脚本接受第三个参数，即历史建表 SQL 文件。
 

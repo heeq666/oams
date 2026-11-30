@@ -34,9 +34,22 @@ pub(super) fn routes() -> Router<PgPool> {
 #[derive(Deserialize)]
 struct Login {
     token: Option<String>,
+    next: Option<String>,
 }
 
-fn form(invalid: bool) -> Response {
+fn login_destination(next: Option<&str>) -> &str {
+    if let Some(path) = next
+        && let Some(parts) = path.strip_prefix("/departments/")
+        && let Some((org, page)) = parts.split_once('/')
+        && super::pages::canonical_uuid(org)
+        && super::pages::canonical_uuid(page)
+    {
+        return path;
+    }
+    "/session"
+}
+
+fn form(invalid: bool, next: &str) -> Response {
     let alert = if invalid {
         "<p role=\"alert\">令牌无效、已过期或已被吊销。</p>"
     } else {
@@ -45,6 +58,7 @@ fn form(invalid: bool) -> Response {
     private(Html(format!(
         "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>登录 · OAMS</title>\
          <main><h1>登录</h1>{alert}<form method=\"post\" action=\"/login\">\
+         <input type=\"hidden\" name=\"next\" value=\"{next}\">\
          <label for=\"token\">会话令牌</label>\
          <input id=\"token\" name=\"token\" type=\"password\" autocomplete=\"off\" required>\
          <button>登录</button></form></main></html>"
@@ -97,35 +111,44 @@ pub(super) fn digest(token: &str) -> Vec<u8> {
 }
 
 async fn login_page(State(pool): State<PgPool>, Query(input): Query<Login>) -> Response {
+    let next = login_destination(input.next.as_deref());
     match input.token.filter(|token| !token.is_empty()) {
-        Some(token) => sign_in(&pool, &token).await,
-        None => form(false),
+        Some(token) => sign_in(&pool, &token, next).await,
+        None => form(false, next),
     }
 }
 
 async fn login_form(State(pool): State<PgPool>, Form(input): Form<Login>) -> Response {
-    sign_in(&pool, &input.token.unwrap_or_default()).await
+    sign_in(
+        &pool,
+        &input.token.unwrap_or_default(),
+        login_destination(input.next.as_deref()),
+    )
+    .await
 }
 
-async fn sign_in(pool: &PgPool, token: &str) -> Response {
+async fn sign_in(pool: &PgPool, token: &str, next: &str) -> Response {
     if !valid_token(token) {
-        return form(true);
+        return form(true, next);
     }
     match lookup(pool, token).await {
         Ok(Some(_)) => redirect(
-            "/session",
+            next,
             format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax"),
         ),
-        Ok(None) => form(true),
+        Ok(None) => form(true, next),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
-fn redirect(location: &'static str, cookie: String) -> Response {
+fn redirect(location: &str, cookie: String) -> Response {
     private((
         StatusCode::FOUND,
         [
-            (header::LOCATION, HeaderValue::from_static(location)),
+            (
+                header::LOCATION,
+                HeaderValue::from_str(location).expect("validated destination"),
+            ),
             (
                 header::SET_COOKIE,
                 HeaderValue::from_str(&cookie).expect("validated cookie"),
