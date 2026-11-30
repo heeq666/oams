@@ -169,7 +169,15 @@ def verify(db, address, member):
     assert request(address, "GET", groups["manage"], cookie=outsider_cookie)[0] == 200
 
     assert request(address, "POST", messages_path, cookie=f"oams_session={stranger_token}", form=message_form(stranger_token))[0] == 404
-    status, _, body = request(address, "POST", messages_path, cookie=cookie, form=message_form(token))
+    other_thread = groups["manage"].split("/")[-2]
+    db.execute(
+        "INSERT INTO oams.collab_messages (thread_id, seq, author_id, body) VALUES (%s, 999, %s, '另一会话的示例消息')",
+        (other_thread, member),
+    )
+    assert request(address, "POST", messages_path, cookie=cookie,
+                   form={**message_form(token), "reply_to_seq": 999})[0] == 400
+    status, _, body = request(address, "POST", messages_path, cookie=cookie,
+                              form={**message_form(token), "reply_to_seq": 1})
     assert status == 201 and json.loads(body) == {"seq": 2}
     status, _, body = request(address, "POST", messages_path, cookie=cookie, form=message_form(token))
     assert status == 200 and json.loads(body) == {"seq": 2}
@@ -201,8 +209,10 @@ def verify(db, address, member):
         assert request(address, "POST", group_path, bearer=stranger_ai, payload=payload)[0] == 404
     assert request(address, "POST", ai_path, bearer=ai_token, payload={**payload, "agent_model": " "})[0] == 400
     assert request(address, "POST", ai_path, bearer=stranger_ai, payload=payload)[0] == 404
+    assert request(address, "POST", ai_path, bearer=ai_token, payload={**payload, "reply_to_seq": 999})[0] == 400
     for expected in (201, 200):
-        status, _, body = request(address, "POST", ai_path, bearer=ai_token, payload=payload)
+        status, _, body = request(address, "POST", ai_path, bearer=ai_token,
+                                  payload={**payload, "reply_to_seq": 2})
         assert status == expected and json.loads(body) == {"seq": 4}
     assert db.execute(
         "SELECT author_id, author_kind, agent_model FROM oams.collab_messages WHERE thread_id=%s AND seq=4",
@@ -215,6 +225,7 @@ def verify(db, address, member):
         assert request(address, "GET", group_path, bearer=stranger_ai)[0] == 404
     status, _, body = request(address, "GET", ai_path, bearer=ai_token)
     assert status == 200 and [item["seq"] for item in json.loads(body)] == [1, 2, 3, 4]
+    assert [item["reply_to_seq"] for item in json.loads(body)] == [None, 1, None, 2]
     assert request(address, "POST", ai_path, bearer=ai_token, payload=payload)[0] == 404
     db.execute("UPDATE oams.connected_apps SET status='disabled' WHERE app_id=%s", (ai_app,))
     assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404

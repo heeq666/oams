@@ -157,6 +157,7 @@ pub(super) struct MessageForm {
     csrf: String,
     body: String,
     client_msg_id: Option<String>,
+    reply_to_seq: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -164,6 +165,7 @@ pub(super) struct AgentMessage {
     body: String,
     client_msg_id: Option<String>,
     agent_model: String,
+    reply_to_seq: Option<i64>,
 }
 
 pub(super) async fn ai_send(
@@ -186,6 +188,7 @@ pub(super) async fn ai_send(
         &input.body,
         input.client_msg_id.as_deref(),
         Some(model),
+        input.reply_to_seq,
     )
     .await
 }
@@ -213,6 +216,7 @@ pub(super) async fn send(
         &input.body,
         input.client_msg_id.as_deref(),
         None,
+        input.reply_to_seq,
     )
     .await
 }
@@ -224,6 +228,7 @@ async fn send_text(
     body: &str,
     key: Option<&str>,
     model: Option<&str>,
+    reply_to_seq: Option<i64>,
 ) -> Response {
     if !canonical_uuid(thread.1) {
         return private(StatusCode::NOT_FOUND);
@@ -236,7 +241,7 @@ async fn send_text(
     if key.is_some_and(|key| key.chars().count() > 100 || key.contains('\0')) {
         return private(StatusCode::BAD_REQUEST);
     }
-    match store(pool, token, thread, body, key, model).await {
+    match store(pool, token, thread, body, key, model, reply_to_seq).await {
         Ok(Ok((status, seq))) => private((status, Json(json!({"seq": seq})))),
         Ok(Err(status)) => private(status),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
@@ -250,6 +255,7 @@ async fn store(
     body: &str,
     key: Option<&str>,
     model: Option<&str>,
+    reply_to_seq: Option<i64>,
 ) -> Result<Result<(StatusCode, i64), StatusCode>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     // 先锁住会话，再用下一条语句读取序号，与 Python 的发送顺序一致。
@@ -290,9 +296,12 @@ async fn store(
         };
     }
     let seq = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO oams.collab_messages (thread_id, seq, author_id, body, client_msg_id, author_kind, agent_model)
-         SELECT $1::text::uuid, COALESCE(max(seq), 0) + 1, $2::text::uuid, $3, $4, $5, $6
-         FROM oams.collab_messages WHERE thread_id = $1::text::uuid RETURNING seq",
+        "INSERT INTO oams.collab_messages (thread_id, seq, author_id, body, client_msg_id, author_kind, agent_model, reply_to_seq)
+         SELECT $1::text::uuid, next.seq, $2::text::uuid, $3, $4, $5, $6, $7::bigint
+         FROM (SELECT COALESCE(max(seq), 0) + 1 AS seq FROM oams.collab_messages WHERE thread_id = $1::text::uuid) next
+         WHERE $7::bigint IS NULL OR EXISTS (
+             SELECT 1 FROM oams.collab_messages WHERE thread_id = $1::text::uuid AND seq = $7
+         ) RETURNING seq",
     )
     .bind(thread)
     .bind(member)
@@ -300,8 +309,12 @@ async fn store(
     .bind(key)
     .bind(author_kind)
     .bind(model)
-    .fetch_one(&mut *tx)
+    .bind(reply_to_seq)
+    .fetch_optional(&mut *tx)
     .await?;
+    let Some(seq) = seq else {
+        return Ok(Err(StatusCode::BAD_REQUEST));
+    };
     tx.commit().await?;
     Ok(Ok((StatusCode::CREATED, seq)))
 }
