@@ -1003,6 +1003,7 @@ fn render_tabs(
 }
 
 pub(super) fn render_review_modules(descriptor: &Value, path: &str, tab: &str) -> String {
+    let sample = render_progress_sample(descriptor);
     let field_labels: HashMap<_, _> = descriptor["fields"]
         .as_array()
         .into_iter()
@@ -1047,11 +1048,64 @@ pub(super) fn render_review_modules(descriptor: &Value, path: &str, tab: &str) -
         ..RenderContext::default()
     };
     let modules: &[Value] = descriptor["modules"].as_array().map_or(&[], Vec::as_slice);
-    let content = render_modules(modules, "", 0, false, &context);
+    let content = render_modules(modules, &sample, 0, false, &context);
     if content.is_empty() {
         return content;
     }
     format!("<div class=\"wh-interface\"><div class=\"wh-interface-body\">{content}</div></div>")
+}
+
+fn render_progress_sample(descriptor: &Value) -> String {
+    if progress_form(descriptor).is_none() {
+        return String::new();
+    }
+    let mut html = String::from("<fieldset disabled><legend>填报示例</legend>");
+    for field in descriptor["fields"].as_array().into_iter().flatten() {
+        let target = field["map_to"].as_str().unwrap_or_default();
+        let default_label = match target {
+            "title" => "标题",
+            "status" => "状态",
+            "evidence" => "依据",
+            "blocked_reason" => "阻塞原因",
+            "progress_value" => "完成进度（%）",
+            "note" => "备注",
+            _ => continue,
+        };
+        let label = field["label"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_label);
+        let example = match &field["example"] {
+            Value::String(value) => value.clone(),
+            Value::Number(value) => value.to_string(),
+            _ if target == "progress_value" => "45".to_owned(),
+            _ => "示例内容".to_owned(),
+        };
+        html.push_str(&format!("<label>{} ", escape_text(label)));
+        match target {
+            "status" => {
+                html.push_str("<select>");
+                for option in field["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    html.push_str(&format!("<option>{}</option>", escape_text(option)));
+                }
+                html.push_str("</select>");
+            }
+            "note" => html.push_str(&format!("<textarea>{}</textarea>", escape_text(&example))),
+            "progress_value" => html.push_str(&format!(
+                "<input type=\"number\" min=\"0\" max=\"100\" value=\"{}\">",
+                escape_text(&example)
+            )),
+            _ => html.push_str(&format!("<input value=\"{}\">", escape_text(&example))),
+        }
+        html.push_str("</label>");
+    }
+    html.push_str("</fieldset>");
+    html
 }
 
 pub(super) fn csrf(token: &str, purpose: &[u8]) -> String {

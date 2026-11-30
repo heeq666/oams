@@ -689,6 +689,8 @@ def verify(db, address, member, uploads):
     assert f'href="{preview_path}?tab=report"' in overview_preview.decode()
     status, _, report_preview = request(address, "GET", preview_path + "?tab=report", cookie=cookie)
     assert status == 200 and "&lt;说明&gt;" in report_preview.decode()
+    assert "<fieldset disabled><legend>填报示例</legend>" in report_preview.decode()
+    assert b'<input type="number" min="0" max="100" value="45">' in report_preview
     assert b"<form" not in report_preview and "等待样品" not in report_preview.decode()
     assert request(address, "POST", public_path, cookie=outsider_cookie, form=outside_review)[0] == 404
     status, headers, _ = request(address, "POST", public_path, cookie=cookie, form=review_form)
