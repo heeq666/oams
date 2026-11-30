@@ -595,25 +595,23 @@ def action_target_status(descriptor: dict[str, Any], action: dict[str, Any]) -> 
     return status_map.get(target) if isinstance(target, str) else None
 
 
-def _check_modules_legacy(problems: _Problems, modules: list, fields: list[dict],
-                          field_keys: set[str], mapped_fields: set[str],
-                          produced: set[str]) -> None:
+def _check_modules_legacy(problems: _Problems, modules: list, field_keys: set[str]) -> None:
     """v0.1 module rules: legacy types, constrained custom modules, field refs."""
     for index, module in enumerate(modules):
         if not isinstance(module, dict):
             problems.add("MODULE_NOT_WHITELISTED", f"modules[{index}]", "must be an object")
             continue
-        key = module.get("key") or f"#{index}"
+        raw_key = module.get("key")
+        key = raw_key if isinstance(raw_key, str) and raw_key else f"#{index}"
         mtype = module.get("type")
 
-        for source in module.get("source_fields", []) or []:
-            if source not in field_keys:
+        sources = module.get("source_fields")
+        if sources and not isinstance(sources, list):
+            problems.add("FIELD_UNMAPPED", f"modules[{key}]", "source_fields must be a list of field keys")
+        for source in sources if isinstance(sources, list) else []:
+            if not isinstance(source, str) or source not in field_keys:
                 problems.add("FIELD_UNMAPPED", f"modules[{key}]",
                              f"source_fields references unknown field {source!r}")
-            else:
-                field = next((f for f in fields if isinstance(f, dict) and f.get("key") == source), None)
-                if field and field.get("map_to") in STANDARD_FIELDS:
-                    produced.add(field["map_to"])
 
         if mtype == "custom":
             custom = module.get("custom")
@@ -628,7 +626,11 @@ def _check_modules_legacy(problems: _Problems, modules: list, fields: list[dict]
             if custom.get("declares_logic") is not False:
                 problems.add("DATA_RULE_VIOLATION", f"modules[{key}].custom",
                              "declares_logic must be false")
-            for part in custom.get("composed_of", []) or []:
+            parts = custom.get("composed_of")
+            if parts and not isinstance(parts, list):
+                problems.add("MODULE_NOT_WHITELISTED", f"modules[{key}].custom.composed_of",
+                             "must be a list of default modules")
+            for part in parts if isinstance(parts, list) else []:
                 if part not in DEFAULT_MODULE_TYPES:
                     problems.add("MODULE_NOT_WHITELISTED", f"modules[{key}].custom.composed_of",
                                  f"{part!r} is not a default module")
@@ -1572,15 +1574,18 @@ def validate_descriptor(descriptor: dict[str, Any],
         if not isinstance(modules, list) or not modules:
             problems.add("MODULE_NOT_WHITELISTED", "modules", "must contain at least one module")
             modules = []
-        _check_modules_legacy(problems, modules, fields, field_keys, mapped_fields, produced)
+        _check_modules_legacy(problems, modules, field_keys)
     else:
         # v0.2 lets the structural gate speak for itself (empty / non-list trees).
         _check_queries(problems, descriptor, field_keys)
+        status_map = descriptor.get("status_map")
+        status_words = set(STANDARD_STATUSES)
+        if isinstance(status_map, dict):
+            status_words.update(status_map)
         _check_modules_v02(problems, modules, fields, field_keys, mapped_fields,
                            produced, strict_v02, _org_unit_code(descriptor),
                            emitted_metric_keys(descriptor),
-                           status_words=(set((descriptor.get("status_map") or {}).keys())
-                                         | set(STANDARD_STATUSES)),
+                           status_words=status_words,
                            queries=(descriptor.get("queries") if isinstance(descriptor.get("queries"), dict) else {}))
 
     # No executable or credential material anywhere in the document.

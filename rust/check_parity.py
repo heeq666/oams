@@ -38,7 +38,13 @@ def expected(document):
     descriptor._check_visibility(problems, document)
     descriptor._check_capabilities(problems, document, version)
     descriptor._check_v01_only_legacy(problems, document, version)
-    if version != "0.1":
+    if version == "0.1":
+        nodes = document.get("modules")
+        if not isinstance(nodes, list) or not nodes:
+            problems.append(["MODULE_NOT_WHITELISTED", "modules"])
+        else:
+            descriptor._check_modules_legacy(problems, nodes, field_keys)
+    else:
         descriptor._check_queries(problems, document, field_keys)
         queries = document.get("queries")
         descriptor._check_query_references(problems, document.get("modules"), queries if isinstance(queries, dict) else {})
@@ -60,6 +66,13 @@ def expected(document):
 def cases():
     for value in (None, [], 1, True, "页面", {}):
         yield repr(value), value
+    custom = {"purpose": "示例", "composed_of": list(descriptor.DEFAULT_MODULE_TYPES),
+              "display": "示例", "declares_logic": False}
+    for nodes in (None, [], {}, [False], [{"key": 7, "type": "bad", "source_fields": [[], "missing"]}],
+                  [{"type": "custom", "source_fields": 1}], [{"type": "custom", "custom": custom}],
+                  [{"type": "custom", "custom": {**custom, "composed_of": "item_card"}}],
+                  [{"type": "custom", "custom": {"composed_of": ["unknown", False]}}]):
+        yield f"legacy modules {nodes!r}", {"schema_version": "0.1", "modules": nodes}
     for visibility in (None, {}, "department", "public", "company", False):
         for capabilities in (None, {}, [True, "", "entries:write", "entries:write", "unknown"],
                              list(descriptor.CAPABILITIES), list(descriptor.UNIMPLEMENTED_CAPABILITIES)):

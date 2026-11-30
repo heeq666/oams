@@ -292,7 +292,7 @@ def verify(db, address, member):
     return page_path, issue()[0], str(page)
 
 
-def main(pg_bin, server_path):
+def main(pg_bin, server_path, legacy_schema=None):
     with tempfile.TemporaryDirectory(prefix="oams-rust-session-") as folder:
         directory = Path(folder)
         data = directory / "data"
@@ -311,18 +311,37 @@ def main(pg_bin, server_path):
         run([pg_bin / "pg_ctl", "-D", data, "-l", directory / "postgres.log",
              "-o", f"-h 127.0.0.1 -p {port} -k ''", "-w", "start"])
         try:
-            run([cli, "db", "init"])
+            if legacy_schema is None:
+                run([cli, "db", "init"])
+            else:
+                with psycopg.connect(db_url) as db:
+                    db.execute(legacy_schema.read_text(encoding="utf-8"))
+                    assert db.execute("SELECT to_regclass('oams.collab_message_files')").fetchone() == (None,)
             run([cli, "bootstrap-admin", "--employee-code", "ADMIN001", "--name", "示例管理员",
                  "--org-code", "DEMO", "--org-name", "示例组织"])
-            # 在独立库还原一个已知旧结构，再验证建表命令补列且保留已有行。
             with psycopg.connect(db_url) as db:
                 original = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
-                db.execute("ALTER TABLE oams.interface_access DROP COLUMN can_base")
+                if legacy_schema is None:
+                    db.execute("ALTER TABLE oams.interface_access DROP COLUMN can_base")
+                old_entry = db.execute(
+                    """WITH page AS (
+                         INSERT INTO oams.interfaces (org_unit_id, slug, name, schema_version, descriptor)
+                         SELECT org_unit_id, 'legacy-entry', '旧页面', '0.2', '{}'::jsonb
+                         FROM oams.org_units WHERE org_code = 'DEMO' RETURNING interface_id
+                       ) INSERT INTO oams.interface_entries (interface_id, title, reported_by)
+                       SELECT interface_id, '升级前记录', %s FROM page RETURNING entry_id""",
+                    (original,),
+                ).fetchone()[0]
             run([cli, "db", "init"])
             run([cli, "db", "init"])
             with psycopg.connect(db_url) as db:
                 assert db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0] == original
                 db.execute("SELECT can_base FROM oams.interface_access LIMIT 0")
+                assert db.execute(
+                    "SELECT title, reported_by, revision FROM oams.interface_entries WHERE entry_id = %s",
+                    (old_entry,),
+                ).fetchone() == ("升级前记录", original, 1)
+                db.execute("SELECT file_id FROM oams.collab_message_files LIMIT 0")
             env["OAMS_RUNTIME_PASSWORD"] = secrets.token_urlsafe(32)
             run([cli, "db", "runtime-role", "--role", "oams_rust_verify"])
             env.pop("OAMS_RUNTIME_PASSWORD")
@@ -360,4 +379,5 @@ with connection() as db:
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(),
+         Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None)

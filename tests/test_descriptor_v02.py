@@ -32,6 +32,12 @@ from oams.descriptor import (  # noqa: E402
 KNOWN = {"known_org_unit_codes": {"PRODUCTION"}, "known_position_codes": {"PRODUCTION_LEAD"}}
 
 
+@pytest.mark.parametrize("status_map", ["invalid", ["invalid"], True])
+def test_malformed_status_map_returns_validation_error(status_map):
+    assert any(error.startswith("[STATUS_UNMAPPED] status_map:")
+               for error in validate_descriptor(base(status_map=status_map)))
+
+
 def test_declared_page_operation_is_whitelisted_and_has_no_arbitrary_target():
     valid = base(operations=[{"key": "create_work_item", "label": "新建工作项",
                              "title": "新建工作项", "type": "create_work_item"}])

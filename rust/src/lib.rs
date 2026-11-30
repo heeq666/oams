@@ -76,6 +76,7 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
     check_actions(object.get("actions"), status_map, &mut problems);
     check_operations(object.get("operations"), &mut problems);
     fields::check_entry_edit(object, &mut problems);
+    let field_keys = fields::declared_keys(object);
     if object.get("schema_version").and_then(Value::as_str) == Some("0.1") {
         for key in CURRENT_ONLY_KEYS {
             if object.contains_key(key) {
@@ -83,8 +84,8 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
             }
         }
         check_legacy_modules(object.get("modules"), "modules", &mut problems);
+        modules::check_legacy(object.get("modules"), &field_keys, &mut problems);
     } else {
-        let field_keys = fields::declared_keys(object);
         queries::check(object, &field_keys, &mut problems);
         modules::check(object.get("modules"), &field_keys, &mut problems);
     }

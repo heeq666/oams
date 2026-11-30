@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 const ALLOWED_CONTAINER_KEYS: &str = "key type order children params module_version";
+const LEGACY_TYPES: &str = "item_card progress_bar blocked_card decision_card evidence_input owner_block timeline metric_card list_block attachment_block cycle_block";
 static REGISTRY: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../module-registry.json"))
         .expect("模块注册表必须是合法 JSON")
@@ -11,6 +12,70 @@ static REGISTRY: LazyLock<Value> = LazyLock::new(|| {
 
 fn contains(words: &str, word: &str) -> bool {
     words.split_ascii_whitespace().any(|item| item == word)
+}
+
+pub(super) fn check_legacy(
+    modules: Option<&Value>,
+    fields: &HashSet<&str>,
+    problems: &mut Vec<Value>,
+) {
+    let Some(nodes) = modules
+        .and_then(Value::as_array)
+        .filter(|nodes| !nodes.is_empty())
+    else {
+        problems.push(json!(["MODULE_NOT_WHITELISTED", "modules"]));
+        return;
+    };
+    for (index, node) in nodes.iter().enumerate() {
+        let Some(node) = node.as_object() else {
+            problems.push(json!([
+                "MODULE_NOT_WHITELISTED",
+                format!("modules[{index}]")
+            ]));
+            continue;
+        };
+        let path = module_path("modules", node, index);
+        for _ in 0..invalid_items(node.get("source_fields"), |key| fields.contains(key)) {
+            problems.push(json!(["FIELD_UNMAPPED", path]));
+        }
+        let kind = node.get("type").and_then(Value::as_str).unwrap_or_default();
+        if kind != "custom" {
+            if !contains(LEGACY_TYPES, kind) {
+                problems.push(json!(["MODULE_NOT_WHITELISTED", path]));
+            }
+            continue;
+        }
+        let Some(custom) = node.get("custom").and_then(Value::as_object) else {
+            problems.push(json!(["MODULE_NOT_WHITELISTED", path]));
+            continue;
+        };
+        let custom_path = format!("{path}.custom");
+        for key in ["purpose", "composed_of", "display"] {
+            if !custom.get(key).is_some_and(truthy) {
+                problems.push(json!(["DATA_RULE_VIOLATION", custom_path]));
+            }
+        }
+        if custom.get("declares_logic").and_then(Value::as_bool) != Some(false) {
+            problems.push(json!(["DATA_RULE_VIOLATION", custom_path]));
+        }
+        for _ in 0..invalid_items(custom.get("composed_of"), |key| contains(LEGACY_TYPES, key)) {
+            problems.push(json!([
+                "MODULE_NOT_WHITELISTED",
+                format!("{custom_path}.composed_of")
+            ]));
+        }
+    }
+}
+
+fn invalid_items(value: Option<&Value>, valid: impl Fn(&str) -> bool) -> usize {
+    match value.filter(|value| truthy(value)) {
+        None => 0,
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter(|item| !item.as_str().is_some_and(&valid))
+            .count(),
+        Some(_) => 1,
+    }
 }
 
 pub(super) fn check(
