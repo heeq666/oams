@@ -17,6 +17,28 @@ pub(super) fn declared_keys(document: &Map<String, Value>) -> HashSet<&str> {
         .collect()
 }
 
+pub(super) fn check_aggregate(document: &Map<String, Value>, problems: &mut Vec<Value>) {
+    // 两个已支持版本都只从已声明字段取得这三个汇总值。
+    let mapped: HashSet<_> = document
+        .get("fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|field| {
+            field
+                .get("key")
+                .and_then(Value::as_str)
+                .is_some_and(|key| !key.is_empty())
+        })
+        .filter_map(|field| field.get("map_to")?.as_str())
+        .collect();
+    for required in ["title", "status", "evidence"] {
+        if !mapped.contains(required) {
+            problems.push(json!(["FIELD_UNMAPPED", "aggregate"]));
+        }
+    }
+}
+
 pub(super) fn check(document: &Map<String, Value>, problems: &mut Vec<Value>) {
     let Some(fields) = document
         .get("fields")

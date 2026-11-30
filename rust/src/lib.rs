@@ -88,6 +88,7 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
         modules::check(object.get("modules"), &field_keys, &mut problems);
     }
     page_rules::check(document, object, &mut problems);
+    fields::check_aggregate(object, &mut problems);
     problems
 }
 

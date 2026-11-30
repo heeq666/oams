@@ -27,7 +27,7 @@ def expected(document):
     version = descriptor._check_schema_version(problems, document.get("schema_version"))
     descriptor._check_required_keys(problems, document)
     descriptor._check_department(problems, document, None, None)
-    fields, field_keys, _, _ = descriptor._check_fields(problems, document, version, True)
+    fields, field_keys, _, mapped = descriptor._check_fields(problems, document, version, True)
     descriptor._check_status_map(problems, document)
     descriptor._check_actions(problems, document)
     descriptor._check_operations(problems, document)
@@ -53,6 +53,7 @@ def expected(document):
                 spec, _ = declaration
                 for _ in descriptor._checked_module_sources(problems, module, path, spec.layer, field_keys):
                     pass
+    descriptor._check_aggregate(problems, mapped, set())
     return problems
 
 
@@ -113,6 +114,12 @@ def cases():
             yield f"{path.name} positions {positions!r}", dict(page, position_codes=positions)
         field = {"key": "subject", "label": "标题", "example": "样品", "type": "text",
                  "map_to": "title", "aggregatable": True}
+        aggregate_fields = [dict(field, key=target, map_to=target)
+                            for target in ("title", "status", "evidence")]
+        yield f"{path.name} complete aggregate", dict(page, fields=aggregate_fields)
+        for index in range(len(aggregate_fields)):
+            yield f"{path.name} missing aggregate field {index}", dict(
+                page, fields=aggregate_fields[:index] + aggregate_fields[index + 1:])
         for edit in (None, [], {}, {"fields": []}, {"fields": ["subject"]},
                      {"fields": ["subject", "subject", "missing", [], "\x1f"], "extra": True}):
             for target in ("title", "status", "display_only", ["title"]):

@@ -28,7 +28,7 @@ fn responds_once_per_document() {
     assert!(output.status.success());
     assert_eq!(
         output.stdout,
-        b"[\"NOT_OBJECT\"]\n[[\"MODULE_NOT_WHITELISTED\",\"modules\"]]\n"
+        b"[\"NOT_OBJECT\"]\n[[\"MODULE_NOT_WHITELISTED\",\"modules\"],[\"FIELD_UNMAPPED\",\"aggregate\"],[\"FIELD_UNMAPPED\",\"aggregate\"]]\n"
     );
 }
 
