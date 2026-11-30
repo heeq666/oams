@@ -711,7 +711,7 @@ fn progress_count(modules: &Value, depth: usize) -> Option<usize> {
             kind if children.is_none_or(|values| values.as_array().is_some_and(Vec::is_empty)) => {
                 match kind {
                     "progress_row" => Some(count + 1),
-                    "note_block" | "divider" | "spacer" => Some(count),
+                    "note_block" | "divider" | "spacer" | "steps" => Some(count),
                     _ => None,
                 }
             }
@@ -773,6 +773,7 @@ fn render_modules(
                 }
             }
             "tabs" => render_tabs(node, form, depth + 1, path, tab)?,
+            "steps" => render_steps(params)?,
             _ => return None,
         };
         Some((kind, html))
@@ -797,6 +798,29 @@ fn render_modules(
             }
         })
         .collect()
+}
+
+fn render_steps(params: &Value) -> Option<String> {
+    let labels = params["steps"]
+        .as_array()
+        .filter(|labels| !labels.is_empty())?;
+    let current = params["current"]
+        .as_i64()
+        .unwrap_or(1)
+        .clamp(1, labels.len() as i64) as usize;
+    let mut html = String::from(
+        "<section class=\"wh-m wh-display\" data-type=\"steps\"><ol class=\"wh-steps\">",
+    );
+    for (index, label) in labels.iter().enumerate() {
+        let (state, attribute) = match (index + 1).cmp(&current) {
+            std::cmp::Ordering::Less => ("done", ""),
+            std::cmp::Ordering::Equal => ("current", " aria-current=\"step\""),
+            std::cmp::Ordering::Greater => ("todo", ""),
+        };
+        html.push_str(&format!("<li class=\"wh-step is-{state}\"{attribute}><span class=\"wh-step-dot\" aria-hidden=\"true\"></span><span class=\"wh-step-name\">{}</span></li>", escape_text(label.as_str().unwrap_or_default())));
+    }
+    html.push_str("</ol></section>");
+    Some(html)
 }
 
 fn render_tabs(node: &Value, form: &str, depth: usize, path: &str, tab: &str) -> Option<String> {
@@ -1011,6 +1035,15 @@ pub(super) fn escape_text(value: &str) -> String {
 mod tests {
     use super::{progress_count, render_modules};
     use serde_json::json;
+
+    #[test]
+    fn steps_mark_the_current_item_and_escape_labels() {
+        let node = json!({"type": "steps", "params": {"steps": ["开始", "<复核>"], "current": 9}});
+        let html = render_modules(&[node], "", 0, false, "/example", "");
+        assert!(html.contains("wh-step is-done"));
+        assert!(html.contains("wh-step is-current\" aria-current=\"step\""));
+        assert!(html.contains("&lt;复核&gt;"));
+    }
 
     #[test]
     fn recognizes_only_a_single_progress_module_within_the_layout_limit() {
