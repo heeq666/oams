@@ -179,21 +179,37 @@ pub(super) async fn published(
                      AND current_page.org_unit_id = version.org_unit_id AND current_page.slug = version.slug
                   WHERE e.status_entry = 'active' AND e.entry_mode = 'live'
                   ORDER BY e.reported_at DESC, e.entry_id DESC LIMIT 12) entry
-        ), '[]'::jsonb)::text ELSE '[]' END FROM published p");
-    match sqlx::query_as::<_, (String, String, bool, String, String)>(&query)
+        ), '[]'::jsonb)::text ELSE '[]' END,
+        CASE WHEN p.page_id = ($3::text::uuid)::text THEN (
+            SELECT jsonb_build_object(
+                'counted', count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode = 'live' AND e.work_item_id IS NOT NULL),
+                'counted_unlinked', count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode = 'live' AND e.work_item_id IS NULL),
+                'draft', count(*) FILTER (WHERE e.status_entry = 'active' AND e.entry_mode <> 'live'),
+                'retracted', count(*) FILTER (WHERE e.status_entry <> 'active')
+            )::text
+            FROM oams.interface_entries e JOIN oams.interfaces version ON version.interface_id = e.interface_id
+            JOIN oams.interfaces current_page ON current_page.interface_id = $3::text::uuid
+               AND current_page.org_unit_id = version.org_unit_id AND current_page.slug = version.slug
+        ) END FROM published p");
+    match sqlx::query_as::<_, (String, String, bool, String, String, Option<String>)>(&query)
         .bind(digest(token))
         .bind(&org)
         .bind(&page)
         .fetch_optional(&pool)
         .await
     {
-        Ok(Some((name, descriptor, can_write, current, records))) => {
+        Ok(Some((name, descriptor, can_write, current, records, counts))) => {
             if !current.eq_ignore_ascii_case(&page) {
                 return private(Redirect::to(&format!(
                     "/departments/{org}/{current}?archived=1"
                 )));
             }
             let Ok(records) = serde_json::from_str::<Vec<RecentRecord>>(&records) else {
+                return private(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            let Some(counts) =
+                counts.and_then(|value| serde_json::from_str::<RecordCounts>(&value).ok())
+            else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
             let mut form = String::new();
@@ -236,13 +252,34 @@ pub(super) async fn published(
                 ""
             };
             private(Html(format!(
-                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>{}</h1>{notice}{form}{}</main></html>",
+                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>{}</h1>{notice}{form}{}{}</main></html>",
                 escape_text(&name),
+                counts.render(),
                 render_recent_records(&records)
             )))
         }
         Ok(None) => private(StatusCode::NOT_FOUND),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+#[derive(Deserialize)]
+struct RecordCounts {
+    counted: u64,
+    counted_unlinked: u64,
+    draft: u64,
+    retracted: u64,
+}
+
+impl RecordCounts {
+    fn render(&self) -> String {
+        format!(
+            "<section><h2>部门记录汇总</h2><dl><dt>正式记录</dt><dd>{}</dd><dt>其中未关联工作项</dt><dd>{}</dd><dt>草稿</dt><dd>{}</dd><dt>已撤回</dt><dd>{}</dd></dl></section>",
+            self.counted + self.counted_unlinked,
+            self.counted_unlinked,
+            self.draft,
+            self.retracted,
+        )
     }
 }
 
