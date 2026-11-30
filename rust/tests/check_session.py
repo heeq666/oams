@@ -593,6 +593,18 @@ def verify(db, address, member, uploads):
     assert request(address, "POST", revision_path, cookie=outsider_cookie, form=outside_review)[0] == 204
     assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (first,)).fetchone() == ("archived",)
     assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (replacement,)).fetchone() == ("active",)
+    old_link = f"/departments/{department}/{first}"
+    status, headers, _ = request(address, "GET", old_link, cookie=outsider_cookie)
+    assert status == 303 and headers["location"] == f"/departments/{department}/{replacement}?archived=1"
+    assert request(address, "GET", headers["location"], cookie=outsider_cookie)[0] == 200
+    status, headers, _ = request(address, "GET", old_link, cookie=f"oams_session={stranger_token}")
+    assert status == 404 and "location" not in headers
+    assert request(address, "POST", old_link, cookie=outsider_cookie,
+                   form={**form, "csrf": outsider_csrf})[0] == 404
+    assert db.execute(
+        "SELECT count(*) FROM oams.interface_entries WHERE interface_id IN (%s, %s)",
+        (first, replacement),
+    ).fetchone() == (0,)
     assert db.execute(
         "SELECT after_state FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.approved'",
         (replacement,),

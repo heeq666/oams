@@ -59,7 +59,7 @@ pub(super) const GRANT_CONTEXT: &str = "
 )";
 
 const SELECT_PUBLISHED: &str = "
-SELECT i.name, i.descriptor::text, m.member_id::text, rights.can_write
+SELECT i.name, i.descriptor::text, m.member_id::text, rights.can_write, i.interface_id::text
 FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id)
 CROSS JOIN member m
 CROSS JOIN LATERAL (SELECT (
@@ -68,7 +68,7 @@ CROSS JOIN LATERAL (SELECT (
       WHERE a.owner_org_unit_id = i.org_unit_id AND a.slug = i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)), false) AS shared_write
 ) scope
 CROSS JOIN LATERAL (SELECT scope.inside OR scope.shared_write AS can_write) rights
-WHERE i.org_unit_id = $2::text::uuid AND i.interface_id = $3::text::uuid
+WHERE i.org_unit_id = $2::text::uuid
   AND i.status = 'active' AND o.status = 'active'
   AND EXISTS (SELECT 1 FROM report_writer)
   AND (
@@ -90,8 +90,11 @@ pub(super) async fn published(
             "/login?next=/departments/{org}/{page}"
         )));
     };
-    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}, published(name, descriptor, member_id, can_write) AS ({SELECT_PUBLISHED})
-        SELECT p.name, p.descriptor, p.can_write, COALESCE((
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}, published(name, descriptor, member_id, can_write, page_id) AS (
+        {SELECT_PUBLISHED} AND i.slug = (SELECT requested.slug FROM oams.interfaces requested
+            WHERE requested.interface_id = $3::text::uuid AND requested.org_unit_id = $2::text::uuid
+              AND requested.status IN ('active', 'archived')))
+        SELECT p.name, p.descriptor, p.can_write, p.page_id, CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
             SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.reported_at DESC, entry.entry_id DESC)
             FROM (SELECT e.entry_id, e.reported_at, e.title, COALESCE(e.extra->>'status', e.status) AS status, e.evidence
                   FROM oams.interface_entries e
@@ -100,15 +103,20 @@ pub(super) async fn published(
                      AND current_page.org_unit_id = version.org_unit_id AND current_page.slug = version.slug
                   WHERE e.status_entry = 'active' AND e.entry_mode = 'live'
                   ORDER BY e.reported_at DESC, e.entry_id DESC LIMIT 12) entry
-        ), '[]'::jsonb)::text FROM published p");
-    match sqlx::query_as::<_, (String, String, bool, String)>(&query)
+        ), '[]'::jsonb)::text ELSE '[]' END FROM published p");
+    match sqlx::query_as::<_, (String, String, bool, String, String)>(&query)
         .bind(digest(token))
-        .bind(org)
-        .bind(page)
+        .bind(&org)
+        .bind(&page)
         .fetch_optional(&pool)
         .await
     {
-        Ok(Some((name, descriptor, can_write, records))) => {
+        Ok(Some((name, descriptor, can_write, current, records))) => {
+            if !current.eq_ignore_ascii_case(&page) {
+                return private(Redirect::to(&format!(
+                    "/departments/{org}/{current}?archived=1"
+                )));
+            }
             let Ok(records) = serde_json::from_str::<Vec<RecentRecord>>(&records) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
@@ -249,9 +257,11 @@ async fn save(
     input: Submission,
 ) -> Result<StatusCode, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{SELECT_PUBLISHED} FOR UPDATE OF i");
-    let Some((_, descriptor, member, can_write)) =
-        sqlx::query_as::<_, (String, String, String, bool)>(&query)
+    let query = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}{SELECT_PUBLISHED} AND i.interface_id = $3::text::uuid FOR UPDATE OF i"
+    );
+    let Some((_, descriptor, member, can_write, _)) =
+        sqlx::query_as::<_, (String, String, String, bool, String)>(&query)
             .bind(digest(token))
             .bind(org)
             .bind(page)
