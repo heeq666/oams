@@ -84,6 +84,10 @@ fn router(pool: PgPool) -> Router {
             axum::routing::post(reviews::reject),
         )
         .route(
+            "/reviews/{page}/approve",
+            axum::routing::post(reviews::approve_browser),
+        )
+        .route(
             "/experimental/reviews/{page}/escalate",
             axum::routing::post(reviews::escalate),
         )

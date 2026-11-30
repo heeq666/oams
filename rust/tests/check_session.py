@@ -484,9 +484,10 @@ def verify(db, address, member, uploads):
            VALUES (%s, 'rust-final', 'Rust 终审', 'pending', '0.2', '{"meta":{"visibility":"public"}}', 'company')
            RETURNING interface_id""", (department,),
     ).fetchone()[0]
-    public_path = f"/experimental/reviews/{public_first}/approve-first"
+    public_path = f"/reviews/{public_first}/approve"
     assert request(address, "POST", public_path, cookie=outsider_cookie, form=outside_review)[0] == 404
-    assert request(address, "POST", public_path, cookie=cookie, form=review_form)[0] == 204
+    status, headers, _ = request(address, "POST", public_path, cookie=cookie, form=review_form)
+    assert status == 303 and headers["location"] == "/reviews?saved=approved"
     assert db.execute(
         "SELECT status, visibility, review_stage, reviewed_by FROM oams.interfaces WHERE interface_id=%s", (public_first,),
     ).fetchone() == ("active", "public", "company", member)
@@ -540,7 +541,9 @@ def verify(db, address, member, uploads):
         assert db.execute("SELECT review_stage FROM oams.interfaces WHERE interface_id=%s", (escalated,)).fetchone() == ("department",)
     finally:
         db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
-    assert request(address, "POST", escalate_path, cookie=outsider_cookie, form=outside_review)[0] == 204
+    status, headers, _ = request(address, "POST", f"/reviews/{escalated}/approve",
+                                  cookie=outsider_cookie, form=outside_review)
+    assert status == 303 and headers["location"] == "/reviews?saved=passed"
     assert request(address, "POST", escalate_path, cookie=outsider_cookie, form=outside_review)[0] == 404
     assert db.execute(
         "SELECT status, review_stage, reviewed_by FROM oams.interfaces WHERE interface_id=%s", (escalated,),
@@ -615,8 +618,9 @@ def verify(db, address, member, uploads):
                   descriptor || '{"name":"改版示例"}'::jsonb, version_no + 1, interface_id
            FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""", (replacement,),
     ).fetchone()[0]
-    assert request(address, "POST", f"/experimental/reviews/{changed}/approve-revision",
-                   cookie=outsider_cookie, form=outside_review)[0] == 204
+    status, headers, _ = request(address, "POST", f"/reviews/{changed}/approve",
+                                  cookie=outsider_cookie, form=outside_review)
+    assert status == 303 and headers["location"] == "/reviews?saved=approved"
     assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (replacement,)).fetchone() == ("archived",)
     assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (changed,)).fetchone() == ("active",)
     assert db.execute(

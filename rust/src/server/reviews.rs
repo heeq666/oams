@@ -173,6 +173,17 @@ WHERE t.version_no > 1 AND w.employee_code <> ''
   AND (t.based_on IS NULL OR t.based_on = live.interface_id)
 FOR UPDATE OF live";
 
+const APPROVE_BROWSER: &str = "
+SELECT t.member_id::text, w.employee_code, t.review_stage, t.descriptor::text,
+       t.cross_department, t.acting, live.interface_id::text, reference.descriptor::text
+FROM target t JOIN oams.workforce_members w USING (member_id)
+LEFT JOIN LATERAL (
+    SELECT i.interface_id FROM oams.interfaces i
+    WHERE i.org_unit_id = t.org_unit_id AND i.slug = t.slug AND i.status = 'active'
+    FOR UPDATE
+) live ON true
+LEFT JOIN oams.interfaces reference ON reference.interface_id = COALESCE(t.based_on, live.interface_id)";
+
 const ACTIVATE: &str = "
 WITH activated AS (
     UPDATE oams.interfaces SET status = 'active', reviewed_by = $2::text::uuid,
@@ -233,6 +244,16 @@ enum ApprovalMode {
     First,
     Unchanged,
     Revision,
+    Browser,
+}
+
+pub(super) async fn approve_browser(
+    State(pool): State<PgPool>,
+    Path(page): Path<String>,
+    headers: HeaderMap,
+    Form(decision): Form<Decision>,
+) -> Response {
+    approve(pool, page, headers, decision, ApprovalMode::Browser).await
 }
 
 async fn approve(
@@ -256,6 +277,12 @@ async fn approve(
         return private(StatusCode::FORBIDDEN);
     }
     match activate(&pool, token, &page, decision.note.trim(), mode).await {
+        Ok(StatusCode::NO_CONTENT) if matches!(mode, ApprovalMode::Browser) => {
+            private(axum::response::Redirect::to("/reviews?saved=approved"))
+        }
+        Ok(StatusCode::ACCEPTED) if matches!(mode, ApprovalMode::Browser) => {
+            private(axum::response::Redirect::to("/reviews?saved=passed"))
+        }
         Ok(status) => private(status),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
@@ -272,11 +299,12 @@ async fn activate(
     let selection = match mode {
         ApprovalMode::First => APPROVE_FIRST,
         ApprovalMode::Unchanged | ApprovalMode::Revision => APPROVE_REPLACEMENT,
+        ApprovalMode::Browser => APPROVE_BROWSER,
     };
     let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_TARGET}{selection}");
     type Approval = (
         String,
-        String,
+        Option<String>,
         String,
         String,
         bool,
@@ -296,12 +324,22 @@ async fn activate(
     let Ok(descriptor) = serde_json::from_str::<serde_json::Value>(&descriptor) else {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY);
     };
-    if !descriptor.is_object()
-        || (stage == "department"
-            && oams_descriptor::review::needs_company_review(&descriptor, cross_department))
-    {
+    if !descriptor.is_object() {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY);
     }
+    if stage == "department"
+        && oams_descriptor::review::needs_company_review(&descriptor, cross_department)
+    {
+        if !matches!(mode, ApprovalMode::Browser) {
+            return Ok(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        record_escalation(&mut tx, page, &member, note, &acting).await?;
+        tx.commit().await?;
+        return Ok(StatusCode::ACCEPTED);
+    }
+    let Some(signer) = signer.filter(|signer| !signer.is_empty()) else {
+        return Ok(StatusCode::UNPROCESSABLE_ENTITY);
+    };
     let visibility = descriptor["meta"]["visibility"]
         .as_str()
         .or_else(|| {
@@ -311,8 +349,7 @@ async fn activate(
                 .flatten()
         })
         .filter(|value| matches!(*value, "department" | "public"));
-    let (headline, changes) = if let (Some(old_id), Some(old_descriptor)) = (old_id, old_descriptor)
-    {
+    let (headline, changes) = if let Some(old_descriptor) = old_descriptor {
         let Ok(old) = serde_json::from_str::<serde_json::Value>(&old_descriptor) else {
             return Ok(StatusCode::UNPROCESSABLE_ENTITY);
         };
@@ -322,6 +359,12 @@ async fn activate(
         {
             return Ok(StatusCode::UNPROCESSABLE_ENTITY);
         }
+        let summary = oams_descriptor::review::summarize_revision(&old, &descriptor);
+        (summary.headline(), summary.total() as i64)
+    } else {
+        ("首版：没有可对比的在线版本，请按整页审核".to_owned(), 0)
+    };
+    if let Some(old_id) = old_id {
         sqlx::query(
             "UPDATE oams.interfaces SET status='archived', updated_at=now()
                      WHERE interface_id=$1::text::uuid AND status='active'",
@@ -329,11 +372,7 @@ async fn activate(
         .bind(old_id)
         .execute(&mut *tx)
         .await?;
-        let summary = oams_descriptor::review::summarize_revision(&old, &descriptor);
-        (summary.headline(), summary.total() as i64)
-    } else {
-        ("首版：没有可对比的在线版本，请按整页审核".to_owned(), 0)
-    };
+    }
     sqlx::query(ACTIVATE)
         .bind(page)
         .bind(member)
@@ -433,11 +472,11 @@ async fn escalate_review(
     let mut tx = pool.begin().await?;
     let query = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_TARGET}
-        SELECT member_id::text, descriptor::text, cross_department, version_no, acting
+        SELECT member_id::text, descriptor::text, cross_department, acting
         FROM target WHERE review_stage = 'department'"
     );
-    let Some((member, descriptor, cross_department, version, acting)) =
-        sqlx::query_as::<_, (String, String, bool, i32, String)>(&query)
+    let Some((member, descriptor, cross_department, acting)) =
+        sqlx::query_as::<_, (String, String, bool, String)>(&query)
             .bind(digest(token))
             .bind(page)
             .fetch_optional(&mut *tx)
@@ -451,19 +490,32 @@ async fn escalate_review(
     if !oams_descriptor::review::needs_company_review(&descriptor, cross_department) {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY);
     }
+    record_escalation(&mut tx, page, &member, note, &acting).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn record_escalation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    page: &str,
+    member: &str,
+    note: &str,
+    acting: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE oams.interfaces SET review_stage = 'company', updated_at = now()
                  WHERE interface_id = $1::text::uuid",
     )
     .bind(page)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     sqlx::query(
         "INSERT INTO oams.workforce_audit_events
         (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
-        VALUES ($1::text::uuid, 'interface.review_stage_passed', 'interface', $2::text::uuid, $3,
+        SELECT $1::text::uuid, 'interface.review_stage_passed', 'interface', interface_id, $3,
                 jsonb_build_object('from', 'department', 'to', 'company', 'stage', 'department',
-                                   'version_no', $4::integer, 'acting', $5::text))",
+                                   'version_no', version_no, 'acting', $4::text)
+        FROM oams.interfaces WHERE interface_id = $2::text::uuid",
     )
     .bind(member)
     .bind(page)
@@ -472,10 +524,8 @@ async fn escalate_review(
     } else {
         note
     })
-    .bind(version)
     .bind(acting)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
