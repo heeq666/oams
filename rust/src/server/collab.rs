@@ -71,7 +71,9 @@ const VISIBLE_THREADS: &str = "
     FROM rooms r LEFT JOIN oams.collab_reads cursor ON cursor.thread_id = r.thread_id AND cursor.member_id = r.member_id
     LEFT JOIN LATERAL (SELECT body, created_at FROM oams.collab_messages WHERE thread_id = r.thread_id
                        ORDER BY seq DESC LIMIT 1) last ON true
-)
+ )";
+
+const THREAD_LIST: &str = "
 SELECT jsonb_build_object('threads', COALESCE((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.last_at DESC NULLS LAST, s.kind, s.title, s.target)
                                               FROM summaries s), '[]'::jsonb))::text FROM member";
 
@@ -160,7 +162,7 @@ pub(super) async fn api_threads(State(pool): State<PgPool>, headers: HeaderMap) 
         return private(StatusCode::UNAUTHORIZED);
     };
     let member = ai_member_query(false);
-    let query = format!("{member}{GRANT_CONTEXT}{COLLAB_GRANTS}{VISIBLE_THREADS}");
+    let query = format!("{member}{GRANT_CONTEXT}{COLLAB_GRANTS}{VISIBLE_THREADS}{THREAD_LIST}");
     match sqlx::query_scalar::<_, String>(&query)
         .bind(digest(token))
         .fetch_optional(&pool)
@@ -175,11 +177,30 @@ pub(super) async fn api_threads(State(pool): State<PgPool>, headers: HeaderMap) 
     }
 }
 
+pub(super) async fn unread_total(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Json(json!({"total": 0})));
+    };
+    let query = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}{COLLAB_GRANTS}{VISIBLE_THREADS}
+        SELECT COALESCE(sum(unread), 0)::bigint FROM summaries"
+    );
+    match sqlx::query_scalar::<_, i64>(&query)
+        .bind(digest(token))
+        .fetch_one(&pool)
+        .await
+    {
+        Ok(total) => private(Json(json!({"total": total}))),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
 pub(super) async fn browser_threads(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/collab"));
     };
-    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{COLLAB_GRANTS}{VISIBLE_THREADS}");
+    let query =
+        format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{COLLAB_GRANTS}{VISIBLE_THREADS}{THREAD_LIST}");
     let body = match sqlx::query_scalar::<_, String>(&query)
         .bind(digest(token))
         .fetch_optional(&pool)

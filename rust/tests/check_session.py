@@ -218,9 +218,12 @@ def verify(db, address, member, uploads):
     assert status == 200 and [item["body"] for item in json.loads(body)] == ["示例消息"]
     assert json.loads(body)[0]["attachments"][0]["url"] == image_path
     browser_path = f"/collab/threads/{thread}"
+    assert json.loads(request(address, "GET", "/collab/unread.json")[2]) == {"total": 0}
+    assert json.loads(request(address, "GET", "/collab/unread.json", cookie=cookie)[2]) == {"total": 1}
     status, _, rooms_page = request(address, "GET", "/collab", cookie=cookie)
     assert status == 200 and browser_path.encode() in rooms_page
     status, _, thread_page = request(address, "GET", browser_path, cookie=cookie)
+    assert json.loads(request(address, "GET", "/collab/unread.json", cookie=cookie)[2]) == {"total": 0}
     assert db.execute(
         "SELECT last_seq FROM oams.collab_reads WHERE thread_id=%s AND member_id=%s", (thread, member),
     ).fetchone() == (1,)
@@ -231,6 +234,7 @@ def verify(db, address, member, uploads):
         "INSERT INTO oams.workforce_members (employee_code, display_name, employment_status) VALUES ('OTHER002', '非会话成员', 'active') RETURNING member_id",
     ).fetchone()[0]
     stranger_token, _ = issue(for_member=stranger)
+    assert json.loads(request(address, "GET", "/collab/unread.json", cookie=f"oams_session={stranger_token}")[2]) == {"total": 0}
     assert request(address, "GET", browser_path, cookie=f"oams_session={stranger_token}")[0] == 404
     assert request(address, "GET", legacy_image, cookie=f"oams_session={stranger_token}")[0] == 404
     assert request(address, "GET", image_path, cookie=f"oams_session={stranger_token}")[0] == 404
