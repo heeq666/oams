@@ -357,7 +357,7 @@ def main(pg_bin, server_path, legacy_schema=None):
                     server.terminate()
                     server.wait(timeout=5)
             script = """
-import json, sys
+import hmac, json, sys
 from fastapi.testclient import TestClient
 from oams.api import app
 from oams.db import connection
@@ -370,12 +370,20 @@ assert client.get(path).status_code == 200
 with connection() as db:
     rows = db.execute('SELECT title, status, evidence, extra FROM oams.interface_entries WHERE interface_id = %s', (page,)).fetchall()
     assert rows == [{'title': '样品确认', 'status': 'done', 'evidence': '示例依据', 'extra': {'status': '完成'}}]
+csrf = hmac.digest(token.encode(), b'oams:interface-form:v1', 'sha256').hex()
+assert client.post(path, data={'csrf': csrf, 'title': '回退后填报', 'status': '待办', 'evidence': '回退依据'}).status_code == 303
+with connection() as db:
+    row = db.execute('''SELECT e.status, e.extra, a.actor_member_id = e.reported_by AS audited
+        FROM oams.interface_entries e JOIN oams.workforce_audit_events a ON a.subject_id = e.entry_id
+        WHERE e.interface_id = %s AND e.title = %s AND a.event_type = 'interface_entry.created' ''',
+        (page, '回退后填报')).fetchone()
+    assert row == {'status': 'planned', 'extra': {'status': '待办'}, 'audited': True}
 """
             subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env,
                            input=json.dumps(rollback), text=True, check=True)
         finally:
             run([pg_bin / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop"])
-    print("Rust 登录、发布页读写、审核退回、私聊读写、AI 授权读取、审计、旧列升级及 Python 回退读取通过")
+    print("Rust 登录、发布页读写、审核、私聊、AI 授权读取、旧库升级及 Python 回退读写通过")
 
 
 if __name__ == "__main__":

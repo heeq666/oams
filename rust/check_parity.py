@@ -53,6 +53,7 @@ def expected(document):
             path, _ = detail.split(": ", 1)
             problems.append([code[1:], path])
         seen = {}
+        descriptor._check_steps(problems, document.get("modules"))
         for module, path in descriptor._iter_modules(document.get("modules")):
             declaration = descriptor._check_module_declaration(problems, module, path, seen)
             if declaration is not None:
@@ -66,6 +67,10 @@ def expected(document):
 def cases():
     for value in (None, [], 1, True, "页面", {}):
         yield repr(value), value
+    for steps in ([], ["提交"], ["提交", "通过"], ["提交"] * 6, ["提交"] * 7, ["提交", "\u3000"], ["提交", False]):
+        yield f"steps {steps!r}", {"schema_version": "0.2", "modules": [
+            {"key": "progress", "type": "steps", "params": {"steps": steps}},
+        ]}
     custom = {"purpose": "示例", "composed_of": list(descriptor.DEFAULT_MODULE_TYPES),
               "display": "示例", "declares_logic": False}
     for nodes in (None, [], {}, [False], [{"key": 7, "type": "bad", "source_fields": [[], "missing"]}],

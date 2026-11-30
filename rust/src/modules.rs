@@ -194,6 +194,24 @@ fn check_declarations<'a>(
         let kind = node.get("type").and_then(Value::as_str).unwrap_or_default();
         if let Some(spec) = REGISTRY["modules"].get(kind) {
             let nested = node.get("params").and_then(Value::as_object);
+            if kind == "steps"
+                && let Some(steps) = nested
+                    .and_then(|params| params.get("steps"))
+                    .and_then(Value::as_array)
+            {
+                let steps_path = format!("{path}.params.steps");
+                if !(2..=6).contains(&steps.len()) {
+                    problems.push(json!(["DATA_RULE_VIOLATION", steps_path]));
+                }
+                for (index, step) in steps.iter().enumerate() {
+                    if step.is_string() && nonblank(step).is_none() {
+                        problems.push(json!([
+                            "DATA_RULE_VIOLATION",
+                            format!("{steps_path}[{index}]")
+                        ]));
+                    }
+                }
+            }
             let params = spec["params"].as_object().expect("模块参数必须是对象");
             let params_path = format!("{path}.params");
             for (key, rule) in params {
