@@ -28,6 +28,7 @@ def expected(document):
     descriptor._check_department(problems, document, None, None)
     descriptor._check_status_map(problems, document)
     descriptor._check_actions(problems, document)
+    descriptor._check_operations(problems, document)
     return problems
 
 
@@ -53,6 +54,14 @@ def cases():
                         [dict(action, **{"from": ["未登记"], "to": "未登记"})],
                         [dict(action, **{"from": ["完成", 0], "to": "完成"})]):
             yield f"{path.name} actions {actions!r}", dict(page, status_map=statuses, actions=actions)
+        operation = {"key": "create_work_item", "type": "create_work_item",
+                     "title": "跟进", "label": "创建工作项"}
+        for operations in (None, {}, [False], [], [operation], [operation] * 9,
+                           [dict(operation, key="x" * 64)], [dict(operation, key="x" * 65)],
+                           [dict(operation, key="X", inputs={}, label="\x1d", title=False)],
+                           [dict(operation, type="unknown")], [dict(operation, type=[])],
+                           [dict(operation, type={})], [dict(operation, key="工单")]):
+            yield f"{path.name} operations {operations!r}", dict(page, operations=operations)
 
 
 def main(binary):

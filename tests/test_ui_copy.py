@@ -72,22 +72,18 @@ def _visible_text(source: str) -> str:
     source = re.sub(r"\{#.*?#\}", " ", source, flags=re.S)
     source = re.sub(r"<!--.*?-->", " ", source, flags=re.S)
     source = re.sub(r"<(script|style)\b.*?</\1>", " ", source, flags=re.S | re.I)
+    # 复制给 AI 的指令是用户要发送的完整消息，沿用自然对话语气。
+    source = re.sub(r'<textarea\b[^>]*\s+id="ai-prompt"[^>]*>.*?</textarea>',
+                    " ", source, flags=re.S | re.I)
     source = re.sub(r"<[^>]+>", " ", source)
     # 模板表达式里的整句提示也照样显示，保留；只把 {{ }} 当普通文本处理。
     return source
 
 
-def _hits() -> list[tuple[str, int, str]]:
-    found: list[tuple[str, int, str]] = []
-    for path in sorted(TEMPLATES.rglob("*.html")):
-        raw = path.read_text()
-        # 逐行剥注释不现实（注释会跨行），整段剥完之后按词找，报告仍指回原文件。
-        text = _visible_text(raw)
-        for word, expected in BANNED.items():
-            for _ in range(text.count(word)):
-                found.append((path.name, 0, word))
-                break
-    return found
+def test_copyable_ai_prompt_is_distinct_from_page_labels():
+    text = _visible_text('<textarea id="ai-prompt">请帮我连接</textarea><button>告诉我</button>')
+    assert "请帮我连接" not in text
+    assert "告诉我" in text
 
 
 def test_no_colloquial_labels_in_templates():

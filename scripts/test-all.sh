@@ -2,7 +2,7 @@
 #
 # Run the whole test suite in one command.
 #
-#   1. the pure-logic suites (descriptor / render / modules / metrics / funnel /
+#   1. the pure-logic suites (descriptor / render / modules / metrics /
 #      mcp) -- they never open a database, so they run anywhere;
 #   2. the database-backed suites (@pytest.mark.db), which bring up a throwaway
 #      PostgreSQL database and serve the app against it.  When no PostgreSQL is
@@ -43,7 +43,6 @@ set -e
 
 echo
 echo "== database suite (@pytest.mark.db, skipped when no PostgreSQL) =="
-echo "   OAMS_DATABASE_URL=$OAMS_DATABASE_URL"
 set +e
 "$PYTHON" -m pytest -q -m "db" "$@" 2>&1 | tee "$TMPDIR_RUN/db.log"
 db_status=${PIPESTATUS[0]}

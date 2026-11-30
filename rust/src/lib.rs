@@ -15,6 +15,8 @@ const REQUIRED_KEYS: [&str; 9] = [
 ];
 const STATUSES: [&str; 4] = ["planned", "in_progress", "blocked", "done"];
 const ACTION_LIMIT: usize = 8;
+const OPERATION_LIMIT: usize = 8;
+const OPERATION_TYPE: &str = "create_work_item";
 
 /// 检查文档结构、状态映射和记录流转声明，供迁移对照使用。
 pub fn check_structure(document: &Value) -> Vec<Value> {
@@ -58,7 +60,66 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
         _ => problems.push(json!(["STATUS_UNMAPPED", "status_map"])),
     }
     check_actions(object.get("actions"), status_map, &mut problems);
+    check_operations(object.get("operations"), &mut problems);
     problems
+}
+
+fn check_operations(operations: Option<&Value>, problems: &mut Vec<Value>) {
+    let Some(operations) = operations.filter(|value| !value.is_null()) else {
+        return;
+    };
+    let Some(operations) = operations.as_array() else {
+        problems.push(json!(["OPERATION_INVALID_SHAPE", "operations"]));
+        return;
+    };
+    if operations.len() > OPERATION_LIMIT {
+        problems.push(json!(["OPERATION_TOO_MANY", "operations"]));
+    }
+    let mut seen = HashSet::new();
+    for (index, operation) in operations.iter().enumerate() {
+        let mut issue = |code: &str, field: &str| {
+            problems.push(json!([code, format!("operations[{index}]{field}")]));
+        };
+        let invalid = "OPERATION_INVALID_SHAPE";
+        let Some(operation) = operation.as_object() else {
+            issue(invalid, "");
+            continue;
+        };
+        if operation
+            .keys()
+            .any(|key| !matches!(key.as_str(), "key" | "label" | "title" | "type"))
+        {
+            issue(invalid, "");
+        }
+        let key = operation.get("key").and_then(Value::as_str);
+        match key.filter(|key| is_operation_key(key)) {
+            None => issue(invalid, ".key"),
+            Some(key) if !seen.insert(key) => issue("OPERATION_DUPLICATE_KEY", ".key"),
+            Some(_) => {}
+        }
+        for field in ["label", "title"] {
+            if operation.get(field).and_then(nonblank).is_none() {
+                issue(invalid, if field == "label" { ".label" } else { ".title" });
+            }
+        }
+        if operation.get("type").and_then(Value::as_str) != Some(OPERATION_TYPE) {
+            issue(invalid, ".type");
+        } else if key != Some(OPERATION_TYPE) {
+            issue(invalid, ".key");
+        }
+        if operation.contains_key("inputs") {
+            issue(invalid, ".inputs");
+        }
+    }
+}
+
+fn is_operation_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    key.len() <= 64
+        && bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
 }
 
 fn check_actions(

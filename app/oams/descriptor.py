@@ -439,9 +439,10 @@ def _check_operations(problems: _Problems, descriptor: dict) -> None:
         for name in ("label", "title"):
             if not isinstance(operation.get(name), str) or not operation[name].strip():
                 problems.add("OPERATION_INVALID_SHAPE", f"{path}.{name}", "must be a non-empty string")
-        if operation.get("type") not in OPERATION_TYPES:
+        operation_type = operation.get("type")
+        if not isinstance(operation_type, str) or operation_type not in OPERATION_TYPES:
             problems.add("OPERATION_INVALID_SHAPE", f"{path}.type", "must be a registered operation type")
-        elif operation.get("type") in OPERATION_TYPES and key != operation.get("type"):
+        elif key != operation_type:
             problems.add("OPERATION_INVALID_SHAPE", f"{path}.key",
                          "key must match the registered operation type")
         if "inputs" in operation:
@@ -453,7 +454,8 @@ def declared_operations(descriptor: dict[str, Any] | None) -> list[dict[str, Any
     raw = descriptor.get("operations") if isinstance(descriptor, dict) else None
     if not isinstance(raw, list):
         return []
-    return [item for item in raw if isinstance(item, dict) and item.get("type") in OPERATION_TYPES]
+    return [item for item in raw if isinstance(item, dict)
+            and isinstance(item.get("type"), str) and item["type"] in OPERATION_TYPES]
 
 
 def _check_entry_edit(problems: _Problems, descriptor: dict, fields: list[dict]) -> None:
