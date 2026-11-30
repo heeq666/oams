@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -250,6 +251,19 @@ def verify(db, address, member, uploads):
         assert status == 200 and [item["seq"] for item in json.loads(batch)] == expected
     assert request(address, "GET", ai_path + "?before_seq=4&after_seq=1", bearer=ai_token)[0] == 400
     assert request(address, "GET", ai_path + "?after_seq=-1", bearer=ai_token)[0] == 400
+    assert request(address, "GET", ai_path + "?wait_seconds=1", bearer=ai_token)[0] == 400
+    assert request(address, "GET", ai_path + "?after_seq=4&wait_seconds=11", bearer=ai_token)[0] == 400
+    status, _, batch = request(address, "GET", ai_path + "?after_seq=4&wait_seconds=1", bearer=ai_token)
+    assert status == 200 and json.loads(batch) == []
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        waiting = worker.submit(request, address, "GET", ai_path + "?after_seq=4&wait_seconds=3", bearer=ai_token)
+        time.sleep(0.2)
+        assert not waiting.done()
+        db.execute("UPDATE oams.app_authorizations SET revoked_at=now() WHERE app_id=%s AND member_id=%s",
+                   (ai_app, member))
+        assert waiting.result(timeout=4)[0] == 404
+    db.execute("UPDATE oams.app_authorizations SET revoked_at=NULL WHERE app_id=%s AND member_id=%s",
+               (ai_app, member))
     ai_image_path = image_path.replace("/experimental/", "/experimental/ai/", 1)
     assert json.loads(body)[0]["attachments"][0]["url"] == ai_image_path
     assert request(address, "GET", ai_image_path, bearer=ai_token)[2] == png

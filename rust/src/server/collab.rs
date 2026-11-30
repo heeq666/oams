@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use subtle::ConstantTimeEq;
 use tokio::io::AsyncReadExt;
+use tokio::time::{Duration, Instant, sleep};
 
 const THREAD_ACCESS: &str = "
     FROM oams.collab_threads t CROSS JOIN member m
@@ -184,6 +185,7 @@ pub(super) struct Cursor {
     before_seq: Option<i64>,
     after_seq: Option<i64>,
     limit: Option<i64>,
+    wait_seconds: Option<u64>,
 }
 
 pub(super) async fn messages(
@@ -236,29 +238,43 @@ async fn read_messages(
     if boundary.is_some_and(|seq| seq < 0) {
         return private(StatusCode::BAD_REQUEST);
     }
+    let wait = cursor.wait_seconds.unwrap_or(0);
+    if wait > 10 || (wait > 0 && cursor.after_seq.is_none()) {
+        return private(StatusCode::BAD_REQUEST);
+    }
     let query = format!(
         "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS}, thread AS (SELECT t.thread_id {THREAD_ACCESS}) {MESSAGE_BATCH}{order}{MESSAGE_BATCH_END}"
     );
-    match sqlx::query_scalar::<_, String>(&query)
-        .bind(digest(token))
-        .bind(thread)
-        .bind(kind)
-        .bind(boundary)
-        .bind(if member_query == HUMAN_MEMBER {
-            "/experimental/collab/"
-        } else {
-            "/experimental/ai/collab/"
-        })
-        .bind(cursor.limit.unwrap_or(30).clamp(1, 100))
-        .fetch_optional(pool)
-        .await
-    {
-        Ok(Some(body)) => match serde_json::from_str::<Value>(&body) {
-            Ok(messages) => private(Json(messages)),
-            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
-        },
-        Ok(None) => private(StatusCode::NOT_FOUND),
-        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    let prefix = if member_query == HUMAN_MEMBER {
+        "/experimental/collab/"
+    } else {
+        "/experimental/ai/collab/"
+    };
+    let token_digest = digest(token);
+    let deadline = Instant::now() + Duration::from_secs(wait);
+    loop {
+        let body = match sqlx::query_scalar::<_, String>(&query)
+            .bind(&token_digest)
+            .bind(thread)
+            .bind(kind)
+            .bind(boundary)
+            .bind(prefix)
+            .bind(cursor.limit.unwrap_or(30).clamp(1, 100))
+            .fetch_optional(pool)
+            .await
+        {
+            Ok(Some(body)) => body,
+            Ok(None) => return private(StatusCode::NOT_FOUND),
+            Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+        };
+        let Ok(messages) = serde_json::from_str::<Vec<Value>>(&body) else {
+            return private(StatusCode::INTERNAL_SERVER_ERROR);
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if !messages.is_empty() || remaining.is_zero() {
+            return private(Json(messages));
+        }
+        sleep(remaining.min(Duration::from_secs(1))).await;
     }
 }
 
