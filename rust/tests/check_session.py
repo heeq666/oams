@@ -995,6 +995,10 @@ def verify(db, address, member, uploads):
         {"metric_key": "dept.DEMO.empty", "mode": "emit", "agg": "sum",
          "from_field": "title", "label": "无有效数值"},
     ]
+    definition["modules"].extend([
+        {"type": "metric_card", "params": {"metric_key": "dept.DEMO.total"}},
+        {"type": "metric_grid", "params": {"metric_keys": ["dept.DEMO.done", "dept.DEMO.empty"]}},
+    ])
     db.execute("UPDATE oams.interfaces SET descriptor=%s WHERE interface_id=%s",
                (psycopg.types.json.Jsonb(definition), page))
     status, _, page_html = request(address, "GET", page_path, cookie=f"oams_session={reading_token}")
@@ -1008,6 +1012,8 @@ def verify(db, address, member, uploads):
     assert "<dt>阻塞条数</dt><dd>0</dd>" in page_html.decode()
     assert "<dt>不同标题数</dt><dd>2</dd>" in page_html.decode()
     assert "<dt>无有效数值</dt><dd>—</dd>" in page_html.decode()
+    assert 'data-type="metric_card" data-metric="dept.DEMO.total"' in page_html.decode()
+    assert re.findall(r'<span class="wh-metric-value">([^<]*)</span>', page_html.decode()) == ["2", "1", "—"]
     export_path = "/departments/DEMO/pages/example/export"
     assert request(address, "GET", export_path, cookie=outsider_cookie)[0] == 403
     status, headers, csv_body = request(address, "GET", export_path, cookie=f"oams_session={reading_token}")
