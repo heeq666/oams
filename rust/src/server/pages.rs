@@ -7,7 +7,7 @@ use axum::{
 };
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use sha2::Sha256;
 use sqlx::PgPool;
 use std::cell::Cell;
@@ -1132,6 +1132,416 @@ pub(super) async fn api_attach_file(
             "file_id":file_id,"entry_id":entry_id,"interface_id":page,
             "filename":filename,"content_type":content_type,
             "byte_size":bytes.len(),"sha256":sha256,"url":format!("/files/{file_id}")
+        })),
+    ))
+}
+
+const RECORD_SORTS: [(&str, &str); 3] = [
+    ("reported_at_desc", "e.reported_at DESC, e.entry_id DESC"),
+    ("reported_at_asc", "e.reported_at ASC, e.entry_id ASC"),
+    ("title_asc", "e.title ASC NULLS LAST, e.entry_id DESC"),
+];
+
+const VALUE_COLUMNS: [(&str, &str); 6] = [
+    ("title", "title"),
+    ("status", "status"),
+    ("blocked_reason", "blocked_reason"),
+    ("progress_value", "progress_value"),
+    ("note", "note"),
+    ("evidence", "evidence"),
+];
+
+fn find_node(descriptor: &Value, key: &str) -> Option<Value> {
+    use std::collections::VecDeque;
+    let mut pending: VecDeque<Value> = descriptor
+        .get("modules")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().cloned().collect())
+        .unwrap_or_default();
+    while let Some(candidate) = pending.pop_front() {
+        if candidate.get("key").and_then(Value::as_str) == Some(key)
+            && matches!(
+                candidate.get("type").and_then(Value::as_str),
+                Some("external_lookup") | Some("record_list")
+            )
+        {
+            return Some(candidate);
+        }
+        if let Some(children) = candidate.get("children").and_then(Value::as_array) {
+            pending.extend(children.iter().cloned());
+        }
+    }
+    None
+}
+
+fn like_escape(text: &str) -> String {
+    text.chars().fold(String::new(), |mut escaped, letter| {
+        if matches!(letter, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(letter);
+        escaped
+    })
+}
+
+/// 跑一页里声明过的只读查询：`record_list` 走条目表，`external_lookup` 要管理员配过来源。
+pub(super) async fn api_declared_query(
+    State(pool): State<PgPool>,
+    Path((id, module_key)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<Value>,
+) -> Response {
+    use axum::Json;
+    let error = |status, detail: &str| private((status, Json(json!({"detail": detail}))));
+    let Some(token) = page_api_token(&headers) else {
+        return error(StatusCode::UNAUTHORIZED, "需要有效会话令牌");
+    };
+    if !canonical_uuid(&id) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "页面编号无效");
+    }
+    let allowed = ["query", "filters", "sort", "page", "page_size"];
+    let Some(object) = input.as_object() else {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "只能提供查询词和页面声明的筛选条件",
+        );
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "只能提供查询词和页面声明的筛选条件",
+        );
+    }
+    let wanted = object
+        .get("query")
+        .map(|value| value.as_str().unwrap_or_default())
+        .unwrap_or_default();
+    if wanted.chars().count() > 200 {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "查询词须为不超过 200 字的文本",
+        );
+    }
+    let empty = Map::new();
+    let raw_filters = match object
+        .get("filters")
+        .map(|value| value.as_object())
+        .unwrap_or(Some(&empty))
+    {
+        Some(map) => map,
+        None => return error(StatusCode::UNPROCESSABLE_ENTITY, "filters 必须是对象"),
+    };
+    if raw_filters.values().any(|value| {
+        !(value.is_string()
+            || value.is_i64()
+            || value.is_u64()
+            || value.is_f64()
+            || value.is_boolean())
+    }) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "筛选值必须是文本或数字");
+    }
+    let sort_wanted = object
+        .get("sort")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let page_wanted = object.get("page").and_then(Value::as_i64);
+    let size_wanted = object.get("page_size").and_then(Value::as_i64);
+    let sql = format!(
+        "{API_MEMBER}{GRANT_CONTEXT}{PAGE_ENTRIES_SCOPE}, target AS (
+            SELECT i.interface_id, i.org_unit_id::text, i.slug, i.descriptor::text,
+                   EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,
+                   COALESCE(shared.can_read, false) AS shared_read,
+                   (SELECT i2.interface_id::text FROM oams.interfaces i2
+                       WHERE i2.org_unit_id = i.org_unit_id AND i2.slug = i.slug AND i2.status = 'active') AS active_id
+            FROM oams.interfaces i LEFT JOIN LATERAL (
+                SELECT bool_or(a.can_read) AS can_read FROM oams.interface_access a
+                WHERE a.owner_org_unit_id = i.org_unit_id AND a.slug = i.slug
+                  AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)
+            ) shared ON true WHERE i.interface_id = $2::text::uuid
+        )
+        SELECT EXISTS(SELECT 1 FROM target), EXISTS(SELECT 1 FROM authorized),
+               (SELECT inside OR shared_read FROM target),
+               (SELECT descriptor::text FROM target),
+               (SELECT active_id FROM target),
+               (SELECT org_unit_id FROM target),
+               (SELECT slug FROM target),
+               (SELECT member_id::text FROM member)
+        FROM member"
+    );
+    type Target = (
+        bool,
+        bool,
+        bool,
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+    );
+    let row = match sqlx::query_as::<_, Target>(&sql)
+        .bind(digest(token))
+        .bind(&id)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return error(StatusCode::UNAUTHORIZED, "需要有效会话令牌"),
+        Err(error) => {
+            eprintln!("Rust declared query target failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let (known, authorized, visible, definition, active, _org, _slug, member) = row;
+    if !known {
+        return error(StatusCode::NOT_FOUND, "页面不存在");
+    }
+    if !authorized {
+        return error(StatusCode::FORBIDDEN, "该接入方未获授权读取页面条目");
+    }
+    if !visible {
+        return error(StatusCode::FORBIDDEN, "没有查看此页面的权限");
+    }
+    if active.as_deref() != Some(id.as_str()) {
+        return error(StatusCode::NOT_FOUND, "页面没有已启用版本");
+    }
+    let Ok(descriptor) = serde_json::from_str::<Value>(&definition) else {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let Some(node) = find_node(&descriptor, &module_key) else {
+        return error(StatusCode::NOT_FOUND, "页面没有这项已声明查询");
+    };
+    if node["type"] != "record_list" {
+        return error(StatusCode::FORBIDDEN, "此页面查询来源未获配置");
+    }
+    let params = node.get("params").cloned().unwrap_or(json!({}));
+    let query_key = params
+        .get("query_key")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let declared = if query_key.is_empty() {
+        json!({})
+    } else {
+        descriptor
+            .get("queries")
+            .and_then(|queries| queries.get(&query_key))
+            .cloned()
+            .unwrap_or(json!({}))
+    };
+    let mut effective = Map::new();
+    if let Some(map) = params.as_object() {
+        effective.extend(map.clone());
+    }
+    if let Some(map) = declared.as_object() {
+        effective.extend(map.clone());
+    }
+    let fields: Vec<Value> = descriptor
+        .get("fields")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|field| {
+                    field
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .is_some_and(|key| !key.is_empty())
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let by_key: std::collections::HashMap<&str, &Value> = fields
+        .iter()
+        .map(|field| (field["key"].as_str().unwrap_or_default(), field))
+        .collect();
+    let search_on = effective
+        .get("search")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut allowed_filters: Vec<&str> = effective
+        .get("filter")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .filter(|key| by_key.contains_key(key))
+                .collect()
+        })
+        .unwrap_or_default();
+    if search_on && by_key.contains_key("title") {
+        allowed_filters.push("title");
+    }
+    let mut filters = Map::new();
+    for (key, value) in raw_filters {
+        if !allowed_filters.contains(&key.as_str()) {
+            continue;
+        }
+        let text = match value {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            Value::Bool(flag) => flag.to_string(),
+            _ => return error(StatusCode::UNPROCESSABLE_ENTITY, "筛选值必须是文本或数字"),
+        };
+        if !text.trim().is_empty() {
+            filters.insert(key.clone(), json!(text.trim()));
+        }
+    }
+    let search = if search_on {
+        wanted.chars().take(200).collect::<String>()
+    } else {
+        String::new()
+    };
+    let declared_sort = effective
+        .get("sort")
+        .and_then(Value::as_str)
+        .unwrap_or("reported_at_desc");
+    let mut sort = sort_wanted
+        .clone()
+        .unwrap_or_else(|| declared_sort.to_owned());
+    if !RECORD_SORTS.iter().any(|(name, _)| *name == sort.as_str()) {
+        sort = RECORD_SORTS
+            .iter()
+            .map(|(name, _)| *name)
+            .find(|name| *name == declared_sort)
+            .unwrap_or("reported_at_desc")
+            .to_owned();
+    } else if sort_wanted.is_some() && sort != declared_sort {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "排序方式须按页面声明使用");
+    }
+    let declared_size = effective
+        .get("page_size")
+        .and_then(Value::as_i64)
+        .unwrap_or(10);
+    let wanted_size = size_wanted.unwrap_or(declared_size);
+    if !(5..=50).contains(&declared_size) || wanted_size > declared_size {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "每页数量不能超过页面声明");
+    }
+    let page_size = declared_size.min(wanted_size.max(5));
+    let mut page_no = page_wanted.unwrap_or(1).max(1);
+    let mut where_sql = String::from(
+        " WHERE e.interface_id=$1::text::uuid AND e.status_entry='active' AND e.entry_mode='live'",
+    );
+    let show_mine = effective
+        .get("show_mine")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut bound: Vec<String> = vec![id.clone()];
+    if show_mine {
+        where_sql.push_str(" AND e.reported_by = ");
+        where_sql.push_str(&format!("${}::text::uuid", bound.len() + 1));
+        bound.push(member.clone());
+    }
+    if !search.is_empty() {
+        where_sql.push_str(" AND e.title ILIKE ");
+        where_sql.push_str(&format!("${}", bound.len() + 1));
+        bound.push(format!("%{}%", like_escape(&search)));
+    }
+    for (key, value) in &filters {
+        let field = by_key[key.as_str()];
+        let map_to = field
+            .get("map_to")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if map_to == "status" {
+            where_sql.push_str(&format!(
+                " AND COALESCE(NULLIF(e.extra->>${}, ''), e.status) = ${}",
+                bound.len() + 1,
+                bound.len() + 2
+            ));
+            bound.push(key.clone());
+            bound.push(value.as_str().unwrap_or_default().to_owned());
+        } else {
+            let column = VALUE_COLUMNS
+                .iter()
+                .find(|(name, _)| *name == map_to)
+                .map(|(_, column)| *column);
+            match column {
+                Some(column) => {
+                    where_sql.push_str(&format!(" AND e.{column} = ${}", bound.len() + 1));
+                    bound.push(value.as_str().unwrap_or_default().to_owned());
+                }
+                None => {
+                    where_sql.push_str(&format!(
+                        " AND e.extra->>${} = ${}",
+                        bound.len() + 1,
+                        bound.len() + 2
+                    ));
+                    bound.push(key.clone());
+                    bound.push(value.as_str().unwrap_or_default().to_owned());
+                }
+            }
+        }
+    }
+    let projection: Vec<Value> = match effective.get("fields").and_then(Value::as_array) {
+        Some(list) if !list.is_empty() => list
+            .iter()
+            .filter_map(|item| item.as_str())
+            .filter_map(|key| by_key.get(key).map(|value| (*value).clone()))
+            .collect(),
+        _ => fields.clone(),
+    };
+    let order = RECORD_SORTS
+        .iter()
+        .find(|(name, _)| *name == sort.as_str())
+        .map(|(_, clause)| *clause)
+        .unwrap_or(RECORD_SORTS[0].1);
+    let total_sql = format!("SELECT count(*) FROM oams.interface_entries e{where_sql}");
+    let mut total_query = sqlx::query_as::<_, (i64,)>(&total_sql);
+    for value in &bound {
+        total_query = total_query.bind(value);
+    }
+    let total = match total_query.fetch_one(&pool).await {
+        Ok(row) => row.0,
+        Err(error) => {
+            eprintln!("Rust declared query count failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let pages = (total.max(1) + page_size - 1) / page_size;
+    page_no = page_no.min(pages);
+    let rows_sql = format!(
+        "SELECT e.entry_id::text, e.title, e.status, to_char(e.reported_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                COALESCE((SELECT jsonb_object_agg(f->>'key', COALESCE(
+                    CASE f->>'map_to' WHEN 'title' THEN e.title WHEN 'status' THEN
+                        COALESCE(e.extra->>(f->>'key'), e.status)
+                        WHEN 'blocked_reason' THEN e.blocked_reason WHEN 'needs_decision' THEN e.needs_decision::text
+                        WHEN 'progress_value' THEN e.progress_value::text WHEN 'note' THEN e.note WHEN 'evidence' THEN e.evidence END,
+                    e.extra->>(f->>'key')))
+                    FROM jsonb_array_elements(${}::jsonb) f WHERE f ? 'key'), '{{}}'::jsonb) AS values
+         FROM oams.interface_entries e{where_sql}
+         ORDER BY {order} LIMIT {} OFFSET {}",
+        bound.len() + 1,
+        page_size,
+        (page_no - 1) * page_size
+    );
+    let mut rows_query = sqlx::query_as::<_, (String, String, String, String, Value)>(&rows_sql);
+    for value in &bound {
+        rows_query = rows_query.bind(value);
+    }
+    rows_query = rows_query.bind(serde_json::to_string(&projection).unwrap_or_default());
+    let rows = match rows_query.fetch_all(&pool).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            eprintln!("Rust declared query rows failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let entries: Vec<Value> = rows
+        .into_iter()
+        .map(|(entry_id, title, status, reported_at, values)| {
+            json!({"entry_id":entry_id,"title":title,"status":status,
+                   "reported_at":reported_at,"values":values})
+        })
+        .collect();
+    private((
+        StatusCode::OK,
+        Json(json!({
+            "interface_id":id,"module_key":module_key,"query_type":"entries",
+            "state": if entries.is_empty() {"empty"} else {"ready"},
+            "count":entries.len(),"total":total,"page":page_no,"page_size":page_size,
+            "pages":pages,"sort":sort,"filters":filters,"q":search,"entries":entries
         })),
     ))
 }

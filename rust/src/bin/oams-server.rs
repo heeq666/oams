@@ -67,7 +67,19 @@ fn router(pool: PgPool) -> Router {
             "/v1/interfaces",
             axum::routing::post(reviews::api_create_interface),
         )
+        .route(
+            "/v1/interfaces/{id}/submit",
+            axum::routing::post(reviews::api_submit_interface),
+        )
+        .route(
+            "/v1/interfaces/{id}/review",
+            axum::routing::post(reviews::api_review_interface),
+        )
         .route("/v1/interfaces/{id}/entries", get(pages::api_entries))
+        .route(
+            "/v1/interfaces/{id}/queries/{module_key}",
+            axum::routing::post(pages::api_declared_query),
+        )
         .route(
             "/v1/interfaces/{id}/entries",
             axum::routing::post(pages::api_create_entry),

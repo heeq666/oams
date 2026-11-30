@@ -790,6 +790,373 @@ pub(super) struct ReviewSubmission {
     review_csrf: String,
 }
 
+const SUBMIT_TRANSITION: &str = "
+, changed AS (
+    UPDATE oams.interfaces i SET status = 'pending', review_stage = 'department',
+           review_note = NULL, updated_at = now()
+    FROM member m, oams.org_units o
+    WHERE i.interface_id = $2::text::uuid AND i.org_unit_id = $3::text::uuid
+      AND i.status = 'draft' AND o.org_unit_id = i.org_unit_id AND o.status = 'active'
+      AND (i.created_by IS NULL OR i.created_by = m.member_id)
+      AND EXISTS (SELECT 1 FROM report_writer)
+      AND (EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+    RETURNING i.interface_id, m.member_id, i.slug, m.app_id
+)
+INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state, metadata)
+SELECT member_id, 'interface.review_requested', 'interface', interface_id, $4,
+       jsonb_build_object('from', 'draft', 'to', 'pending'),
+       jsonb_build_object('app_id', app_id::text, 'slug', slug)
+FROM changed";
+
+const SUBMIT_PAGE: &str = "
+SELECT i.interface_id::text, i.org_unit_id::text, i.slug, i.name, i.status, i.version_no,
+       (i.created_by IS NULL OR i.created_by = m.member_id),
+       EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read'
+             GROUP BY resource HAVING NOT bool_or(effect='deny')),
+       EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit'
+             GROUP BY resource HAVING NOT bool_or(effect='deny')),
+       (m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id
+            AND g.member_id=m.member_id AND g.revoked_at IS NULL AND g.valid_until>now()
+            AND 'interfaces:draft'=ANY(g.scopes))),
+       (EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope)),
+       m.app_name, m.display_name, (i.created_by)::text
+FROM member m JOIN oams.interfaces i ON i.interface_id = $2::text::uuid";
+
+const REVIEW_DECISION: &str = "
+, powers AS (
+    SELECT EXISTS (SELECT 1 FROM company_admin) AS admin,
+      EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review')
+       AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review' AND effect = 'deny') AS department,
+      EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review_company')
+       AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review_company' AND effect = 'deny') AS company
+)
+SELECT m.member_id::text, m.app_id::text, p.admin, p.department, p.company,
+       (m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id
+            AND g.member_id=m.member_id AND g.revoked_at IS NULL AND g.valid_until>now()
+            AND 'interfaces:review'=ANY(g.scopes))),
+       COALESCE((SELECT ARRAY(SELECT org_unit_id::text FROM department_scope)), ARRAY[]::text[]),
+       COALESCE((SELECT ARRAY(SELECT DISTINCT org_unit_id::text FROM seats)), ARRAY[]::text[]),
+       i.status, i.review_stage, i.org_unit_id::text, i.version_no, i.slug, i.name
+FROM member m CROSS JOIN powers p JOIN oams.interfaces i ON i.interface_id = $2::text::uuid";
+
+#[derive(Deserialize)]
+pub(super) struct ReviewDecision {
+    decision: String,
+    #[serde(default)]
+    note: String,
+    reason_code: Option<String>,
+}
+
+/// 应用把一张草稿送审：和网页「提交送审」同一判据，出口换成 JSON。
+/// 送审不认作者之外的身份，但认作者：非作者不能代提。
+pub(super) async fn api_submit_interface(
+    State(pool): State<PgPool>,
+    Path(page): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    use axum::Json;
+    use serde_json::json;
+    let error = |status, detail: &str| private((status, Json(json!({"error": detail}))));
+    let Some(token) = page_api_token(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail":"需要会话令牌"})),
+        ));
+    };
+    if !canonical_uuid(&page) {
+        return error(StatusCode::NOT_FOUND, "页面不存在");
+    }
+    type Page = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        i32,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+        Option<String>,
+        String,
+        Option<String>,
+    );
+    let query = format!("{API_MEMBER}{GRANT_CONTEXT}{SUBMIT_PAGE}");
+    let Some(row) = sqlx::query_as::<_, Page>(&query)
+        .bind(digest(token))
+        .bind(&page)
+        .fetch_optional(&pool)
+        .await
+        .unwrap_or(None)
+    else {
+        return error(StatusCode::NOT_FOUND, "页面不存在");
+    };
+    let (
+        id,
+        org,
+        slug,
+        name,
+        status,
+        version,
+        author,
+        can_read,
+        can_submit,
+        app_allowed,
+        inside,
+        app_name,
+        display,
+        author_id,
+    ) = row;
+    if !can_read || !can_submit {
+        return error(StatusCode::FORBIDDEN, "送审需要 workforce.reports 读写权限");
+    }
+    if !app_allowed {
+        return error(
+            StatusCode::FORBIDDEN,
+            "该接入方未获授权「新建草稿页面并送审」",
+        );
+    }
+    if !inside {
+        return error(StatusCode::FORBIDDEN, "不在该部门范围内");
+    }
+    match status.as_str() {
+        "pending" => return error(StatusCode::CONFLICT, "该页面已提交，正在等待审核"),
+        "active" => return error(StatusCode::CONFLICT, "该页面已启用，无须再次提交"),
+        "archived" => {
+            let current = sqlx::query_as::<_, (Option<String>,)>(
+                "SELECT interface_id::text FROM oams.interfaces WHERE org_unit_id=$1::text::uuid AND slug=$2 AND status='active' ORDER BY version_no DESC LIMIT 1",
+            )
+            .bind(&org)
+            .bind(&slug)
+            .fetch_optional(&pool)
+            .await
+            .unwrap_or(None);
+            return private((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "这一版已归档，不能送审。要改就改现在的版本。",
+                    "current_interface_id": current.map(|row| row.0)
+                })),
+            ));
+        }
+        _ => {}
+    }
+    if !author {
+        return error(
+            StatusCode::FORBIDDEN,
+            "该页面非本人创建，不可代为提交审核：须由作者提交。",
+        );
+    }
+    let reason = match app_name {
+        Some(name) => format!(
+            "通过 {} 代表 {} 提交了页面送审，等公司审",
+            name,
+            if display.is_empty() {
+                "该成员"
+            } else {
+                &display
+            }
+        ),
+        None => "提交了页面送审，等待公司审核".to_owned(),
+    };
+    let query = format!("{API_MEMBER}{GRANT_CONTEXT}{SUBMIT_TRANSITION}");
+    match sqlx::query(&query)
+        .bind(digest(token))
+        .bind(&page)
+        .bind(&org)
+        .bind(&reason)
+        .execute(&pool)
+        .await
+    {
+        Ok(result) if result.rows_affected() == 1 => {}
+        Ok(_) => return error(StatusCode::CONFLICT, "该页面已不在草稿状态"),
+        Err(error) => {
+            eprintln!("Rust submit transition failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+    private((
+        StatusCode::OK,
+        Json(json!({
+            "interface_id":id,"org_unit_id":org,"slug":slug,"name":name,
+            "status":"pending","review_stage":"department","version_no":version,
+            "author_member_id":author_id,
+            "url":format!("/departments/{org}/{page}")
+        })),
+    ))
+}
+
+/// 接入方替人签一版：和网页那两颗按钮同一判据，出口换成 JSON。
+pub(super) async fn api_review_interface(
+    State(pool): State<PgPool>,
+    Path(page): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<ReviewDecision>,
+) -> Response {
+    use axum::Json;
+    use serde_json::json;
+    let error = |status, detail: &str| private((status, Json(json!({"error": detail}))));
+    let Some(token) = page_api_token(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail":"需要会话令牌"})),
+        ));
+    };
+    if !canonical_uuid(&page) {
+        return error(StatusCode::NOT_FOUND, "页面不存在");
+    }
+    let decision = input.decision.trim().to_lowercase();
+    if decision != "approve" && decision != "reject" {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "decision 只能是 approve 或 reject",
+        );
+    }
+    let note = input.note.trim().to_owned();
+    let code = input
+        .reason_code
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if decision == "reject" && note.is_empty() {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "退回必须写明原因");
+    }
+    if code
+        .as_ref()
+        .is_some_and(|value| !REASONS.contains(&value.as_str()))
+    {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "未知的退回原因类型");
+    }
+    type Powers = (
+        String,
+        Option<String>,
+        bool,
+        bool,
+        bool,
+        bool,
+        Vec<String>,
+        Vec<String>,
+        String,
+        String,
+        String,
+        i32,
+        String,
+        String,
+    );
+    let query = format!("{API_MEMBER}{GRANT_CONTEXT}{REVIEW_DECISION}");
+    let Some(row) = sqlx::query_as::<_, Powers>(&query)
+        .bind(digest(token))
+        .bind(&page)
+        .fetch_optional(&pool)
+        .await
+        .unwrap_or(None)
+    else {
+        return error(StatusCode::NOT_FOUND, "页面不存在");
+    };
+    let (
+        _member,
+        app_id,
+        admin,
+        department,
+        company,
+        app_review,
+        units,
+        seats,
+        status,
+        stage,
+        org,
+        version,
+        _slug,
+        _name,
+    ) = row;
+    let refusal = if status != "pending" {
+        Some("该页面不在待审核状态")
+    } else if app_id.is_some() && !app_review {
+        Some("接入方不可代为审核：仅成员本人可操作，当前应用未获授权「代为签署页面审核」")
+    } else if app_id.is_some() && !(admin || department || company) {
+        Some("接入方不可代为审核：本人无审核权限")
+    } else if admin {
+        None
+    } else if stage == "company" {
+        if company {
+            None
+        } else {
+            Some("公司终审需要 workforce.interfaces/review_company 权限")
+        }
+    } else if department && units.contains(&org) {
+        None
+    } else if department {
+        Some("该页面不在所属部门范围内")
+    } else {
+        Some("初审需要 workforce.interfaces/review 权限")
+    };
+    if let Some(detail) = refusal {
+        return error(StatusCode::FORBIDDEN, detail);
+    }
+    let acting = if stage == "company" {
+        "company"
+    } else if department && seats.contains(&org) {
+        "department"
+    } else {
+        "company_proxy"
+    };
+    if decision == "reject" {
+        let query = format!("{API_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_TARGET}{REJECT}");
+        match sqlx::query(&query)
+            .bind(digest(token))
+            .bind(&page)
+            .bind(&note)
+            .bind(code)
+            .execute(&pool)
+            .await
+        {
+            Ok(result) if result.rows_affected() == 1 => {}
+            Ok(_) => return error(StatusCode::CONFLICT, "该页面已不在待审核状态"),
+            Err(error) => {
+                eprintln!("Rust review reject failed: {error}");
+                return private(StatusCode::SERVICE_UNAVAILABLE);
+            }
+        }
+        return private((
+            StatusCode::OK,
+            Json(json!({
+                "interface_id":page,"decision":"reject","saved":null,
+                "status":"draft","review_stage":"department","version_no":version,
+                "acting":acting,"url":format!("/departments/{org}/{page}")
+            })),
+        ));
+    }
+    match activate(&pool, token, &page, &note, API_MEMBER).await {
+        Ok(StatusCode::NO_CONTENT) => {
+            let saved = "approved";
+            private((
+                StatusCode::OK,
+                Json(json!({
+                    "interface_id":page,"decision":"approve","saved":saved,
+                    "status":"active","review_stage":stage,"version_no":version,
+                    "acting":acting,"url":format!("/departments/{org}/{page}")
+                })),
+            ))
+        }
+        Ok(StatusCode::ACCEPTED) => private((
+            StatusCode::OK,
+            Json(json!({
+                "interface_id":page,"decision":"approve","saved":"passed",
+                "status":"pending","review_stage":"company","version_no":version,
+                "acting":acting,"url":format!("/departments/{org}/{page}")
+            })),
+        )),
+        Ok(StatusCode::NOT_FOUND) => error(StatusCode::NOT_FOUND, "页面不存在"),
+        Ok(status) => private(status),
+        Err(error) => {
+            eprintln!("Rust review approve failed: {error}");
+            private(StatusCode::SERVICE_UNAVAILABLE)
+        }
+    }
+}
+
 pub(super) async fn submit_review(
     State(pool): State<PgPool>,
     Path((org, page)): Path<(String, String)>,
@@ -950,7 +1317,7 @@ pub(super) async fn approve_browser(
     ) {
         return private(StatusCode::FORBIDDEN);
     }
-    match activate(&pool, token, &page, decision.note.trim()).await {
+    match activate(&pool, token, &page, decision.note.trim(), HUMAN_MEMBER).await {
         Ok(StatusCode::NO_CONTENT) => {
             private(axum::response::Redirect::to("/reviews?saved=approved"))
         }
@@ -965,10 +1332,10 @@ async fn activate(
     token: &str,
     page: &str,
     note: &str,
+    member: &str,
 ) -> Result<StatusCode, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let query =
-        format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_TARGET}{APPROVE_BROWSER}");
+    let query = format!("{member}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_TARGET}{APPROVE_BROWSER}");
     type Approval = (
         String,
         Option<String>,

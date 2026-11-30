@@ -383,6 +383,105 @@ def verify(db, address, member, uploads):
         assert db.execute("SELECT count(*) FROM oams.interfaces WHERE slug = 'api-audit'").fetchone() == (0,)
     finally:
         db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
+    page_id = created["interface_id"]
+    def submit(bearer=submit_token, target=page_id):
+        return request(address, "POST", f"/v1/interfaces/{target}/submit", bearer=bearer)
+    def review(body, bearer=submit_token, target=page_id):
+        return request(address, "POST", f"/v1/interfaces/{target}/review", bearer=bearer, payload=body)
+
+    assert submit(bearer=read_only_token)[0] == 403
+    assert submit(bearer=outsider_token)[0] == 403
+    assert submit(bearer=submit_token, target="not-a-uuid")[0] == 404
+    submitted = json.loads(submit()[2])
+    assert (submitted["status"], submitted["review_stage"], submitted["url"]) == (
+        "pending", "department", f"/departments/{org}/{page_id}")
+    assert submitted["author_member_id"] == str(member), (submitted["author_member_id"], member)
+    assert db.execute(
+        "SELECT status, review_stage, review_note FROM oams.interfaces WHERE interface_id = %s", (page_id,),
+    ).fetchone() == ("pending", "department", None)
+    assert db.execute(
+        "SELECT reason, after_state, metadata FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface.review_requested'",
+        (page_id,),
+    ).fetchone() == (
+        "通过 填报示例 代表 示例管理员 提交了页面送审，等公司审",
+        {"from": "draft", "to": "pending"},
+        {"app_id": str(submit_app), "slug": "api-draft"},
+    )
+    assert json.loads(submit()[2])["error"] == "该页面已提交，正在等待审核"
+    foreign = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id,slug,name,status,schema_version,descriptor,created_by)
+           VALUES (%s,'api-foreign','他人草稿','draft','0.2','{}',%s) RETURNING interface_id""",
+        (org, outsider),
+    ).fetchone()[0]
+    assert json.loads(submit(bearer=submit_token, target=foreign)[2])["error"] == "该页面非本人创建，不可代为提交审核：须由作者提交。"
+    db.execute("UPDATE oams.app_authorizations SET scopes=array_append(scopes,'interfaces:review') WHERE app_id=%s AND member_id=%s",
+               (submit_app, member))
+    assert json.loads(review({"decision": "maybe"})[2])["error"] == "decision 只能是 approve 或 reject"
+    assert json.loads(review({"decision": "reject", "note": ""})[2])["error"] == "退回必须写明原因"
+    assert json.loads(review({"decision": "reject", "note": "依据不足", "reason_code": "NOPE"})[2])["error"] == "未知的退回原因类型"
+    assert review({"decision": "approve"}, bearer=read_only_token)[0] == 403
+    assert json.loads(review({"decision": "approve"}, bearer=outsider_token)[2])["error"] == "初审需要 workforce.interfaces/review 权限"
+    verdict = review({"decision": "approve", "note": "部门可用"})
+    assert verdict[0] == 200, verdict[2].decode()
+    approved = json.loads(verdict[2])
+    assert (approved["saved"], approved["status"], approved["acting"]) == ("approved", "active", "department"), approved
+    assert db.execute(
+        "SELECT status, review_note, reviewed_by FROM oams.interfaces WHERE interface_id = %s", (page_id,),
+    ).fetchone() == ("active", "部门可用", member)
+    assert db.execute(
+        "SELECT event_type, after_state FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface.approved'",
+        (page_id,),
+    ).fetchone() == ("interface.approved", {"to": "active", "version_no": 1, "stage": "department", "acting": "department", "changes": 0})
+    second = json.loads(create({**base, "descriptor": {**descriptor, "name": "接口建页示例"}})[2])
+    assert second["version_no"] == 2
+    assert json.loads(submit(bearer=submit_token, target=second["interface_id"])[2])["status"] == "pending"
+    rejected = json.loads(review({"decision": "reject", "note": "字段口径不清", "reason_code": "DATA_RULE_VIOLATION"},
+                                 target=second["interface_id"])[2])
+    assert (rejected["saved"], rejected["status"], rejected["review_stage"]) == (None, "draft", "department")
+    assert db.execute(
+        "SELECT review_note, review_code, status FROM oams.interfaces WHERE interface_id = %s", (second["interface_id"],),
+    ).fetchone() == ("字段口径不清", "DATA_RULE_VIOLATION", "draft")
+    assert json.loads(review({"decision": "approve"}, target=second["interface_id"])[2])["error"] == "该页面不在待审核状态"
+    assert json.loads(submit(bearer=submit_token, target=page_id)[2]) == {
+        "error": "该页面已启用，无须再次提交"}
+    third = json.loads(create({**base, "descriptor": {**descriptor, "name": "接口建页示例"}})[2])
+    submit(bearer=submit_token, target=third["interface_id"])
+    review({"decision": "approve"}, target=third["interface_id"])
+    archived = json.loads(submit(bearer=submit_token, target=page_id)[2])
+    assert archived["error"] == "这一版已归档，不能送审。要改就改现在的版本。" and archived["current_interface_id"] == third["interface_id"]
+    db.execute("""UPDATE oams.interfaces SET descriptor = jsonb_set(descriptor, '{modules}',
+                   (descriptor->'modules') || %s::jsonb) WHERE interface_id = %s""",
+               (psycopg.types.json.Jsonb([{"key": "list", "type": "record_list",
+                    "params": {"search": True, "filter": ["stage"], "sort": "reported_at_desc",
+                               "page_size": 10, "fields": ["title", "stage"]}}]), action_page))
+    def declared(body, bearer=submit_token, url=f"/v1/interfaces/{action_page}/queries/list"):
+        return request(address, "POST", url, bearer=bearer, payload=body)
+
+    assert declared({}, bearer=outsider_token)[0] == 403
+    assert declared({"page_size": 20})[0] == 422
+    assert declared({"sort": "title_asc"})[0] == 422
+    assert declared({"extra": 1})[0] == 422
+    assert declared({"query": "x" * 201})[0] == 422
+    assert declared({"filters": [1]})[0] == 422
+    assert declared({}, url=f"/v1/interfaces/{page}/queries/absent")[0] == 404
+    listed = json.loads(declared({})[2])
+    assert (listed["query_type"], listed["state"], listed["page_size"], listed["sort"]) == (
+        "entries", "ready", 10, "reported_at_desc")
+    titles = [entry["title"] for entry in listed["entries"]]
+    assert titles and all(set(entry["values"]) == {"title", "stage"} for entry in listed["entries"])
+    filtered = json.loads(declared({"filters": {"stage": "卡住"}})[2])
+    assert filtered["filters"] == {"stage": "卡住"}
+    assert all(entry["values"]["stage"] == "卡住" for entry in filtered["entries"])
+    searched = json.loads(declared({"query": "动作"})[2])
+    assert [entry["title"] for entry in searched["entries"]] == ["动作记录"]
+    paged = json.loads(declared({"page_size": 2, "page": 2})[2])
+    active_rows = db.execute(
+        "SELECT count(*) FROM oams.interface_entries WHERE interface_id = %s AND status_entry = 'active' AND entry_mode = 'live'",
+        (action_page,),
+    ).fetchone()[0]
+    size = max(5, 2)
+    assert (paged["page_size"], paged["pages"], paged["total"]) == (size, max(1, (active_rows + size - 1) // size), active_rows), (paged, active_rows)
+    assert len(paged["entries"]) == active_rows - (paged["pages"] - 1) * size
     png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lqkAAAAASUVORK5CYII=")
     png64 = base64.b64encode(png).decode()
     pdf64 = base64.b64encode(b"%PDF-1.4\n").decode()
@@ -787,8 +886,10 @@ def verify(db, address, member, uploads):
         (org,),
     ).fetchone()[0]
     mcp_target = {"kind": "manage", "org_unit_id": str(mcp_group)}
+    db.execute("UPDATE oams.app_authorizations SET scopes=scopes || ARRAY['interfaces:draft','interfaces:review'] WHERE app_id=%s AND member_id=%s",
+               (ai_app, member))
     asyncio.run(verify_mcp(address, ai_token, uploads.parent, mcp_target, first["message"]["thread_id"],
-                            action_page, action_entry))
+                            action_page, action_entry, descriptor))
     assert db.execute("SELECT status FROM oams.work_items WHERE work_item_id=%s", (work_item,)).fetchone() == ("planned",)
     db.execute("UPDATE oams.app_authorizations SET scopes=array_remove(scopes, 'work_items:read:dept') WHERE app_id=%s AND member_id=%s", (ai_app, member))
     assert request(address, "GET", mine_path, bearer=ai_token)[0] == 403
@@ -840,7 +941,7 @@ def verify(db, address, member, uploads):
     # 故意让审计写入失败，验证记录不会单独落库。
     db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
     try:
-        assert request(address, "POST", page_path, cookie=cookie, form=form)[0] == 503
+        assert request(address, "POST", page_path, cookie=cookie, form=form)[0] == 503, request(address, "POST", page_path, cookie=cookie, form=form)
         assert db.execute(
             "SELECT count(*) FROM oams.interface_entries WHERE interface_id = %s", (page,),
         ).fetchone()[0] == 2
@@ -1310,15 +1411,16 @@ def verify(db, address, member, uploads):
             sent_id, hashlib.sha256(png).hexdigest(), blocked_path, str(blocked_page))
 
 
-async def verify_mcp(address, token, directory, target, thread, action_page, action_entry):
+async def verify_mcp(address, token, directory, target, thread, action_page, action_entry, descriptor):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
     ticket = directory / "mcp-test-token.json"
-    descriptor = os.open(ticket, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+    ticket_fd = os.open(ticket, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(ticket_fd, "w", encoding="utf-8") as stream:
         json.dump({"token": token, "scopes": ["collab:read", "collab:post", "entries:read:dept",
-                     "entries:write", "work_items:read:dept", "reports:submit"]}, stream)
+                     "entries:write", "work_items:read:dept", "reports:submit",
+                     "interfaces:draft", "interfaces:review"]}, stream)
     server = StdioServerParameters(command=sys.executable, args=["-m", "oams.mcp.server"], cwd=ROOT,
         env={"OAMS_BASE_URL": f"http://{address}", "OAMS_TOKEN_FILE": str(ticket),
              "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(ROOT / "app")})
@@ -1329,7 +1431,7 @@ async def verify_mcp(address, token, directory, target, thread, action_page, act
 
                 async def call(name, args):
                     result = await client.call_tool(name, args, read_timeout_seconds=8)
-                    assert not result.is_error
+                    assert not result.is_error, result.content[0].text
                     payload = json.loads(result.content[0].text)
                     assert payload["ok"], payload.get("error")
                     return payload
@@ -1361,6 +1463,16 @@ async def verify_mcp(address, token, directory, target, thread, action_page, act
                     "entry_id": str(action_entry), "path": str(evidence), "filename": "MCP 凭证.png"})
                 assert (attached["content_type"], attached["filename"]) == ("image/png", "MCP 凭证.png")
                 assert attached["url"] == f"/files/{attached['file_id']}"
+                built = await call("oams_submit_page", {"slug": "mcp-page", "name": "MCP 建页示例",
+                    "descriptor": descriptor})
+                assert (built["status"], built["verified_status"], built["slug"]) == ("pending", "pending", "mcp-page")
+                assert built["created"] and built["url"].endswith(built["interface_id"])
+                signed = await call("oams_review_page", {"interface_id": built["interface_id"], "decision": "approve"})
+                assert (signed["status"], signed["review_stage"], signed["acting"]) == ("active", "department", "department")
+                queried = await call("oams_execute_declared_query", {"interface_id": str(action_page),
+                    "module_key": "list", "query": "动作"})
+                assert [entry["title"] for entry in queried["rows"]] == ["动作记录"]
+                assert queried["query_type"] == "entries" and queried["state"] == "ready"
                 await call("oams_collab_read", {"thread_id": thread})
                 await call("oams_collab_post", {"target": target, "body": "MCP 示例消息",
                     "agent_model": "test-mcp", "client_msg_id": "mcp-smoke"})
