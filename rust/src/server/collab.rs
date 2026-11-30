@@ -30,21 +30,13 @@ const THREAD_ACCESS: &str = "
         ELSE false END)";
 
 const COLLAB_GRANTS: &str = "
-, company_admin AS (
-    SELECT 1 FROM grants WHERE resource = 'workforce.grants' AND action = 'manage' AND scope_type = 'all'
-    GROUP BY resource HAVING NOT bool_or(effect = 'deny')
-), administered AS (
-    SELECT o.org_unit_id FROM oams.org_units o
+, administered AS (
+    SELECT org_unit_id FROM department_scope
     WHERE EXISTS (
       SELECT 1 FROM grants WHERE action = 'manage' AND resource IN (
         'workforce.work_items', 'workforce.members', 'workforce.interfaces', 'workforce.positions',
         'workforce.assignments', 'workforce.org_units', 'workforce.grants')
       GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
-      AND (o.org_unit_id IN (SELECT org_unit_id FROM seats)
-        OR EXISTS (SELECT 1 FROM grants WHERE scope_type = 'org_unit' AND scope_org_unit_id = o.org_unit_id
-                   GROUP BY scope_org_unit_id HAVING NOT bool_or(effect = 'deny'))
-        OR (o.status = 'active' AND o.unit_type <> 'company' AND NOT EXISTS (SELECT 1 FROM seats)
-            AND EXISTS (SELECT 1 FROM grants WHERE scope_type = 'all' AND effect = 'allow')))
 )";
 
 const MESSAGE_BATCH: &str = "

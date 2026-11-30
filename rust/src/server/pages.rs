@@ -41,6 +41,21 @@ pub(super) const GRANT_CONTEXT: &str = "
       AND (g.valid_until IS NULL OR now() < g.valid_until)
       AND ((g.subject_type = 'member' AND g.member_id = m.member_id)
         OR (g.subject_type = 'position' AND g.position_id IN (SELECT position_id FROM assignments)))
+), company_admin AS (
+    SELECT 1 FROM grants WHERE resource = 'workforce.grants' AND action = 'manage' AND scope_type = 'all'
+    GROUP BY resource HAVING NOT bool_or(effect = 'deny')
+), department_scope AS (
+    SELECT org_unit_id FROM seats
+    UNION
+    SELECT scope_org_unit_id FROM grants WHERE scope_type = 'org_unit' AND scope_org_unit_id IS NOT NULL
+    GROUP BY scope_org_unit_id HAVING NOT bool_or(effect = 'deny')
+    UNION
+    SELECT org_unit_id FROM oams.org_units WHERE status = 'active' AND unit_type <> 'company'
+      AND NOT EXISTS (SELECT 1 FROM seats)
+      AND EXISTS (SELECT 1 FROM grants WHERE scope_type = 'all' AND effect = 'allow')
+), report_writer AS (
+    SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action IN ('read','submit')
+    HAVING count(DISTINCT action) = 2 AND NOT bool_or(effect = 'deny')
 )";
 
 const SELECT_PUBLISHED: &str = "
@@ -48,23 +63,14 @@ SELECT i.name, i.descriptor::text, m.member_id::text, rights.can_write
 FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id)
 CROSS JOIN member m
 CROSS JOIN LATERAL (SELECT (
-    (EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.grants' AND action = 'manage' AND scope_type = 'all')
-     AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.grants' AND action = 'manage' AND scope_type = 'all' AND effect = 'deny'))
-    OR i.org_unit_id IN (SELECT org_unit_id FROM seats)
-    OR (EXISTS (SELECT 1 FROM grants WHERE scope_type = 'org_unit' AND scope_org_unit_id = i.org_unit_id AND effect = 'allow')
-     AND NOT EXISTS (SELECT 1 FROM grants WHERE scope_type = 'org_unit' AND scope_org_unit_id = i.org_unit_id AND effect = 'deny'))
-    OR (o.unit_type <> 'company' AND NOT EXISTS (SELECT 1 FROM seats)
-      AND EXISTS (SELECT 1 FROM grants WHERE scope_type = 'all' AND effect = 'allow'))
+    EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope)
     ) AS inside, COALESCE((SELECT bool_or(a.can_write) FROM oams.interface_access a
       WHERE a.owner_org_unit_id = i.org_unit_id AND a.slug = i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)), false) AS shared_write
 ) scope
 CROSS JOIN LATERAL (SELECT scope.inside OR scope.shared_write AS can_write) rights
 WHERE i.org_unit_id = $2::text::uuid AND i.interface_id = $3::text::uuid
   AND i.status = 'active' AND o.status = 'active'
-  AND (SELECT count(DISTINCT action) FROM grants
-       WHERE resource = 'workforce.reports' AND action IN ('read','submit')) = 2
-  AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports'
-                  AND action IN ('read','submit') AND effect = 'deny')
+  AND EXISTS (SELECT 1 FROM report_writer)
   AND (
     rights.can_write
     OR EXISTS (SELECT 1 FROM oams.interface_access a WHERE a.owner_org_unit_id = i.org_unit_id

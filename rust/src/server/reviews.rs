@@ -24,8 +24,7 @@ const REASONS: &[&str] = &[
 
 const REVIEW_TARGET: &str = "
 , powers AS (
-    SELECT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.grants' AND action = 'manage' AND scope_type = 'all')
-       AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.grants' AND action = 'manage' AND scope_type = 'all' AND effect = 'deny') AS admin,
+    SELECT EXISTS (SELECT 1 FROM company_admin) AS admin,
       EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review')
        AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review' AND effect = 'deny') AS department,
       EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.interfaces' AND action = 'review_company')
@@ -41,13 +40,8 @@ const REVIEW_TARGET: &str = "
     FROM oams.interfaces i CROSS JOIN powers p CROSS JOIN member m
     WHERE i.interface_id = $2::text::uuid AND i.status = 'pending'
       AND (p.admin OR (i.review_stage = 'company' AND p.company)
-        OR (i.review_stage = 'department' AND p.department AND (
-            i.org_unit_id IN (SELECT org_unit_id FROM seats)
-            OR (EXISTS (SELECT 1 FROM grants WHERE scope_type = 'org_unit' AND scope_org_unit_id = i.org_unit_id AND effect = 'allow')
-             AND NOT EXISTS (SELECT 1 FROM grants WHERE scope_type = 'org_unit' AND scope_org_unit_id = i.org_unit_id AND effect = 'deny'))
-            OR (NOT EXISTS (SELECT 1 FROM seats)
-             AND EXISTS (SELECT 1 FROM grants WHERE scope_type = 'all' AND effect = 'allow')
-             AND EXISTS (SELECT 1 FROM oams.org_units o WHERE o.org_unit_id=i.org_unit_id AND o.status='active' AND o.unit_type <> 'company')))))
+        OR (i.review_stage = 'department' AND p.department
+            AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))
     FOR UPDATE OF i
 )";
 
@@ -73,19 +67,8 @@ const REQUEST_TRANSITION: &str = "
       AND i.status = $4 AND o.org_unit_id = i.org_unit_id AND o.status = 'active'
       AND (CASE WHEN $5 = 'pending' THEN i.created_by IS NULL OR i.created_by = m.member_id
                 ELSE i.reviewed_at IS NULL END)
-      AND (SELECT count(DISTINCT action) FROM grants
-           WHERE resource = 'workforce.reports' AND action IN ('read','submit')) = 2
-      AND NOT EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports'
-                      AND action IN ('read','submit') AND effect = 'deny')
-      AND (
-          i.org_unit_id IN (SELECT org_unit_id FROM seats)
-          OR EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.grants' AND action = 'manage' AND scope_type = 'all'
-                     GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
-          OR EXISTS (SELECT 1 FROM grants WHERE scope_type = 'org_unit' AND scope_org_unit_id = i.org_unit_id
-                     GROUP BY scope_org_unit_id HAVING NOT bool_or(effect = 'deny'))
-          OR (o.unit_type <> 'company' AND NOT EXISTS (SELECT 1 FROM seats)
-              AND EXISTS (SELECT 1 FROM grants WHERE scope_type = 'all' AND effect = 'allow'))
-      )
+      AND EXISTS (SELECT 1 FROM report_writer)
+      AND (EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))
     RETURNING i.interface_id, m.member_id
 )
 INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
