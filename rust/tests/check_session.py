@@ -619,6 +619,23 @@ def verify(db, address, member, uploads):
     create_path = f"/departments/{org}/new"
     create_form = {"csrf": admin_form["review_csrf"], "slug": "example", "name": "新版草稿",
                    "descriptor_text": json.dumps({**definition, "org_unit_code": "DEMO"})}
+    reference_path = f"/departments/{department}/new"
+    reference_form = {"csrf": submit_form["review_csrf"], "slug": "reference-example",
+                      "name": "参考草稿", "descriptor_text": json.dumps(definition), "based_on": str(page)}
+    db.execute("UPDATE oams.interface_access SET can_base=false WHERE owner_org_unit_id=%s AND slug='example' AND org_unit_id=%s",
+               (org, department))
+    assert request(address, "GET", page_path, cookie=outsider_cookie)[0] == 200
+    assert request(address, "POST", reference_path, cookie=outsider_cookie, form=reference_form)[0] == 404
+    db.execute("UPDATE oams.interface_access SET can_read=false, can_base=true WHERE owner_org_unit_id=%s AND slug='example' AND org_unit_id=%s",
+               (org, department))
+    assert request(address, "GET", page_path, cookie=outsider_cookie)[0] == 404
+    status, _, body = request(address, "POST", reference_path, cookie=outsider_cookie, form=reference_form)
+    assert status == 201
+    reference_draft = json.loads(body)["interface_id"]
+    assert db.execute("SELECT based_on, status FROM oams.interfaces WHERE interface_id=%s",
+                      (reference_draft,)).fetchone() == (page, "draft")
+    db.execute("UPDATE oams.interface_access SET can_read=true WHERE owner_org_unit_id=%s AND slug='example' AND org_unit_id=%s",
+               (org, department))
     assert request(address, "POST", create_path, cookie=outsider_cookie,
                    form={**create_form, "csrf": submit_form["review_csrf"]})[0] == 404
     assert request(address, "POST", create_path, cookie=cookie,
