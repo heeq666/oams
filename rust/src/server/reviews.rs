@@ -237,6 +237,19 @@ INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_ty
 SELECT member_id, $6, 'interface', interface_id, $7, jsonb_build_object('from', $4::text, 'to', $5::text)
 FROM changed";
 
+const DRAFT_FOR_VALIDATION: &str = "
+SELECT i.descriptor::text,
+       ARRAY(SELECT org_code FROM oams.org_units WHERE status = 'active'),
+       ARRAY(SELECT position_code FROM oams.positions WHERE status = 'active'),
+       ARRAY(SELECT slug FROM oams.interfaces WHERE status = 'active' AND org_unit_id = i.org_unit_id)
+FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id) CROSS JOIN member m
+WHERE i.interface_id = $2::text::uuid AND i.org_unit_id = $3::text::uuid
+  AND i.status = 'draft' AND o.status = 'active'
+  AND (i.created_by IS NULL OR i.created_by = m.member_id)
+  AND EXISTS (SELECT 1 FROM report_writer)
+  AND (EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+FOR UPDATE OF i";
+
 #[derive(Deserialize)]
 pub(super) struct ReviewSubmission {
     review_csrf: String,
@@ -298,21 +311,67 @@ async fn change_request(
             "review",
         )
     };
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let token_digest = digest(token);
+    if !withdraw {
+        type Draft = (String, Vec<String>, Vec<String>, Vec<String>);
+        let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{DRAFT_FOR_VALIDATION}");
+        let (definition, departments, positions, pages) = match sqlx::query_as::<_, Draft>(&query)
+            .bind(&token_digest)
+            .bind(&page)
+            .bind(&org)
+            .fetch_optional(&mut *tx)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => return private(StatusCode::NOT_FOUND),
+            Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+        };
+        let Ok(definition) = serde_json::from_str(&definition) else {
+            return private(StatusCode::UNPROCESSABLE_ENTITY);
+        };
+        let departments = departments.iter().map(String::as_str).collect();
+        let positions = positions.iter().map(String::as_str).collect();
+        let pages = pages.iter().map(String::as_str).collect();
+        let problems = oams_descriptor::check_structure_with_context(
+            &definition,
+            oams_descriptor::ValidationContext {
+                departments: Some(&departments),
+                positions: Some(&positions),
+                pages: Some(&pages),
+                ..Default::default()
+            },
+        );
+        if !problems.is_empty() {
+            return private((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                axum::Json(serde_json::json!({
+                    "error": "页面定义未通过校验", "problems": problems,
+                })),
+            ));
+        }
+    }
     let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REQUEST_TRANSITION}");
     match sqlx::query(&query)
-        .bind(digest(token))
+        .bind(token_digest)
         .bind(&page)
         .bind(&org)
         .bind(from)
         .bind(to)
         .bind(event)
         .bind(reason)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await
     {
-        Ok(result) if result.rows_affected() == 1 => private(axum::response::Redirect::to(
-            &format!("/departments/{org}/{page}?saved={saved}"),
-        )),
+        Ok(result) if result.rows_affected() == 1 => match tx.commit().await {
+            Ok(()) => private(Redirect::to(&format!(
+                "/departments/{org}/{page}?saved={saved}"
+            ))),
+            Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+        },
         Ok(_) => private(StatusCode::NOT_FOUND),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }

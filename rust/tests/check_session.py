@@ -599,6 +599,32 @@ def verify(db, address, member, uploads):
     assert request(address, "POST", submission, cookie=cookie, form=admin_form)[0] == 404
     assert request(address, "POST", submission, cookie=outsider_cookie,
                    form={"review_csrf": outside_review["csrf"]})[0] == 403
+    status, _, body = request(address, "POST", submission, cookie=outsider_cookie, form=submit_form)
+    assert status == 422 and json.loads(body)["problems"]
+    assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (own_pending,)).fetchone() == ("draft",)
+    assert db.execute("SELECT count(*) FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.review_requested'", (own_pending,)).fetchone() == (0,)
+    definition = {
+        "schema_version": "0.2", "interface_id": str(own_pending), "name": "待审示例",
+        "org_unit_code": "OTHER", "position_codes": ["OTHER_LEAD"],
+        "modules": [{"key": "progress", "type": "progress_row"}],
+        "fields": [{"key": name, "label": name, "type": kind, "map_to": name,
+                    "aggregatable": True, "example": example, **extra}
+                   for name, kind, example, extra in (
+                       ("title", "text", "样品", {}), ("status", "enum", "待办", {"options": ["待办"]}),
+                       ("evidence", "text", "依据", {}))],
+        "status_map": {"待办": "planned"}, "rules": {}, "meta": {"visibility": "department"},
+    }
+    related = {**definition, "fields": [*definition["fields"], {
+        "key": "link", "label": "关联记录", "type": "relation", "map_to": "parent_ref",
+        "aggregatable": False, "example": "示例记录", "params": {"target": "example"},
+    }]}
+    db.execute("UPDATE oams.interfaces SET descriptor=%s WHERE interface_id=%s",
+               (psycopg.types.json.Jsonb(related), own_pending))
+    status, _, body = request(address, "POST", submission, cookie=outsider_cookie, form=submit_form)
+    assert status == 422 and ["DATA_RULE_VIOLATION", "fields[link]"] in json.loads(body)["problems"]
+    assert db.execute("SELECT count(*) FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.review_requested'", (own_pending,)).fetchone() == (0,)
+    db.execute("UPDATE oams.interfaces SET descriptor=%s WHERE interface_id=%s",
+               (psycopg.types.json.Jsonb(definition), own_pending))
     db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
     try:
         assert request(address, "POST", submission, cookie=outsider_cookie, form=submit_form)[0] == 503
@@ -616,8 +642,8 @@ def verify(db, address, member, uploads):
     assert request(address, "POST", withdrawal, cookie=outsider_cookie, form=submit_form)[0] == 404
     new_draft = db.execute(
         """INSERT INTO oams.interfaces (org_unit_id, slug, name, schema_version, descriptor, created_by)
-           VALUES (%s, 'withdraw-example', '撤回示例', '0.2', '{}', %s) RETURNING interface_id""",
-        (department, outsider),
+           VALUES (%s, 'withdraw-example', '撤回示例', '0.2', %s, %s) RETURNING interface_id""",
+        (department, psycopg.types.json.Jsonb({**definition, "interface_id": str(uuid.uuid4())}), outsider),
     ).fetchone()[0]
     new_path = f"/departments/{department}/{new_draft}"
     assert request(address, "POST", new_path + "/submit-review", cookie=outsider_cookie, form=submit_form)[0] == 303
