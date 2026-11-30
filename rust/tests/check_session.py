@@ -244,6 +244,12 @@ def verify(db, address, member, uploads):
     status, _, body = request(address, "GET", ai_path, bearer=ai_token)
     assert status == 200 and [item["seq"] for item in json.loads(body)] == [1, 2, 3, 4]
     assert [item["reply_to_seq"] for item in json.loads(body)] == [None, 1, None, 2]
+    for cursor, expected in (("after_seq=1&limit=2", [2, 3]), ("after_seq=3&limit=2", [4]),
+                             ("before_seq=4&limit=2", [2, 3]), ("limit=2", [3, 4])):
+        status, _, batch = request(address, "GET", ai_path + "?" + cursor, bearer=ai_token)
+        assert status == 200 and [item["seq"] for item in json.loads(batch)] == expected
+    assert request(address, "GET", ai_path + "?before_seq=4&after_seq=1", bearer=ai_token)[0] == 400
+    assert request(address, "GET", ai_path + "?after_seq=-1", bearer=ai_token)[0] == 400
     ai_image_path = image_path.replace("/experimental/", "/experimental/ai/", 1)
     assert json.loads(body)[0]["attachments"][0]["url"] == ai_image_path
     assert request(address, "GET", ai_image_path, bearer=ai_token)[2] == png

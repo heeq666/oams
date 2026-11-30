@@ -45,7 +45,7 @@ const COLLAB_GRANTS: &str = "
             AND EXISTS (SELECT 1 FROM grants WHERE scope_type = 'all' AND effect = 'allow')))
 )";
 
-const MESSAGES: &str = "
+const MESSAGE_BATCH: &str = "
 SELECT COALESCE(jsonb_agg(to_jsonb(message) ORDER BY message.seq)
        FILTER (WHERE message.message_id IS NOT NULL), '[]'::jsonb)::text
 FROM thread LEFT JOIN LATERAL (
@@ -59,10 +59,12 @@ FROM thread LEFT JOIN LATERAL (
     FROM oams.collab_messages m
     LEFT JOIN oams.workforce_members w ON w.member_id = m.author_id
     LEFT JOIN oams.collab_message_files f ON f.message_id = m.message_id AND f.thread_id = m.thread_id
-    WHERE m.thread_id = thread.thread_id AND ($4::bigint IS NULL OR m.seq < $4)
-    ORDER BY m.seq DESC LIMIT 30
-) message ON true
-GROUP BY thread.thread_id";
+    WHERE m.thread_id = thread.thread_id";
+
+const MESSAGES_AFTER: &str = " AND m.seq > $4::bigint ORDER BY m.seq ASC";
+const MESSAGES_BEFORE: &str = " AND m.seq < $4::bigint ORDER BY m.seq DESC";
+const MESSAGES_LATEST: &str = " AND $4::bigint IS NULL ORDER BY m.seq DESC";
+const MESSAGE_BATCH_END: &str = " LIMIT $6) message ON true GROUP BY thread.thread_id";
 
 const AI_MEMBER: &str = "
 WITH RECURSIVE member AS (
@@ -180,6 +182,8 @@ async fn read_image(
 #[derive(Deserialize)]
 pub(super) struct Cursor {
     before_seq: Option<i64>,
+    after_seq: Option<i64>,
+    limit: Option<i64>,
 }
 
 pub(super) async fn messages(
@@ -223,19 +227,29 @@ async fn read_messages(
     if !canonical_uuid(thread) {
         return private(StatusCode::NOT_FOUND);
     }
+    let (order, boundary) = match (cursor.after_seq, cursor.before_seq) {
+        (Some(seq), None) => (MESSAGES_AFTER, Some(seq)),
+        (None, Some(seq)) => (MESSAGES_BEFORE, Some(seq)),
+        (None, None) => (MESSAGES_LATEST, None),
+        (Some(_), Some(_)) => return private(StatusCode::BAD_REQUEST),
+    };
+    if boundary.is_some_and(|seq| seq < 0) {
+        return private(StatusCode::BAD_REQUEST);
+    }
     let query = format!(
-        "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS}, thread AS (SELECT t.thread_id {THREAD_ACCESS}) {MESSAGES}"
+        "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS}, thread AS (SELECT t.thread_id {THREAD_ACCESS}) {MESSAGE_BATCH}{order}{MESSAGE_BATCH_END}"
     );
     match sqlx::query_scalar::<_, String>(&query)
         .bind(digest(token))
         .bind(thread)
         .bind(kind)
-        .bind(cursor.before_seq)
+        .bind(boundary)
         .bind(if member_query == HUMAN_MEMBER {
             "/experimental/collab/"
         } else {
             "/experimental/ai/collab/"
         })
+        .bind(cursor.limit.unwrap_or(30).clamp(1, 100))
         .fetch_optional(pool)
         .await
     {
