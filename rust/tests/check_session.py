@@ -219,6 +219,9 @@ def verify(db, address, member, uploads):
     status, _, rooms_page = request(address, "GET", "/collab", cookie=cookie)
     assert status == 200 and browser_path.encode() in rooms_page
     status, _, thread_page = request(address, "GET", browser_path, cookie=cookie)
+    assert db.execute(
+        "SELECT last_seq FROM oams.collab_reads WHERE thread_id=%s AND member_id=%s", (thread, member),
+    ).fetchone() == (1,)
     assert status == 200 and "示例消息" in thread_page.decode() and legacy_image.encode() in thread_page
     browser_csrf = re.search(rb'name="csrf" value="([a-f0-9]+)"', thread_page).group(1).decode()
     assert json.loads(request(address, "GET", messages_path + "?before_seq=1", cookie=cookie)[2]) == []
@@ -386,10 +389,14 @@ def verify(db, address, member, uploads):
         "kind": "manage", "org_unit_id": str(empty_group),
     } for room in rooms)
     dm = next(room for room in rooms if room["thread_id"] == str(thread))
-    assert dm["target"] == {"kind": "dm", "peer_member_id": str(outsider)} and dm["unread"] == 1
+    assert dm["target"] == {"kind": "dm", "peer_member_id": str(outsider)} and dm["unread"] == 0
     assert db.execute("SELECT count(*) FROM oams.collab_threads").fetchone() == count_before
     assert not OamsLive(LiveConfig(f"http://{address}", stranger_ai, uploads / "unused.json")).collab_threads()
     batch = current_client.collab_messages(str(thread), after_seq=1, limit=2)
+    assert request(address, "GET", browser_path + "?before_seq=4", cookie=cookie)[0] == 200
+    assert db.execute(
+        "SELECT last_seq FROM oams.collab_reads WHERE thread_id=%s AND member_id=%s", (thread, member),
+    ).fetchone() == (1,)
     assert batch["thread"] == {"thread_id": str(thread), "kind": "dm", "kind_label": "私聊",
                                "title": "其他部门成员", "subtitle": "", "member_count": None}
     assert [item["seq"] for item in batch["messages"]] == [2, 3]
@@ -475,6 +482,11 @@ def verify(db, address, member, uploads):
     assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
     assert request(address, "POST", ai_path, bearer=ai_token, payload=payload)[0] == 404
     assert db.execute("SELECT count(*) FROM oams.collab_messages WHERE thread_id=%s", (thread,)).fetchone() == (4,)
+    assert request(address, "GET", browser_path, cookie=cookie)[0] == 200
+    assert request(address, "GET", browser_path + "?before_seq=3", cookie=cookie)[0] == 200
+    assert db.execute(
+        "SELECT last_seq FROM oams.collab_reads WHERE thread_id=%s AND member_id=%s", (thread, member),
+    ).fetchone() == (4,)
     db.execute("UPDATE oams.collab_threads SET status = 'closed' WHERE thread_id = %s", (thread,))
     assert request(address, "GET", messages_path, cookie=cookie)[0] == 404
     assert request(address, "POST", messages_path, cookie=cookie, form=message_form(token))[0] == 404

@@ -96,6 +96,17 @@ const MESSAGES_BEFORE: &str = " AND m.seq < $4::bigint ORDER BY m.seq DESC";
 const MESSAGES_LATEST: &str = " AND $4::bigint IS NULL ORDER BY m.seq DESC";
 const MESSAGE_BATCH_END: &str = " LIMIT $6) message ON true GROUP BY thread.thread_id, thread.kind";
 
+const MARK_BATCH_READ: &str = "
+, mark_read AS (
+    INSERT INTO oams.collab_reads (thread_id, member_id, last_seq)
+    SELECT t.thread_id, m.member_id, (last_message.value->>'seq')::bigint
+      FROM thread t CROSS JOIN member m CROSS JOIN batch
+      CROSS JOIN LATERAL (SELECT batch.messages::jsonb -> -1 AS value) last_message
+     WHERE last_message.value IS NOT NULL
+    ON CONFLICT (thread_id, member_id) DO UPDATE
+        SET last_seq = greatest(oams.collab_reads.last_seq, EXCLUDED.last_seq), read_at = now()
+)";
+
 const COMPAT_HEADER: &str = "
 SELECT jsonb_build_object('thread_id', t.thread_id, 'kind', t.kind,
   'kind_label', CASE t.kind WHEN 'dm' THEN '私聊' WHEN 'manage' THEN '管理群' ELSE '交流群' END,
@@ -446,9 +457,14 @@ async fn read_messages(
     } else {
         "SELECT NULL::text AS header"
     };
+    let mark_read = if matches!(view, MessageView::Browser) && boundary.is_none() {
+        MARK_BATCH_READ
+    } else {
+        ""
+    };
     let query = format!(
         "{member_query}{GRANT_CONTEXT}{COLLAB_GRANTS}, thread AS (SELECT t.thread_id, t.kind {THREAD_ACCESS} AND t.thread_id = $2::text::uuid),
-          batch(messages) AS ({MESSAGE_BATCH}{order}{MESSAGE_BATCH_END})
+          batch(messages) AS ({MESSAGE_BATCH}{order}{MESSAGE_BATCH_END}){mark_read}
           SELECT batch.messages, header.value FROM batch CROSS JOIN LATERAL ({header}) header(value)"
     );
     let prefix = if member_query == HUMAN_MEMBER {
