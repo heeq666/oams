@@ -157,6 +157,18 @@ def verify(db, address, member, uploads):
     status, _, blocked_html = request(address, "GET", blocked_path, cookie=cookie)
     assert status == 200 and "阻塞原因：等待样品" in blocked_html.decode()
     assert "完成进度：45%" in blocked_html.decode()
+    db.execute(
+        "UPDATE oams.interfaces SET descriptor = descriptor || %s WHERE interface_id = %s",
+        (psycopg.types.json.Jsonb({"metrics": [
+            {"metric_key": f"dept.DEMO.progress_{agg}", "mode": "emit", "agg": agg,
+             "from_field": "progress_value", "label": label}
+            for agg, label in (("sum", "进度合计"), ("avg", "平均进度"))
+        ]}), blocked_page),
+    )
+    status, _, summary = request(address, "GET", blocked_path, cookie=cookie)
+    assert status == 200
+    assert "<dt>进度合计</dt><dd>45</dd>" in summary.decode()
+    assert "<dt>平均进度</dt><dd>45</dd>" in summary.decode()
     assert "备注：&lt;复核中&gt;" in blocked_html.decode()
     assert db.execute(
         """SELECT a.after_state->>'note' FROM oams.workforce_audit_events a
@@ -907,6 +919,10 @@ def verify(db, address, member, uploads):
          "from_field": "title", "where_status": "done", "label": "已完成条数"},
         {"metric_key": "dept.DEMO.blocked", "mode": "emit", "agg": "count",
          "from_field": "title", "where_status": "blocked", "label": "阻塞条数"},
+        {"metric_key": "dept.DEMO.distinct", "mode": "emit", "agg": "count_distinct",
+         "from_field": "title", "label": "不同标题数"},
+        {"metric_key": "dept.DEMO.empty", "mode": "emit", "agg": "sum",
+         "from_field": "title", "label": "无有效数值"},
     ]
     db.execute("UPDATE oams.interfaces SET descriptor=%s WHERE interface_id=%s",
                (psycopg.types.json.Jsonb(definition), page))
@@ -919,6 +935,8 @@ def verify(db, address, member, uploads):
     assert "<dt>正式条数</dt><dd>2 条</dd>" in page_html.decode()
     assert "<dt>已完成条数</dt><dd>1</dd>" in page_html.decode()
     assert "<dt>阻塞条数</dt><dd>0</dd>" in page_html.decode()
+    assert "<dt>不同标题数</dt><dd>2</dd>" in page_html.decode()
+    assert "<dt>无有效数值</dt><dd>—</dd>" in page_html.decode()
     export_path = "/departments/DEMO/pages/example/export"
     assert request(address, "GET", export_path, cookie=outsider_cookie)[0] == 403
     status, headers, csv_body = request(address, "GET", export_path, cookie=f"oams_session={reading_token}")
@@ -1118,6 +1136,8 @@ with connection() as db:
         FROM oams.interface_entries WHERE interface_id = %s''', (blocked_page,)).fetchone()
     assert blocked == {'status': 'blocked', 'blocked_reason': '等待样品', 'progress_value': 45,
                        'note': '<复核中>', 'extra': {'stage': '卡住'}}
+    for agg in ('sum', 'avg'):
+        assert rollup_entries(db, blocked_page, f'dept.DEMO.progress_{agg}', company=False)['value'] == 45
     activated = db.execute('''SELECT status, visibility, review_stage, descriptor->'meta'->'review'->>'reviewed_by' AS signer
         FROM oams.interfaces WHERE interface_id = %s''', (escalated,)).fetchone()
     assert activated == {'status': 'active', 'visibility': 'public', 'review_stage': 'company', 'signer': 'ADMIN001'}

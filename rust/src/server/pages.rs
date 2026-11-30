@@ -195,8 +195,10 @@ pub(super) async fn published(
             SELECT jsonb_agg(jsonb_build_array(
                 COALESCE(NULLIF(btrim(binding->>'label'), ''), NULLIF(field->>'label', ''), binding->>'metric_key'),
                 COALESCE(btrim(binding->>'unit'), ''),
-                CASE WHEN NULLIF(binding->>'where_status', '') IS NULL THEN totals.total
-                     ELSE COALESCE((totals.by_status->>(binding->>'where_status'))::bigint, 0) END
+                (CASE WHEN binding->>'agg' = 'count' THEN
+                    CASE WHEN NULLIF(binding->>'where_status', '') IS NULL THEN totals.total
+                         ELSE COALESCE((totals.by_status->>(binding->>'where_status'))::bigint, 0) END::numeric
+                ELSE trim_scale(computed.value) END)::text
             ) ORDER BY ordinal)
             FROM oams.interfaces current_page
             CROSS JOIN LATERAL (
@@ -216,8 +218,30 @@ pub(super) async fn published(
                 CASE WHEN jsonb_typeof(current_page.descriptor->'fields') = 'array'
                      THEN current_page.descriptor->'fields' ELSE '[]'::jsonb END) AS fields(item)
                 WHERE item->>'key' = binding->>'from_field' LIMIT 1) mapped
+            LEFT JOIN LATERAL (
+                SELECT CASE binding->>'agg'
+                    WHEN 'count_distinct' THEN count(DISTINCT raw)::numeric
+                    WHEN 'sum' THEN sum(number)
+                    WHEN 'avg' THEN avg(number)
+                END AS value
+                FROM (
+                    SELECT raw, CASE WHEN length(btrim(raw)) <= 128 AND btrim(raw) ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{{1,3}})?$'
+                                THEN btrim(raw)::numeric END AS number
+                    FROM (
+                        SELECT COALESCE(CASE field->>'map_to'
+                            WHEN 'title' THEN e.title WHEN 'status' THEN e.status
+                            WHEN 'blocked_reason' THEN e.blocked_reason WHEN 'progress_value' THEN e.progress_value::text
+                            WHEN 'note' THEN e.note WHEN 'evidence' THEN e.evidence
+                        END, e.extra->>(field->>'map_to')) AS raw
+                        FROM oams.interface_entries e JOIN oams.interfaces version ON version.interface_id = e.interface_id
+                        WHERE binding->>'agg' <> 'count' AND version.org_unit_id = current_page.org_unit_id
+                          AND version.slug = current_page.slug AND e.status_entry = 'active' AND e.entry_mode = 'live'
+                          AND (NULLIF(binding->>'where_status', '') IS NULL OR e.status = binding->>'where_status')
+                    ) raw_values
+                ) numbers
+            ) computed ON true
             WHERE current_page.interface_id = $3::text::uuid AND current_page.org_unit_id = $2::text::uuid
-              AND binding->>'mode' = 'emit' AND binding->>'agg' = 'count'
+              AND binding->>'mode' = 'emit' AND binding->>'agg' IN ('count', 'count_distinct', 'sum', 'avg')
               AND jsonb_typeof(binding->'metric_key') = 'string' AND btrim(binding->>'metric_key') <> ''
               AND field->>'map_to' IN ('title', 'status', 'blocked_reason', 'progress_value', 'note', 'evidence', 'amount')
         ), '[]'::jsonb)::text ELSE '[]' END FROM published p");
@@ -243,7 +267,9 @@ pub(super) async fn published(
             else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
-            let Ok(metrics) = serde_json::from_str::<Vec<(String, String, u64)>>(&metrics) else {
+            let Ok(metrics) =
+                serde_json::from_str::<Vec<(String, String, Option<String>)>>(&metrics)
+            else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
             let mut form = String::new();
@@ -289,7 +315,7 @@ pub(super) async fn published(
                 "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>{}</h1>{notice}{form}{}{}{}</main></html>",
                 escape_text(&name),
                 counts.render(),
-                render_metric_counts(&metrics),
+                render_metrics(&metrics),
                 render_recent_records(&records)
             )))
         }
@@ -298,17 +324,18 @@ pub(super) async fn published(
     }
 }
 
-fn render_metric_counts(metrics: &[(String, String, u64)]) -> String {
+fn render_metrics(metrics: &[(String, String, Option<String>)]) -> String {
     if metrics.is_empty() {
         return String::new();
     }
     let mut html = String::from("<section><h2>页面指标</h2><dl>");
     for (label, unit, value) in metrics {
-        let suffix = if unit.is_empty() {
+        let suffix = if unit.is_empty() || value.is_none() {
             String::new()
         } else {
             format!(" {}", escape_text(unit))
         };
+        let value = value.as_deref().unwrap_or("—");
         html.push_str(&format!(
             "<dt>{}</dt><dd>{value}{suffix}</dd>",
             escape_text(label)
