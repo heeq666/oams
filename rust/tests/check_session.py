@@ -751,7 +751,8 @@ def verify(db, address, member, uploads):
     assert "草稿不显示" not in page_html.decode() and "撤回不显示" not in page_html.decode()
     assert "旧版正式记录" in page_html.decode() and "其他部门记录" not in page_html.decode()
     db.execute("UPDATE oams.collab_threads SET status = 'active' WHERE thread_id = %s", (thread,))
-    return page_path, reading_token, str(page), str(escalated), str(thread), file_id, sent_id, hashlib.sha256(png).hexdigest()
+    return (page_path, reading_token, str(page), str(escalated), str(thread), file_id,
+            sent_id, hashlib.sha256(png).hexdigest(), blocked_path, str(blocked_page))
 
 
 async def verify_mcp(address, token, directory, target, thread):
@@ -871,9 +872,12 @@ def main(pg_bin, server_path, legacy_schema=None):
                 try:
                     assert select.select([restored_server.stderr], [], [], 10)[0], "恢复后的 Rust 服务启动超时"
                     restored_address = restored_server.stderr.readline().strip().split()[-1]
-                    page_path, token, _, _, thread, file_id, _, image_digest = rollback
+                    page_path, token, _, _, thread, file_id, _, image_digest, blocked_path, _ = rollback
                     cookie = f"oams_session={token}"
                     assert request(restored_address, "GET", page_path, cookie=cookie)[0] == 200
+                    status, _, body = request(restored_address, "GET", blocked_path, cookie=cookie)
+                    assert status == 200 and "完成进度：45%" in body.decode()
+                    assert "备注：&lt;复核中&gt;" in body.decode()
                     status, _, image = request(
                         restored_address, "GET", f"/experimental/collab/dm/{thread}/images/{file_id}", cookie=cookie,
                     )
@@ -887,11 +891,12 @@ from fastapi.testclient import TestClient
 from oams.api import app
 from oams.db import connection
 
-path, token, page, escalated, thread, file_id, sent_id, image_digest = json.load(sys.stdin)
+path, token, page, escalated, thread, file_id, sent_id, image_digest, blocked_path, blocked_page = json.load(sys.stdin)
 client = TestClient(app, follow_redirects=False)
 response = client.post('/login', data={'token': token, 'next': path})
 assert response.status_code == 302 and response.headers['location'] == path
 assert client.get(path).status_code == 200
+assert client.get(blocked_path).status_code == 200
 image = client.get(f'/collab/images/{file_id}')
 assert image.status_code == 200 and image.headers['content-type'] == 'image/png'
 assert hashlib.sha256(image.content).hexdigest() == image_digest
@@ -905,6 +910,10 @@ review_csrf = hmac.digest(token.encode(), b'oams:review-form:v1', 'sha256').hex(
 decision = client.post(f'/reviews/{escalated}/approve', data={'csrf': review_csrf, 'note': '同意发布'})
 assert decision.status_code == 303 and decision.headers['location'] == '/reviews?saved=approved'
 with connection() as db:
+    blocked = db.execute('''SELECT status, blocked_reason, progress_value, note, extra
+        FROM oams.interface_entries WHERE interface_id = %s''', (blocked_page,)).fetchone()
+    assert blocked == {'status': 'blocked', 'blocked_reason': '等待样品', 'progress_value': 45,
+                       'note': '<复核中>', 'extra': {'stage': '卡住'}}
     activated = db.execute('''SELECT status, visibility, review_stage, descriptor->'meta'->'review'->>'reviewed_by' AS signer
         FROM oams.interfaces WHERE interface_id = %s''', (escalated,)).fetchone()
     assert activated == {'status': 'active', 'visibility': 'public', 'review_stage': 'company', 'signer': 'ADMIN001'}
