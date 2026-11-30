@@ -27,10 +27,12 @@ import psycopg
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def request(address, method, path, *, form=None, cookie=None, fetch_site=None, bearer=None, payload=None, image=None):
+def request(address, method, path, *, form=None, cookie=None, fetch_site=None, bearer=None, payload=None, image=None, accept=None):
     connection = http.client.HTTPConnection(address, timeout=5)
     try:
         headers = {"Cookie": cookie} if cookie else {}
+        if accept:
+            headers["Accept"] = accept
         if bearer is not None:
             headers["Authorization"] = f"Bearer {bearer}"
         if fetch_site is not None:
@@ -630,15 +632,35 @@ def verify(db, address, member, uploads):
         ).fetchone() == (0,)
     finally:
         db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
-    status, _, draft_body = request(address, "POST", create_path, cookie=cookie, form=create_form)
-    assert status == 201
-    draft_id = json.loads(draft_body)["interface_id"]
+    status, _, form_html = request(address, "GET", create_path, cookie=cookie)
+    assert status == 200 and b'name="descriptor_text"' in form_html
+    assert request(address, "GET", create_path, cookie=outsider_cookie)[0] == 404
+    create_form["csrf"] = re.search(rb'name="csrf" value="([a-f0-9]+)"', form_html).group(1).decode()
+    status, headers, _ = request(address, "POST", create_path, cookie=cookie, form=create_form, accept="text/html")
+    assert status == 303
+    draft_path = headers["location"]
+    draft_id = draft_path.split('/')[-2]
+    status, _, draft_html = request(address, "GET", draft_path, cookie=cookie)
+    assert status == 200 and b'/submit-review' in draft_html
+    assert request(address, "GET", draft_path, cookie=outsider_cookie)[0] == 404
     assert request(address, "POST", create_path, cookie=cookie, form=create_form)[0] == 409
     assert db.execute("SELECT status, version_no, based_on FROM oams.interfaces WHERE interface_id=%s",
                       (draft_id,)).fetchone() == ("draft", 2, page)
     assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (page,)).fetchone() == ("active",)
     assert db.execute("SELECT actor_member_id FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.created'",
                       (draft_id,)).fetchall() == [(member,)]
+    draft_csrf = re.search(rb'name="review_csrf" value="([a-f0-9]+)"', draft_html).group(1).decode()
+    status, headers, _ = request(address, "POST", draft_path.removesuffix('/draft') + '/submit-review',
+                                  cookie=cookie, form={"review_csrf": draft_csrf})
+    assert status == 303 and headers["location"] == draft_path
+    status, _, pending_html = request(address, "GET", draft_path, cookie=cookie)
+    assert status == 200 and b'/withdraw-review' in pending_html
+    withdrawal_csrf = re.search(rb'name="review_csrf" value="([a-f0-9]+)"', pending_html).group(1).decode()
+    status, headers, _ = request(address, "POST", draft_path.removesuffix('/draft') + '/withdraw-review',
+                                  cookie=cookie, form={"review_csrf": withdrawal_csrf})
+    assert status == 303 and headers["location"] == draft_path
+    assert b'/submit-review' in request(address, "GET", draft_path, cookie=cookie)[2]
+    assert request(address, "GET", page_path, cookie=cookie)[0] == 200
     related = {**definition, "fields": [*definition["fields"], {
         "key": "link", "label": "关联记录", "type": "relation", "map_to": "parent_ref",
         "aggregatable": False, "example": "示例记录", "params": {"target": "example"},
@@ -673,7 +695,7 @@ def verify(db, address, member, uploads):
     new_path = f"/departments/{department}/{new_draft}"
     assert request(address, "POST", new_path + "/submit-review", cookie=outsider_cookie, form=submit_form)[0] == 303
     status, headers, _ = request(address, "POST", new_path + "/withdraw-review", cookie=outsider_cookie, form=submit_form)
-    assert status == 303 and headers["location"] == new_path + "?saved=withdrawn"
+    assert status == 303 and headers["location"] == new_path + "/draft"
     assert request(address, "POST", new_path + "/withdraw-review", cookie=outsider_cookie, form=submit_form)[0] == 404
     assert db.execute("SELECT status, review_stage FROM oams.interfaces WHERE interface_id=%s", (new_draft,)).fetchone() == ("draft", "department")
     assert db.execute("SELECT after_state FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.review_withdrawn'", (new_draft,)).fetchall() == [({"from": "pending", "to": "draft"},)]

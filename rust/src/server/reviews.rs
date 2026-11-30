@@ -262,6 +262,81 @@ pub(super) struct NewDraft {
     based_on: String,
 }
 
+pub(super) async fn new_draft_form(
+    State(pool): State<PgPool>,
+    Path(org): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login?next=/departments"));
+    };
+    if !canonical_uuid(&org) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT} SELECT o.name FROM oams.org_units o CROSS JOIN member
+        WHERE o.org_unit_id=$2::text::uuid AND o.status='active' AND EXISTS (SELECT 1 FROM report_writer)
+        AND (EXISTS (SELECT 1 FROM company_admin) OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope))");
+    let department = match sqlx::query_scalar::<_, String>(&query)
+        .bind(digest(token))
+        .bind(&org)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(name)) => super::pages::escape_text(&name),
+        Ok(None) => return private(StatusCode::NOT_FOUND),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let csrf = csrf(token, b"oams:page-form:v1");
+    private(Html(format!(
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>新建页面 · OAMS</title><main><a href=\"/departments\">部门页面</a><h1>{department} · 新建页面</h1><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>页面名称 <input name=\"name\" maxlength=\"120\" required></label><label>页面标识 <input name=\"slug\" maxlength=\"64\" pattern=\"[a-z0-9_\\-]+\" required></label><label>页面定义 <textarea name=\"descriptor_text\" required></textarea></label><button>创建草稿</button></form></main></html>"
+    )))
+}
+
+pub(super) async fn draft_page(
+    State(pool): State<PgPool>,
+    Path((org, page)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login?next=/departments"));
+    };
+    if !canonical_uuid(&org) || !canonical_uuid(&page) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT} SELECT i.name, i.status, i.version_no,
+           i.created_by IS NULL OR i.created_by = m.member_id, i.reviewed_at IS NULL
+        FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id) CROSS JOIN member m
+        WHERE i.interface_id=$2::text::uuid AND i.org_unit_id=$3::text::uuid AND o.status='active'
+          AND i.status IN ('draft', 'pending') AND EXISTS (SELECT 1 FROM report_writer)
+          AND (EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))");
+    let (name, status, version, author, undecided) =
+        match sqlx::query_as::<_, (String, String, i32, bool, bool)>(&query)
+            .bind(digest(token))
+            .bind(&page)
+            .bind(&org)
+            .fetch_optional(&pool)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => return private(StatusCode::NOT_FOUND),
+            Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+        };
+    let (state, action) = if status == "draft" {
+        ("草稿", author.then_some(("submit-review", "提交审核")))
+    } else {
+        (
+            "待审核",
+            undecided.then_some(("withdraw-review", "撤回送审")),
+        )
+    };
+    let name = super::pages::escape_text(&name);
+    let csrf = csrf(token, b"oams:page-form:v1");
+    let form = action.map_or_else(String::new, |(path, button)| format!("<form action=\"/departments/{org}/{page}/{path}\" method=\"post\"><input type=\"hidden\" name=\"review_csrf\" value=\"{csrf}\"><button>{button}</button></form>"));
+    private(Html(format!(
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{name} · OAMS</title><main><a href=\"/departments\">部门页面</a><h1>{name}</h1><p>第 {version} 版 · {state}</p>{form}</main></html>"
+    )))
+}
+
 pub(super) async fn create_draft(
     State(pool): State<PgPool>,
     Path(org): Path<String>,
@@ -366,6 +441,18 @@ pub(super) async fn create_draft(
         .await
     {
         Ok(Some(page)) => match tx.commit().await {
+            Ok(())
+                if headers
+                    .get(axum::http::header::ACCEPT)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| {
+                        value
+                            .split(',')
+                            .any(|part| part.trim().starts_with("text/html"))
+                    }) =>
+            {
+                private(Redirect::to(&format!("/departments/{org}/{page}/draft")))
+            }
             Ok(()) => private((
                 StatusCode::CREATED,
                 axum::Json(serde_json::json!({"interface_id": page})),
@@ -450,13 +537,12 @@ async fn change_request(
     ) {
         return private(StatusCode::FORBIDDEN);
     }
-    let (from, to, event, reason, saved) = if withdraw {
+    let (from, to, event, reason) = if withdraw {
         (
             "pending",
             "draft",
             "interface.review_withdrawn",
             "撤回了送审，页面回到草稿",
-            "withdrawn",
         )
     } else {
         (
@@ -464,7 +550,6 @@ async fn change_request(
             "pending",
             "interface.review_requested",
             "提交了页面送审，等待公司审核",
-            "review",
         )
     };
     let mut tx = match pool.begin().await {
@@ -506,9 +591,7 @@ async fn change_request(
         .await
     {
         Ok(result) if result.rows_affected() == 1 => match tx.commit().await {
-            Ok(()) => private(Redirect::to(&format!(
-                "/departments/{org}/{page}?saved={saved}"
-            ))),
+            Ok(()) => private(Redirect::to(&format!("/departments/{org}/{page}/draft"))),
             Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
         },
         Ok(_) => private(StatusCode::NOT_FOUND),

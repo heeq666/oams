@@ -50,8 +50,9 @@ fn router(pool: PgPool) -> Router {
         .route("/departments", get(pages::directory))
         .route(
             "/departments/{org}/new",
-            axum::routing::post(reviews::create_draft),
+            get(reviews::new_draft_form).post(reviews::create_draft),
         )
+        .route("/departments/{org}/{page}/draft", get(reviews::draft_page))
         .route("/reviews", get(reviews::queue))
         .route("/reviews/{page}/preview", get(reviews::preview))
         .route("/v1/collab/threads", get(collab::api_threads))
