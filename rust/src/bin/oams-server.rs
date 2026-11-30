@@ -59,6 +59,10 @@ fn router(pool: PgPool) -> Router {
         .route("/collab", get(collab::browser_threads))
         .route("/collab/unread.json", get(collab::unread_total))
         .route(
+            "/collab/start/{kind}/{id}",
+            get(collab::browser_start).post(collab::browser_first_message),
+        )
+        .route(
             "/collab/threads/{thread}",
             get(collab::browser_thread)
                 .post(collab::browser_send)

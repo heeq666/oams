@@ -218,13 +218,23 @@ pub(super) async fn browser_threads(State(pool): State<PgPool>, headers: HeaderM
     );
     let mut has_rooms = false;
     for room in list["threads"].as_array().into_iter().flatten() {
-        let Some(id) = room["thread_id"].as_str().filter(|id| canonical_uuid(id)) else {
-            continue;
+        let path = if let Some(id) = room["thread_id"].as_str().filter(|id| canonical_uuid(id)) {
+            format!("/collab/threads/{id}")
+        } else {
+            let (kind, key) = match room["kind"].as_str() {
+                Some("manage") => ("manage", "org_unit_id"),
+                Some("fill") => ("fill", "interface_id"),
+                _ => continue,
+            };
+            let Some(id) = room["target"][key].as_str().filter(|id| canonical_uuid(id)) else {
+                continue;
+            };
+            format!("/collab/start/{kind}/{id}")
         };
         let title = super::pages::escape_text(room["title"].as_str().unwrap_or("会话"));
         let unread = room["unread"].as_u64().unwrap_or(0);
         has_rooms = true;
-        html.push_str(&format!("<li><a href=\"/collab/threads/{id}\">{title}</a>"));
+        html.push_str(&format!("<li><a href=\"{path}\">{title}</a>"));
         if unread != 0 {
             html.push_str(&format!(" · {unread} 条未读"));
         }
@@ -236,6 +246,104 @@ pub(super) async fn browser_threads(State(pool): State<PgPool>, headers: HeaderM
     }
     html.push_str("</main></html>");
     private(Html(html))
+}
+
+fn group_target(kind: &str, id: String) -> Option<ThreadTarget> {
+    if !canonical_uuid(&id) {
+        return None;
+    }
+    match kind {
+        "manage" => Some(ThreadTarget::Manage { org_unit_id: id }),
+        "fill" => Some(ThreadTarget::Fill { interface_id: id }),
+        _ => None,
+    }
+}
+
+pub(super) async fn browser_start(
+    State(pool): State<PgPool>,
+    Path((kind, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login?next=/collab"));
+    };
+    let Some(target) = group_target(&kind, id) else {
+        return private(StatusCode::NOT_FOUND);
+    };
+    let (key, id) = match &target {
+        ThreadTarget::Manage { org_unit_id } => ("org_unit_id", org_unit_id),
+        ThreadTarget::Fill { interface_id } => ("interface_id", interface_id),
+        ThreadTarget::Dm { .. } => unreachable!(),
+    };
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{COLLAB_GRANTS}{VISIBLE_THREADS}
+        SELECT title, thread_id::text FROM rooms WHERE kind = $2 AND target->>$3 = ($4::text::uuid)::text");
+    let title = match sqlx::query_as::<_, (String, Option<String>)>(&query)
+        .bind(digest(token))
+        .bind(&kind)
+        .bind(key)
+        .bind(id)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some((_, Some(thread)))) => {
+            return private(Redirect::to(&format!("/collab/threads/{thread}")));
+        }
+        Ok(Some((title, None))) => super::pages::escape_text(&title),
+        Ok(None) => return private(StatusCode::NOT_FOUND),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let csrf = csrf(token, b"oams:collab-form:v1");
+    private(Html(format!(
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{title} · OAMS</title><main><a href=\"/collab\">协作室</a><h1>{title}</h1><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>消息 <textarea name=\"body\" maxlength=\"4000\" required></textarea></label><button>发送</button></form></main></html>"
+    )))
+}
+
+pub(super) async fn browser_first_message(
+    State(pool): State<PgPool>,
+    Path((kind, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(input): Form<MessageForm>,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    let Some(target) = group_target(&kind, id) else {
+        return private(StatusCode::NOT_FOUND);
+    };
+    let expected = csrf(token, b"oams:collab-form:v1");
+    if !bool::from(expected.as_bytes().ct_eq(input.csrf.as_bytes())) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let body = input.body.trim();
+    if body.is_empty() || body.chars().count() > 4000 || body.contains('\0') {
+        return private(StatusCode::BAD_REQUEST);
+    }
+    match store(
+        &pool,
+        token,
+        Destination::Target(target),
+        Outgoing {
+            body,
+            key: None,
+            model: None,
+            reply_to_seq: None,
+            attachment: None,
+            mentions: &[],
+            compatible: true,
+        },
+    )
+    .await
+    {
+        Ok(Ok((_, message))) => match message["thread_id"]
+            .as_str()
+            .filter(|id| canonical_uuid(id))
+        {
+            Some(id) => private(Redirect::to(&format!("/collab/threads/{id}"))),
+            None => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        Ok(Err(status)) => private(status),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
 }
 
 pub(super) async fn image(

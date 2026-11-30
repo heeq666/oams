@@ -397,6 +397,25 @@ def verify(db, address, member, uploads):
     dm = next(room for room in rooms if room["thread_id"] == str(thread))
     assert dm["target"] == {"kind": "dm", "peer_member_id": str(outsider)} and dm["unread"] == 0
     assert db.execute("SELECT count(*) FROM oams.collab_threads").fetchone() == count_before
+    browser_group = db.execute(
+        "INSERT INTO oams.org_units (org_code, name, parent_org_unit_id) VALUES ('BROWSER_TEST', '网页示例部门', %s) RETURNING org_unit_id",
+        (org,),
+    ).fetchone()[0]
+    start_path = f"/collab/start/manage/{browser_group}"
+    status, _, room_list = request(address, "GET", "/collab", cookie=cookie)
+    assert status == 200 and start_path.encode() in room_list
+    assert request(address, "GET", start_path, cookie=outsider_cookie)[0] == 404
+    status, _, composer = request(address, "GET", start_path, cookie=cookie)
+    assert status == 200 and "网页示例部门" in composer.decode()
+    first_csrf = re.search(rb'name="csrf" value="([a-f0-9]+)"', composer).group(1).decode()
+    assert db.execute("SELECT count(*) FROM oams.collab_threads WHERE org_unit_id=%s", (browser_group,)).fetchone() == (0,)
+    assert request(address, "POST", start_path, cookie=cookie, form={"csrf": first_csrf, "body": " "})[0] == 400
+    status, headers, _ = request(address, "POST", start_path, cookie=cookie,
+                                  form={"csrf": first_csrf, "body": "网页首条消息"})
+    assert status == 303
+    status, _, first_message = request(address, "GET", headers["location"], cookie=cookie)
+    assert status == 200 and "网页首条消息" in first_message.decode()
+    assert db.execute("SELECT count(*) FROM oams.collab_threads WHERE org_unit_id=%s", (browser_group,)).fetchone() == (1,)
     assert not OamsLive(LiveConfig(f"http://{address}", stranger_ai, uploads / "unused.json")).collab_threads()
     batch = current_client.collab_messages(str(thread), after_seq=1, limit=2)
     assert request(address, "GET", browser_path + "?before_seq=4", cookie=cookie)[0] == 200
