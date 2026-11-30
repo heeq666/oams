@@ -714,7 +714,9 @@ def _check_tabs(problems: _Problems, modules: Any) -> None:
     # `tabs` 是页面级的壳：只能放在最外层。嵌在 columns / card 里时，地址的
     # `?tab=` 只认顶层那一个（visible_modules），而「外壳按当前子页算表单」也只
     # 认顶层那棵子树——一嵌就会切了页、表单却不跟着变。
-    top_level = {id(node) for node in (modules or []) if isinstance(node, dict)}
+    if not isinstance(modules, list):
+        return
+    top_level = {id(node) for node in modules if isinstance(node, dict)}
     for node, path in _iter_modules(modules):
         if node.get("type") != "tabs":
             continue
@@ -725,7 +727,8 @@ def _check_tabs(problems: _Problems, modules: Any) -> None:
         params = _module_params(node)
         labels = params.get("labels")
         label_count = len(labels) if isinstance(labels, list) else 0
-        page_count = len([kid for kid in node.get("children") or [] if isinstance(kid, dict)])
+        children = node.get("children")
+        page_count = sum(isinstance(kid, dict) for kid in children) if isinstance(children, list) else 0
         if label_count != page_count:
             problems.add("DATA_RULE_VIOLATION", path,
                          f"{path} 的 labels 要与子页一一对应：写了 {label_count} 个标签，"
@@ -785,8 +788,8 @@ def _check_sub_lists(problems: _Problems, modules: Any, fields: list[dict]) -> N
     """Validate sub-list declarations without making them part of rollups."""
     if not isinstance(modules, list):
         return
-    by_key = {field.get("key"): field for field in fields
-              if isinstance(field, dict) and field.get("key")}
+    by_key = {field["key"]: field for field in fields
+              if isinstance(field, dict) and isinstance(field.get("key"), str) and field["key"]}
     for node, path in _iter_modules(modules):
         if node.get("type") != "sub_list":
             continue
@@ -852,7 +855,7 @@ def _check_record_modules(problems: _Problems, modules: Any, field_keys: set[str
             continue
         if kind == "record_detail":
             details += 1
-        params = node.get("params") or {}
+        params = _module_params(node)
         _check_record_filter(problems, params.get("filter"), field_keys, path)
         listed = params.get("fields")
         if listed is None:

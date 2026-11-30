@@ -54,6 +54,10 @@ def expected(document):
             problems.append([code[1:], path])
         seen = {}
         descriptor._check_steps(problems, document.get("modules"))
+        descriptor._check_page_nav(problems, document.get("modules"))
+        descriptor._check_tabs(problems, document.get("modules"))
+        descriptor._check_record_modules(problems, document.get("modules"), field_keys)
+        descriptor._check_sub_lists(problems, document.get("modules"), fields)
         for module, path in descriptor._iter_modules(document.get("modules")):
             declaration = descriptor._check_module_declaration(problems, module, path, seen)
             if declaration is not None:
@@ -65,6 +69,22 @@ def expected(document):
 
 
 def cases():
+    card = {"key": "detail", "type": "card", "params": {"title": "详情"}}
+    nav = {"key": "nav", "type": "page_nav"}
+    tabs = {"key": "tabs", "type": "tabs", "children": [card, card | {"key": "next"}]}
+    for tree in ([nav, nav], [nav | {"children": [False, card, tabs]}],
+                 [card | {"children": [nav, tabs]}], [tabs | {"children": True}],
+                 *( [tabs | {"params": {"labels": ["一", "二"], "keys": keys}}]
+                    for keys in (["key"], ["key", "\x1ckey"], ["key", "\u3000"], ["key", "other"]))):
+        yield f"navigation {tree!r}", {"schema_version": "0.2", "modules": tree}
+    record = {"key": "records", "type": "record_list", "params": {}}
+    detail = {"key": "detail", "type": "record_detail", "params": {}}
+    fields = [{"key": "title", "map_to": "title"}, {"key": "sub", "map_to": "display_only"}]
+    for nodes in ([record | {"params": {"fields": ["missing"], "filter": ["missing"]}}],
+                  [detail, detail | {"key": "detail2"}],
+                  [{"key": "lines", "type": "sub_list", "params": {"store_key": "missing", "fields": [{"key": "a", "label": "A", "type": "text"}] * 7, "max_rows": True, "columns": 9}}],
+                  [{"key": "lines", "type": "sub_list", "params": {"store_key": "sub", "fields": [{"key": "a", "label": "A", "type": "enum", "options": []}, {"key": "a", "label": "", "type": "text"}]}}]):
+        yield f"record structure {nodes!r}", {"schema_version": "0.2", "fields": fields, "modules": nodes}
     for value in (None, [], 1, True, "页面", {}):
         yield repr(value), value
     for steps in ([], ["提交"], ["提交", "通过"], ["提交"] * 6, ["提交"] * 7, ["提交", "\u3000"], ["提交", False]):

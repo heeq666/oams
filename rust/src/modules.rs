@@ -1,6 +1,6 @@
 use super::{fields::truthy, module_path, nonblank};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 const ALLOWED_CONTAINER_KEYS: &str = "key type order children params module_version";
@@ -80,12 +80,32 @@ fn invalid_items(value: Option<&Value>, valid: impl Fn(&str) -> bool) -> usize {
 
 pub(super) fn check(
     modules: Option<&Value>,
+    fields: Option<&Value>,
     field_keys: &HashSet<&str>,
     problems: &mut Vec<Value>,
 ) {
     match modules.and_then(Value::as_array) {
         Some(nodes) if !nodes.is_empty() => {
+            if check_record_modules(nodes, "modules", field_keys, problems) > 1 {
+                problems.push(json!(["DATA_RULE_VIOLATION", "modules"]));
+            }
+            let field_map = fields
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|field| Some((field.get("key")?.as_str()?, field)))
+                .filter(|(key, _)| !key.is_empty())
+                .collect();
+            check_sub_lists(nodes, "modules", &field_map, problems);
             walk(nodes, "modules", 0, problems);
+            if nodes
+                .iter()
+                .filter(|node| node.get("type").is_some_and(|kind| kind == "page_nav"))
+                .count()
+                > 1
+            {
+                problems.push(json!(["DATA_RULE_VIOLATION", "modules"]));
+            }
             check_declarations(nodes, "modules", &mut HashSet::new(), field_keys, problems);
         }
         _ => problems.push(json!(["MODULE_NOT_WHITELISTED", "modules"])),
@@ -194,6 +214,11 @@ fn check_declarations<'a>(
         let kind = node.get("type").and_then(Value::as_str).unwrap_or_default();
         if let Some(spec) = REGISTRY["modules"].get(kind) {
             let nested = node.get("params").and_then(Value::as_object);
+            match kind {
+                "page_nav" => check_navigation(node, &path, problems),
+                "tabs" => check_tabs(node, &path, prefix == "modules", problems),
+                _ => {}
+            }
             if kind == "steps"
                 && let Some(steps) = nested
                     .and_then(|params| params.get("steps"))
@@ -261,6 +286,221 @@ fn check_declarations<'a>(
                 field_keys,
                 problems,
             );
+        }
+    }
+}
+
+fn check_navigation(node: &serde_json::Map<String, Value>, path: &str, problems: &mut Vec<Value>) {
+    if path.contains(".children") {
+        problems.push(json!(["DATA_RULE_VIOLATION", path]));
+        return;
+    }
+    let children: Vec<_> = node
+        .get("children")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|child| child.is_object())
+        .collect();
+    if !(2..=8).contains(&children.len()) {
+        problems.push(json!(["DATA_RULE_VIOLATION", path]));
+    }
+    for (index, child) in children.iter().enumerate() {
+        if child["type"] != "card" {
+            problems.push(json!([
+                "DATA_RULE_VIOLATION",
+                format!("{path}.children[{index}]")
+            ]));
+        }
+    }
+}
+
+fn check_tabs(
+    node: &serde_json::Map<String, Value>,
+    path: &str,
+    top_level: bool,
+    problems: &mut Vec<Value>,
+) {
+    if !top_level {
+        problems.push(json!(["DATA_RULE_VIOLATION", path]));
+    }
+    let params = node.get("params");
+    let labels = params
+        .and_then(|value| value.get("labels"))
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let pages = node
+        .get("children")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|child| child.is_object())
+        .count();
+    if labels != pages {
+        problems.push(json!(["DATA_RULE_VIOLATION", path]));
+        return;
+    }
+    let Some(keys) = params
+        .and_then(|value| value.get("keys"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    if keys.len() != labels {
+        problems.push(json!(["DATA_RULE_VIOLATION", path]));
+        return;
+    }
+    let mut seen = HashSet::new();
+    for (index, key) in keys.iter().enumerate() {
+        if !nonblank(key).is_some_and(|key| seen.insert(key.trim_matches(super::python_whitespace)))
+        {
+            problems.push(json!([
+                "DATA_RULE_VIOLATION",
+                format!("{path}.params.keys[{index}]")
+            ]));
+        }
+    }
+}
+
+fn check_record_modules(
+    nodes: &[Value],
+    prefix: &str,
+    field_keys: &HashSet<&str>,
+    problems: &mut Vec<Value>,
+) -> usize {
+    let mut details = 0;
+    for (index, node) in nodes.iter().enumerate() {
+        let Some(node) = node.as_object() else {
+            continue;
+        };
+        let kind = node.get("type").and_then(Value::as_str).unwrap_or_default();
+        let path = module_path(prefix, node, index);
+        if kind == "record_detail" {
+            details += 1;
+        }
+        if matches!(kind, "record_list" | "record_detail") {
+            for name in ["fields", "filter"] {
+                let Some(value) = node
+                    .get("params")
+                    .and_then(|params| params.get(name))
+                    .filter(|value| !value.is_null())
+                else {
+                    continue;
+                };
+                let Some(keys) = value.as_array() else {
+                    problems.push(json!([
+                        "DATA_RULE_VIOLATION",
+                        format!("{path}.params.{name}")
+                    ]));
+                    continue;
+                };
+                let mut seen = HashSet::new();
+                for (item_index, key) in keys.iter().enumerate() {
+                    let code = match nonblank(key) {
+                        None => Some("DATA_RULE_VIOLATION"),
+                        Some(key) if !field_keys.contains(key) => Some("FIELD_UNKNOWN"),
+                        Some(key) if name == "filter" && !seen.insert(key) => {
+                            Some("DATA_RULE_VIOLATION")
+                        }
+                        _ => None,
+                    };
+                    if let Some(code) = code {
+                        problems.push(json!([code, format!("{path}.params.{name}[{item_index}]")]));
+                    }
+                }
+            }
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            details +=
+                check_record_modules(children, &format!("{path}.children"), field_keys, problems);
+        }
+    }
+    details
+}
+
+fn check_sub_lists(
+    nodes: &[Value],
+    prefix: &str,
+    fields: &HashMap<&str, &Value>,
+    problems: &mut Vec<Value>,
+) {
+    const TYPES: &str = "text number money date enum";
+    for (index, node) in nodes.iter().enumerate() {
+        let Some(node) = node.as_object() else {
+            continue;
+        };
+        let path = module_path(prefix, node, index);
+        if node.get("type").and_then(Value::as_str) == Some("sub_list") {
+            let params = node.get("params");
+            let store = params
+                .and_then(|params| params.get("store_key"))
+                .and_then(Value::as_str);
+            match store.and_then(|key| fields.get(key)) {
+                None => problems.push(json!(["FIELD_UNKNOWN", format!("{path}.params.store_key")])),
+                Some(field) if field["map_to"] != "display_only" => problems.push(json!([
+                    "DATA_RULE_VIOLATION",
+                    format!("{path}.params.store_key")
+                ])),
+                _ => {}
+            }
+            let listed = params
+                .and_then(|params| params.get("fields"))
+                .and_then(Value::as_array);
+            if !listed.is_some_and(|items| (2..=6).contains(&items.len())) {
+                problems.push(json!([
+                    "DATA_RULE_VIOLATION",
+                    format!("{path}.params.fields")
+                ]));
+            } else if let Some(listed) = listed {
+                let mut seen = HashSet::new();
+                for (column_index, column) in listed.iter().enumerate() {
+                    let path = format!("{path}.params.fields[{column_index}]");
+                    let Some(column) = column.as_object() else {
+                        problems.push(json!(["DATA_RULE_VIOLATION", path]));
+                        continue;
+                    };
+                    let key = column.get("key").and_then(nonblank);
+                    if !key.is_some_and(|key| seen.insert(key)) {
+                        problems.push(json!(["DATA_RULE_VIOLATION", path]));
+                    }
+                    if !column.get("label").and_then(nonblank).is_some() {
+                        problems.push(json!(["DATA_RULE_VIOLATION", path]));
+                    }
+                    let kind = column
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if !contains(TYPES, kind)
+                        || (kind == "enum"
+                            && !column
+                                .get("options")
+                                .and_then(Value::as_array)
+                                .is_some_and(|items| !items.is_empty()))
+                    {
+                        problems.push(json!(["DATA_RULE_VIOLATION", path]));
+                    }
+                }
+            }
+            for (name, min, max) in [("max_rows", 1, 50), ("columns", 2, 6)] {
+                if let Some(value) = params.and_then(|params| params.get(name))
+                    && (name == "max_rows" || !value.is_null())
+                    && !value.as_i64().is_some_and(|value| {
+                        let exceeds_fields = name == "columns"
+                            && listed.is_some_and(|items| {
+                                (2..=6).contains(&items.len()) && value > items.len() as i64
+                            });
+                        (min..=max).contains(&value) && !exceeds_fields
+                    })
+                {
+                    problems.push(json!([
+                        "DATA_RULE_VIOLATION",
+                        format!("{path}.params.{name}")
+                    ]));
+                }
+            }
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            check_sub_lists(children, &format!("{path}.children"), fields, problems);
         }
     }
 }

@@ -87,7 +87,12 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
         modules::check_legacy(object.get("modules"), &field_keys, &mut problems);
     } else {
         queries::check(object, &field_keys, &mut problems);
-        modules::check(object.get("modules"), &field_keys, &mut problems);
+        modules::check(
+            object.get("modules"),
+            object.get("fields"),
+            &field_keys,
+            &mut problems,
+        );
     }
     page_rules::check(document, object, &mut problems);
     fields::check_aggregate(object, &mut problems);
@@ -242,10 +247,12 @@ fn check_actions(
 }
 
 fn nonblank(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|text| !text.trim_matches(python_whitespace).is_empty())
+}
+
+fn python_whitespace(ch: char) -> bool {
     // Python 的 str.strip() 也把 U+001C–001F 算作空白。
-    value.as_str().filter(|text| {
-        !text
-            .trim_matches(|ch: char| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch))
-            .is_empty()
-    })
+    ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch)
 }
