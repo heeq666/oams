@@ -317,6 +317,54 @@ def verify(db, address, member, uploads):
         ).fetchone() == ("in_progress", None)
     finally:
         db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lqkAAAAASUVORK5CYII=")
+    png64 = base64.b64encode(png).decode()
+    pdf64 = base64.b64encode(b"%PDF-1.4\n").decode()
+    attach_url = f"/v1/interfaces/{action_page}/entries/{action_entry}/files"
+    def attach(body, bearer=submit_token, url=attach_url):
+        return request(address, "POST", url, bearer=bearer, payload=body)
+
+    assert attach({"filename": "发票.png", "content_base64": ""})[0] == 422
+    assert attach({"filename": "x.txt", "content_base64": base64.b64encode(b"not an image").decode()})[0] == 422
+    assert attach({"filename": "发票.png", "content_base64": base64.b64encode(png + b"x" * 8_388_608).decode()})[0] == 422
+    probe = attach({"filename": "folder/../发票.png", "content_base64": png64})
+    assert probe[0] == 201, probe
+    attached = json.loads(probe[2])
+    assert (attached["content_type"], attached["byte_size"], attached["filename"]) == ("image/png", len(png), "发票.png")
+    assert attached["url"] == f"/files/{attached['file_id']}"
+    assert attached["sha256"] == hashlib.sha256(png).hexdigest()
+    assert (uploads / attached["file_id"]).read_bytes() == png
+    assert db.execute(
+        "SELECT filename, content_type, byte_size, sha256, uploaded_by, uploaded_via FROM oams.entry_files WHERE file_id = %s",
+        (attached["file_id"],),
+    ).fetchone() == ("发票.png", "image/png", len(png), attached["sha256"], member, "agent")
+    assert db.execute(
+        "SELECT reason, after_state, metadata FROM oams.workforce_audit_events WHERE event_type = 'interface_entry.file_attached' AND subject_id = %s",
+        (action_entry,),
+    ).fetchone() == (
+        "通过 填报示例 给「动作记录」挂了一份凭证「发票.png」",
+        {"file_id": attached["file_id"], "filename": "发票.png", "content_type": "image/png",
+         "byte_size": len(png), "sha256": attached["sha256"]},
+        {"app_id": str(submit_app)},
+    )
+    pdf = json.loads(attach({"filename": "a\x00b.pdf", "content_base64": pdf64})[2])
+    assert (pdf["content_type"], pdf["filename"]) == ("application/pdf", "ab.pdf")
+    generic = json.loads(attach({"filename": "../", "content_base64": pdf64})[2])
+    assert generic["filename"] == "凭证.pdf"
+    assert attach({"filename": "发票.png", "content_base64": png64}, bearer=outsider_token)[0] == 403
+    assert attach({"filename": "发票.png", "content_base64": png64}, bearer=read_only_token)[0] == 403
+    assert attach({"filename": "发票.png", "content_base64": png64},
+                  url=f"/v1/interfaces/{page}/entries/{action_entry}/files")[0] == 404
+    assert attach({"filename": "发票.png", "content_base64": png64},
+                  url=f"/v1/interfaces/{archived_page}/entries/{archived_entry}/files")[0] == 409
+    db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
+    try:
+        before = sorted(path.name for path in uploads.iterdir())
+        assert attach({"filename": "审计失败.png", "content_base64": png64})[0] == 503
+        assert sorted(path.name for path in uploads.iterdir()) == before
+        assert db.execute("SELECT count(*) FROM oams.entry_files WHERE filename = '审计失败.png'").fetchone() == (0,)
+    finally:
+        db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
     company_position = db.execute(
         "SELECT position_id FROM oams.positions WHERE org_unit_id = %s", (org,),
     ).fetchone()[0]
@@ -1241,6 +1289,12 @@ async def verify_mcp(address, token, directory, target, thread, action_page, act
                     "entry_id": str(action_entry), "action": "reject", "note": "MCP 驳回"})
                 assert (record_action["from_word"], record_action["to_word"], record_action["status"]) == ("处理中", "卡住", "blocked")
                 assert record_action["changed"] and "oams_read_entries" in record_action["summary"]
+                evidence = Path(directory, "mcp-evidence.png")
+                evidence.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lqkAAAAASUVORK5CYII="))
+                attached = await call("oams_attach_evidence", {"interface_id": str(action_page),
+                    "entry_id": str(action_entry), "path": str(evidence), "filename": "MCP 凭证.png"})
+                assert (attached["content_type"], attached["filename"]) == ("image/png", "MCP 凭证.png")
+                assert attached["url"] == f"/files/{attached['file_id']}"
                 await call("oams_collab_read", {"thread_id": thread})
                 await call("oams_collab_post", {"target": target, "body": "MCP 示例消息",
                     "agent_model": "test-mcp", "client_msg_id": "mcp-smoke"})

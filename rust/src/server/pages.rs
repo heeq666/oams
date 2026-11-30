@@ -886,6 +886,262 @@ pub(super) async fn api_entry_action(
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct FileInput {
+    filename: Option<String>,
+    content_base64: Option<String>,
+}
+
+/// 只认头几个字节，不认客户端报的类型，也不认文件名。
+fn sniff_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.get(0..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if bytes.starts_with(b"%PDF-") {
+        Some("application/pdf")
+    } else {
+        None
+    }
+}
+
+/// 文件名只用来显示：去路径、去控制字符，空的话给一个通用名。
+fn clean_name(raw: &str, content_type: &str) -> String {
+    let last = raw
+        .trim()
+        .replace('\\', "/")
+        .split('/')
+        .next_back()
+        .unwrap_or_default()
+        .to_owned();
+    let kept: String = last
+        .chars()
+        .filter(|ch| {
+            ch.is_alphanumeric()
+                || ch.is_ascii_whitespace()
+                || matches!(ch, '_' | '.' | '-' | '（' | '）' | '(' | ')' | '【' | '】')
+                || ('\u{4e00}'..='\u{9fff}').contains(ch)
+        })
+        .collect();
+    let name = kept.trim_matches([' ', '.']).to_owned();
+    if name.is_empty() {
+        return if content_type == "application/pdf" {
+            "凭证.pdf".to_owned()
+        } else {
+            "凭证".to_owned()
+        };
+    }
+    name.chars().take(120).collect()
+}
+
+/// 给一条记录挂一份凭证。票要有 `entries:write`：挂凭证就是在往这条记录里补东西。
+/// 文件落在站点本机目录，库里只记一行；记账失败就把盘上那份删掉，
+/// 留着的是谁也查不到的孤儿文件。
+pub(super) async fn api_attach_file(
+    State(pool): State<PgPool>,
+    Path((id, entry)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<FileInput>,
+) -> Response {
+    use axum::Json;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    use sha2::Digest;
+    use tokio::io::AsyncWriteExt;
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let error = |status, detail| private((status, Json(json!({"error":detail}))));
+    let Some(token) = page_api_token(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail":"需要会话令牌"})),
+        ));
+    };
+    if !canonical_uuid(&id) || !canonical_uuid(&entry) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "页面或记录编号无效");
+    }
+    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}, scope AS (
+        SELECT i.interface_id, i.org_unit_id, i.status, m.member_id, m.app_id, m.app_name,
+            EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,
+            COALESCE(shared.can_write,false) AS shared_write
+        FROM oams.interfaces i CROSS JOIN member m LEFT JOIN LATERAL (
+            SELECT bool_or(a.can_write) AS can_write FROM oams.interface_access a
+            WHERE a.owner_org_unit_id=i.org_unit_id AND a.slug=i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)
+        ) shared ON true WHERE i.interface_id=$2::text::uuid
+    ) SELECT i.interface_id::text,i.org_unit_id::text,i.status,i.member_id::text,
+        i.app_id::text,i.app_name,
+        i.inside OR i.shared_write,
+        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read' GROUP BY resource HAVING NOT bool_or(effect='deny')),
+        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit' GROUP BY resource HAVING NOT bool_or(effect='deny')),
+        m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id AND g.member_id=m.member_id
+            AND g.revoked_at IS NULL AND g.valid_until>now() AND 'entries:write'=ANY(g.scopes)),
+        e.entry_id::text,e.title
+        FROM scope i CROSS JOIN member m LEFT JOIN LATERAL (
+            SELECT x.entry_id,x.title FROM oams.interface_entries x
+            WHERE x.entry_id=$3::text::uuid AND x.interface_id=i.interface_id AND x.status_entry='active'
+        ) e ON true");
+    type Access = (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        bool,
+        bool,
+        bool,
+        bool,
+        Option<String>,
+        Option<String>,
+    );
+    let access = match sqlx::query_as::<_, Access>(&sql)
+        .bind(digest(token))
+        .bind(&id)
+        .bind(&entry)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "页面不存在"),
+        Err(error) => {
+            eprintln!("Rust evidence access failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let (
+        page,
+        org,
+        page_status,
+        member,
+        app_id,
+        app_name,
+        can_write,
+        can_read,
+        can_submit,
+        app_allowed,
+        entry_id,
+        title,
+    ) = access;
+    if !can_read || !can_submit || !can_write || !app_allowed {
+        return error(
+            StatusCode::FORBIDDEN,
+            "挂凭证需要本部门填报、提交权限及 entries:write 授权",
+        );
+    }
+    if page_status == "archived" {
+        return error(
+            StatusCode::CONFLICT,
+            "该版本已归档，不可上传凭证：请先打开该页面当前版本。",
+        );
+    }
+    let (Some(entry_id), Some(title)) = (entry_id, title) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            "这条记录不在这里：条目编号要来自这一版的条目清单",
+        );
+    };
+    let Ok(bytes) = STANDARD.decode(input.content_base64.unwrap_or_default()) else {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "只收图片（PNG/JPG/WebP）和 PDF：这份文件的格式认不出来。",
+        );
+    };
+    if bytes.is_empty() {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "这份文件是空的，换一份。");
+    }
+    if bytes.len() > LIMIT {
+        let message = format!(
+            "这份文件 {:.1} MB，超过 8 MB 上限；手机照片先压一下，或者只截要的那一页。",
+            bytes.len() as f64 / 1024.0 / 1024.0
+        );
+        return error(StatusCode::UNPROCESSABLE_ENTITY, &message);
+    }
+    let Some(content_type) = sniff_type(&bytes) else {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "只收图片（PNG/JPG/WebP）和 PDF：这份文件的格式认不出来。",
+        );
+    };
+    let filename = clean_name(&input.filename.unwrap_or_default(), content_type);
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let file_id = match sqlx::query_as::<_, (String,)>("SELECT gen_random_uuid()::text")
+        .fetch_one(&pool)
+        .await
+    {
+        Ok(row) => row.0,
+        Err(error) => {
+            eprintln!("Rust evidence id failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let directory = super::collab::upload_directory();
+    if let Err(error) = tokio::fs::create_dir_all(&directory).await {
+        eprintln!("Rust evidence directory failed: {error}");
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let target = directory.join(&file_id);
+    let temp = directory.join(format!(".incoming-{file_id}"));
+    let stored = async {
+        let mut handle = tokio::fs::File::create(&temp).await?;
+        handle.write_all(&bytes).await?;
+        handle.flush().await?;
+        drop(handle);
+        tokio::fs::rename(&temp, &target).await?;
+        Ok::<_, std::io::Error>(())
+    }
+    .await;
+    if stored.is_err() {
+        eprintln!(
+            "Rust evidence write failed: {error:?}",
+            error = stored.unwrap_err()
+        );
+        let _ = tokio::fs::remove_file(&temp).await;
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            eprintln!("Rust evidence transaction failed: {error}");
+            let _ = tokio::fs::remove_file(&target).await;
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let write = async {
+        sqlx::query("INSERT INTO oams.entry_files (file_id,entry_id,interface_id,org_unit_id,filename,content_type,byte_size,sha256,uploaded_by,uploaded_via) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5,$6,$7,$8,$9::text::uuid,$10)")
+            .bind(&file_id).bind(&entry_id).bind(&page).bind(&org)
+            .bind(&filename).bind(content_type).bind(bytes.len() as i32)
+            .bind(&sha256).bind(&member).bind(if app_id.is_some() {"agent"} else {"human"})
+            .execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO oams.workforce_audit_events(actor_member_id,event_type,subject_type,subject_id,reason,after_state,metadata) VALUES($1::uuid,'interface_entry.file_attached','interface_entry',$2::uuid,$3,$4::jsonb,$5::jsonb)")
+            .bind(&member).bind(&entry_id)
+            .bind(format!("通过 {} 给「{}」挂了一份凭证「{}」", app_name.unwrap_or_else(|| "接入方".to_owned()), title, filename))
+            .bind(json!({"file_id":file_id,"filename":filename,"content_type":content_type,"byte_size":bytes.len(),"sha256":sha256}).to_string())
+            .bind(json!({"app_id":app_id}).to_string())
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(())
+    }
+    .await;
+    if write.is_err() {
+        eprintln!(
+            "Rust evidence audit failed: {error:?}",
+            error = write.unwrap_err()
+        );
+        let _ = tokio::fs::remove_file(&target).await;
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    private((
+        StatusCode::CREATED,
+        Json(json!({
+            "file_id":file_id,"entry_id":entry_id,"interface_id":page,
+            "filename":filename,"content_type":content_type,
+            "byte_size":bytes.len(),"sha256":sha256,"url":format!("/files/{file_id}")
+        })),
+    ))
+}
+
 pub(super) async fn api_entries(
     State(pool): State<PgPool>,
     Path(id): Path<String>,

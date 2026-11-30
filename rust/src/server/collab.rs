@@ -440,7 +440,7 @@ async fn read_image(
     ))
 }
 
-fn upload_directory() -> std::path::PathBuf {
+pub(crate) fn upload_directory() -> std::path::PathBuf {
     std::env::var_os("OAMS_UPLOAD_DIR")
         .filter(|value| !value.is_empty())
         .map_or_else(

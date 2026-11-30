@@ -73,6 +73,11 @@ fn router(pool: PgPool) -> Router {
             axum::routing::post(pages::api_entry_action),
         )
         .route(
+            "/v1/interfaces/{id}/entries/{entry}/files",
+            axum::routing::post(pages::api_attach_file)
+                .layer(axum::extract::DefaultBodyLimit::max(11 * 1024 * 1024)),
+        )
+        .route(
             "/static/oams-modules.css",
             get(|| async {
                 (
