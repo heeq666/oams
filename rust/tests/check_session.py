@@ -699,6 +699,8 @@ def verify(db, address, member, uploads):
         status, headers, _ = request(address, "POST", "/logout", cookie=cookie)
         assert status == 302 and "Max-Age=0" in headers["set-cookie"]
     assert request(address, "GET", "/session", cookie=cookie)[0] == 401
+    status, headers, _ = request(address, "GET", "/departments", cookie=cookie)
+    assert status == 303 and headers["location"] == "/login?next=/departments"
     assert db.execute(
         "SELECT actor_member_id FROM oams.workforce_audit_events WHERE event_type = 'session.revoked' AND subject_id = %s",
         (session,),

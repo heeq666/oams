@@ -82,17 +82,24 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
         return private(Redirect::to("/login?next=/departments"));
     };
     let query = format!(
-        "{HUMAN_MEMBER}{GRANT_CONTEXT}
-        SELECT o.name, i.name, o.org_unit_id::text, i.interface_id::text
-        {PUBLISHED_SCOPE} ORDER BY o.name, i.name, i.interface_id"
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}, visible AS (
+            SELECT o.name AS department, i.name, o.org_unit_id::text AS org, i.interface_id::text AS page
+            {PUBLISHED_SCOPE}
+        ) SELECT COALESCE((SELECT jsonb_agg(jsonb_build_array(department, name, org, page)
+                  ORDER BY department, name, page) FROM visible), '[]'::jsonb)::text FROM member"
     );
-    let rows = match sqlx::query_as::<_, (String, String, String, String)>(&query)
+    let rows = match sqlx::query_scalar::<_, String>(&query)
         .bind(digest(token))
-        .fetch_all(&pool)
+        .fetch_optional(&pool)
         .await
     {
-        Ok(rows) => rows,
+        Ok(Some(rows)) => rows,
+        Ok(None) => return private(Redirect::to("/login?next=/departments")),
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    type DirectoryRow = (String, String, String, String);
+    let Ok(rows) = serde_json::from_str::<Vec<DirectoryRow>>(&rows) else {
+        return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let mut content = String::from(
         "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>部门页面 · OAMS</title><main><h1>部门页面</h1>",
