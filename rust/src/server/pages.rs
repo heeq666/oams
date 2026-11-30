@@ -182,7 +182,7 @@ pub(super) async fn published(
                     fields.title,
                     fields.status
                 );
-                for status in fields.options.keys() {
+                for status in fields.ordered_options {
                     let text = escape_text(status);
                     form.push_str(&format!("<option>{text}</option>"));
                 }
@@ -257,6 +257,7 @@ struct ProgressForm<'a> {
     blocked_reason: Option<&'a str>,
     progress: Option<&'a str>,
     options: &'a serde_json::Map<String, Value>,
+    ordered_options: Vec<&'a str>,
 }
 
 fn progress_form(descriptor: &Value) -> Option<ProgressForm<'_>> {
@@ -297,6 +298,12 @@ fn progress_form(descriptor: &Value) -> Option<ProgressForm<'_>> {
     let options = descriptor.get("status_map")?.as_object()?;
     let field = mapped.get("status")?;
     let declared = field.get("options")?.as_array()?;
+    let mut seen = HashSet::new();
+    let ordered_options = declared
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|label| options.contains_key(*label) && seen.insert(*label))
+        .collect();
     if options.is_empty()
         || !options.iter().all(|(label, target)| {
             declared.iter().any(|value| value == label.as_str())
@@ -313,6 +320,7 @@ fn progress_form(descriptor: &Value) -> Option<ProgressForm<'_>> {
         blocked_reason,
         progress: key("progress_value"),
         options,
+        ordered_options,
     })
 }
 

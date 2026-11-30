@@ -134,6 +134,7 @@ def verify(db, address, member, uploads):
     assert status == 200 and b'name="blocked_reason"' in blocked_html
     assert b'name="progress_value"' in blocked_html
     assert b'name="stage"' in blocked_html
+    assert re.findall(r"<option>(.*?)</option>", blocked_html.decode()) == ["待办", "完成", "卡住"]
     blocked_form = {**form, "stage": "卡住"}
     assert request(address, "POST", blocked_path, cookie=cookie, form=blocked_form)[0] == 400
     with_reason = {**blocked_form, "blocked_reason": "等待样品"}
