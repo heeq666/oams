@@ -596,7 +596,9 @@ pub(super) async fn api_create_entry(
                 };
                 columns.insert("needs_decision".into(), Value::Bool(flag));
             }
-            "display_only" => {}
+            "display_only" => {
+                extra.insert(key.into(), Value::String(raw));
+            }
             _ => {
                 extra.insert(key.into(), value.clone());
             }
@@ -626,7 +628,6 @@ pub(super) async fn api_create_entry(
     if status == "blocked" && blocked.trim().is_empty() {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "阻塞状态必须填写原因");
     }
-    extra.insert("evidence".into(), Value::String(evidence.to_owned()));
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
@@ -657,6 +658,229 @@ pub(super) async fn api_create_entry(
         )),
         Err(error) => {
             eprintln!("Rust page entry write failed: {error}");
+            private(StatusCode::SERVICE_UNAVAILABLE)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ActionInput {
+    action: Option<String>,
+    note: Option<String>,
+}
+
+/// 按一下页面自己声明的动作。判据与网页那颗按钮同一份规则：
+/// 动作在不在、对当前状态成不成立、落成哪个标准态，都由页面定义决定。
+pub(super) async fn api_entry_action(
+    State(pool): State<PgPool>,
+    Path((id, entry)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<ActionInput>,
+) -> Response {
+    use axum::Json;
+    use serde_json::json;
+    let error = |status, detail| private((status, Json(json!({"error":detail}))));
+    let Some(token) = page_api_token(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail":"需要会话令牌"})),
+        ));
+    };
+    if !canonical_uuid(&id) || !canonical_uuid(&entry) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "页面或记录编号无效");
+    }
+    let action = input.action.unwrap_or_default().trim().to_owned();
+    let note = input.note.unwrap_or_default().trim().to_owned();
+    if action.is_empty() {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "action 是必填的：这一页有哪些动作从 oams_page_definition 取",
+        );
+    }
+    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}, scope AS (
+        SELECT i.interface_id, i.org_unit_id, i.slug, i.status, i.descriptor, m.member_id,
+            EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,
+            COALESCE(shared.can_write,false) AS shared_write
+        FROM oams.interfaces i CROSS JOIN member m LEFT JOIN LATERAL (
+            SELECT bool_or(a.can_write) AS can_write FROM oams.interface_access a
+            WHERE a.owner_org_unit_id=i.org_unit_id AND a.slug=i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)
+        ) shared ON true WHERE i.interface_id=$2::text::uuid
+    ) SELECT i.interface_id::text,i.org_unit_id::text,i.slug,i.status,i.descriptor::text,i.member_id::text,
+        i.inside OR i.shared_write,
+        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read' GROUP BY resource HAVING NOT bool_or(effect='deny')),
+        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit' GROUP BY resource HAVING NOT bool_or(effect='deny')),
+        m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id AND g.member_id=m.member_id
+            AND g.revoked_at IS NULL AND g.valid_until>now() AND 'entries:write'=ANY(g.scopes)),
+        e.entry_id::text,e.title,e.status,e.extra::text
+        FROM scope i CROSS JOIN member m LEFT JOIN LATERAL (
+            SELECT x.entry_id,x.title,x.status,x.extra FROM oams.interface_entries x
+            WHERE x.entry_id=$3::text::uuid AND x.interface_id=i.interface_id AND x.status_entry='active'
+        ) e ON true");
+    type Access = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        bool,
+        bool,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let access = match sqlx::query_as::<_, Access>(&sql)
+        .bind(digest(token))
+        .bind(&id)
+        .bind(&entry)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "页面不存在"),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let (
+        page,
+        org,
+        slug,
+        page_status,
+        definition,
+        member,
+        can_write,
+        can_read,
+        can_submit,
+        app_allowed,
+        entry_id,
+        title,
+        status,
+        extra,
+    ) = access;
+    if !can_read || !can_submit || !can_write || !app_allowed {
+        return error(
+            StatusCode::FORBIDDEN,
+            "改记录状态需要本部门填报、提交权限及 entries:write 授权",
+        );
+    }
+    if page_status == "archived" {
+        return error(
+            StatusCode::CONFLICT,
+            "该版本已归档，不可修改记录：请先打开该页面当前版本。",
+        );
+    }
+    let (Some(entry_id), Some(title), Some(status)) = (entry_id, title, status) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            "这条记录不在这里：条目编号要来自这一版的条目清单",
+        );
+    };
+    let Ok(definition) = serde_json::from_str::<Value>(&definition) else {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "页面定义无效");
+    };
+    let fields = definition["fields"].as_array().cloned().unwrap_or_default();
+    let status_map = definition["status_map"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let status_field = fields
+        .iter()
+        .find(|field| field["map_to"].as_str() == Some("status") && field["key"].is_string());
+    let status_field = status_field.and_then(|field| field["key"].as_str().map(str::to_owned));
+    let extra = serde_json::from_str::<Value>(&extra.unwrap_or_else(|| "{}".to_owned()))
+        .unwrap_or(Value::Null);
+    let word = status_field
+        .as_ref()
+        .and_then(|key| extra.get(key).and_then(Value::as_str))
+        .map(str::to_owned)
+        .or_else(|| {
+            status_map
+                .iter()
+                .find(|(_, state)| state.as_str() == Some(status.as_str()))
+                .map(|(word, _)| word.to_owned())
+        })
+        .unwrap_or(status.clone());
+    let declared = definition["actions"].as_array().and_then(|actions| {
+        actions.iter().find(|candidate| {
+            candidate["key"].as_str() == Some(action.as_str()) && candidate["from"].is_array()
+        })
+    });
+    let Some(declared) = declared.cloned() else {
+        return error(StatusCode::CONFLICT, "该页面没有此动作。");
+    };
+    if !declared["from"]
+        .as_array()
+        .map(|from| {
+            from.iter()
+                .any(|state| state.as_str() == Some(word.as_str()))
+        })
+        .unwrap_or(false)
+    {
+        return error(StatusCode::CONFLICT, "该记录当前状态不可执行此动作。");
+    }
+    let target_word = declared["to"].as_str().unwrap_or_default().to_owned();
+    let Some(target_status) = status_map.get(&target_word).and_then(Value::as_str) else {
+        return error(StatusCode::CONFLICT, "该页面没有此动作。");
+    };
+    let target_status = target_status.to_owned();
+    if declared["note"].as_bool().unwrap_or(false) && note.is_empty() {
+        return error(
+            StatusCode::CONFLICT,
+            "驳回须填写原因：便于查看者了解需修改之处。",
+        );
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let write = async {
+        let blocked = (target_status == "blocked").then(|| note.clone());
+        let clear = target_status != "blocked" && status == "blocked";
+        let mut changed = vec![json!("status")];
+        if let Some(key) = &status_field {
+            sqlx::query(
+                "UPDATE oams.interface_entries SET status=$1, extra=jsonb_set(COALESCE(extra,'{}'::jsonb), ARRAY[$2]::text[], to_jsonb($3::text), true), blocked_reason=COALESCE($4, CASE WHEN $5 THEN NULL ELSE blocked_reason END) WHERE entry_id=$6::text::uuid AND interface_id=$7::text::uuid AND status_entry='active'")
+                .bind(&target_status).bind(key).bind(&target_word).bind(blocked).bind(clear)
+                .bind(&entry_id).bind(&page).execute(&mut *tx).await?;
+            changed.push(json!(key));
+        } else {
+            sqlx::query(
+                "UPDATE oams.interface_entries SET status=$1, blocked_reason=COALESCE($2, CASE WHEN $3 THEN NULL ELSE blocked_reason END) WHERE entry_id=$4::text::uuid AND interface_id=$5::text::uuid AND status_entry='active'")
+                .bind(&target_status).bind(blocked).bind(clear)
+                .bind(&entry_id).bind(&page).execute(&mut *tx).await?;
+        }
+        let changed = json!(changed);
+        sqlx::query("INSERT INTO oams.workforce_audit_events(actor_member_id,event_type,subject_type,subject_id,reason,after_state,metadata) VALUES($1::uuid,'interface_entry.transitioned','interface_entry',$2::uuid,$3,$4::jsonb,$5::jsonb)")
+            .bind(&member).bind(&entry_id)
+            .bind(if note.is_empty() {
+                format!("把「{}」从「{}」改成「{}」", title, word, target_word)
+            } else {
+                format!("把「{}」从「{}」改成「{}」｜{note}", title, word, target_word)
+            })
+            .bind(json!({"from":word,"to":target_word,"action":action,"changed_fields":changed}).to_string())
+            .bind(json!({"interface_id":page,"changed_fields":changed}).to_string())
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(changed)
+    }.await;
+    match write {
+        Ok(changed_fields) => private((
+            StatusCode::OK,
+            Json(json!({
+                "entry_id":entry_id,"action":action,"from_word":word,"to_word":target_word,
+                "status":target_status,"note":if note.is_empty(){Value::Null}else{Value::String(note.clone())},
+                "changed":true,
+                "result":{"kind":"transitioned","action":action,"from_word":word,"to_word":target_word,
+                    "status":target_status,"changed_fields":changed_fields},
+                "audit":{"event_type":"interface_entry.transitioned","subject_type":"interface_entry","subject_id":entry_id},
+                "interface_id":page,"slug":slug,"url":format!("/departments/{org}/{page}")
+            })),
+        )),
+        Err(error) => {
+            eprintln!("Rust entry action write failed: {error}");
             private(StatusCode::SERVICE_UNAVAILABLE)
         }
     }

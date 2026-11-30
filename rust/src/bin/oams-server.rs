@@ -69,6 +69,10 @@ fn router(pool: PgPool) -> Router {
             axum::routing::post(pages::api_create_entry),
         )
         .route(
+            "/v1/interfaces/{id}/entries/{entry}/actions",
+            axum::routing::post(pages::api_entry_action),
+        )
+        .route(
             "/static/oams-modules.css",
             get(|| async {
                 (
