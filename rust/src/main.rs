@@ -77,6 +77,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 input["cross_department"] == true,
             ))
         }),
+        Some("review-summary") => Box::new(|input| {
+            let summary = oams_descriptor::review::summarize_revision(&input["old"], &input["new"]);
+            serde_json::json!({"total": summary.total(), "headline": summary.headline()})
+        }),
         _ => return Err("用法：oams-descriptor <check-structure|check-review-stage>".into()),
     };
     let mut output = io::BufWriter::new(io::stdout().lock());

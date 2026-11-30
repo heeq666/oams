@@ -409,6 +409,22 @@ def main(binary):
     if actual != expected_stages:
         raise SystemExit("公司终审判定结果与 Python 不一致")
     print(f"{len(review_cases)} 个公司终审判定与 Python 一致")
+    baseline = {"name": "原页面", "fields": [{"key": "state", "type": "enum", "map_to": "status", "options": ["待办", "完成"]}],
+                "status_map": {"待办": "planned", "完成": "done"},
+                "modules": [{"key": "card", "type": "card", "children": [{"key": "text", "type": "note_block"}]}],
+                "capabilities": ["entries:write"], "metrics": [{"metric_key": "dept.OPS.count", "agg": "count"}]}
+    revisions = [baseline, {}, baseline | {"name": "修改"}, baseline | {"fields": []},
+                 baseline | {"meta": {"visibility": "public"}}, baseline | {"modules": []},
+                 baseline | {"capabilities": ["aggregate:read:company"]},
+                 baseline | {"metrics": [{"metric_key": "dept.OPS.count", "agg": "sum"}]},
+                 baseline | {"status_map": {"待办": "in_progress", "新增": "done"}}]
+    result = subprocess.run([str(Path(binary).resolve()), "review-summary"],
+        input="".join(json.dumps({"old": baseline, "new": new}) + "\n" for new in revisions),
+        encoding="utf-8", capture_output=True, check=True)
+    for revision, line in zip(revisions, result.stdout.splitlines(), strict=True):
+        reference = review.review_bundle(baseline, revision)["summary"]
+        assert json.loads(line) == {key: reference[key] for key in ("total", "headline")}
+    print(f"{len(revisions)} 个换版审计摘要与 Python 一致")
 
 
 if __name__ == "__main__":

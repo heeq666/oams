@@ -96,6 +96,10 @@ fn router(pool: PgPool) -> Router {
             axum::routing::post(reviews::approve_unchanged_revision),
         )
         .route(
+            "/experimental/reviews/{page}/approve-revision",
+            axum::routing::post(reviews::approve_revision),
+        )
+        .route(
             "/departments/{org}/{page}",
             get(pages::published).post(pages::submit),
         )

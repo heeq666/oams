@@ -190,7 +190,7 @@ INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_ty
 SELECT $2::text::uuid, 'interface.approved', 'interface', interface_id,
     COALESCE(NULLIF($3, ''), '审核通过') || '｜' || $7::text,
     jsonb_build_object('to', 'active', 'version_no', version_no,
-                       'stage', review_stage, 'acting', $6::text, 'changes', 0)
+                       'stage', review_stage, 'acting', $6::text, 'changes', $8::bigint)
 FROM activated";
 
 #[derive(Deserialize)]
@@ -207,7 +207,7 @@ pub(super) async fn approve_first(
     headers: HeaderMap,
     Form(decision): Form<Decision>,
 ) -> Response {
-    approve(pool, page, headers, decision, false).await
+    approve(pool, page, headers, decision, ApprovalMode::First).await
 }
 
 pub(super) async fn approve_unchanged_revision(
@@ -216,7 +216,23 @@ pub(super) async fn approve_unchanged_revision(
     headers: HeaderMap,
     Form(decision): Form<Decision>,
 ) -> Response {
-    approve(pool, page, headers, decision, true).await
+    approve(pool, page, headers, decision, ApprovalMode::Unchanged).await
+}
+
+pub(super) async fn approve_revision(
+    State(pool): State<PgPool>,
+    Path(page): Path<String>,
+    headers: HeaderMap,
+    Form(decision): Form<Decision>,
+) -> Response {
+    approve(pool, page, headers, decision, ApprovalMode::Revision).await
+}
+
+#[derive(Clone, Copy)]
+enum ApprovalMode {
+    First,
+    Unchanged,
+    Revision,
 }
 
 async fn approve(
@@ -224,7 +240,7 @@ async fn approve(
     page: String,
     headers: HeaderMap,
     decision: Decision,
-    replace: bool,
+    mode: ApprovalMode,
 ) -> Response {
     let Some(token) = cookie(&headers) else {
         return private(StatusCode::UNAUTHORIZED);
@@ -239,7 +255,7 @@ async fn approve(
     ) {
         return private(StatusCode::FORBIDDEN);
     }
-    match activate(&pool, token, &page, decision.note.trim(), replace).await {
+    match activate(&pool, token, &page, decision.note.trim(), mode).await {
         Ok(status) => private(status),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
@@ -250,13 +266,12 @@ async fn activate(
     token: &str,
     page: &str,
     note: &str,
-    replace: bool,
+    mode: ApprovalMode,
 ) -> Result<StatusCode, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let selection = if replace {
-        APPROVE_REPLACEMENT
-    } else {
-        APPROVE_FIRST
+    let selection = match mode {
+        ApprovalMode::First => APPROVE_FIRST,
+        ApprovalMode::Unchanged | ApprovalMode::Revision => APPROVE_REPLACEMENT,
     };
     let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_TARGET}{selection}");
     type Approval = (
@@ -296,11 +311,15 @@ async fn activate(
                 .flatten()
         })
         .filter(|value| matches!(*value, "department" | "public"));
-    let headline = if let (Some(old_id), Some(old_descriptor)) = (old_id, old_descriptor) {
-        let Ok(old) = serde_json::from_str(&old_descriptor) else {
+    let (headline, changes) = if let (Some(old_id), Some(old_descriptor)) = (old_id, old_descriptor)
+    {
+        let Ok(old) = serde_json::from_str::<serde_json::Value>(&old_descriptor) else {
             return Ok(StatusCode::UNPROCESSABLE_ENTITY);
         };
-        if !same_definition(old, descriptor.clone()) {
+        if !old.is_object()
+            || (matches!(mode, ApprovalMode::Unchanged)
+                && !same_definition(old.clone(), descriptor.clone()))
+        {
             return Ok(StatusCode::UNPROCESSABLE_ENTITY);
         }
         sqlx::query(
@@ -310,9 +329,10 @@ async fn activate(
         .bind(old_id)
         .execute(&mut *tx)
         .await?;
-        "这一版与在线版本没有差异"
+        let summary = oams_descriptor::review::summarize_revision(&old, &descriptor);
+        (summary.headline(), summary.total() as i64)
     } else {
-        "首版：没有可对比的在线版本，请按整页审核"
+        ("首版：没有可对比的在线版本，请按整页审核".to_owned(), 0)
     };
     sqlx::query(ACTIVATE)
         .bind(page)
@@ -322,6 +342,7 @@ async fn activate(
         .bind(signer)
         .bind(acting)
         .bind(headline)
+        .bind(changes)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
