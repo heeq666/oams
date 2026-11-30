@@ -4,7 +4,7 @@ use super::{
 };
 use axum::{
     Json,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::Response,
 };
@@ -68,6 +68,166 @@ SELECT f.can_read, f.app_allowed, f.valid_scope, COALESCE((
           AND (NOT $5 OR w.status IN ('planned', 'in_progress', 'blocked'))
     ) items
 ), '[]'::jsonb)::text FROM flags f";
+
+const REPORT_ACCESS: &str = "
+, allowed AS (
+    SELECT m.member_id, m.app_id FROM member m
+    WHERE EXISTS (SELECT 1 FROM grants WHERE resource='workforce.reports' AND action=$3
+                  GROUP BY action HAVING NOT bool_or(effect='deny'))
+      AND (m.app_id IS NULL OR EXISTS (SELECT 1 FROM oams.app_authorizations g
+           WHERE g.app_id=m.app_id AND g.member_id=m.member_id AND g.revoked_at IS NULL
+             AND g.valid_until>now() AND $4::text=ANY(g.scopes)))
+)";
+
+const REPORT_WRITE: &str = "
+, item AS (
+    SELECT w.work_item_id, w.status, a.member_id, a.app_id,
+           (w.position_id IN (SELECT position_id FROM assignments) OR EXISTS (
+               SELECT 1 FROM grants WHERE resource='workforce.grants' AND action='manage'
+               GROUP BY action HAVING NOT bool_or(effect='deny'))) AS assigned
+    FROM oams.work_items w CROSS JOIN allowed a WHERE w.work_item_id=$2::text::uuid FOR UPDATE OF w
+), inserted AS (
+    INSERT INTO oams.work_item_reports (work_item_id, reported_by_member_id, submitted_via, progress_value, note, evidence)
+    SELECT work_item_id, member_id, CASE WHEN app_id IS NULL THEN 'human' ELSE 'agent' END, $5, $6, $7
+    FROM item WHERE assigned AND status IN ('planned','in_progress','blocked')
+    RETURNING report_id, work_item_id, reported_by_member_id, submitted_via, progress_value, note, evidence, status, reported_at
+), touched AS (
+    UPDATE oams.work_items w SET updated_at=now() FROM inserted r WHERE w.work_item_id=r.work_item_id
+    RETURNING w.work_item_id
+), audited AS (
+    INSERT INTO oams.workforce_audit_events (actor_member_id,event_type,subject_type,subject_id,reason,after_state)
+    SELECT r.reported_by_member_id,'work_item_report.created','work_item_report',r.report_id,
+           CASE r.submitted_via WHEN 'agent' THEN '通过 AI 助手 提交了进展' ELSE '通过 本人 提交了进展' END,
+           to_jsonb(r) FROM inserted r JOIN touched USING (work_item_id) RETURNING subject_id
+)
+SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM allowed) THEN 403
+            WHEN NOT EXISTS (SELECT 1 FROM item) THEN 404
+            WHEN EXISTS (SELECT 1 FROM item WHERE status NOT IN ('planned','in_progress','blocked')) THEN 409
+            WHEN NOT EXISTS (SELECT 1 FROM audited) THEN 403 ELSE 201 END,
+       (SELECT to_jsonb(r)::text FROM inserted r JOIN audited a ON a.subject_id=r.report_id)
+FROM member";
+
+const REPORT_READ: &str = "
+, item AS (
+    SELECT w.work_item_id, EXISTS (SELECT 1 FROM company_admin) OR w.org_unit_id IN (
+        SELECT org_unit_id FROM department_scope) AS visible
+    FROM oams.work_items w CROSS JOIN allowed WHERE w.work_item_id=$2::text::uuid
+)
+SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM allowed) THEN 403
+            WHEN NOT EXISTS (SELECT 1 FROM item) THEN 404
+            WHEN NOT EXISTS (SELECT 1 FROM item WHERE visible) THEN 403 ELSE 200 END,
+       (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'report_id',r.report_id,'reported_by_member_id',r.reported_by_member_id,'reported_by',m.display_name,
+            'submitted_via',r.submitted_via,'progress_value',r.progress_value,'note',r.note,'evidence',r.evidence,
+            'status',r.status,'retracted_at',r.retracted_at,'reported_at',r.reported_at)
+            ORDER BY r.reported_at DESC,r.report_id DESC), '[]'::jsonb)::text
+        FROM item i JOIN oams.work_item_reports r USING (work_item_id)
+        JOIN oams.workforce_members m ON m.member_id=r.reported_by_member_id WHERE i.visible)
+FROM member";
+
+#[derive(Deserialize)]
+pub(super) struct Report {
+    progress_value: Option<i32>,
+    note: Option<String>,
+    evidence: String,
+}
+
+pub(super) async fn submit_report(
+    State(pool): State<PgPool>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(report): Json<Report>,
+) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return report_error(StatusCode::UNAUTHORIZED, "Bearer session required");
+    };
+    if !canonical_uuid(&id) {
+        return report_error(StatusCode::UNPROCESSABLE_ENTITY, "工作项编号无效");
+    }
+    if report.evidence.trim().is_empty()
+        || report.evidence.chars().count() > 4000
+        || report
+            .progress_value
+            .is_some_and(|progress| !(0..=100).contains(&progress))
+    {
+        return report_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "evidence is required and progress_value must be between 0 and 100",
+        );
+    }
+    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}{REPORT_ACCESS}{REPORT_WRITE}");
+    report_response(
+        sqlx::query_as(&sql)
+            .bind(digest(token))
+            .bind(id)
+            .bind("submit")
+            .bind("reports:submit")
+            .bind(report.progress_value)
+            .bind(report.note)
+            .bind(report.evidence)
+            .fetch_optional(&pool)
+            .await,
+    )
+}
+
+pub(super) async fn reports(
+    State(pool): State<PgPool>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return report_error(StatusCode::UNAUTHORIZED, "Bearer session required");
+    };
+    if !canonical_uuid(&id) {
+        return report_error(StatusCode::UNPROCESSABLE_ENTITY, "工作项编号无效");
+    }
+    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}{REPORT_ACCESS}{REPORT_READ}");
+    report_response(
+        sqlx::query_as(&sql)
+            .bind(digest(token))
+            .bind(id)
+            .bind("read")
+            .bind("work_items:read:dept")
+            .fetch_optional(&pool)
+            .await,
+    )
+}
+
+fn report_error(status: StatusCode, detail: &str) -> Response {
+    let mut response = private((status, Json(json!({"detail":detail}))));
+    if status == StatusCode::UNAUTHORIZED {
+        response.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            axum::http::HeaderValue::from_static("Bearer"),
+        );
+    }
+    response
+}
+
+fn report_response(result: Result<Option<(i32, Option<String>)>, sqlx::Error>) -> Response {
+    match result {
+        Ok(Some((code @ (200 | 201), Some(raw)))) => match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => private((
+                if code == 200 {
+                    StatusCode::OK
+                } else {
+                    StatusCode::CREATED
+                },
+                Json(value),
+            )),
+            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        Ok(Some((403, _))) => report_error(StatusCode::FORBIDDEN, "没有此工作项或进展的操作权限"),
+        Ok(Some((404, _))) => report_error(StatusCode::NOT_FOUND, "work item not found"),
+        Ok(Some((409, _))) => report_error(
+            StatusCode::CONFLICT,
+            "cannot report progress on a closed work item",
+        ),
+        Ok(None) => report_error(StatusCode::UNAUTHORIZED, "Invalid or expired session"),
+        Ok(Some(_)) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
 
 pub(super) async fn list(
     State(pool): State<PgPool>,

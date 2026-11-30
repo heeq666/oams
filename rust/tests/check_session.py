@@ -569,7 +569,17 @@ def verify(db, address, member, uploads):
     status, _, mine = request(address, "GET", mine_path, bearer=outsider_token)
     assert status == 200 and [row["title"] for row in json.loads(mine)] == ["部门阻塞"]
     assert request(address, "GET", f"/v1/work-items?org_unit_id={org}", bearer=outsider_token)[0] == 403
-    db.execute("UPDATE oams.app_authorizations SET scopes=ARRAY['collab:read','collab:post','entries:read:dept','work_items:read:dept'] WHERE app_id=%s AND member_id=%s", (ai_app, member))
+    db.execute("UPDATE oams.app_authorizations SET scopes=ARRAY['collab:read','collab:post','entries:read:dept','work_items:read:dept','reports:submit'] WHERE app_id=%s AND member_id=%s", (ai_app, member))
+    work_item, = db.execute("SELECT work_item_id FROM oams.work_items WHERE org_unit_id=%s AND title='公司待办'", (org,)).fetchone()
+    report_path = f"/v1/work-items/{work_item}/reports"
+    assert request(address, "POST", report_path, bearer=outsider_token, payload={"evidence": "范围验证"})[0] == 403
+    assert request(address, "GET", report_path, bearer=outsider_token)[0] == 403
+    db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
+    try:
+        assert request(address, "POST", report_path, bearer=ai_token, payload={"evidence": "审计失败"})[0] == 503
+        assert db.execute("SELECT count(*) FROM oams.work_item_reports WHERE work_item_id=%s", (work_item,)).fetchone() == (0,)
+    finally:
+        db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
     assert request(address, "GET", "/v1/pages?org_code=DEMO", bearer=outsider_token)[0] == 403
     assert request(address, "GET", "/v1/pages?org_code=ABSENT", bearer=ai_token)[0] == 422
     mcp_group = db.execute(
@@ -578,6 +588,7 @@ def verify(db, address, member, uploads):
     ).fetchone()[0]
     mcp_target = {"kind": "manage", "org_unit_id": str(mcp_group)}
     asyncio.run(verify_mcp(address, ai_token, uploads.parent, mcp_target, first["message"]["thread_id"]))
+    assert db.execute("SELECT status FROM oams.work_items WHERE work_item_id=%s", (work_item,)).fetchone() == ("planned",)
     db.execute("UPDATE oams.app_authorizations SET scopes=array_remove(scopes, 'work_items:read:dept') WHERE app_id=%s AND member_id=%s", (ai_app, member))
     assert request(address, "GET", mine_path, bearer=ai_token)[0] == 403
     assert db.execute(
@@ -1096,7 +1107,7 @@ async def verify_mcp(address, token, directory, target, thread):
     ticket = directory / "mcp-test-token.json"
     descriptor = os.open(ticket, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        json.dump({"token": token, "scopes": ["collab:read", "collab:post", "entries:read:dept", "work_items:read:dept"]}, stream)
+        json.dump({"token": token, "scopes": ["collab:read", "collab:post", "entries:read:dept", "work_items:read:dept", "reports:submit"]}, stream)
     server = StdioServerParameters(command=sys.executable, args=["-m", "oams.mcp.server"], cwd=ROOT,
         env={"OAMS_BASE_URL": f"http://{address}", "OAMS_TOKEN_FILE": str(ticket),
              "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(ROOT / "app")})
@@ -1116,6 +1127,9 @@ async def verify_mcp(address, token, directory, target, thread):
                 departments = await call("oams_departments", {})
                 items = await call("oams_my_work_items", {})
                 assert [item["title"] for item in items["work_items"]] == ["公司待办"]
+                report = await call("oams_submit_progress", {"work_item_id": items["work_items"][0]["work_item_id"],
+                                    "evidence": "测试回读依据", "progress_value": 40})
+                assert report["verified"] and report["submitted_via"] == "agent" and report["progress_value"] == 40
                 assert any(unit["org_code"] == "DEMO" for unit in departments["org_units"])
                 assert departments["app"]["scope_labels"]["entries:read:dept"] == "读本部门的填报条目"
                 pages = await call("oams_department_pages", {"org_code": "demo"})
@@ -1276,6 +1290,9 @@ assert profile.status_code == 200
 assert any(unit['org_code'] == 'DEMO' for unit in profile.json()['writable_org_units'])
 items = client.get('/v1/work-items', params={'mine': 'true', 'open_only': 'true'}, headers={'Authorization': f'Bearer {token}'})
 assert items.status_code == 200 and [row['title'] for row in items.json()] == ['公司待办']
+item_id = items.json()[0]['work_item_id']
+reports = client.get(f'/v1/work-items/{item_id}/reports', headers={'Authorization': f'Bearer {token}'})
+assert reports.status_code == 200 and [(row['submitted_via'], row['progress_value']) for row in reports.json()] == [('agent', 40)]
 pages = client.get('/v1/pages', params={'org_code': 'demo'})
 assert pages.status_code == 200 and pages.json()['org_unit_code'] == 'DEMO'
 listed = next(row for row in pages.json()['pages'] if row['slug'] == 'example')
@@ -1307,7 +1324,7 @@ with connection() as db:
     boards = {row['org_code']: build_board(db, row['org_unit_id'])['summary']
               for row in db.execute("SELECT org_unit_id, org_code FROM oams.org_units WHERE org_code IN ('DEMO', 'OTHER')")}
     assert [boards['OTHER'][key] for key in keys] == [1, 1, 1, 1, 1]
-    assert [sum(board[key] for board in boards.values()) for key in keys] == [2, 1, 1, 2, 1]
+    assert [sum(board[key] for board in boards.values()) for key in keys] == [2, 1, 1, 1, 1]
     assert entry_state_counts(db, page) == {'counted': 0, 'counted_unlinked': 2, 'draft': 1, 'retracted': 1}
     assert rollup_entries(db, page, 'dept.DEMO.total', company=False)['value'] == 2
     assert rollup_entries(db, page, 'dept.DEMO.done', company=False)['value'] == 1
