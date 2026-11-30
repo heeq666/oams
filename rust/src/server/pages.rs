@@ -1,6 +1,6 @@
 use super::session::{cookie, digest, private};
 use axum::{
-    Form,
+    Form, Json,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{Html, Redirect, Response},
@@ -227,6 +227,18 @@ const PAGE_API_SCOPE: &str = "
     )
 )";
 
+const PAGE_ENTRIES_SCOPE: &str = "
+, authorized AS (
+    SELECT m.member_id FROM member m
+    WHERE EXISTS (SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read'
+                  GROUP BY resource HAVING NOT bool_or(effect='deny'))
+      AND (m.app_id IS NULL OR EXISTS (
+        SELECT 1 FROM oams.app_authorizations g
+        WHERE g.app_id=m.app_id AND g.member_id=m.member_id AND g.revoked_at IS NULL
+          AND g.valid_until>now() AND 'entries:read:dept'=ANY(g.scopes)
+      ))
+)";
+
 pub(super) async fn api_me(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     use axum::Json;
     use serde_json::json;
@@ -427,7 +439,7 @@ pub(super) async fn api_definition(
     ) FROM member");
     match sqlx::query_as::<_, (bool, Option<String>)>(&sql)
         .bind(digest(token))
-        .bind(id)
+        .bind(&id)
         .fetch_optional(&pool)
         .await
     {
@@ -437,6 +449,287 @@ pub(super) async fn api_definition(
         },
         Ok(Some((false, _))) => error(StatusCode::NOT_FOUND, "页面不存在"),
         Ok(Some((true, _))) => error(StatusCode::FORBIDDEN, "不在应用授权或成员的页面范围内"),
+        Ok(None) => error(StatusCode::UNAUTHORIZED, "令牌无效、已过期或已被吊销"),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct EntryQuery {
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct EntryInput {
+    values: Option<HashMap<String, Value>>,
+    #[serde(flatten)]
+    flat: HashMap<String, Value>,
+}
+
+pub(super) async fn api_create_entry(
+    State(pool): State<PgPool>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<EntryInput>,
+) -> Response {
+    use axum::Json;
+    let error = |status, detail| private((status, Json(serde_json::json!({"error":detail}))));
+    let Some(token) = page_api_token(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(serde_json::json!({"detail":"需要会话令牌"})),
+        ));
+    };
+    if !canonical_uuid(&id) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "页面编号无效");
+    }
+    let values = input.values.unwrap_or(input.flat);
+    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}, scope AS (
+        SELECT i.*, m.member_id,
+            EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,
+            COALESCE(shared.can_write,false) AS shared_write
+        FROM oams.interfaces i CROSS JOIN member m LEFT JOIN LATERAL (
+            SELECT bool_or(a.can_write) AS can_write FROM oams.interface_access a
+            WHERE a.owner_org_unit_id=i.org_unit_id AND a.slug=i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)
+        ) shared ON true WHERE i.interface_id=$2::text::uuid
+    ) SELECT i.interface_id::text,i.org_unit_id::text,i.status,i.slug,i.descriptor::text,i.member_id::text,
+        i.inside OR i.shared_write,
+        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read' GROUP BY resource HAVING NOT bool_or(effect='deny')),
+        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit' GROUP BY resource HAVING NOT bool_or(effect='deny')),
+        m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id AND g.member_id=m.member_id
+            AND g.revoked_at IS NULL AND g.valid_until>now() AND 'entries:write'=ANY(g.scopes))
+        FROM scope i CROSS JOIN member m");
+    type Access = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        bool,
+        bool,
+    );
+    let access = match sqlx::query_as::<_, Access>(&sql)
+        .bind(digest(token))
+        .bind(&id)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "页面不存在"),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let (
+        page,
+        org,
+        page_status,
+        slug,
+        definition,
+        member,
+        can_write,
+        can_read,
+        can_submit,
+        app_allowed,
+    ) = access;
+    if !can_read || !can_submit || !can_write || !app_allowed {
+        return error(
+            StatusCode::FORBIDDEN,
+            "需要本部门填报、提交权限及 entries:write 授权",
+        );
+    }
+    if page_status == "archived" {
+        return error(StatusCode::CONFLICT, "该版本已归档，不可继续填写");
+    }
+    let Ok(definition) = serde_json::from_str::<Value>(&definition) else {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "页面定义无效");
+    };
+    let fields = definition["fields"].as_array().cloned().unwrap_or_default();
+    let status_map = definition["status_map"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let mut columns = HashMap::<String, Value>::new();
+    let mut extra = serde_json::Map::new();
+    for field in fields.iter().filter(|field| field["key"].is_string()) {
+        let key = field["key"].as_str().unwrap();
+        let Some(value) = values.get(key) else {
+            continue;
+        };
+        let raw = value
+            .as_str()
+            .map(str::trim)
+            .map(str::to_owned)
+            .unwrap_or_else(|| value.to_string());
+        let map_to = field["map_to"].as_str().unwrap_or_default();
+        match map_to {
+            "title" | "evidence" | "blocked_reason" | "note" => {
+                columns.insert(map_to.to_owned(), Value::String(raw));
+            }
+            "status" => {
+                let Some(target) = status_map.get(&raw).and_then(Value::as_str) else {
+                    return error(StatusCode::UNPROCESSABLE_ENTITY, "状态不在页面声明范围内");
+                };
+                columns.insert("status".into(), Value::String(target.into()));
+                extra.insert(key.into(), Value::String(raw));
+            }
+            "progress_value" => {
+                let Ok(number) = raw.parse::<i32>() else {
+                    return error(StatusCode::UNPROCESSABLE_ENTITY, "完成百分比须为整数");
+                };
+                if !(0..=100).contains(&number) {
+                    return error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "完成百分比须在 0 到 100 之间",
+                    );
+                }
+                columns.insert("progress_value".into(), Value::Number(number.into()));
+            }
+            "needs_decision" => {
+                let Some(flag) = value.as_bool() else {
+                    return error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "needs_decision 须为布尔值",
+                    );
+                };
+                columns.insert("needs_decision".into(), Value::Bool(flag));
+            }
+            "display_only" => {}
+            _ => {
+                extra.insert(key.into(), value.clone());
+            }
+        }
+    }
+    let title = columns
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let evidence = columns
+        .get("evidence")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    if title.is_empty() || evidence.is_empty() {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "标题和依据不能为空");
+    }
+    let status = columns
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("planned");
+    let blocked = columns
+        .get("blocked_reason")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if status == "blocked" && blocked.trim().is_empty() {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "阻塞状态必须填写原因");
+    }
+    extra.insert("evidence".into(), Value::String(evidence.to_owned()));
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let write = async {
+        let mode = if page_status == "active" { "live" } else { "draft" };
+        let row = sqlx::query_as::<_, (String, String, String, String, i32)>(
+            "INSERT INTO oams.interface_entries(interface_id,title,status,blocked_reason,progress_value,note,needs_decision,evidence,extra,reported_by,submitted_via,entry_mode) VALUES($1::uuid,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9::jsonb,$10::uuid,CASE WHEN EXISTS(SELECT 1 FROM oams.workforce_sessions s JOIN oams.connected_apps a ON s.auth_provider='connected-app:' || a.app_id::text WHERE s.token_digest=$11 AND a.status='active') THEN 'agent' ELSE 'human' END,$12) RETURNING entry_id::text,title,status,coalesce(evidence,''),revision")
+            .bind(&page).bind(title).bind(status).bind(blocked)
+            .bind(columns.get("progress_value").and_then(Value::as_i64).map(|n|n as i32))
+            .bind(columns.get("note").and_then(Value::as_str)).bind(columns.get("needs_decision").and_then(Value::as_bool).unwrap_or(false))
+            .bind(evidence).bind(Value::Object(extra.clone()).to_string()).bind(&member).bind(digest(token)).bind(mode)
+            .fetch_one(&mut *tx).await?;
+        sqlx::query("INSERT INTO oams.workforce_audit_events(actor_member_id,event_type,subject_type,subject_id,reason,after_state,metadata) VALUES($1::uuid,'interface_entry.created','interface_entry',$2::uuid,$3,to_jsonb($4::text),jsonb_build_object('app_id',$5::text))")
+            .bind(&member).bind(&row.0).bind(format!("通过接口记录了「{}」", row.1)).bind(&row.1)
+            .bind(sqlx::query_scalar::<_, Option<String>>("SELECT a.app_id::text FROM oams.workforce_sessions s JOIN oams.connected_apps a ON s.auth_provider='connected-app:' || a.app_id::text WHERE s.token_digest=$1 AND a.status='active'").bind(digest(token)).fetch_optional(&mut *tx).await?.flatten())
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(row)
+    }.await;
+    match write {
+        Ok((entry_id, title, status, evidence, revision)) => private((
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "entry_id":entry_id,"interface_id":page,"slug":slug,"org_unit_id":org,"title":title,"status":status,"evidence":evidence,
+                "entry_mode":if page_status=="active"{"live"}else{"draft"},"status_entry":"active","revision":revision,"extra":extra
+            })),
+        )),
+        Err(error) => {
+            eprintln!("Rust page entry write failed: {error}");
+            private(StatusCode::SERVICE_UNAVAILABLE)
+        }
+    }
+}
+
+pub(super) async fn api_entries(
+    State(pool): State<PgPool>,
+    Path(id): Path<String>,
+    Query(query): Query<EntryQuery>,
+    headers: HeaderMap,
+) -> Response {
+    use axum::Json;
+    use serde_json::json;
+    let error = |status, detail| private((status, Json(json!({"detail":detail}))));
+    let Some(token) = page_api_token(&headers) else {
+        return error(StatusCode::UNAUTHORIZED, "需要有效会话令牌");
+    };
+    if !canonical_uuid(&id) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "页面编号无效");
+    }
+    let limit = query.limit.unwrap_or(200).clamp(1, 500);
+    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}{PAGE_ENTRIES_SCOPE}, target AS (
+        SELECT i.interface_id, i.org_unit_id, i.slug, i.descriptor,
+               EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,
+               COALESCE(shared.can_read,false) AS shared_read
+        FROM oams.interfaces i LEFT JOIN LATERAL (
+            SELECT bool_or(a.can_read) AS can_read FROM oams.interface_access a
+            WHERE a.owner_org_unit_id=i.org_unit_id AND a.slug=i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)
+        ) shared ON true WHERE i.interface_id=$2::text::uuid
+    ), visible AS (
+        SELECT t.* FROM target t CROSS JOIN authorized
+        WHERE t.inside OR t.shared_read
+    ), active AS (
+        SELECT i.interface_id, i.descriptor FROM visible t
+        JOIN oams.interfaces i ON i.org_unit_id=t.org_unit_id AND i.slug=t.slug AND i.status='active'
+    ), entries AS (
+        SELECT jsonb_build_object('entry_id',e.entry_id,'interface_id',e.interface_id,
+            'title',e.title,'status',e.status,'reported_at',e.reported_at,
+            'revision',e.revision,'entry_mode',e.entry_mode,'status_entry',e.status_entry,
+            'values',COALESCE((SELECT jsonb_object_agg(f->>'key', COALESCE(
+                CASE f->>'map_to' WHEN 'title' THEN e.title WHEN 'status' THEN
+                    COALESCE(e.extra->>(f->>'key'),e.status)
+                    WHEN 'blocked_reason' THEN e.blocked_reason WHEN 'needs_decision' THEN e.needs_decision::text
+                    WHEN 'progress_value' THEN e.progress_value::text WHEN 'note' THEN e.note WHEN 'evidence' THEN e.evidence END,
+                e.extra->>(f->>'key')))
+                FROM jsonb_array_elements(active.descriptor->'fields') f
+                WHERE f ? 'key' AND f->>'map_to' <> 'display_only'), '{{}}'::jsonb)) AS row
+        FROM active JOIN oams.interface_entries e ON e.interface_id=active.interface_id AND e.status_entry='active'
+        ORDER BY e.reported_at DESC,e.entry_id DESC LIMIT $3
+    ) SELECT EXISTS(SELECT 1 FROM target), EXISTS(SELECT 1 FROM authorized),
+        EXISTS(SELECT 1 FROM target WHERE inside OR shared_read),
+        COALESCE((SELECT jsonb_agg(row) FROM entries),'[]'::jsonb)::text FROM member");
+    match sqlx::query_as::<_, (bool, bool, bool, String)>(&sql)
+        .bind(digest(token))
+        .bind(&id)
+        .bind(limit)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some((false, _, _, _))) => error(StatusCode::NOT_FOUND, "页面不存在"),
+        Ok(Some((true, false, _, _))) => {
+            error(StatusCode::FORBIDDEN, "该接入方未获授权读取页面条目")
+        }
+        Ok(Some((true, true, false, _))) => {
+            error(StatusCode::FORBIDDEN, "不在该页面的部门或共享范围内")
+        }
+        Ok(Some((true, true, true, raw))) => match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => private(Json(
+                json!({"interface_id":id,"slug":id,"count":value.as_array().map_or(0, Vec::len),
+                "total":value.as_array().map_or(0, Vec::len),"page":1,"pages":1,"entries":value,"detail":null}),
+            )),
+            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
         Ok(None) => error(StatusCode::UNAUTHORIZED, "令牌无效、已过期或已被吊销"),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }

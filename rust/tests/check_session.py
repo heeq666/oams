@@ -136,6 +136,17 @@ def verify(db, address, member, uploads):
     assert len(entry) == 1 and entry[0][1:] == ("样品确认", "done", "示例依据", member, {"status": "完成"})
     status, _, page_html = request(address, "GET", page_path, cookie=cookie)
     assert status == 200 and "<td>样品确认</td><td>完成</td><td>示例依据</td>" in page_html.decode()
+    submit_app = db.execute("INSERT INTO oams.connected_apps(name) VALUES ('填报示例') RETURNING app_id").fetchone()[0]
+    submit_token, _ = issue(provider=f"connected-app:{submit_app}")
+    db.execute("INSERT INTO oams.app_authorizations(app_id,member_id,scopes,valid_until,approved_by) VALUES (%s,%s,ARRAY['entries:write','entries:read:dept'],now()+interval '1 hour',%s)", (submit_app,member,member))
+    submitted_entry = request(address, "POST", f"/v1/interfaces/{page}/entries", bearer=submit_token,
+        payload={"values":{"title":"AI创建记录","status":"待办","evidence":"MCP依据"}})
+    assert submitted_entry[0] == 201, submitted_entry
+    created = json.loads(submitted_entry[2])
+    assert created["entry_mode"] == "live" and created["status"] == "planned"
+    assert db.execute("SELECT submitted_via,status_entry FROM oams.interface_entries WHERE entry_id=%s", (created["entry_id"],)).fetchone() == ("agent","active")
+    assert request(address, "POST", f"/v1/interfaces/{page}/entries", bearer=submit_token,
+        payload={"values":{"title":"阻塞缺因","status":"阻塞","evidence":"MCP依据"}})[0] == 422
     blocked_page = db.execute(
         """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor)
            SELECT org_unit_id, 'blocked-example', '阻塞填报示例', 'active', schema_version,
@@ -635,14 +646,14 @@ def verify(db, address, member, uploads):
     assert status == 200 and page_path.encode() in directory
     outsider_csrf = hmac.digest(outsider_token.encode(), b"oams:interface-form:v1", "sha256").hex()
     assert request(address, "POST", page_path, cookie=outsider_cookie, form={**form, "csrf": outsider_csrf})[0] == 403
-    assert db.execute("SELECT count(*) FROM oams.interface_entries WHERE interface_id = %s", (page,)).fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM oams.interface_entries WHERE interface_id = %s", (page,)).fetchone()[0] == 2
     # 故意让审计写入失败，验证记录不会单独落库。
     db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
     try:
         assert request(address, "POST", page_path, cookie=cookie, form=form)[0] == 503
         assert db.execute(
             "SELECT count(*) FROM oams.interface_entries WHERE interface_id = %s", (page,),
-        ).fetchone()[0] == 1
+        ).fetchone()[0] == 2
     finally:
         db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
     pending = db.execute(
@@ -1004,7 +1015,16 @@ def verify(db, address, member, uploads):
         """INSERT INTO oams.interface_entries (interface_id, title, reported_by, status_entry, retracted_by, retracted_at)
            VALUES (%s, '撤回不显示', %s, 'retracted', %s, now())""", (page, member, member),
     )
+    visible_entry, = db.execute("INSERT INTO oams.interface_entries (interface_id,title,status,reported_by,entry_mode) VALUES (%s,'接口读取验证','done',%s,'live') RETURNING entry_id", (page, member)).fetchone()
     reading_token = issue()[0]
+    status, _, visible_entries = request(address, "GET", f"/v1/interfaces/{page}/entries", bearer=reading_token)
+    assert status == 200
+    visible_entries = json.loads(visible_entries)
+    assert visible_entries["count"] == 4, visible_entries
+    assert {row["values"]["title"] for row in visible_entries["entries"]} == {"接口读取验证", "样品确认", "草稿不显示", "AI创建记录"}
+    assert "reported_by" not in visible_entries["entries"][0]
+    assert request(address, "GET", f"/v1/interfaces/{page}/entries", bearer=ai_token)[0] == 403
+    db.execute("DELETE FROM oams.interface_entries WHERE entry_id=%s", (visible_entry,))
     for owner, slug, title, version in ((org, "example", "旧版正式记录", 0),
                                         (department, "example", "其他部门记录", 1)):
         db.execute(
@@ -1040,17 +1060,17 @@ def verify(db, address, member, uploads):
     assert status == 200 and "样品确认" in page_html.decode()
     assert "草稿不显示" not in page_html.decode() and "撤回不显示" not in page_html.decode()
     assert "旧版正式记录" in page_html.decode() and "其他部门记录" not in page_html.decode()
-    assert "<dt>正式记录</dt><dd>2</dd><dt>其中未关联工作项</dt><dd>2</dd>" in page_html.decode()
+    assert "<dt>正式记录</dt><dd>3</dd><dt>其中未关联工作项</dt><dd>3</dd>" in page_html.decode()
     assert "<dt>草稿</dt><dd>1</dd><dt>已撤回</dt><dd>1</dd>" in page_html.decode()
-    assert "<dt>正式条数</dt><dd>2 条</dd>" in page_html.decode()
+    assert "<dt>正式条数</dt><dd>3 条</dd>" in page_html.decode()
     assert "<dt>已完成条数</dt><dd>1</dd>" in page_html.decode()
     assert "<dt>阻塞条数</dt><dd>0</dd>" in page_html.decode()
-    assert "<dt>不同标题数</dt><dd>2</dd>" in page_html.decode()
+    assert "<dt>不同标题数</dt><dd>3</dd>" in page_html.decode()
     assert "<dt>无有效数值</dt><dd>—</dd>" in page_html.decode()
     assert 'data-type="metric_card" data-metric="dept.DEMO.total"' in page_html.decode()
-    assert re.findall(r'<span class="wh-metric-value">([^<]*)</span>', page_html.decode()) == ["2", "1", "—"]
-    assert re.findall(r'<span class="wh-status-value">([^<]*)</span>', page_html.decode()) == ["0", "1"]
-    assert re.findall(r'<span class="wh-stage-value">([^<]*)</span>', page_html.decode()) == ["2 条", "—"]
+    assert re.findall(r'<span class="wh-metric-value">([^<]*)</span>', page_html.decode()) == ["3", "1", "—"]
+    assert re.findall(r'<span class="wh-status-value">([^<]*)</span>', page_html.decode()) == ["1", "1"], page_html.decode()
+    assert re.findall(r'<span class="wh-stage-value">([^<]*)</span>', page_html.decode()) == ["3 条", "—"]
     status, _, sample = request(address, "GET", f"/reviews/{page}/preview", cookie=f"oams_session={reading_token}")
     assert status == 200
     assert re.findall(r'<span class="wh-metric-value">([^<]*)</span>', sample.decode()) == ["128"] * 3
@@ -1070,12 +1090,12 @@ def verify(db, address, member, uploads):
     assert unquote(disposition.split("UTF-8''", 1)[1]) == export_name
     exported = list(csv.reader(io.StringIO(csv_body.decode("utf-8-sig"))))
     assert exported[0] == ["title", "status", "evidence", "上报时间", "填报方式", "记录编号"]
-    assert {row[0] for row in exported[1:]} == {"样品确认", "旧版正式记录", "草稿不显示"}
+    assert {row[0] for row in exported[1:]} == {"样品确认", "AI创建记录", "旧版正式记录", "草稿不显示"}
     assert next(row for row in exported[1:] if row[0] == "样品确认")[1:3] == ["完成", "示例依据"]
     assert db.execute(
         "SELECT after_state->>'rows' FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.entries_exported'",
         (page,),
-    ).fetchall() == [("3",)]
+    ).fetchall() == [("4",)]
     db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
     try:
         status, headers, _ = request(address, "GET", export_path, cookie=f"oams_session={reading_token}")
@@ -1138,6 +1158,8 @@ async def verify_mcp(address, token, directory, target, thread):
                 assert example["status"] == "active"
                 definition = await call("oams_page_definition", {"interface_id": example["interface_id"]})
                 assert definition["can_read"] and definition["descriptor"]["org_unit_code"] == "DEMO"
+                entry_read = await call("oams_read_entries", {"interface_id": example["interface_id"]})
+                assert "样品确认" in json.dumps(entry_read, ensure_ascii=False)
                 await call("oams_collab_read", {"thread_id": thread})
                 await call("oams_collab_post", {"target": target, "body": "MCP 示例消息",
                     "agent_model": "test-mcp", "client_msg_id": "mcp-smoke"})
@@ -1234,12 +1256,34 @@ def main(pg_bin, server_path, legacy_schema=None):
             run([*cli, "db", "runtime-role", "--role", "oams_rust_verify"])
             env.pop("OAMS_RUNTIME_PASSWORD")
             env["OAMS_RUNTIME_DATABASE_URL"] = f"postgresql://oams_rust_verify@127.0.0.1:{port}/postgres"
-            with subprocess.Popen([server_path], env=env, stderr=subprocess.PIPE, encoding="utf-8") as server:
+            rust_log = directory / "rust-server.log"
+            with rust_log.open("w+", encoding="utf-8") as server_stderr:
+              with subprocess.Popen([server_path], env=env, stderr=server_stderr, encoding="utf-8") as server:
                 try:
-                    address = server_address(server)
+                    # The server announces its ephemeral address on stderr; wait for it without
+                    # using platform-specific select on a subprocess pipe.
+                    deadline = time.monotonic() + 10
+                    while True:
+                        server_stderr.flush()
+                        server_stderr.seek(0)
+                        startup = server_stderr.readline()
+                        server_stderr.seek(0, os.SEEK_END)
+                        if startup:
+                            prefix = "OAMS Rust 正在监听 "
+                            if not startup.startswith(prefix):
+                                raise AssertionError(startup)
+                            address = startup.removeprefix(prefix).strip()
+                            break
+                        if time.monotonic() > deadline:
+                            raise AssertionError("Rust 服务启动超时")
+                        time.sleep(0.05)
                     with psycopg.connect(db_url, autocommit=True) as db:
                         member = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
                         rollback = verify(db, address, member, uploads)
+                except AssertionError as failure:
+                    server_stderr.flush()
+                    server_stderr.seek(0)
+                    raise AssertionError(f"{failure}\n{server_stderr.read()}") from failure
                 finally:
                     server.terminate()
                     server.wait(timeout=5)
@@ -1305,8 +1349,9 @@ export = client.get('/departments/DEMO/pages/example/export')
 assert export.status_code == 200
 exported = list(csv.reader(io.StringIO(export.content.decode('utf-8-sig'))))
 assert exported[0] == ['title', 'status', 'evidence', '上报时间', '填报方式', '记录编号']
-assert {row[0] for row in exported[1:]} == {'样品确认', '旧版正式记录', '草稿不显示'}
+assert {row[0] for row in exported[1:]} == {'样品确认', 'AI创建记录', '旧版正式记录', '草稿不显示'}
 assert next(row for row in exported[1:] if row[0] == '样品确认')[1:3] == ['完成', '示例依据']
+assert next(row for row in exported[1:] if row[0] == 'AI创建记录')[1:3] == ['待办', 'MCP依据']
 image = client.get(f'/collab/images/{file_id}')
 assert image.status_code == 200 and image.headers['content-type'] == 'image/png'
 assert hashlib.sha256(image.content).hexdigest() == image_digest
@@ -1325,11 +1370,11 @@ with connection() as db:
               for row in db.execute("SELECT org_unit_id, org_code FROM oams.org_units WHERE org_code IN ('DEMO', 'OTHER')")}
     assert [boards['OTHER'][key] for key in keys] == [1, 1, 1, 1, 1]
     assert [sum(board[key] for board in boards.values()) for key in keys] == [2, 1, 1, 1, 1]
-    assert entry_state_counts(db, page) == {'counted': 0, 'counted_unlinked': 2, 'draft': 1, 'retracted': 1}
-    assert rollup_entries(db, page, 'dept.DEMO.total', company=False)['value'] == 2
+    assert entry_state_counts(db, page) == {'counted': 0, 'counted_unlinked': 3, 'draft': 1, 'retracted': 1}
+    assert rollup_entries(db, page, 'dept.DEMO.total', company=False)['value'] == 3
     assert rollup_entries(db, page, 'dept.DEMO.done', company=False)['value'] == 1
     assert rollup_entries(db, page, 'dept.DEMO.blocked', company=False)['value'] == 0
-    assert rollup_entries(db, page, 'dept.DEMO.distinct', company=False)['value'] == 2
+    assert rollup_entries(db, page, 'dept.DEMO.distinct', company=False)['value'] == 3
     assert rollup_entries(db, page, 'dept.DEMO.empty', company=False)['value'] is None
     blocked = db.execute('''SELECT status, blocked_reason, progress_value, note, extra
         FROM oams.interface_entries WHERE interface_id = %s''', (blocked_page,)).fetchone()
@@ -1344,7 +1389,10 @@ with connection() as db:
         ORDER BY occurred_at''', (escalated,)).fetchall()
     assert [row['event_type'] for row in audits] == ['interface.review_stage_passed', 'interface.approved']
     rows = db.execute("SELECT title, status, evidence, extra FROM oams.interface_entries WHERE interface_id = %s AND entry_mode = 'live' AND status_entry = 'active'", (page,)).fetchall()
-    assert rows == [{'title': '样品确认', 'status': 'done', 'evidence': '示例依据', 'extra': {'status': '完成'}}]
+    assert sorted((row['title'], row['status'], row['evidence'], json.dumps(row['extra'], sort_keys=True))
+                  for row in rows) == [
+        ('AI创建记录', 'planned', 'MCP依据', json.dumps({'status': '待办'}, sort_keys=True)),
+        ('样品确认', 'done', '示例依据', json.dumps({'status': '完成'}, sort_keys=True))]
 csrf = hmac.digest(token.encode(), b'oams:interface-form:v1', 'sha256').hex()
 assert client.post(path, data={'csrf': csrf, 'title': '回退后填报', 'status': '待办', 'evidence': '回退依据'}).status_code == 303
 with connection() as db:
