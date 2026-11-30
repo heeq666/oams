@@ -158,13 +158,22 @@ async fn change_request(
 
 const APPROVE_FIRST: &str = "
 SELECT t.member_id::text, w.employee_code, t.review_stage, t.descriptor::text,
-       t.cross_department, t.acting
+       t.cross_department, t.acting, NULL::text, NULL::text
 FROM target t JOIN oams.workforce_members w USING (member_id)
 WHERE t.version_no = 1 AND t.based_on IS NULL AND w.employee_code <> ''
   AND NOT EXISTS (SELECT 1 FROM oams.interfaces live
     WHERE live.org_unit_id = t.org_unit_id AND live.slug = t.slug AND live.status = 'active')";
 
-const ACTIVATE_FIRST: &str = "
+const APPROVE_REPLACEMENT: &str = "
+SELECT t.member_id::text, w.employee_code, t.review_stage, t.descriptor::text,
+       t.cross_department, t.acting, live.interface_id::text, live.descriptor::text
+FROM target t JOIN oams.workforce_members w USING (member_id)
+JOIN oams.interfaces live ON live.org_unit_id = t.org_unit_id AND live.slug = t.slug AND live.status = 'active'
+WHERE t.version_no > 1 AND w.employee_code <> ''
+  AND (t.based_on IS NULL OR t.based_on = live.interface_id)
+FOR UPDATE OF live";
+
+const ACTIVATE: &str = "
 WITH activated AS (
     UPDATE oams.interfaces SET status = 'active', reviewed_by = $2::text::uuid,
         reviewed_at = now(), review_note = NULLIF($3, ''), updated_at = now(),
@@ -179,7 +188,7 @@ WITH activated AS (
 )
 INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
 SELECT $2::text::uuid, 'interface.approved', 'interface', interface_id,
-    COALESCE(NULLIF($3, ''), '审核通过') || '｜首版：没有可对比的在线版本，请按整页审核',
+    COALESCE(NULLIF($3, ''), '审核通过') || '｜' || $7::text,
     jsonb_build_object('to', 'active', 'version_no', version_no,
                        'stage', review_stage, 'acting', $6::text, 'changes', 0)
 FROM activated";
@@ -198,6 +207,25 @@ pub(super) async fn approve_first(
     headers: HeaderMap,
     Form(decision): Form<Decision>,
 ) -> Response {
+    approve(pool, page, headers, decision, false).await
+}
+
+pub(super) async fn approve_unchanged_revision(
+    State(pool): State<PgPool>,
+    Path(page): Path<String>,
+    headers: HeaderMap,
+    Form(decision): Form<Decision>,
+) -> Response {
+    approve(pool, page, headers, decision, true).await
+}
+
+async fn approve(
+    pool: PgPool,
+    page: String,
+    headers: HeaderMap,
+    decision: Decision,
+    replace: bool,
+) -> Response {
     let Some(token) = cookie(&headers) else {
         return private(StatusCode::UNAUTHORIZED);
     };
@@ -211,22 +239,38 @@ pub(super) async fn approve_first(
     ) {
         return private(StatusCode::FORBIDDEN);
     }
-    match activate_first(&pool, token, &page, decision.note.trim()).await {
+    match activate(&pool, token, &page, decision.note.trim(), replace).await {
         Ok(status) => private(status),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
-async fn activate_first(
+async fn activate(
     pool: &PgPool,
     token: &str,
     page: &str,
     note: &str,
+    replace: bool,
 ) -> Result<StatusCode, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_TARGET}{APPROVE_FIRST}");
-    let Some((member, signer, stage, descriptor, cross_department, acting)) =
-        sqlx::query_as::<_, (String, String, String, String, bool, String)>(&query)
+    let selection = if replace {
+        APPROVE_REPLACEMENT
+    } else {
+        APPROVE_FIRST
+    };
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_TARGET}{selection}");
+    type Approval = (
+        String,
+        String,
+        String,
+        String,
+        bool,
+        String,
+        Option<String>,
+        Option<String>,
+    );
+    let Some((member, signer, stage, descriptor, cross_department, acting, old_id, old_descriptor)) =
+        sqlx::query_as::<_, Approval>(&query)
             .bind(digest(token))
             .bind(page)
             .fetch_optional(&mut *tx)
@@ -252,17 +296,48 @@ async fn activate_first(
                 .flatten()
         })
         .filter(|value| matches!(*value, "department" | "public"));
-    sqlx::query(ACTIVATE_FIRST)
+    let headline = if let (Some(old_id), Some(old_descriptor)) = (old_id, old_descriptor) {
+        let Ok(old) = serde_json::from_str(&old_descriptor) else {
+            return Ok(StatusCode::UNPROCESSABLE_ENTITY);
+        };
+        if !same_definition(old, descriptor.clone()) {
+            return Ok(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        sqlx::query(
+            "UPDATE oams.interfaces SET status='archived', updated_at=now()
+                     WHERE interface_id=$1::text::uuid AND status='active'",
+        )
+        .bind(old_id)
+        .execute(&mut *tx)
+        .await?;
+        "这一版与在线版本没有差异"
+    } else {
+        "首版：没有可对比的在线版本，请按整页审核"
+    };
+    sqlx::query(ACTIVATE)
         .bind(page)
         .bind(member)
         .bind(note)
         .bind(visibility)
         .bind(signer)
         .bind(acting)
+        .bind(headline)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn same_definition(mut previous: serde_json::Value, mut candidate: serde_json::Value) -> bool {
+    for definition in [&mut previous, &mut candidate] {
+        if let Some(meta) = definition
+            .get_mut("meta")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            meta.remove("review");
+        }
+    }
+    previous == candidate
 }
 
 pub(super) async fn reject(

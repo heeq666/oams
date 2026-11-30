@@ -578,6 +578,25 @@ def verify(db, address, member, uploads):
     assert request(address, "POST", f"/experimental/reviews/{replacement}/approve-first",
                    cookie=outsider_cookie, form=outside_review)[0] == 404
     assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (first,)).fetchone() == ("active",)
+    revision_path = f"/experimental/reviews/{replacement}/approve-unchanged-revision"
+    db.execute("UPDATE oams.interfaces SET descriptor = descriptor || '{\"name\":\"改版示例\"}'::jsonb WHERE interface_id=%s", (replacement,))
+    assert request(address, "POST", revision_path, cookie=outsider_cookie, form=outside_review)[0] == 422
+    assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (first,)).fetchone() == ("active",)
+    db.execute("UPDATE oams.interfaces SET descriptor = (SELECT descriptor FROM oams.interfaces WHERE interface_id=%s) WHERE interface_id=%s", (first, replacement))
+    db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
+    try:
+        assert request(address, "POST", revision_path, cookie=outsider_cookie, form=outside_review)[0] == 503
+        assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (first,)).fetchone() == ("active",)
+        assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (replacement,)).fetchone() == ("pending",)
+    finally:
+        db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
+    assert request(address, "POST", revision_path, cookie=outsider_cookie, form=outside_review)[0] == 204
+    assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (first,)).fetchone() == ("archived",)
+    assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id=%s", (replacement,)).fetchone() == ("active",)
+    assert db.execute(
+        "SELECT after_state FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.approved'",
+        (replacement,),
+    ).fetchall() == [({"to": "active", "version_no": 2, "stage": "department", "acting": "department", "changes": 0},)]
     assert db.execute(
         "SELECT after_state FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.review_stage_passed'",
         (escalated,),
