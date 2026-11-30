@@ -626,9 +626,9 @@ def verify(db, address, member, uploads):
         (replacement,),
     ).fetchall() == [({"to": "active", "version_no": 2, "stage": "department", "acting": "department", "changes": 0},)]
     changed = db.execute(
-        """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor, version_no, based_on)
+        """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor, version_no)
            SELECT org_unit_id, slug, '改版示例', 'pending', schema_version,
-                  descriptor || '{"name":"改版示例"}'::jsonb, version_no + 1, interface_id
+                  descriptor || '{"name":"改版示例"}'::jsonb, version_no + 1
            FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""", (replacement,),
     ).fetchone()[0]
     status, headers, _ = request(address, "POST", f"/reviews/{changed}/approve",

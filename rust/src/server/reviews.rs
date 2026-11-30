@@ -306,14 +306,15 @@ FOR UPDATE OF live";
 
 const APPROVE_BROWSER: &str = "
 SELECT t.member_id::text, w.employee_code, t.review_stage, t.descriptor::text,
-       t.cross_department, t.acting, live.interface_id::text, reference.descriptor::text
+       t.cross_department, t.acting, live.interface_id::text,
+       COALESCE(reference.descriptor, live.descriptor)::text
 FROM target t JOIN oams.workforce_members w USING (member_id)
 LEFT JOIN LATERAL (
-    SELECT i.interface_id FROM oams.interfaces i
+    SELECT i.interface_id, i.descriptor FROM oams.interfaces i
     WHERE i.org_unit_id = t.org_unit_id AND i.slug = t.slug AND i.status = 'active'
     FOR UPDATE
 ) live ON true
-LEFT JOIN oams.interfaces reference ON reference.interface_id = COALESCE(t.based_on, live.interface_id)";
+LEFT JOIN oams.interfaces reference ON reference.interface_id = t.based_on";
 
 const ACTIVATE: &str = "
 WITH activated AS (
