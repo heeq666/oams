@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use std::{env, net::SocketAddr, process::ExitCode, time::Duration};
 
+#[path = "../server/collab.rs"]
+mod collab;
 #[path = "../server/pages.rs"]
 mod pages;
 #[path = "../server/reviews.rs"]
@@ -45,6 +47,14 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
+        .route(
+            "/experimental/ai/collab/dm/{thread}/messages",
+            get(collab::ai_messages),
+        )
+        .route(
+            "/experimental/collab/dm/{thread}/messages",
+            get(collab::messages).post(collab::send),
+        )
         .route(
             "/reviews/{page}/reject",
             axum::routing::post(reviews::reject),

@@ -63,7 +63,7 @@ pub(super) fn private(response: impl IntoResponse) -> Response {
     response
 }
 
-fn valid_token(token: &str) -> bool {
+pub(super) fn valid_token(token: &str) -> bool {
     // 当前签发器使用 URL-safe base64。只把这种字符写入 Cookie。
     !token.is_empty()
         && token.len() <= 512

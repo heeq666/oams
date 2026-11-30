@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -21,10 +22,12 @@ import psycopg
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def request(address, method, path, *, form=None, cookie=None, fetch_site=None):
+def request(address, method, path, *, form=None, cookie=None, fetch_site=None, bearer=None):
     connection = http.client.HTTPConnection(address, timeout=5)
     try:
         headers = {"Cookie": cookie} if cookie else {}
+        if bearer is not None:
+            headers["Authorization"] = f"Bearer {bearer}"
         if fetch_site is not None:
             headers["Sec-Fetch-Site"] = fetch_site
         if form is not None:
@@ -116,6 +119,66 @@ def verify(db, address, member):
     )
     outsider_token, _ = issue(for_member=outsider)
     outsider_cookie = f"oams_session={outsider_token}"
+    thread = db.execute(
+        "INSERT INTO oams.collab_threads (kind, member_a, member_b) VALUES ('dm', %s, %s) RETURNING thread_id",
+        tuple(sorted((member, outsider))),
+    ).fetchone()[0]
+    messages_path = f"/experimental/collab/dm/{thread}/messages"
+    assert json.loads(request(address, "GET", messages_path, cookie=cookie)[2]) == []
+    db.execute(
+        "INSERT INTO oams.collab_messages (thread_id, seq, author_id, body) VALUES (%s, 1, %s, '示例消息')",
+        (thread, outsider),
+    )
+    status, _, body = request(address, "GET", messages_path, cookie=outsider_cookie)
+    assert status == 200 and [item["body"] for item in json.loads(body)] == ["示例消息"]
+    assert json.loads(request(address, "GET", messages_path + "?before_seq=1", cookie=cookie)[2]) == []
+    stranger = db.execute(
+        "INSERT INTO oams.workforce_members (employee_code, display_name, employment_status) VALUES ('OTHER002', '非会话成员', 'active') RETURNING member_id",
+    ).fetchone()[0]
+    stranger_token, _ = issue(for_member=stranger)
+    assert request(address, "GET", messages_path, cookie=f"oams_session={stranger_token}")[0] == 404
+    purpose = b"oams:collab-form:v1"
+    def message_form(ticket):
+        return {"csrf": hmac.digest(ticket.encode(), purpose, "sha256").hex(),
+                "body": "示例回复", "client_msg_id": "example-retry"}
+
+    assert request(address, "POST", messages_path, cookie=f"oams_session={stranger_token}", form=message_form(stranger_token))[0] == 404
+    status, _, body = request(address, "POST", messages_path, cookie=cookie, form=message_form(token))
+    assert status == 201 and json.loads(body) == {"seq": 2}
+    status, _, body = request(address, "POST", messages_path, cookie=cookie, form=message_form(token))
+    assert status == 200 and json.loads(body) == {"seq": 2}
+    assert request(address, "POST", messages_path, cookie=outsider_cookie, form=message_form(outsider_token))[0] == 409
+    assert db.execute("SELECT count(*) FROM oams.collab_messages WHERE thread_id = %s", (thread,)).fetchone() == (2,)
+    concurrent_form = {**message_form(token), "client_msg_id": "concurrent-retry"}
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        attempts = [workers.submit(request, address, "POST", messages_path,
+                                   cookie=cookie, form=concurrent_form) for _ in range(2)]
+        responses = [attempt.result() for attempt in attempts]
+    assert sorted(response[0] for response in responses) == [200, 201]
+    assert all(json.loads(response[2]) == {"seq": 3} for response in responses)
+    assert db.execute("SELECT count(*) FROM oams.collab_messages WHERE thread_id = %s", (thread,)).fetchone() == (3,)
+    ai_path = f"/experimental/ai/collab/dm/{thread}/messages"
+    ai_app = db.execute("INSERT INTO oams.connected_apps (name) VALUES ('私聊读取示例') RETURNING app_id").fetchone()[0]
+    ai_token, _ = issue(provider=f"connected-app:{ai_app}")
+    stranger_ai, _ = issue(for_member=stranger, provider=f"connected-app:{ai_app}")
+    assert request(address, "GET", ai_path)[0] == 401
+    assert request(address, "GET", ai_path, bearer=token)[0] == 404
+    for target in (member, stranger):
+        db.execute("""INSERT INTO oams.app_authorizations (app_id, member_id, scopes, valid_until, approved_by)
+                      VALUES (%s, %s, ARRAY['collab:post'], now() + interval '1 hour', %s)""", (ai_app, target, target))
+    assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
+    db.execute("UPDATE oams.app_authorizations SET scopes=ARRAY['collab:read'] WHERE app_id=%s", (ai_app,))
+    assert request(address, "GET", ai_path, bearer=stranger_ai)[0] == 404
+    status, _, body = request(address, "GET", ai_path, bearer=ai_token)
+    assert status == 200 and [item["seq"] for item in json.loads(body)] == [1, 2, 3]
+    db.execute("UPDATE oams.connected_apps SET status='disabled' WHERE app_id=%s", (ai_app,))
+    assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
+    db.execute("UPDATE oams.connected_apps SET status='active' WHERE app_id=%s", (ai_app,))
+    db.execute("UPDATE oams.app_authorizations SET revoked_at=now() WHERE app_id=%s AND member_id=%s", (ai_app, member))
+    assert request(address, "GET", ai_path, bearer=ai_token)[0] == 404
+    db.execute("UPDATE oams.collab_threads SET status = 'closed' WHERE thread_id = %s", (thread,))
+    assert request(address, "GET", messages_path, cookie=cookie)[0] == 404
+    assert request(address, "POST", messages_path, cookie=cookie, form=message_form(token))[0] == 404
     assert request(address, "GET", page_path, cookie=outsider_cookie)[0] == 404
     db.execute(
         "INSERT INTO oams.interface_access (owner_org_unit_id, slug, org_unit_id, can_read, can_base) VALUES (%s, 'example', %s, false, true)",
@@ -267,7 +330,7 @@ with connection() as db:
                            input=json.dumps(rollback), text=True, check=True)
         finally:
             run([pg_bin / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop"])
-    print("Rust 登录、发布页读写、审核退回、部门隔离、审计、旧列升级及 Python 回退读取通过")
+    print("Rust 登录、发布页读写、审核退回、私聊读写、AI 授权读取、审计、旧列升级及 Python 回退读取通过")
 
 
 if __name__ == "__main__":
