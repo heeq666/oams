@@ -90,15 +90,28 @@ pub(super) async fn published(
             "/login?next=/departments/{org}/{page}"
         )));
     };
-    let query = page_query(false);
-    match sqlx::query_as::<_, (String, String, String, bool)>(&query)
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}, published(name, descriptor, member_id, can_write) AS ({SELECT_PUBLISHED})
+        SELECT p.name, p.descriptor, p.can_write, COALESCE((
+            SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.reported_at DESC, entry.entry_id DESC)
+            FROM (SELECT e.entry_id, e.reported_at, e.title, COALESCE(e.extra->>'status', e.status) AS status, e.evidence
+                  FROM oams.interface_entries e
+                  JOIN oams.interfaces version ON version.interface_id = e.interface_id
+                  JOIN oams.interfaces current_page ON current_page.interface_id = $3::text::uuid
+                     AND current_page.org_unit_id = version.org_unit_id AND current_page.slug = version.slug
+                  WHERE e.status_entry = 'active' AND e.entry_mode = 'live'
+                  ORDER BY e.reported_at DESC, e.entry_id DESC LIMIT 12) entry
+        ), '[]'::jsonb)::text FROM published p");
+    match sqlx::query_as::<_, (String, String, bool, String)>(&query)
         .bind(digest(token))
         .bind(org)
         .bind(page)
         .fetch_optional(&pool)
         .await
     {
-        Ok(Some((name, descriptor, _, can_write))) => {
+        Ok(Some((name, descriptor, can_write, records))) => {
+            let Ok(records) = serde_json::from_str::<Vec<RecentRecord>>(&records) else {
+                return private(StatusCode::INTERNAL_SERVER_ERROR);
+            };
             let mut form = String::new();
             if can_write
                 && let Ok(descriptor) = serde_json::from_str(&descriptor)
@@ -115,8 +128,9 @@ pub(super) async fn published(
                 form.push_str("</select></label><label>依据 <input name=\"evidence\" required></label><button>提交</button></form>");
             }
             private(Html(format!(
-                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>{}</h1>{form}</main></html>",
-                escape_text(&name)
+                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>{}</h1>{form}{}</main></html>",
+                escape_text(&name),
+                render_recent_records(&records)
             )))
         }
         Ok(None) => private(StatusCode::NOT_FOUND),
@@ -124,9 +138,31 @@ pub(super) async fn published(
     }
 }
 
-fn page_query(lock: bool) -> String {
-    let suffix = if lock { " FOR UPDATE OF i" } else { "" };
-    format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{SELECT_PUBLISHED}{suffix}")
+#[derive(Deserialize)]
+struct RecentRecord {
+    title: Option<String>,
+    status: Option<String>,
+    evidence: Option<String>,
+}
+
+fn render_recent_records(records: &[RecentRecord]) -> String {
+    if records.is_empty() {
+        return "<section><h2>最近记录</h2><p>暂无正式记录</p></section>".into();
+    }
+    let mut html = String::from(
+        "<section><h2>最近记录</h2><table><thead><tr><th scope=\"col\">标题</th><th scope=\"col\">状态</th><th scope=\"col\">依据</th></tr></thead><tbody>",
+    );
+    for record in records {
+        html.push_str("<tr>");
+        for field in [&record.title, &record.status, &record.evidence] {
+            html.push_str("<td>");
+            html.push_str(&escape_text(field.as_deref().unwrap_or("—")));
+            html.push_str("</td>");
+        }
+        html.push_str("</tr>");
+    }
+    html.push_str("</tbody></table></section>");
+    html
 }
 
 fn simple_status_map(descriptor: &Value) -> Option<&serde_json::Map<String, Value>> {
@@ -213,8 +249,9 @@ async fn save(
     input: Submission,
 ) -> Result<StatusCode, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{SELECT_PUBLISHED} FOR UPDATE OF i");
     let Some((_, descriptor, member, can_write)) =
-        sqlx::query_as::<_, (String, String, String, bool)>(&page_query(true))
+        sqlx::query_as::<_, (String, String, String, bool)>(&query)
             .bind(digest(token))
             .bind(org)
             .bind(page)

@@ -114,6 +114,8 @@ def verify(db, address, member, uploads):
         "SELECT entry_id, title, status, evidence, reported_by, extra FROM oams.interface_entries WHERE interface_id = %s", (page,),
     ).fetchall()
     assert len(entry) == 1 and entry[0][1:] == ("样品确认", "done", "示例依据", member, {"status": "完成"})
+    status, _, page_html = request(address, "GET", page_path, cookie=cookie)
+    assert status == 200 and "<td>样品确认</td><td>完成</td><td>示例依据</td>" in page_html.decode()
     assert db.execute(
         "SELECT actor_member_id FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface_entry.created'",
         (entry[0][0],),
@@ -211,6 +213,16 @@ def verify(db, address, member, uploads):
            VALUES ('position', %s, 'workforce.work_items', 'manage', 'all', '迁移验证')""", (position,),
     )
     assert request(address, "GET", groups["manage"], cookie=outsider_cookie)[0] == 200
+    denied_grant = db.execute(
+        """INSERT INTO oams.permission_grants (subject_type, position_id, resource, action, scope_type, effect, reason)
+           VALUES ('position', %s, 'workforce.work_items', 'manage', 'all', 'deny', '迁移验证')
+           RETURNING grant_id""", (position,),
+    ).fetchone()[0]
+    try:
+        assert request(address, "GET", groups["manage"], cookie=outsider_cookie)[0] == 404
+        assert request(address, "GET", groups["fill"], cookie=outsider_cookie)[0] == 200
+    finally:
+        db.execute("UPDATE oams.permission_grants SET revoked_at=now() WHERE grant_id=%s", (denied_grant,))
 
     assert request(address, "POST", messages_path, cookie=f"oams_session={stranger_token}", form=message_form(stranger_token))[0] == 404
     other_thread = groups["manage"].split("/")[-2]
@@ -528,8 +540,31 @@ def verify(db, address, member, uploads):
         assert status == 200 and "set-cookie" not in headers
         assert "令牌无效" in body.decode() and invalid.encode() not in body
     db.execute("UPDATE oams.interfaces SET status = 'active' WHERE interface_id = %s", (page,))
+    db.execute(
+        """INSERT INTO oams.interface_entries (interface_id, title, reported_by, entry_mode)
+           VALUES (%s, '草稿不显示', %s, 'draft')""", (page, member),
+    )
+    db.execute(
+        """INSERT INTO oams.interface_entries (interface_id, title, reported_by, status_entry, retracted_by, retracted_at)
+           VALUES (%s, '撤回不显示', %s, 'retracted', %s, now())""", (page, member, member),
+    )
+    reading_token = issue()[0]
+    for owner, slug, title, version in ((org, "example", "旧版正式记录", 2),
+                                        (department, "example", "其他部门记录", 1)):
+        db.execute(
+            """WITH old_page AS (
+                 INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor, version_no)
+                 VALUES (%s, %s, '历史测试页', 'archived', '0.2', '{}', %s) RETURNING interface_id
+               ) INSERT INTO oams.interface_entries (interface_id, title, reported_by)
+               SELECT interface_id, %s, %s FROM old_page""",
+            (owner, slug, version, title, member),
+        )
+    status, _, page_html = request(address, "GET", page_path, cookie=f"oams_session={reading_token}")
+    assert status == 200 and "样品确认" in page_html.decode()
+    assert "草稿不显示" not in page_html.decode() and "撤回不显示" not in page_html.decode()
+    assert "旧版正式记录" in page_html.decode() and "其他部门记录" not in page_html.decode()
     db.execute("UPDATE oams.collab_threads SET status = 'active' WHERE thread_id = %s", (thread,))
-    return page_path, issue()[0], str(page), str(escalated), str(thread), file_id, sent_id, hashlib.sha256(png).hexdigest()
+    return page_path, reading_token, str(page), str(escalated), str(thread), file_id, sent_id, hashlib.sha256(png).hexdigest()
 
 
 def main(pg_bin, server_path, legacy_schema=None):
@@ -658,7 +693,7 @@ with connection() as db:
     audits = db.execute('''SELECT event_type FROM oams.workforce_audit_events WHERE subject_id = %s
         ORDER BY occurred_at''', (escalated,)).fetchall()
     assert [row['event_type'] for row in audits] == ['interface.review_stage_passed', 'interface.approved']
-    rows = db.execute('SELECT title, status, evidence, extra FROM oams.interface_entries WHERE interface_id = %s', (page,)).fetchall()
+    rows = db.execute("SELECT title, status, evidence, extra FROM oams.interface_entries WHERE interface_id = %s AND entry_mode = 'live' AND status_entry = 'active'", (page,)).fetchall()
     assert rows == [{'title': '样品确认', 'status': 'done', 'evidence': '示例依据', 'extra': {'status': '完成'}}]
 csrf = hmac.digest(token.encode(), b'oams:interface-form:v1', 'sha256').hex()
 assert client.post(path, data={'csrf': csrf, 'title': '回退后填报', 'status': '待办', 'evidence': '回退依据'}).status_code == 303
