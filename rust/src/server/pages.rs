@@ -58,8 +58,9 @@ pub(super) const GRANT_CONTEXT: &str = "
     HAVING count(DISTINCT action) = 2 AND NOT bool_or(effect = 'deny')
 )";
 
-const SELECT_PUBLISHED: &str = "
-SELECT i.name, i.descriptor::text, m.member_id::text, rights.can_write, i.interface_id::text
+const PAGE_COLUMNS: &str =
+    "i.name, i.descriptor::text, m.member_id::text, rights.can_write, i.interface_id::text";
+const PUBLISHED_SCOPE: &str = "
 FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id)
 CROSS JOIN member m
 CROSS JOIN LATERAL (SELECT (
@@ -68,14 +69,50 @@ CROSS JOIN LATERAL (SELECT (
       WHERE a.owner_org_unit_id = i.org_unit_id AND a.slug = i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)), false) AS shared_write
 ) scope
 CROSS JOIN LATERAL (SELECT scope.inside OR scope.shared_write AS can_write) rights
-WHERE i.org_unit_id = $2::text::uuid
-  AND i.status = 'active' AND o.status = 'active'
+WHERE i.status = 'active' AND o.status = 'active'
   AND EXISTS (SELECT 1 FROM report_writer)
   AND (
     rights.can_write
     OR EXISTS (SELECT 1 FROM oams.interface_access a WHERE a.owner_org_unit_id = i.org_unit_id
                AND a.slug = i.slug AND a.can_read AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors))
   )";
+
+pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login?next=/departments"));
+    };
+    let query = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+        SELECT o.name, i.name, o.org_unit_id::text, i.interface_id::text
+        {PUBLISHED_SCOPE} ORDER BY o.name, i.name, i.interface_id"
+    );
+    let rows = match sqlx::query_as::<_, (String, String, String, String)>(&query)
+        .bind(digest(token))
+        .fetch_all(&pool)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let mut content = String::from(
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>部门页面 · OAMS</title><main><h1>部门页面</h1>",
+    );
+    if rows.is_empty() {
+        content.push_str("<p>暂无可访问的发布页</p>");
+    } else {
+        content.push_str("<ul>");
+        for (department, name, org, page) in rows {
+            content.push_str(&format!(
+                "<li>{} · <a href=\"/departments/{org}/{page}\">{}</a></li>",
+                escape_text(&department),
+                escape_text(&name)
+            ));
+        }
+        content.push_str("</ul>");
+    }
+    content.push_str("</main></html>");
+    private(Html(content))
+}
 
 pub(super) async fn published(
     State(pool): State<PgPool>,
@@ -91,7 +128,7 @@ pub(super) async fn published(
         )));
     };
     let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}, published(name, descriptor, member_id, can_write, page_id) AS (
-        {SELECT_PUBLISHED} AND i.slug = (SELECT requested.slug FROM oams.interfaces requested
+        SELECT {PAGE_COLUMNS} {PUBLISHED_SCOPE} AND i.org_unit_id = $2::text::uuid AND i.slug = (SELECT requested.slug FROM oams.interfaces requested
             WHERE requested.interface_id = $3::text::uuid AND requested.org_unit_id = $2::text::uuid
               AND requested.status IN ('active', 'archived')))
         SELECT p.name, p.descriptor, p.can_write, p.page_id, CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
@@ -299,7 +336,7 @@ async fn save(
 ) -> Result<StatusCode, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let query = format!(
-        "{HUMAN_MEMBER}{GRANT_CONTEXT}{SELECT_PUBLISHED} AND i.interface_id = $3::text::uuid FOR UPDATE OF i"
+        "{HUMAN_MEMBER}{GRANT_CONTEXT} SELECT {PAGE_COLUMNS} {PUBLISHED_SCOPE} AND i.org_unit_id = $2::text::uuid AND i.interface_id = $3::text::uuid FOR UPDATE OF i"
     );
     let Some((_, descriptor, member, can_write, _)) =
         sqlx::query_as::<_, (String, String, String, bool, String)>(&query)

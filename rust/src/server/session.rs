@@ -49,7 +49,7 @@ fn login_destination(next: Option<&str>) -> &str {
     {
         return path;
     }
-    "/session"
+    "/departments"
 }
 
 fn form(invalid: bool, next: &str) -> Response {

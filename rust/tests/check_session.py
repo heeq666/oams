@@ -72,7 +72,7 @@ def verify(db, address, member, uploads):
     assert request(address, "GET", "/session")[0] == 401
     token, session = issue()
     status, headers, _ = request(address, "POST", "/login", form={"token": token})
-    assert status == 302 and headers["location"] == "/session"
+    assert status == 302 and headers["location"] == "/departments"
     assert headers["cache-control"] == "no-store"
     assert "HttpOnly" in headers["set-cookie"] and "SameSite=Lax" in headers["set-cookie"]
     cookie = headers["set-cookie"].split(";", 1)[0]
@@ -103,7 +103,10 @@ def verify(db, address, member, uploads):
     assert status == 200 and f'name="next" value="{page_path}"'.encode() in login
     status, headers, _ = request(address, "POST", "/login", form={"token": token, "next": page_path})
     assert status == 302 and headers["location"] == page_path
-    assert request(address, "POST", "/login", form={"token": token, "next": "//example.com"})[1]["location"] == "/session"
+    assert request(address, "POST", "/login", form={"token": token, "next": "//example.com"})[1]["location"] == "/departments"
+    assert request(address, "GET", "/departments")[1]["location"] == "/login?next=/departments"
+    status, _, directory = request(address, "GET", "/departments", cookie=cookie)
+    assert status == 200 and page_path.encode() in directory
     status, _, body = request(address, "GET", page_path, cookie=cookie)
     assert status == 200 and "&lt;示例页面&gt;" in body.decode()
     csrf = re.search(rb'name="csrf" value="([a-f0-9]+)"', body).group(1).decode()
@@ -445,6 +448,7 @@ def verify(db, address, member, uploads):
     assert request(address, "GET", messages_path, cookie=cookie)[0] == 404
     assert request(address, "POST", messages_path, cookie=cookie, form=message_form(token))[0] == 404
     assert request(address, "GET", page_path, cookie=outsider_cookie)[0] == 404
+    assert page_path.encode() not in request(address, "GET", "/departments", cookie=outsider_cookie)[2]
     db.execute(
         "INSERT INTO oams.interface_access (owner_org_unit_id, slug, org_unit_id, can_read, can_base) VALUES (%s, 'example', %s, false, true)",
         (org, department),
@@ -455,6 +459,8 @@ def verify(db, address, member, uploads):
         (org, department),
     )
     assert request(address, "GET", page_path, cookie=outsider_cookie)[0] == 200
+    status, _, directory = request(address, "GET", "/departments", cookie=outsider_cookie)
+    assert status == 200 and page_path.encode() in directory
     outsider_csrf = hmac.digest(outsider_token.encode(), b"oams:interface-form:v1", "sha256").hex()
     assert request(address, "POST", page_path, cookie=outsider_cookie, form={**form, "csrf": outsider_csrf})[0] == 403
     assert db.execute("SELECT count(*) FROM oams.interface_entries WHERE interface_id = %s", (page,)).fetchone()[0] == 1
