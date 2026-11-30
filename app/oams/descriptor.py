@@ -1138,6 +1138,11 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
     if not isinstance(modules, list):
         return
 
+    # 保留原先顺序查找取首个同名字段的行为。重复字段已经由字段校验报告。
+    first_field_by_key = {}
+    for field in fields:
+        if isinstance(field, dict) and isinstance(key := field.get("key"), str):
+            first_field_by_key.setdefault(key, field)
     seen_keys: dict[str, str] = {}
     for module, path in _iter_modules(modules):
         declaration = _check_module_declaration(problems, module, path, seen_keys)
@@ -1233,8 +1238,7 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
         # plugin in examples/production-dept.yaml. The aggregate check below is the
         # one that actually guards summary correctness.
         for source in _checked_module_sources(problems, module, path, spec.layer, field_keys):
-            field = fields_by_key(fields, source)
-            map_to = field.get("map_to") if field else None
+            map_to = first_field_by_key.get(source, {}).get("map_to")
             if map_to in STANDARD_FIELD_VOCAB:
                 produced.add(map_to)
 
@@ -1253,13 +1257,6 @@ def _checked_module_sources(problems: _Problems, module: dict, path: str,
                          f"references unknown field {source!r}")
         else:
             yield source
-
-
-def fields_by_key(fields: list[dict], key: str) -> dict | None:
-    for field in fields:
-        if isinstance(field, dict) and field.get("key") == key:
-            return field
-    return None
 
 
 def _check_query_references(problems: _Problems, modules: Any,
