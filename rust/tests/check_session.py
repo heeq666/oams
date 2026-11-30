@@ -117,6 +117,27 @@ def verify(db, address, member, uploads):
     assert len(entry) == 1 and entry[0][1:] == ("样品确认", "done", "示例依据", member, {"status": "完成"})
     status, _, page_html = request(address, "GET", page_path, cookie=cookie)
     assert status == 200 and "<td>样品确认</td><td>完成</td><td>示例依据</td>" in page_html.decode()
+    blocked_page = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor)
+           SELECT org_unit_id, 'blocked-example', '阻塞填报示例', 'active', schema_version,
+                  descriptor || jsonb_build_object(
+                      'fields', jsonb_set(descriptor->'fields', '{1,options}', '["待办","完成","卡住"]')
+                          || '[{"key":"blocked_reason","map_to":"blocked_reason","type":"text"}]'::jsonb,
+                      'status_map', (descriptor->'status_map') || '{"卡住":"blocked"}'::jsonb)
+           FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""", (page,),
+    ).fetchone()[0]
+    blocked_path = f"/departments/{org}/{blocked_page}"
+    status, _, blocked_html = request(address, "GET", blocked_path, cookie=cookie)
+    assert status == 200 and b'name="blocked_reason"' in blocked_html
+    blocked_form = {**form, "status": "卡住"}
+    assert request(address, "POST", blocked_path, cookie=cookie, form=blocked_form)[0] == 400
+    assert request(address, "POST", blocked_path, cookie=cookie,
+                   form={**blocked_form, "blocked_reason": "等待样品"})[0] == 303
+    assert db.execute(
+        "SELECT status, blocked_reason FROM oams.interface_entries WHERE interface_id = %s", (blocked_page,),
+    ).fetchall() == [("blocked", "等待样品")]
+    status, _, blocked_html = request(address, "GET", blocked_path, cookie=cookie)
+    assert status == 200 and "阻塞原因：等待样品" in blocked_html.decode()
     assert db.execute(
         "SELECT actor_member_id FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface_entry.created'",
         (entry[0][0],),
