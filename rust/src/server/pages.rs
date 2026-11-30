@@ -96,7 +96,7 @@ pub(super) async fn published(
               AND requested.status IN ('active', 'archived')))
         SELECT p.name, p.descriptor, p.can_write, p.page_id, CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
             SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.reported_at DESC, entry.entry_id DESC)
-            FROM (SELECT e.entry_id, e.reported_at, e.title, COALESCE(e.extra->>'status', e.status) AS status, e.evidence, e.blocked_reason
+            FROM (SELECT e.entry_id, e.reported_at, e.title, COALESCE(e.extra->>'status', e.status) AS status, e.evidence, e.blocked_reason, e.progress_value
                   FROM oams.interface_entries e
                   JOIN oams.interfaces version ON version.interface_id = e.interface_id
                   JOIN oams.interfaces current_page ON current_page.interface_id = $3::text::uuid
@@ -123,7 +123,8 @@ pub(super) async fn published(
             let mut form = String::new();
             if can_write
                 && let Ok(descriptor) = serde_json::from_str(&descriptor)
-                && let Some((options, has_blocked_reason)) = simple_status_map(&descriptor)
+                && let Some((options, has_blocked_reason, has_progress)) =
+                    simple_status_map(&descriptor)
             {
                 form = format!(
                     "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label>标题 <input name=\"title\" required></label><label>状态 <select name=\"status\">",
@@ -138,6 +139,9 @@ pub(super) async fn published(
                 );
                 if has_blocked_reason {
                     form.push_str("<label>阻塞原因 <input name=\"blocked_reason\"></label>");
+                }
+                if has_progress {
+                    form.push_str("<label>完成进度（%） <input name=\"progress_value\" type=\"number\" min=\"0\" max=\"100\" step=\"1\"></label>");
                 }
                 form.push_str("<button>提交</button></form>");
             }
@@ -158,6 +162,7 @@ struct RecentRecord {
     status: Option<String>,
     evidence: Option<String>,
     blocked_reason: Option<String>,
+    progress_value: Option<i32>,
 }
 
 fn render_recent_records(records: &[RecentRecord]) -> String {
@@ -173,6 +178,9 @@ fn render_recent_records(records: &[RecentRecord]) -> String {
         html.push_str(&escape_text(record.title.as_deref().unwrap_or("—")));
         html.push_str("</td><td>");
         html.push_str(&escape_text(record.status.as_deref().unwrap_or("—")));
+        if let Some(progress) = record.progress_value {
+            html.push_str(&format!("<br>完成进度：{progress}%"));
+        }
         if let Some(reason) = record
             .blocked_reason
             .as_deref()
@@ -189,7 +197,7 @@ fn render_recent_records(records: &[RecentRecord]) -> String {
     html
 }
 
-fn simple_status_map(descriptor: &Value) -> Option<(&serde_json::Map<String, Value>, bool)> {
+fn simple_status_map(descriptor: &Value) -> Option<(&serde_json::Map<String, Value>, bool, bool)> {
     // 只接管已有定义中这个可验证的子集，其余页面继续由 Python 渲染和写入。
     let fields = descriptor.get("fields")?.as_array()?;
     let has_blocked_reason = fields.iter().any(|field| {
@@ -197,7 +205,12 @@ fn simple_status_map(descriptor: &Value) -> Option<(&serde_json::Map<String, Val
             && field["map_to"] == "blocked_reason"
             && field["type"] == "text"
     });
-    if fields.len() != 3 + usize::from(has_blocked_reason)
+    let has_progress = fields.iter().any(|field| {
+        field["key"] == "progress_value"
+            && field["map_to"] == "progress_value"
+            && matches!(field["type"].as_str(), Some("number" | "percent"))
+    });
+    if fields.len() != 3 + usize::from(has_blocked_reason) + usize::from(has_progress)
         || descriptor.get("schema_version")?.as_str()? != "0.2"
     {
         return None;
@@ -226,7 +239,7 @@ fn simple_status_map(descriptor: &Value) -> Option<(&serde_json::Map<String, Val
     {
         return None;
     }
-    Some((options, has_blocked_reason))
+    Some((options, has_blocked_reason, has_progress))
 }
 
 pub(super) fn csrf(token: &str, purpose: &[u8]) -> String {
@@ -244,6 +257,8 @@ pub(super) struct Submission {
     evidence: String,
     #[serde(default)]
     blocked_reason: String,
+    #[serde(default)]
+    progress_value: String,
 }
 
 pub(super) async fn submit(
@@ -302,7 +317,7 @@ async fn save(
     let Ok(descriptor) = serde_json::from_str(&descriptor) else {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY);
     };
-    let Some((options, has_blocked_reason)) = simple_status_map(&descriptor) else {
+    let Some((options, has_blocked_reason, has_progress)) = simple_status_map(&descriptor) else {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY);
     };
     let (title, evidence) = (input.title.trim(), input.evidence.trim());
@@ -316,14 +331,23 @@ async fn save(
     {
         return Ok(StatusCode::BAD_REQUEST);
     }
+    let progress = input.progress_value.trim();
+    let progress = if has_progress && !progress.is_empty() {
+        match progress.parse::<i32>() {
+            Ok(value @ 0..=100) => Some(value),
+            _ => return Ok(StatusCode::BAD_REQUEST),
+        }
+    } else {
+        None
+    };
     sqlx::query("WITH entry AS (
-        INSERT INTO oams.interface_entries (interface_id, title, status, evidence, reported_by, extra, blocked_reason)
-        VALUES ($1::text::uuid, $2, $3, $4, $5::text::uuid, jsonb_build_object('status', $6::text), $7)
+        INSERT INTO oams.interface_entries (interface_id, title, status, evidence, reported_by, extra, blocked_reason, progress_value)
+        VALUES ($1::text::uuid, $2, $3, $4, $5::text::uuid, jsonb_build_object('status', $6::text), $7, $8)
         RETURNING entry_id, title, status, note, evidence, reported_at
     ) INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
       SELECT $5::text::uuid, 'interface_entry.created', 'interface_entry', entry_id,
              '在部门页面填了一条「' || title || '」（正式）', to_jsonb(entry) FROM entry")
-        .bind(page).bind(title).bind(status).bind(evidence).bind(member).bind(department_status).bind(blocked_reason)
+        .bind(page).bind(title).bind(status).bind(evidence).bind(member).bind(department_status).bind(blocked_reason).bind(progress)
         .execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(StatusCode::SEE_OTHER)
