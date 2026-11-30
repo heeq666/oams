@@ -240,6 +240,32 @@ def verify(db, address, member):
         "SELECT actor_member_id, after_state->>'acting' FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface.rejected'",
         (own_pending,),
     ).fetchall() == [(outsider, "department")]
+    escalated = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id, slug, name, status, schema_version, descriptor)
+           VALUES (%s, 'escalate-example', '终审示例', 'pending', '0.2',
+                   '{"meta":{"visibility":"public"}}') RETURNING interface_id""",
+        (department,),
+    ).fetchone()[0]
+    escalate_path = f"/experimental/reviews/{escalated}/escalate"
+    plain_path = f"/experimental/reviews/{own_pending}/escalate"
+    db.execute("UPDATE oams.interfaces SET status='pending' WHERE interface_id=%s", (own_pending,))
+    assert request(address, "POST", plain_path, cookie=outsider_cookie, form=outside_review)[0] == 422
+    db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
+    try:
+        assert request(address, "POST", escalate_path, cookie=outsider_cookie, form=outside_review)[0] == 503
+        assert db.execute("SELECT review_stage FROM oams.interfaces WHERE interface_id=%s", (escalated,)).fetchone() == ("department",)
+    finally:
+        db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
+    assert request(address, "POST", escalate_path, cookie=outsider_cookie, form=outside_review)[0] == 204
+    assert request(address, "POST", escalate_path, cookie=outsider_cookie, form=outside_review)[0] == 404
+    assert db.execute(
+        "SELECT status, review_stage, reviewed_by FROM oams.interfaces WHERE interface_id=%s", (escalated,),
+    ).fetchone() == ("pending", "company", None)
+    assert db.execute(
+        "SELECT after_state FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.review_stage_passed'",
+        (escalated,),
+    ).fetchall() == [({"from": "department", "to": "company", "stage": "department",
+                     "version_no": 1, "acting": "department"},)]
     db.execute("UPDATE oams.interfaces SET status = 'draft' WHERE interface_id = %s", (page,))
     assert request(address, "GET", page_path, cookie=cookie)[0] == 404
     for _ in range(2):
