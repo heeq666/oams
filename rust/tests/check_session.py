@@ -226,6 +226,32 @@ def verify(db, address, member, uploads):
     for group_path in ai_groups:
         assert request(address, "POST", group_path, bearer=ai_token, payload=payload)[0] == 201
         assert request(address, "POST", group_path, bearer=stranger_ai, payload=payload)[0] == 404
+    image_send = {"agent_model": "oams-test", "client_msg_id": "image-retry",
+                  "image": {"filename": "folder/sent.png", "content_base64": base64.b64encode(png).decode()}}
+    assert request(address, "POST", ai_groups[0], bearer=stranger_ai, payload=image_send)[0] == 404
+    invalid_image = {**image_send, "image": {**image_send["image"], "content_base64": "invalid!"}}
+    assert request(address, "POST", ai_groups[0], bearer=ai_token, payload=invalid_image)[0] == 400
+    parked_uploads = uploads.with_name("uploads-parked")
+    uploads.rename(parked_uploads)
+    try:
+        uploads.touch()
+        assert request(address, "POST", ai_groups[0], bearer=ai_token, payload=image_send)[0] == 503
+        assert db.execute(
+            "SELECT count(*) FROM oams.collab_messages WHERE thread_id=%s AND client_msg_id='image-retry'",
+            (ai_groups[0].split('/')[-2],),
+        ).fetchone() == (0,)
+    finally:
+        uploads.unlink(missing_ok=True)
+        parked_uploads.rename(uploads)
+    for expected in (201, 200):
+        assert request(address, "POST", ai_groups[0], bearer=ai_token, payload=image_send)[0] == expected
+    sent = db.execute(
+        """SELECT f.file_id::text, f.filename, f.sha256 FROM oams.collab_message_files f
+           JOIN oams.collab_messages m USING (message_id) WHERE m.thread_id = %s AND m.client_msg_id = 'image-retry'""",
+        (ai_groups[0].split('/')[-2],),
+    ).fetchall()
+    assert len(sent) == 1 and sent[0][1:] == ("sent.png", hashlib.sha256(png).hexdigest())
+    sent_id = sent[0][0]
     assert request(address, "POST", ai_path, bearer=ai_token, payload={**payload, "agent_model": " "})[0] == 400
     assert request(address, "POST", ai_path, bearer=stranger_ai, payload=payload)[0] == 404
     assert request(address, "POST", ai_path, bearer=ai_token, payload={**payload, "reply_to_seq": 999})[0] == 400
@@ -396,7 +422,7 @@ def verify(db, address, member, uploads):
         assert "令牌无效" in body.decode() and invalid.encode() not in body
     db.execute("UPDATE oams.interfaces SET status = 'active' WHERE interface_id = %s", (page,))
     db.execute("UPDATE oams.collab_threads SET status = 'active' WHERE thread_id = %s", (thread,))
-    return page_path, issue()[0], str(page), str(escalated), str(thread), file_id, hashlib.sha256(png).hexdigest()
+    return page_path, issue()[0], str(page), str(escalated), str(thread), file_id, sent_id, hashlib.sha256(png).hexdigest()
 
 
 def main(pg_bin, server_path, legacy_schema=None):
@@ -472,7 +498,7 @@ from fastapi.testclient import TestClient
 from oams.api import app
 from oams.db import connection
 
-path, token, page, escalated, thread, file_id, image_digest = json.load(sys.stdin)
+path, token, page, escalated, thread, file_id, sent_id, image_digest = json.load(sys.stdin)
 client = TestClient(app, follow_redirects=False)
 response = client.post('/login', data={'token': token, 'next': path})
 assert response.status_code == 302 and response.headers['location'] == path
@@ -480,6 +506,8 @@ assert client.get(path).status_code == 200
 image = client.get(f'/collab/images/{file_id}')
 assert image.status_code == 200 and image.headers['content-type'] == 'image/png'
 assert hashlib.sha256(image.content).hexdigest() == image_digest
+sent = client.get(f'/collab/images/{sent_id}')
+assert sent.status_code == 200 and hashlib.sha256(sent.content).hexdigest() == image_digest
 messages = client.get(f'/v1/collab/threads/{thread}/messages', headers={'Authorization': f'Bearer {token}'})
 assert messages.status_code == 200
 assert [(row['seq'], row['reply_to_seq']) for row in messages.json()['messages']] == [(1, None), (2, 1), (3, None), (4, 2)]

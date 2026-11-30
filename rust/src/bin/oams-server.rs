@@ -57,7 +57,9 @@ fn router(pool: PgPool) -> Router {
         )
         .route(
             "/experimental/ai/collab/{kind}/{thread}/messages",
-            get(collab::ai_messages).post(collab::ai_send),
+            get(collab::ai_messages)
+                .post(collab::ai_send)
+                .layer(axum::extract::DefaultBodyLimit::max(7_100_000)),
         )
         .route(
             "/experimental/collab/{kind}/{thread}/messages",

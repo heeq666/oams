@@ -8,12 +8,13 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::Response,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use subtle::ConstantTimeEq;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Duration, Instant, sleep};
 
 const THREAD_ACCESS: &str = "
@@ -151,13 +152,9 @@ async fn read_image(
     {
         return private(StatusCode::NOT_FOUND);
     }
-    let directory = std::env::var_os("OAMS_UPLOAD_DIR")
-        .filter(|value| !value.is_empty())
-        .map_or_else(
-            || std::path::PathBuf::from(".local-uploads"),
-            std::path::PathBuf::from,
-        );
-    let Ok(source) = tokio::fs::File::open(directory.join(file.to_ascii_lowercase())).await else {
+    let Ok(source) =
+        tokio::fs::File::open(upload_directory().join(file.to_ascii_lowercase())).await
+    else {
         return private(StatusCode::NOT_FOUND);
     };
     let mut bytes = Vec::with_capacity(size as usize);
@@ -178,6 +175,15 @@ async fn read_image(
         ],
         bytes,
     ))
+}
+
+fn upload_directory() -> std::path::PathBuf {
+    std::env::var_os("OAMS_UPLOAD_DIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(
+            || std::path::PathBuf::from(".local-uploads"),
+            std::path::PathBuf::from,
+        )
 }
 
 #[derive(Deserialize)]
@@ -288,10 +294,74 @@ pub(super) struct MessageForm {
 
 #[derive(Deserialize)]
 pub(super) struct AgentMessage {
+    #[serde(default)]
     body: String,
     client_msg_id: Option<String>,
     agent_model: String,
     reply_to_seq: Option<i64>,
+    image: Option<ImageInput>,
+}
+
+#[derive(Deserialize)]
+struct ImageInput {
+    filename: String,
+    content_base64: String,
+}
+
+struct Attachment {
+    filename: String,
+    mime: &'static str,
+    bytes: Vec<u8>,
+}
+
+struct Outgoing<'a> {
+    body: &'a str,
+    key: Option<&'a str>,
+    model: Option<&'a str>,
+    reply_to_seq: Option<i64>,
+    attachment: Option<Attachment>,
+}
+
+impl ImageInput {
+    fn decode(self) -> Option<Attachment> {
+        const LIMIT: usize = 5 * 1024 * 1024;
+        if self.content_base64.len() > LIMIT.div_ceil(3) * 4 {
+            return None;
+        }
+        let bytes = STANDARD.decode(self.content_base64).ok()?;
+        if bytes.len() > LIMIT {
+            return None;
+        }
+        let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "image/png"
+        } else if bytes.starts_with(b"\xff\xd8\xff") {
+            "image/jpeg"
+        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            "image/webp"
+        } else {
+            return None;
+        };
+        let name: String = self
+            .filename
+            .trim()
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .collect();
+        let filename = name.trim_matches([' ', '.']);
+        let filename = if filename.is_empty() {
+            "凭证"
+        } else {
+            filename
+        };
+        Some(Attachment {
+            filename: filename.chars().take(120).collect(),
+            mime,
+            bytes,
+        })
+    }
 }
 
 pub(super) async fn ai_send(
@@ -307,14 +377,22 @@ pub(super) async fn ai_send(
     if model.is_empty() || model.chars().count() > 120 || model.chars().any(char::is_control) {
         return private(StatusCode::BAD_REQUEST);
     }
-    send_text(
+    let attachment = match input.image.map(ImageInput::decode) {
+        Some(Some(image)) => Some(image),
+        Some(None) => return private(StatusCode::BAD_REQUEST),
+        None => None,
+    };
+    send_message(
         &pool,
         (&kind, &thread),
         token,
-        &input.body,
-        input.client_msg_id.as_deref(),
-        Some(model),
-        input.reply_to_seq,
+        Outgoing {
+            body: &input.body,
+            key: input.client_msg_id.as_deref(),
+            model: Some(model),
+            reply_to_seq: input.reply_to_seq,
+            attachment,
+        },
     )
     .await
 }
@@ -335,39 +413,45 @@ pub(super) async fn send(
     if !bool::from(expected.as_bytes().ct_eq(input.csrf.as_bytes())) {
         return private(StatusCode::FORBIDDEN);
     }
-    send_text(
+    send_message(
         &pool,
         (&kind, &thread),
         token,
-        &input.body,
-        input.client_msg_id.as_deref(),
-        None,
-        input.reply_to_seq,
+        Outgoing {
+            body: &input.body,
+            key: input.client_msg_id.as_deref(),
+            model: None,
+            reply_to_seq: input.reply_to_seq,
+            attachment: None,
+        },
     )
     .await
 }
 
-async fn send_text(
+async fn send_message(
     pool: &PgPool,
     thread: (&str, &str),
     token: &str,
-    body: &str,
-    key: Option<&str>,
-    model: Option<&str>,
-    reply_to_seq: Option<i64>,
+    mut message: Outgoing<'_>,
 ) -> Response {
     if !canonical_uuid(thread.1) {
         return private(StatusCode::NOT_FOUND);
     }
-    let body = body.trim();
-    if body.is_empty() || body.chars().count() > 4000 || body.contains('\0') {
+    message.body = message.body.trim();
+    if (message.body.is_empty() && message.attachment.is_none())
+        || message.body.chars().count() > 4000
+        || message.body.contains('\0')
+    {
         return private(StatusCode::BAD_REQUEST);
     }
-    let key = key.map(str::trim).filter(|key| !key.is_empty());
-    if key.is_some_and(|key| key.chars().count() > 100 || key.contains('\0')) {
+    message.key = message.key.map(str::trim).filter(|key| !key.is_empty());
+    if message
+        .key
+        .is_some_and(|key| key.chars().count() > 100 || key.contains('\0'))
+    {
         return private(StatusCode::BAD_REQUEST);
     }
-    match store(pool, token, thread, body, key, model, reply_to_seq).await {
+    match store(pool, token, thread, message).await {
         Ok(Ok((status, seq))) => private((status, Json(json!({"seq": seq})))),
         Ok(Err(status)) => private(status),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
@@ -378,11 +462,15 @@ async fn store(
     pool: &PgPool,
     token: &str,
     (kind, thread): (&str, &str),
-    body: &str,
-    key: Option<&str>,
-    model: Option<&str>,
-    reply_to_seq: Option<i64>,
+    message: Outgoing<'_>,
 ) -> Result<Result<(StatusCode, i64), StatusCode>, sqlx::Error> {
+    let Outgoing {
+        body,
+        key,
+        model,
+        reply_to_seq,
+        attachment,
+    } = message;
     let mut tx = pool.begin().await?;
     // 先锁住会话，再用下一条语句读取序号，与 Python 的发送顺序一致。
     let ai_query = model.map(|_| ai_member_query(true));
@@ -421,13 +509,13 @@ async fn store(
             Ok(Err(StatusCode::CONFLICT))
         };
     }
-    let seq = sqlx::query_scalar::<_, i64>(
+    let inserted = sqlx::query_as::<_, (i64, String)>(
         "INSERT INTO oams.collab_messages (thread_id, seq, author_id, body, client_msg_id, author_kind, agent_model, reply_to_seq)
          SELECT $1::text::uuid, next.seq, $2::text::uuid, $3, $4, $5, $6, $7::bigint
          FROM (SELECT COALESCE(max(seq), 0) + 1 AS seq FROM oams.collab_messages WHERE thread_id = $1::text::uuid) next
          WHERE $7::bigint IS NULL OR EXISTS (
              SELECT 1 FROM oams.collab_messages WHERE thread_id = $1::text::uuid AND seq = $7
-         ) RETURNING seq",
+         ) RETURNING seq, message_id::text",
     )
     .bind(thread)
     .bind(member)
@@ -438,9 +526,36 @@ async fn store(
     .bind(reply_to_seq)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(seq) = seq else {
+    let Some((seq, message_id)) = inserted else {
         return Ok(Err(StatusCode::BAD_REQUEST));
     };
+    if let Some(image) = attachment {
+        let id = sqlx::query_scalar::<_, String>(
+            "INSERT INTO oams.collab_message_files (message_id, thread_id, filename, content_type, byte_size, sha256)
+             VALUES ($1::text::uuid, $2::text::uuid, $3, $4, $5, $6) RETURNING file_id::text",
+        ).bind(message_id).bind(thread).bind(image.filename).bind(image.mime)
+            .bind(image.bytes.len() as i32).bind(format!("{:x}", Sha256::digest(&image.bytes)))
+            .fetch_one(&mut *tx).await?;
+        let directory = upload_directory();
+        tokio::fs::create_dir_all(&directory).await?;
+        let path = directory.join(id);
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await?;
+        let result = async {
+            file.write_all(&image.bytes).await?;
+            file.sync_all().await
+        }
+        .await;
+        drop(file);
+        if let Err(error) = result {
+            let _ = tokio::fs::remove_file(path).await;
+            return Err(error.into());
+        }
+        // 提交结果不明确时保留文件，避免已提交的附件丢失。
+    }
     tx.commit().await?;
     Ok(Ok((StatusCode::CREATED, seq)))
 }
