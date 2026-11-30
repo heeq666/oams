@@ -1250,6 +1250,14 @@ response = client.post('/login', data={'token': token, 'next': path})
 assert response.status_code == 302 and response.headers['location'] == path
 assert client.get(path).status_code == 200
 assert client.get(blocked_path).status_code == 200
+pages = client.get('/v1/pages', params={'org_code': 'demo'})
+assert pages.status_code == 200 and pages.json()['org_unit_code'] == 'DEMO'
+listed = next(row for row in pages.json()['pages'] if row['slug'] == 'example')
+assert listed['interface_id'] == page and listed['status'] == 'active'
+definition = client.get(f'/v1/interfaces/{page}')
+assert definition.status_code == 200
+assert definition.json()['can_read'] and definition.json()['can_base']
+assert definition.json()['descriptor']['org_unit_code'] == 'DEMO'
 export = client.get('/departments/DEMO/pages/example/export')
 assert export.status_code == 200
 exported = list(csv.reader(io.StringIO(export.content.decode('utf-8-sig'))))
