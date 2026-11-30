@@ -129,15 +129,19 @@ pub(super) async fn preview(
     }
     let query = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}
-         SELECT i.name, i.version_no, i.descriptor::text, i.status = 'pending'
-        FROM oams.interfaces i CROSS JOIN member CROSS JOIN powers p
+         SELECT i.name, i.version_no, i.descriptor::text, i.status = 'pending',
+                COALESCE(reference.descriptor, live.descriptor)::text
+         FROM oams.interfaces i CROSS JOIN member CROSS JOIN powers p
+         LEFT JOIN oams.interfaces reference ON reference.interface_id = i.based_on AND i.status = 'pending'
+         LEFT JOIN oams.interfaces live ON live.org_unit_id = i.org_unit_id AND live.slug = i.slug
+             AND live.status = 'active' AND i.status = 'pending'
         WHERE i.interface_id = $2::text::uuid AND i.status IN ('pending', 'active')
           AND (p.admin OR (i.review_stage = 'company' AND p.company)
             OR (i.review_stage = 'department' AND p.department
                 AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))"
     );
-    let (name, version, definition, pending) =
-        match sqlx::query_as::<_, (String, i32, String, bool)>(&query)
+    let (name, version, definition, pending, reference) =
+        match sqlx::query_as::<_, (String, i32, String, bool, Option<String>)>(&query)
             .bind(digest(token))
             .bind(&page)
             .fetch_optional(&pool)
@@ -173,6 +177,19 @@ pub(super) async fn preview(
     }
     html.push_str("</dl>");
     if pending {
+        let headline = match reference {
+            Some(reference) => match serde_json::from_str(&reference) {
+                Ok(old) => {
+                    oams_descriptor::review::summarize_revision(&old, &definition).headline()
+                }
+                Err(_) => return private(StatusCode::UNPROCESSABLE_ENTITY),
+            },
+            None => "首版：没有可对比的在线版本，请按整页审核".to_owned(),
+        };
+        html.push_str(&format!(
+            "<section><h2>变更摘要</h2><p>{}</p></section>",
+            super::pages::escape_text(&headline)
+        ));
         let csrf = csrf(token, b"oams:review-form:v1");
         html.push_str(&format!(
             "<section><h2>审核决定</h2>\

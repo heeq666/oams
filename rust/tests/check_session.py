@@ -636,6 +636,8 @@ def verify(db, address, member, uploads):
                   descriptor || '{"name":"改版示例"}'::jsonb, version_no + 1
            FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""", (replacement,),
     ).fetchone()[0]
+    status, _, summary_html = request(address, "GET", f"/reviews/{changed}/preview", cookie=outsider_cookie)
+    assert status == 200 and "1 处提示级变化" in summary_html.decode()
     status, headers, _ = request(address, "POST", f"/reviews/{changed}/approve",
                                   cookie=outsider_cookie, form=outside_review)
     assert status == 303 and headers["location"] == "/reviews?saved=approved"
