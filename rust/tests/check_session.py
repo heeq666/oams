@@ -22,7 +22,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
 import psycopg
 
@@ -969,6 +969,13 @@ def verify(db, address, member, uploads):
     assert request(address, "GET", export_path, cookie=outsider_cookie)[0] == 403
     status, headers, csv_body = request(address, "GET", export_path, cookie=f"oams_session={reading_token}")
     assert status == 200 and headers["content-type"] == "text/csv; charset=utf-8"
+    disposition = headers["content-disposition"]
+    assert disposition.startswith('attachment; filename="oams-export.csv"; filename*=UTF-8\'\'')
+    export_name = db.execute(
+        "SELECT name || '-' || to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYYMMDD') || '.csv' "
+        "FROM oams.interfaces WHERE interface_id=%s", (page,),
+    ).fetchone()[0]
+    assert unquote(disposition.split("UTF-8''", 1)[1]) == export_name
     exported = list(csv.reader(io.StringIO(csv_body.decode("utf-8-sig"))))
     assert exported[0] == ["title", "status", "evidence", "上报时间", "填报方式", "记录编号"]
     assert {row[0] for row in exported[1:]} == {"样品确认", "旧版正式记录", "草稿不显示"}

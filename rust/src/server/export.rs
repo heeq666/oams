@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 const PAGE: &str = "
-SELECT i.interface_id::text, o.org_code, i.name, i.descriptor::text, m.member_id::text
+SELECT i.interface_id::text, o.org_code, i.name, i.descriptor::text, m.member_id::text,
+       to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYYMMDD')
 FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id) CROSS JOIN member m
 WHERE o.status='active' AND (CASE WHEN $4 THEN o.org_unit_id::text=lower($2) ELSE o.org_code=$2 END)
   AND i.slug=$3 AND i.status <> 'archived'
@@ -52,14 +53,11 @@ pub(super) async fn download(
         return private(StatusCode::UNAUTHORIZED);
     };
     match build(&pool, token, org.trim(), &slug).await {
-        Ok(Some(csv)) => private((
+        Ok(Some((filename, csv))) => private((
             [
-                (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-                (
-                    header::CONTENT_DISPOSITION,
-                    "attachment; filename=\"oams-export.csv\"",
-                ),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+                (header::CONTENT_DISPOSITION, attachment_name(&filename)),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
             ],
             csv,
         )),
@@ -73,20 +71,21 @@ async fn build(
     token: &str,
     org: &str,
     slug: &str,
-) -> Result<Option<String>, sqlx::Error> {
+) -> Result<Option<(String, String)>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await?;
     let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{PAGE}");
-    type ExportPage = (String, String, String, String, String);
-    let Some((page, org_code, name, definition, member)) = sqlx::query_as::<_, ExportPage>(&query)
-        .bind(digest(token))
-        .bind(org)
-        .bind(slug)
-        .bind(canonical_uuid(org))
-        .fetch_optional(&mut *tx)
-        .await?
+    type ExportPage = (String, String, String, String, String, String);
+    let Some((page, org_code, name, definition, member, date)) =
+        sqlx::query_as::<_, ExportPage>(&query)
+            .bind(digest(token))
+            .bind(org)
+            .bind(slug)
+            .bind(canonical_uuid(org))
+            .fetch_optional(&mut *tx)
+            .await?
     else {
         return Ok(None);
     };
@@ -139,21 +138,27 @@ async fn build(
         .await?;
     for row in &rows {
         let entry = parse(row)?;
+        let status = fields
+            .iter()
+            .filter(|(_, _, target)| *target == "status")
+            .find_map(|(key, _, _)| {
+                entry["extra"][*key]
+                    .as_str()
+                    .filter(|word| !word.is_empty())
+            })
+            .unwrap_or_else(|| match entry["status"].as_str().unwrap_or_default() {
+                "planned" => "未开始",
+                "in_progress" => "进行中",
+                "blocked" => "阻塞",
+                "done" => "已完成",
+                "cancelled" => "已取消",
+                other => other,
+            });
         let mut line: Vec<_> = fields
             .iter()
             .map(|(key, _, target)| {
                 if *target == "status" {
-                    return entry["extra"][*key]
-                        .as_str()
-                        .filter(|word| !word.is_empty())
-                        .unwrap_or_else(|| match entry["status"].as_str().unwrap_or_default() {
-                            "planned" => "未开始",
-                            "in_progress" => "进行中",
-                            "blocked" => "阻塞",
-                            "done" => "已完成",
-                            other => other,
-                        })
-                        .to_owned();
+                    return status.to_owned();
                 }
                 let value = if matches!(
                     *target,
@@ -190,7 +195,13 @@ async fn build(
         .bind(member).bind(page).bind(format!("导出「{name}」的条目 {} 行", rows.len()))
         .bind(audit.to_string()).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Some(csv))
+    Ok(Some((format!("{name}-{date}.csv"), csv)))
+}
+
+fn attachment_name(filename: &str) -> String {
+    let encoded: String = url::form_urlencoded::byte_serialize(filename.as_bytes()).collect();
+    let encoded = encoded.replace('+', "%20").replace('*', "%2A");
+    format!("attachment; filename=\"oams-export.csv\"; filename*=UTF-8''{encoded}")
 }
 
 fn parse(raw: &str) -> Result<Value, sqlx::Error> {
@@ -219,7 +230,15 @@ fn csv_line<'a>(csv: &mut String, cells: impl IntoIterator<Item = &'a str>) {
 
 #[cfg(test)]
 mod tests {
-    use super::csv_line;
+    use super::{attachment_name, csv_line};
+
+    #[test]
+    fn encodes_download_filename_for_the_header() {
+        assert_eq!(
+            attachment_name("样品 *+.csv"),
+            "attachment; filename=\"oams-export.csv\"; filename*=UTF-8''%E6%A0%B7%E5%93%81%20%2A%2B.csv"
+        );
+    }
 
     #[test]
     fn quotes_text_and_neutralizes_formula_prefixes() {
