@@ -2,6 +2,8 @@
 
 import base64
 import asyncio
+import csv
+import io
 import hashlib
 import hmac
 import http.client
@@ -901,6 +903,37 @@ def verify(db, address, member, uploads):
     assert status == 200 and "样品确认" in page_html.decode()
     assert "草稿不显示" not in page_html.decode() and "撤回不显示" not in page_html.decode()
     assert "旧版正式记录" in page_html.decode() and "其他部门记录" not in page_html.decode()
+    export_path = "/departments/DEMO/pages/example/export"
+    assert request(address, "GET", export_path, cookie=outsider_cookie)[0] == 403
+    status, headers, csv_body = request(address, "GET", export_path, cookie=f"oams_session={reading_token}")
+    assert status == 200 and headers["content-type"] == "text/csv; charset=utf-8"
+    exported = list(csv.reader(io.StringIO(csv_body.decode("utf-8-sig"))))
+    assert exported[0] == ["title", "status", "evidence", "上报时间", "填报方式", "记录编号"]
+    assert {row[0] for row in exported[1:]} == {"样品确认", "旧版正式记录", "草稿不显示"}
+    assert next(row for row in exported[1:] if row[0] == "样品确认")[1:3] == ["完成", "示例依据"]
+    assert db.execute(
+        "SELECT after_state->>'rows' FROM oams.workforce_audit_events WHERE subject_id=%s AND event_type='interface.entries_exported'",
+        (page,),
+    ).fetchall() == [("3",)]
+    db.execute("REVOKE INSERT ON oams.workforce_audit_events FROM oams_rust_verify")
+    try:
+        status, headers, _ = request(address, "GET", export_path, cookie=f"oams_session={reading_token}")
+        assert status == 503 and "content-disposition" not in headers
+    finally:
+        db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
+    guarded_key = db.execute(
+        "SELECT field_key FROM oams.sensitive_field_registry WHERE requires_explicit_grant ORDER BY field_key LIMIT 1",
+    ).fetchone()[0]
+    original_definition = db.execute("SELECT descriptor FROM oams.interfaces WHERE interface_id=%s", (page,)).fetchone()[0]
+    guarded_definition = {**original_definition, "fields": [*original_definition["fields"],
+        {"key": guarded_key + "_test", "label": "示例保密列", "map_to": "display_only"}]}
+    try:
+        db.execute("UPDATE oams.interfaces SET descriptor=%s WHERE interface_id=%s",
+                   (psycopg.types.json.Jsonb(guarded_definition), page))
+        assert request(address, "GET", export_path, cookie=f"oams_session={reading_token}")[0] == 403
+    finally:
+        db.execute("UPDATE oams.interfaces SET descriptor=%s WHERE interface_id=%s",
+                   (psycopg.types.json.Jsonb(original_definition), page))
     db.execute("UPDATE oams.collab_threads SET status = 'active' WHERE thread_id = %s", (thread,))
     return (page_path, reading_token, str(page), str(escalated), str(thread), file_id,
             sent_id, hashlib.sha256(png).hexdigest(), blocked_path, str(blocked_page))

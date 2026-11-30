@@ -5,6 +5,8 @@ use std::{env, net::SocketAddr, process::ExitCode, time::Duration};
 
 #[path = "../server/collab.rs"]
 mod collab;
+#[path = "../server/export.rs"]
+mod export;
 #[path = "../server/pages.rs"]
 mod pages;
 #[path = "../server/reviews.rs"]
@@ -48,6 +50,10 @@ fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
         .route("/departments", get(pages::directory))
+        .route(
+            "/departments/{org}/pages/{slug}/export",
+            get(export::download),
+        )
         .route(
             "/departments/{org}/new",
             get(reviews::new_draft_form).post(reviews::create_draft),
