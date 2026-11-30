@@ -73,7 +73,7 @@ pub(super) fn check(document: &Map<String, Value>, problems: &mut Vec<Value>) {
     }
 }
 
-fn truthy(value: &Value) -> bool {
+pub(crate) fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(value) => *value,

@@ -808,8 +808,6 @@ def validate_module_tree(modules: list[dict]) -> list[str]:
                         f"[{MODULE_NOT_WHITELISTED}] {path}: type 'custom' was retired in "
                         f"schema 0.2; compose registered containers instead"
                     )
-                elif mtype in MODULE_REGISTRY:
-                    problems.append(f"[{MODULE_NOT_WHITELISTED}] {path}: type {mtype!r} is malformed")
                 else:
                     problems.append(
                         f"[{MODULE_NOT_WHITELISTED}] {path}: type {mtype!r} is not a registered "

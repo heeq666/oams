@@ -10,7 +10,15 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
-from oams import descriptor
+from oams import descriptor, modules as module_rules
+
+MODULE_TREE_MESSAGES = (
+    "must be a list of module objects", "must contain at least one module",
+    "module must be an object", "was retired in schema", "is not a registered module",
+    "exceeds the limit of", ".params: must be an object", "container may only carry",
+    "a container must not reference data", "a container must not carry literal text",
+    "cannot hold children; only containers can",
+)
 
 
 class Issues(descriptor._Problems):
@@ -31,6 +39,12 @@ def expected(document):
     descriptor._check_actions(problems, document)
     descriptor._check_operations(problems, document)
     descriptor._check_v01_only_legacy(problems, document, version)
+    if version != "0.1":
+        for message in module_rules.validate_module_tree(document.get("modules")):
+            if any(fragment in message for fragment in MODULE_TREE_MESSAGES):
+                code, detail = message.split("] ", 1)
+                path, _ = detail.split(": ", 1)
+                problems.append([code[1:], path])
     return problems
 
 
@@ -48,6 +62,15 @@ def cases():
                   {"key": "", "children": None}]
         for version in ("0.1", "0.2"):
             yield f"{path.name} {version} nested", dict(page, schema_version=version, modules=nested)
+        leaf = {"key": "leaf", "type": "note_block"}
+        card = {"type": "card", "children": [leaf]}
+        for tree in (None, [], {}, [{"type": []}], [leaf | {"children": [card]}],
+                     [card | {"params": []}], [card | {"children": "invalid"}],
+                     [card | {"source_fields": ["title"], "params": {"text": "示例"}}],
+                     [{"type": "columns", "children": [{"type": "grid", "children": [card]}]}],
+                     [{"type": "tabs", "children": [{"type": "grid", "children": [card]}]}],
+                     [{"type": kind} for kind in module_rules.MODULE_REGISTRY]):
+            yield f"{path.name} modules {tree!r}", dict(page, schema_version="0.2", modules=tree)
         for positions in (None, [], {}, "DESIGN_LEAD", False, ["DESIGN_LEAD"]):
             yield f"{path.name} positions {positions!r}", dict(page, position_codes=positions)
         field = {"key": "subject", "label": "标题", "example": "样品", "type": "text",

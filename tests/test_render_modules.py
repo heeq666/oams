@@ -223,6 +223,14 @@ def test_registry_is_the_frozen_table():
     assert set(known_module_keys()) == set(MODULE_REGISTRY)
 
 
+def test_module_tree_reports_non_string_type_as_unregistered():
+    from oams.modules import validate_module_tree
+
+    problems = validate_module_tree([{"key": "broken", "type": []}])
+    assert len(problems) == 1
+    assert problems[0].startswith("[MODULE_NOT_WHITELISTED] modules[broken]:")
+
+
 def test_no_registered_module_is_missing_a_template():
     missing = [key for key in ALL_KEYS if not render.has_template(key)]
     assert missing == []

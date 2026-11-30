@@ -2,6 +2,7 @@ use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
 mod fields;
+mod modules;
 
 const VERSIONS: [&str; 2] = ["0.1", "0.2"];
 const REQUIRED_KEYS: [&str; 9] = [
@@ -78,8 +79,21 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
             }
         }
         check_legacy_modules(object.get("modules"), "modules", &mut problems);
+    } else {
+        modules::check(object.get("modules"), &mut problems);
     }
     problems
+}
+
+pub(crate) fn module_path(prefix: &str, node: &Map<String, Value>, index: usize) -> String {
+    match node
+        .get("key")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty())
+    {
+        Some(key) => format!("{prefix}[{key}]"),
+        None => format!("{prefix}[#{index}]"),
+    }
 }
 
 fn check_legacy_modules(modules: Option<&Value>, prefix: &str, problems: &mut Vec<Value>) {
@@ -90,14 +104,7 @@ fn check_legacy_modules(modules: Option<&Value>, prefix: &str, problems: &mut Ve
         let Some(node) = node.as_object() else {
             continue;
         };
-        let label = node
-            .get("key")
-            .and_then(Value::as_str)
-            .filter(|key| !key.is_empty());
-        let path = match label {
-            Some(key) => format!("{prefix}[{key}]"),
-            None => format!("{prefix}[#{index}]"),
-        };
+        let path = module_path(prefix, node, index);
         for key in ["children", "module_version"] {
             if node.contains_key(key) {
                 problems.push(json!(["DATA_RULE_VIOLATION", format!("{path}.{key}")]));

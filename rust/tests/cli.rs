@@ -26,7 +26,10 @@ fn responds_once_per_document() {
         "\n",
     ));
     assert!(output.status.success());
-    assert_eq!(output.stdout, b"[\"NOT_OBJECT\"]\n[]\n");
+    assert_eq!(
+        output.stdout,
+        b"[\"NOT_OBJECT\"]\n[[\"MODULE_NOT_WHITELISTED\",\"modules\"]]\n"
+    );
 }
 
 #[test]
