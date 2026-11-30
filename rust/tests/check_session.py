@@ -308,7 +308,7 @@ def verify(db, address, member):
         assert status == 200 and "set-cookie" not in headers
         assert "令牌无效" in body.decode() and invalid.encode() not in body
     db.execute("UPDATE oams.interfaces SET status = 'active' WHERE interface_id = %s", (page,))
-    return page_path, issue()[0], str(page)
+    return page_path, issue()[0], str(page), str(escalated)
 
 
 def main(pg_bin, server_path, legacy_schema=None):
@@ -381,12 +381,21 @@ from fastapi.testclient import TestClient
 from oams.api import app
 from oams.db import connection
 
-path, token, page = json.load(sys.stdin)
+path, token, page, escalated = json.load(sys.stdin)
 client = TestClient(app, follow_redirects=False)
 response = client.post('/login', data={'token': token, 'next': path})
 assert response.status_code == 302 and response.headers['location'] == path
 assert client.get(path).status_code == 200
+review_csrf = hmac.digest(token.encode(), b'oams:review-form:v1', 'sha256').hex()
+decision = client.post(f'/reviews/{escalated}/approve', data={'csrf': review_csrf, 'note': '同意发布'})
+assert decision.status_code == 303 and decision.headers['location'] == '/reviews?saved=approved'
 with connection() as db:
+    activated = db.execute('''SELECT status, visibility, review_stage, descriptor->'meta'->'review'->>'reviewed_by' AS signer
+        FROM oams.interfaces WHERE interface_id = %s''', (escalated,)).fetchone()
+    assert activated == {'status': 'active', 'visibility': 'public', 'review_stage': 'company', 'signer': 'ADMIN001'}
+    audits = db.execute('''SELECT event_type FROM oams.workforce_audit_events WHERE subject_id = %s
+        ORDER BY occurred_at''', (escalated,)).fetchall()
+    assert [row['event_type'] for row in audits] == ['interface.review_stage_passed', 'interface.approved']
     rows = db.execute('SELECT title, status, evidence, extra FROM oams.interface_entries WHERE interface_id = %s', (page,)).fetchall()
     assert rows == [{'title': '样品确认', 'status': 'done', 'evidence': '示例依据', 'extra': {'status': '完成'}}]
 csrf = hmac.digest(token.encode(), b'oams:interface-form:v1', 'sha256').hex()
