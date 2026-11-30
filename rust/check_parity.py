@@ -23,12 +23,13 @@ def expected(document):
         assert descriptor.validate_descriptor(document) == ["descriptor must be a JSON object"]
         return ["NOT_OBJECT"]
     problems = Issues(coded=True)
-    descriptor._check_schema_version(problems, document.get("schema_version"))
+    version = descriptor._check_schema_version(problems, document.get("schema_version"))
     descriptor._check_required_keys(problems, document)
     descriptor._check_department(problems, document, None, None)
     descriptor._check_status_map(problems, document)
     descriptor._check_actions(problems, document)
     descriptor._check_operations(problems, document)
+    descriptor._check_v01_only_legacy(problems, document, version)
     return problems
 
 
@@ -42,6 +43,10 @@ def cases():
             yield f"{path.name} without {key}", {k: v for k, v in page.items() if k != key}
         for version in ("0.1", "0.2", "0.3", 0.2, None, [], {}):
             yield f"{path.name} version {version!r}", dict(page, schema_version=version)
+        nested = [{"key": "root", "children": [False, {"module_version": "1.0"}]},
+                  {"key": "", "children": None}]
+        for version in ("0.1", "0.2"):
+            yield f"{path.name} {version} nested", dict(page, schema_version=version, modules=nested)
         for positions in (None, [], {}, "DESIGN_LEAD", False, ["DESIGN_LEAD"]):
             yield f"{path.name} positions {positions!r}", dict(page, position_codes=positions)
         for mapping in ({}, [], "done", None, {"测试": "done"},

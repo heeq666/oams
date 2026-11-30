@@ -17,6 +17,13 @@ const STATUSES: [&str; 4] = ["planned", "in_progress", "blocked", "done"];
 const ACTION_LIMIT: usize = 8;
 const OPERATION_LIMIT: usize = 8;
 const OPERATION_TYPE: &str = "create_work_item";
+const CURRENT_ONLY_KEYS: [&str; 5] = [
+    "capabilities",
+    "metrics",
+    "entry_edit",
+    "queries",
+    "operations",
+];
 
 /// 检查文档结构、状态映射和记录流转声明，供迁移对照使用。
 pub fn check_structure(document: &Value) -> Vec<Value> {
@@ -61,7 +68,40 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
     }
     check_actions(object.get("actions"), status_map, &mut problems);
     check_operations(object.get("operations"), &mut problems);
+    if object.get("schema_version").and_then(Value::as_str) == Some("0.1") {
+        for key in CURRENT_ONLY_KEYS {
+            if object.contains_key(key) {
+                problems.push(json!(["DATA_RULE_VIOLATION", key]));
+            }
+        }
+        check_legacy_modules(object.get("modules"), "modules", &mut problems);
+    }
     problems
+}
+
+fn check_legacy_modules(modules: Option<&Value>, prefix: &str, problems: &mut Vec<Value>) {
+    let Some(nodes) = modules.and_then(Value::as_array) else {
+        return;
+    };
+    for (index, node) in nodes.iter().enumerate() {
+        let Some(node) = node.as_object() else {
+            continue;
+        };
+        let label = node
+            .get("key")
+            .and_then(Value::as_str)
+            .filter(|key| !key.is_empty());
+        let path = match label {
+            Some(key) => format!("{prefix}[{key}]"),
+            None => format!("{prefix}[#{index}]"),
+        };
+        for key in ["children", "module_version"] {
+            if node.contains_key(key) {
+                problems.push(json!(["DATA_RULE_VIOLATION", format!("{path}.{key}")]));
+            }
+        }
+        check_legacy_modules(node.get("children"), &format!("{path}.children"), problems);
+    }
 }
 
 fn check_operations(operations: Option<&Value>, problems: &mut Vec<Value>) {
