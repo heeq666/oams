@@ -141,7 +141,7 @@ pub(super) async fn published(
               AND requested.status IN ('active', 'archived')))
         SELECT p.name, p.descriptor, p.can_write, p.page_id, CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
             SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.reported_at DESC, entry.entry_id DESC)
-            FROM (SELECT e.entry_id, e.reported_at, e.title, COALESCE(e.extra->>status_field.key, e.extra->>'status', e.status) AS status, e.evidence, e.blocked_reason, e.progress_value
+            FROM (SELECT e.entry_id, e.reported_at, e.title, COALESCE(e.extra->>status_field.key, e.extra->>'status', e.status) AS status, e.evidence, e.blocked_reason, e.progress_value, e.note
                   FROM oams.interface_entries e
                   JOIN oams.interfaces version ON version.interface_id = e.interface_id
                   LEFT JOIN LATERAL (
@@ -196,6 +196,11 @@ pub(super) async fn published(
                 if let Some(key) = fields.progress {
                     form.push_str(&format!("<label>完成进度（%） <input name=\"{key}\" type=\"number\" min=\"0\" max=\"100\" step=\"1\"></label>"));
                 }
+                if let Some(key) = fields.note {
+                    form.push_str(&format!(
+                        "<label>备注 <textarea name=\"{key}\"></textarea></label>"
+                    ));
+                }
                 form.push_str("<button>提交</button></form>");
             }
             private(Html(format!(
@@ -216,6 +221,7 @@ struct RecentRecord {
     evidence: Option<String>,
     blocked_reason: Option<String>,
     progress_value: Option<i32>,
+    note: Option<String>,
 }
 
 fn render_recent_records(records: &[RecentRecord]) -> String {
@@ -244,6 +250,10 @@ fn render_recent_records(records: &[RecentRecord]) -> String {
         }
         html.push_str("</td><td>");
         html.push_str(&escape_text(record.evidence.as_deref().unwrap_or("—")));
+        if let Some(note) = record.note.as_deref().filter(|note| !note.is_empty()) {
+            html.push_str("<br>备注：");
+            html.push_str(&escape_text(note));
+        }
         html.push_str("</td></tr>");
     }
     html.push_str("</tbody></table></section>");
@@ -256,6 +266,7 @@ struct ProgressForm<'a> {
     evidence: &'a str,
     blocked_reason: Option<&'a str>,
     progress: Option<&'a str>,
+    note: Option<&'a str>,
     options: &'a serde_json::Map<String, Value>,
     ordered_options: Vec<&'a str>,
 }
@@ -284,7 +295,7 @@ fn progress_form(descriptor: &Value) -> Option<ProgressForm<'_>> {
             || !keys.insert(key)
             || !matches!(
                 (target, field.get("type")?.as_str()?),
-                ("title" | "evidence" | "blocked_reason", "text")
+                ("title" | "evidence" | "blocked_reason" | "note", "text")
                     | ("status", "enum")
                     | ("progress_value", "number" | "percent")
             )
@@ -319,6 +330,7 @@ fn progress_form(descriptor: &Value) -> Option<ProgressForm<'_>> {
         evidence: key("evidence")?,
         blocked_reason,
         progress: key("progress_value"),
+        note: key("note"),
         options,
         ordered_options,
     })
@@ -420,15 +432,23 @@ async fn save(
     } else {
         None
     };
+    let note = fields.note.map(value).filter(|note| !note.is_empty());
+    if [Some(title), Some(evidence), blocked_reason, note]
+        .into_iter()
+        .flatten()
+        .any(|text| text.contains('\0'))
+    {
+        return Ok(StatusCode::BAD_REQUEST);
+    }
     sqlx::query("WITH entry AS (
-        INSERT INTO oams.interface_entries (interface_id, title, status, evidence, reported_by, extra, blocked_reason, progress_value)
-        VALUES ($1::text::uuid, $2, $3, $4, $5::text::uuid, jsonb_build_object($9::text, $6::text), $7, $8)
+        INSERT INTO oams.interface_entries (interface_id, title, status, evidence, reported_by, extra, blocked_reason, progress_value, note)
+        VALUES ($1::text::uuid, $2, $3, $4, $5::text::uuid, jsonb_build_object($9::text, $6::text), $7, $8, $10)
         RETURNING entry_id, title, status, note, evidence, reported_at
     ) INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
       SELECT $5::text::uuid, 'interface_entry.created', 'interface_entry', entry_id,
              '在部门页面填了一条「' || title || '」（正式）', to_jsonb(entry) FROM entry")
         .bind(page).bind(title).bind(status).bind(evidence).bind(member).bind(department_status).bind(blocked_reason).bind(progress)
-         .bind(fields.status).execute(&mut *tx).await?;
+         .bind(fields.status).bind(note).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(StatusCode::SEE_OTHER)
 }

@@ -125,7 +125,7 @@ def verify(db, address, member, uploads):
            SELECT org_unit_id, 'blocked-example', '阻塞填报示例', 'active', schema_version,
                   descriptor || jsonb_build_object(
                       'fields', jsonb_set(jsonb_set(descriptor->'fields', '{1,key}', '"stage"'), '{1,options}', '["待办","完成","卡住"]')
-                          || '[{"key":"blocked_reason","map_to":"blocked_reason","type":"text"},{"key":"progress_value","map_to":"progress_value","type":"percent"}]'::jsonb,
+                          || '[{"key":"blocked_reason","map_to":"blocked_reason","type":"text"},{"key":"progress_value","map_to":"progress_value","type":"percent"},{"key":"memo","map_to":"note","type":"text"}]'::jsonb,
                       'status_map', (descriptor->'status_map') || '{"卡住":"blocked"}'::jsonb)
            FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""", (page,),
     ).fetchone()[0]
@@ -141,13 +141,19 @@ def verify(db, address, member, uploads):
     assert request(address, "POST", blocked_path, cookie=cookie,
                    form={**with_reason, "progress_value": "101"})[0] == 400
     assert request(address, "POST", blocked_path, cookie=cookie,
-                   form={**with_reason, "progress_value": "45"})[0] == 303
+                   form={**with_reason, "progress_value": "45", "memo": "<复核中>"})[0] == 303
     assert db.execute(
         "SELECT status, blocked_reason, progress_value, extra FROM oams.interface_entries WHERE interface_id = %s", (blocked_page,),
     ).fetchall() == [("blocked", "等待样品", 45, {"stage": "卡住"})]
     status, _, blocked_html = request(address, "GET", blocked_path, cookie=cookie)
     assert status == 200 and "阻塞原因：等待样品" in blocked_html.decode()
     assert "完成进度：45%" in blocked_html.decode()
+    assert "备注：&lt;复核中&gt;" in blocked_html.decode()
+    assert db.execute(
+        """SELECT a.after_state->>'note' FROM oams.workforce_audit_events a
+           JOIN oams.interface_entries e ON e.entry_id = a.subject_id
+           WHERE e.interface_id = %s AND a.event_type = 'interface_entry.created'""", (blocked_page,),
+    ).fetchall() == [("<复核中>",)]
     assert "<td>卡住<br>" in blocked_html.decode()
     assert db.execute(
         "SELECT actor_member_id FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface_entry.created'",
