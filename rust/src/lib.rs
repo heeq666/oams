@@ -1,0 +1,131 @@
+use serde_json::{Map, Value, json};
+use std::collections::HashSet;
+
+const VERSIONS: [&str; 2] = ["0.1", "0.2"];
+const REQUIRED_KEYS: [&str; 9] = [
+    "interface_id",
+    "name",
+    "org_unit_code",
+    "position_codes",
+    "modules",
+    "fields",
+    "status_map",
+    "rules",
+    "meta",
+];
+const STATUSES: [&str; 4] = ["planned", "in_progress", "blocked", "done"];
+const ACTION_LIMIT: usize = 8;
+
+/// 检查文档结构、状态映射和记录流转声明，供迁移对照使用。
+pub fn check_structure(document: &Value) -> Vec<Value> {
+    let Some(object) = document.as_object() else {
+        return vec![json!("NOT_OBJECT")];
+    };
+
+    let mut problems = Vec::new();
+    if !object
+        .get("schema_version")
+        .and_then(Value::as_str)
+        .is_some_and(|version| VERSIONS.contains(&version))
+    {
+        problems.push(json!(["DATA_RULE_VIOLATION", "schema_version"]));
+    }
+    for key in REQUIRED_KEYS {
+        if !object.contains_key(key) {
+            problems.push(json!(["DATA_RULE_VIOLATION", key]));
+        }
+    }
+    if !object
+        .get("position_codes")
+        .and_then(Value::as_array)
+        .is_some_and(|positions| !positions.is_empty())
+    {
+        problems.push(json!(["DATA_RULE_VIOLATION", "position_codes"]));
+    }
+
+    let status_map = object.get("status_map").and_then(Value::as_object);
+    match status_map {
+        Some(status_map) if !status_map.is_empty() => {
+            for (word, target) in status_map {
+                if !target
+                    .as_str()
+                    .is_some_and(|status| STATUSES.contains(&status))
+                {
+                    problems.push(json!(["STATUS_UNMAPPED", format!("status_map[{word}]")]));
+                }
+            }
+        }
+        _ => problems.push(json!(["STATUS_UNMAPPED", "status_map"])),
+    }
+    check_actions(object.get("actions"), status_map, &mut problems);
+    problems
+}
+
+fn check_actions(
+    actions: Option<&Value>,
+    status_map: Option<&Map<String, Value>>,
+    problems: &mut Vec<Value>,
+) {
+    let Some(actions) = actions.filter(|value| !value.is_null()) else {
+        return;
+    };
+    let Some(actions) = actions.as_array() else {
+        problems.push(json!(["DATA_RULE_VIOLATION", "actions"]));
+        return;
+    };
+    if actions.len() > ACTION_LIMIT {
+        problems.push(json!(["ACTION_TOO_MANY", "actions"]));
+    }
+    let known_word = |word: &str| status_map.is_some_and(|map| map.contains_key(word));
+    let mut seen = HashSet::new();
+    for (index, action) in actions.iter().enumerate() {
+        let mut issue = |code: &str, field: &str| {
+            problems.push(json!([code, format!("actions[{index}]{field}")]));
+        };
+        let Some(action) = action.as_object() else {
+            issue("DATA_RULE_VIOLATION", "");
+            continue;
+        };
+        match action.get("key").and_then(nonblank) {
+            None => issue("DATA_RULE_VIOLATION", ".key"),
+            Some(key) if !seen.insert(key) => issue("ACTION_DUPLICATE_KEY", ".key"),
+            Some(_) => {}
+        }
+        if action.get("label").and_then(nonblank).is_none() {
+            issue("DATA_RULE_VIOLATION", ".label");
+        }
+        let source = action.get("from").and_then(Value::as_array);
+        if !source.is_some_and(|words| {
+            !words.is_empty()
+                && words
+                    .iter()
+                    .all(|word| word.as_str().is_some_and(known_word))
+        }) {
+            issue("ACTION_UNKNOWN_STATE", ".from");
+        }
+        if !action
+            .get("to")
+            .and_then(Value::as_str)
+            .is_some_and(|target| {
+                !target.is_empty()
+                    && known_word(target)
+                    && !source
+                        .is_some_and(|words| words.iter().any(|word| word.as_str() == Some(target)))
+            })
+        {
+            issue("ACTION_UNKNOWN_STATE", ".to");
+        }
+        if action.get("note").is_some_and(|value| !value.is_boolean()) {
+            issue("DATA_RULE_VIOLATION", ".note");
+        }
+    }
+}
+
+fn nonblank(value: &Value) -> Option<&str> {
+    // Python 的 str.strip() 也把 U+001C–001F 算作空白。
+    value.as_str().filter(|text| {
+        !text
+            .trim_matches(|ch: char| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch))
+            .is_empty()
+    })
+}

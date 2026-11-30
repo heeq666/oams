@@ -1,0 +1,78 @@
+"""Compare the Rust structural checks against the current Python rules."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+
+from oams import descriptor
+
+
+class Issues(descriptor._Problems):
+    def add(self, code, path, message):
+        self.append([code, path])
+
+
+def expected(document):
+    if not isinstance(document, dict):
+        assert descriptor.validate_descriptor(document) == ["descriptor must be a JSON object"]
+        return ["NOT_OBJECT"]
+    problems = Issues(coded=True)
+    descriptor._check_schema_version(problems, document.get("schema_version"))
+    descriptor._check_required_keys(problems, document)
+    descriptor._check_department(problems, document, None, None)
+    descriptor._check_status_map(problems, document)
+    descriptor._check_actions(problems, document)
+    return problems
+
+
+def cases():
+    for value in (None, [], 1, True, "页面", {}):
+        yield repr(value), value
+    for path in sorted((ROOT / "examples").glob("*.yaml")):
+        page = yaml.safe_load(path.read_text(encoding="utf-8"))
+        yield path.name, page
+        for key in ("schema_version", *descriptor.REQUIRED_TOP_LEVEL_KEYS):
+            yield f"{path.name} without {key}", {k: v for k, v in page.items() if k != key}
+        for version in ("0.1", "0.2", "0.3", 0.2, None, [], {}):
+            yield f"{path.name} version {version!r}", dict(page, schema_version=version)
+        for positions in (None, [], {}, "DESIGN_LEAD", False, ["DESIGN_LEAD"]):
+            yield f"{path.name} positions {positions!r}", dict(page, position_codes=positions)
+        for mapping in ({}, [], "done", None, {"测试": "done"},
+                        {"乙": None, "甲": [], "丙": True, "丁": "unknown", "通过": "done"}):
+            yield f"{path.name} mapping {mapping!r}", dict(page, status_map=mapping)
+        statuses = {"待处理": "planned", "完成": "done"}
+        action = {"key": "complete", "label": "完成", "from": ["待处理"], "to": "完成"}
+        for actions in (None, {}, [], [False], [action], [action, action], [action] * 9,
+                        [dict(action, key="\x1c", label="\u3000", note=None)],
+                        [dict(action, **{"from": ["未登记"], "to": "未登记"})],
+                        [dict(action, **{"from": ["完成", 0], "to": "完成"})]):
+            yield f"{path.name} actions {actions!r}", dict(page, status_map=statuses, actions=actions)
+
+
+def main(binary):
+    samples = list(cases())
+    result = subprocess.run(
+        [str(Path(binary).resolve()), "check-structure"],
+        input="".join(json.dumps(document) + "\n" for _, document in samples),
+        encoding="utf-8", capture_output=True, check=True,
+    )
+    outputs = result.stdout.splitlines()
+    if len(outputs) != len(samples):
+        raise SystemExit(f"预期 {len(samples)} 条结果，实际 {len(outputs)} 条")
+    for (label, document), line in zip(samples, outputs, strict=True):
+        actual, reference = json.loads(line), expected(document)
+        if sorted(actual, key=repr) != sorted(reference, key=repr):
+            raise SystemExit(f"{label}: Rust {actual!r} / Python {reference!r}")
+    print(f"{len(samples)} 个输入的结构问题代码和位置与 Python 一致")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("用法：python rust/check_parity.py <Rust 程序路径>")
+    main(sys.argv[1])

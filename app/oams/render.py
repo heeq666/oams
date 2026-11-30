@@ -1330,7 +1330,7 @@ def sub_list_state(module: dict | None = None) -> dict | None:
         return None
     node = module if isinstance(module, dict) and module.get("type") == "sub_list" else None
     if node is None:
-        for candidate in _walk_modules(state.descriptor.get("modules") or []):
+        for candidate in _iter_render_modules(state.descriptor.get("modules") or []):
             if candidate.get("type") == "sub_list":
                 node = candidate
                 break
@@ -1355,12 +1355,12 @@ def sub_list_state(module: dict | None = None) -> dict | None:
             "rows": rows[:max_rows], "max_rows": max_rows, "columns": columns}
 
 
-def _walk_modules(nodes):
+def _iter_render_modules(nodes):
     for node in nodes if isinstance(nodes, list) else []:
         if not isinstance(node, dict):
             continue
         yield node
-        yield from _walk_modules(node.get("children"))
+        yield from _iter_render_modules(node.get("children"))
 
 
 def page_records() -> dict | None:

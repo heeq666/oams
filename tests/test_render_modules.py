@@ -195,6 +195,19 @@ def one(key: str) -> dict:
     return page(MODULES[key])
 
 
+def test_sub_list_state_finds_nested_module_when_no_module_is_passed():
+    descriptor = page({"type": "card", "children": [MODULES["sub_list"]]})
+    state = render._RenderState(
+        descriptor=descriptor, values={"line_items": [{"item": "样品"}]}, aggregates={},
+        mode="readonly", fields_by_key={}, key_by_standard={}, status_words=(), seen_fields={},
+    )
+    token = render._STATE.set(state)
+    try:
+        assert render.sub_list_state()["rows"] == [{"item": "样品"}]
+    finally:
+        render._STATE.reset(token)
+
+
 ALL_KEYS = sorted(MODULE_REGISTRY)
 BY_LAYER = [(key, get_module(key).layer) for key in ALL_KEYS]
 
