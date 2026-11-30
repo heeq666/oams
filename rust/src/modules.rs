@@ -220,6 +220,7 @@ fn check_declarations<'a>(
             match kind {
                 "page_nav" => check_navigation(node, &path, problems),
                 "tabs" => check_tabs(node, &path, prefix == "modules", problems),
+                "embed_frame" => check_embed(nested, &path, problems),
                 _ => {}
             }
             if kind == "steps"
@@ -658,6 +659,58 @@ fn check_notices(
                 status_map,
                 problems,
             );
+        }
+    }
+}
+
+fn check_embed(
+    params: Option<&serde_json::Map<String, Value>>,
+    path: &str,
+    problems: &mut Vec<Value>,
+) {
+    let Some(params) = params else { return };
+    let trim = |value: &Value| {
+        value
+            .as_str()
+            .map(|text| text.trim_matches(super::python_whitespace).to_owned())
+    };
+    let mut issue = |name| {
+        problems.push(json!([
+            "DATA_RULE_VIOLATION",
+            format!("{path}.params.{name}")
+        ]))
+    };
+    if let Some(raw) = params.get("url").filter(|value| !value.is_null()) {
+        let valid = trim(raw).is_some_and(|text| {
+            text.get(..8)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+                && !text
+                    .chars()
+                    .any(|ch| super::python_whitespace(ch) || ch < '\u{20}' || ch == '\\')
+                && url::Url::parse(&text).is_ok_and(|parsed| {
+                    parsed.has_host() && parsed.username().is_empty() && parsed.password().is_none()
+                })
+        });
+        if !valid {
+            issue("url");
+        }
+    }
+    if params
+        .get("title")
+        .and_then(Value::as_str)
+        .is_some_and(|text| text.chars().count() > 40)
+    {
+        issue("title");
+    }
+    if let Some(tint) = params.get("tint").filter(|value| !value.is_null()) {
+        let valid = trim(tint).is_some_and(|text| {
+            matches!(text.as_str(), "light" | "subtle" | "dark")
+                || text.strip_prefix('#').is_some_and(|hex| {
+                    hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+        });
+        if !valid {
+            issue("tint");
         }
     }
 }

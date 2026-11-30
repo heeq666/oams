@@ -708,6 +708,7 @@ dependencies = [
  "sqlx",
  "subtle",
  "tokio",
+ "url",
 ]
 
 [[package]]

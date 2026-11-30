@@ -64,6 +64,7 @@ def expected(document):
         if isinstance(status, dict):
             words.update(status)
         descriptor._check_notices(problems, document.get("modules"), fields, words)
+        descriptor._check_embeds(problems, document.get("modules"))
         for module, path in descriptor._iter_modules(document.get("modules")):
             declaration = descriptor._check_module_declaration(problems, module, path, seen)
             if declaration is not None:
@@ -75,6 +76,11 @@ def expected(document):
 
 
 def cases():
+    for address in (None, "https://example.com/app", "https://[::1]:8443/app", "https://[::1", "http://example.com", "//example.com", "https://name@example.com", "https://example.com/a b", 23):
+        for tint in (None, "light", "#abcdef", "#abc"):
+            yield f"embed {address!r} {tint!r}", {"schema_version": "0.2", "modules": [
+                {"key": "embed", "type": "embed_frame", "params": {"url": address, "title": "标题" * 21, "tint": tint}},
+            ]}
     for params in ({}, {"field": "qty", "age_hours": 24}, {"field": "missing", "op": "wrong"},
                    {"field": "qty", "op": "lt", "value": 5, "text": "共 {count} 条"},
                    {"age_hours": 24, "text": "待跟进", "status_in": ["待办", "done", "\u3000", 3, "不存在"]}):

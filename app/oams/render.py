@@ -935,7 +935,10 @@ def embed_address_problem(raw: Any) -> str:
     url = raw.strip()
     if any(ch.isspace() or ord(ch) < 0x20 for ch in url):
         return "嵌入地址里不能有空格或换行"
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "嵌入地址要以 https:// 开头"
     if parts.scheme.lower() != "https" or not parts.netloc or parts.username or parts.password:
         return "嵌入地址要以 https:// 开头"
     return ""
