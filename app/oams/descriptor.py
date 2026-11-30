@@ -1232,19 +1232,27 @@ def _check_modules_v02(problems: _Problems, modules: Any, fields: list[dict],
         # progress (map_to=percent); refusing those would reject the reference
         # plugin in examples/production-dept.yaml. The aggregate check below is the
         # one that actually guards summary correctness.
-        sources = [] if spec.layer == "container" else (module.get("source_fields") or [])
-        if not isinstance(sources, list):
-            problems.add("FIELD_UNMAPPED", f"{path}.source_fields", "must be a list of field keys")
-            sources = []
-        for source in sources:
-            if source not in field_keys:
-                problems.add("FIELD_UNMAPPED", f"{path}.source_fields",
-                             f"references unknown field {source!r}")
-                continue
+        for source in _checked_module_sources(problems, module, path, spec.layer, field_keys):
             field = fields_by_key(fields, source)
             map_to = field.get("map_to") if field else None
             if map_to in STANDARD_FIELD_VOCAB:
                 produced.add(map_to)
+
+
+def _checked_module_sources(problems: _Problems, module: dict, path: str,
+                            layer: str, field_keys: set[str]):
+    if layer == "container":
+        return
+    sources = module.get("source_fields") or []
+    if not isinstance(sources, list):
+        problems.add("FIELD_UNMAPPED", f"{path}.source_fields", "must be a list of field keys")
+        return
+    for source in sources:
+        if not isinstance(source, str) or source not in field_keys:
+            problems.add("FIELD_UNMAPPED", f"{path}.source_fields",
+                         f"references unknown field {source!r}")
+        else:
+            yield source
 
 
 def fields_by_key(fields: list[dict], key: str) -> dict | None:

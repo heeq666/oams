@@ -43,7 +43,11 @@ def expected(document):
             problems.append([code[1:], path])
         seen = {}
         for module, path in descriptor._iter_modules(document.get("modules")):
-            descriptor._check_module_declaration(problems, module, path, seen)
+            declaration = descriptor._check_module_declaration(problems, module, path, seen)
+            if declaration is not None:
+                spec, _ = declaration
+                for _ in descriptor._checked_module_sources(problems, module, path, spec.layer, field_keys):
+                    pass
     return problems
 
 
@@ -78,6 +82,9 @@ def cases():
         for version in ("0.1", "0.2"):
             yield f"{path.name} {version} nested", dict(page, schema_version=version, modules=nested)
         leaf = {"key": "leaf", "type": "note_block"}
+        for sources in (None, [], "unknown", ["unknown", [], "unknown"]):
+            yield f"{path.name} sources {sources!r}", dict(page, schema_version="0.2",
+                modules=[leaf | {"source_fields": sources}])
         card = {"type": "card", "children": [leaf]}
         for tree in (None, [], {}, [{"type": []}], [leaf | {"children": [card]}],
                      [leaf, leaf], [leaf | {"typo": "x", "params": {"other": 1}}],

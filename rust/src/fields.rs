@@ -6,6 +6,17 @@ const LEGACY_FIELDS: &str = "work_item_id title org_unit_id position_id status b
 const CURRENT_FIELDS: &str = "style_code skc_code color sku_code wave category brand designer style_position supplier_code material_code order_no count quantity amount percent ratio duration metric_value planned_at due_at completed_at reported_at status_since status sample_status approval_status title note evidence evidence_url image_url file work_item_id parent_ref blocked_reason needs_decision progress_value";
 const FIELD_TYPES: &str = "text number percent date enum link file member multi_enum money bool email phone auto_no relation";
 
+pub(super) fn declared_keys(document: &Map<String, Value>) -> HashSet<&str> {
+    document
+        .get("fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|field| field.get("key")?.as_str())
+        .filter(|key| !key.is_empty())
+        .collect()
+}
+
 pub(super) fn check(document: &Map<String, Value>, problems: &mut Vec<Value>) {
     let Some(fields) = document
         .get("fields")

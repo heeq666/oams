@@ -82,8 +82,9 @@ pub fn check_structure(document: &Value) -> Vec<Value> {
         }
         check_legacy_modules(object.get("modules"), "modules", &mut problems);
     } else {
-        queries::check(object, &mut problems);
-        modules::check(object.get("modules"), &mut problems);
+        let field_keys = fields::declared_keys(object);
+        queries::check(object, &field_keys, &mut problems);
+        modules::check(object.get("modules"), &field_keys, &mut problems);
     }
     problems
 }

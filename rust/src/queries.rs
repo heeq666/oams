@@ -2,17 +2,13 @@ use super::{fields::truthy, is_declaration_key, module_path};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
-pub(super) fn check(document: &Map<String, Value>, problems: &mut Vec<Value>) {
+pub(super) fn check(
+    document: &Map<String, Value>,
+    field_keys: &HashSet<&str>,
+    problems: &mut Vec<Value>,
+) {
     let queries = document.get("queries").and_then(Value::as_object);
     if let Some(queries) = queries {
-        let field_keys: HashSet<_> = document
-            .get("fields")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|field| field.get("key")?.as_str())
-            .filter(|key| !key.is_empty())
-            .collect();
         for (key, query) in queries {
             let path = format!("queries[{key}]");
             if !is_declaration_key(key) {
@@ -22,7 +18,7 @@ pub(super) fn check(document: &Map<String, Value>, problems: &mut Vec<Value>) {
                 problems.push(json!(["DATA_RULE_VIOLATION", path]));
                 continue;
             };
-            check_definition(query, &path, &field_keys, problems);
+            check_definition(query, &path, field_keys, problems);
         }
     } else if document
         .get("queries")

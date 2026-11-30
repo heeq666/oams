@@ -13,11 +13,15 @@ fn contains(words: &str, word: &str) -> bool {
     words.split_ascii_whitespace().any(|item| item == word)
 }
 
-pub(super) fn check(modules: Option<&Value>, problems: &mut Vec<Value>) {
+pub(super) fn check(
+    modules: Option<&Value>,
+    field_keys: &HashSet<&str>,
+    problems: &mut Vec<Value>,
+) {
     match modules.and_then(Value::as_array) {
         Some(nodes) if !nodes.is_empty() => {
             walk(nodes, "modules", 0, problems);
-            check_declarations(nodes, "modules", &mut HashSet::new(), problems);
+            check_declarations(nodes, "modules", &mut HashSet::new(), field_keys, problems);
         }
         _ => problems.push(json!(["MODULE_NOT_WHITELISTED", "modules"])),
     }
@@ -107,6 +111,7 @@ fn check_declarations<'a>(
     nodes: &'a [Value],
     prefix: &str,
     seen: &mut HashSet<&'a str>,
+    field_keys: &HashSet<&str>,
     problems: &mut Vec<Value>,
 ) {
     for (index, node) in nodes.iter().enumerate() {
@@ -148,9 +153,31 @@ fn check_declarations<'a>(
             {
                 problems.push(json!(["DATA_RULE_VIOLATION", path]));
             }
+            if spec["layer"] != "container"
+                && let Some(sources) = node.get("source_fields").filter(|value| truthy(value))
+            {
+                let invalid = match sources.as_array() {
+                    Some(sources) => sources
+                        .iter()
+                        .filter(|source| {
+                            !source.as_str().is_some_and(|key| field_keys.contains(key))
+                        })
+                        .count(),
+                    None => 1,
+                };
+                for _ in 0..invalid {
+                    problems.push(json!(["FIELD_UNMAPPED", format!("{path}.source_fields")]));
+                }
+            }
         }
         if let Some(children) = node.get("children").and_then(Value::as_array) {
-            check_declarations(children, &format!("{path}.children"), seen, problems);
+            check_declarations(
+                children,
+                &format!("{path}.children"),
+                seen,
+                field_keys,
+                problems,
+            );
         }
     }
 }
