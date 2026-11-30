@@ -453,7 +453,8 @@ def verify(db, address, member, uploads):
     outside_review = {**review_form, "csrf": hmac.digest(outsider_token.encode(), review_purpose, "sha256").hex()}
     assert request(address, "POST", review_path, cookie=outsider_cookie, form=outside_review)[0] == 404
     assert request(address, "POST", review_path, cookie=cookie, form={**review_form, "csrf": csrf})[0] == 403
-    assert request(address, "POST", review_path, cookie=cookie, form=review_form)[0] == 204
+    status, headers, _ = request(address, "POST", review_path, cookie=cookie, form=review_form)
+    assert status == 303 and headers["location"] == "/reviews?saved=rejected"
     assert request(address, "POST", review_path, cookie=cookie, form=review_form)[0] == 404
     assert db.execute("SELECT status, review_stage, reviewed_by FROM oams.interfaces WHERE interface_id = %s", (pending,)).fetchone() == ("draft", "department", member)
     assert db.execute("SELECT after_state FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface.rejected'", (pending,)).fetchall() == [({"to": "draft", "review_code": "DATA_RULE_VIOLATION", "from_stage": "company", "acting": "company"},)]
@@ -474,7 +475,7 @@ def verify(db, address, member, uploads):
         assert db.execute("SELECT status FROM oams.interfaces WHERE interface_id = %s", (own_pending,)).fetchone() == ("pending",)
     finally:
         db.execute("GRANT INSERT ON oams.workforce_audit_events TO oams_rust_verify")
-    assert request(address, "POST", own_review_path, cookie=outsider_cookie, form=outside_review)[0] == 204
+    assert request(address, "POST", own_review_path, cookie=outsider_cookie, form=outside_review)[0] == 303
     assert db.execute(
         "SELECT actor_member_id, after_state->>'acting' FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface.rejected'",
         (own_pending,),
@@ -494,10 +495,14 @@ def verify(db, address, member, uploads):
     preview = f"/reviews/{public_first}/preview"
     assert preview.encode() in queue
     assert request(address, "GET", preview, cookie=outsider_cookie)[0] == 404
-    assert request(address, "GET", preview, cookie=cookie)[0] == 200
+    status, _, review_page = request(address, "GET", preview, cookie=cookie)
+    assert status == 200 and public_path.encode() in review_page
+    assert f"/reviews/{public_first}/reject".encode() in review_page
+    review_form["csrf"] = re.search(rb'name="csrf" value="([a-f0-9]+)"', review_page).group(1).decode()
     status, _, preview_html = request(address, "GET", f"/reviews/{page}/preview", cookie=cookie)
     assert status == 200 and "字段预览" in preview_html.decode()
     assert "样品确认" not in preview_html.decode()
+    assert b'action="/reviews/' not in preview_html
     assert request(address, "POST", public_path, cookie=outsider_cookie, form=outside_review)[0] == 404
     status, headers, _ = request(address, "POST", public_path, cookie=cookie, form=review_form)
     assert status == 303 and headers["location"] == "/reviews?saved=approved"

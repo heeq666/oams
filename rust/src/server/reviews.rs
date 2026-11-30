@@ -131,23 +131,24 @@ pub(super) async fn preview(
     }
     let query = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}
-        SELECT i.name, i.version_no, i.descriptor::text
+         SELECT i.name, i.version_no, i.descriptor::text, i.status = 'pending'
         FROM oams.interfaces i CROSS JOIN member CROSS JOIN powers p
         WHERE i.interface_id = $2::text::uuid AND i.status IN ('pending', 'active')
           AND (p.admin OR (i.review_stage = 'company' AND p.company)
             OR (i.review_stage = 'department' AND p.department
                 AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))"
     );
-    let (name, version, definition) = match sqlx::query_as::<_, (String, i32, String)>(&query)
-        .bind(digest(token))
-        .bind(page)
-        .fetch_optional(&pool)
-        .await
-    {
-        Ok(Some(row)) => row,
-        Ok(None) => return private(StatusCode::NOT_FOUND),
-        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
-    };
+    let (name, version, definition, pending) =
+        match sqlx::query_as::<_, (String, i32, String, bool)>(&query)
+            .bind(digest(token))
+            .bind(&page)
+            .fetch_optional(&pool)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => return private(StatusCode::NOT_FOUND),
+            Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+        };
     let Ok(definition) = serde_json::from_str::<serde_json::Value>(&definition) else {
         return private(StatusCode::UNPROCESSABLE_ENTITY);
     };
@@ -172,7 +173,22 @@ pub(super) async fn preview(
             super::pages::escape_text(&example)
         ));
     }
-    html.push_str("</dl></main></html>");
+    html.push_str("</dl>");
+    if pending {
+        let csrf = csrf(token, b"oams:review-form:v1");
+        html.push_str(&format!(
+            "<section><h2>审核决定</h2>\
+             <form method=\"post\" action=\"/reviews/{page}/approve\">\
+             <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+             <label>审核意见 <textarea name=\"note\"></textarea></label>\
+             <button type=\"submit\">通过</button></form>\
+             <form method=\"post\" action=\"/reviews/{page}/reject\">\
+             <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+             <label>退回原因 <textarea name=\"note\" required></textarea></label>\
+             <button type=\"submit\">退回</button></form></section>"
+        ));
+    }
+    html.push_str("</main></html>");
     private(Html(html))
 }
 
@@ -567,7 +583,9 @@ pub(super) async fn reject(
     .execute(&pool)
     .await
     {
-        Ok(result) if result.rows_affected() == 1 => private(StatusCode::NO_CONTENT),
+        Ok(result) if result.rows_affected() == 1 => {
+            private(Redirect::to("/reviews?saved=rejected"))
+        }
         Ok(_) => private(StatusCode::NOT_FOUND),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
