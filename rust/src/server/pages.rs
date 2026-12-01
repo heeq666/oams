@@ -6747,11 +6747,12 @@ mod tests {
             "https://nonexistent-oams.invalid/e".to_owned(),
         ])
         .await;
-        assert_eq!(results.get("https://example.com/"), Some(&true));
+        // 打不开的地址一定回 false；能打开的地址在有网时是 true，离线时也不会漏键。
         assert_eq!(
             results.get("https://nonexistent-oams.invalid/e"),
             Some(&false)
         );
+        assert!(results.contains_key("https://example.com/"));
     }
 
     #[test]
