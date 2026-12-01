@@ -345,6 +345,78 @@ def verify(db, address, member, uploads):
     first = request(address, "GET", list_path + "?f_stage=%E5%A4%84%E7%90%86%E4%B8%AD&page=0", cookie=cookie)[2].decode()
     assert first.count("第 1 / 2 页") == 1 and f'href="{kept_link}&page=2&show_mine=0"' in first
 
+    # 看板与记录详情：列序照声明、卡片点得进详情、金额与开关按展示口径念。
+    board_page = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id,slug,name,status,schema_version,descriptor)
+           VALUES (%s,'board-example','看板示例','active','0.2',%s) RETURNING interface_id""",
+        (org, psycopg.types.json.Jsonb({
+            "schema_version": "0.2", "name": "看板示例", "org_unit_code": "DEMO",
+            "modules": [
+                {"key": "board", "type": "board", "params": {
+                    "title": "进度看板", "group_by": "stage", "fields": ["amount", "urgent"]}},
+                {"key": "list", "type": "record_list", "params": {
+                    "title": "记录清单", "fields": ["title", "stage"]}},
+                {"key": "detail", "type": "record_detail", "params": {
+                    "title": "记录详情", "fields": ["title", "stage", "amount", "urgent", "owner"]}},
+            ],
+            "fields": [
+                {"key": "title", "map_to": "title", "type": "text"},
+                {"key": "stage", "map_to": "status", "type": "enum",
+                 "options": ["待办", "处理中", "已完成"]},
+                {"key": "amount", "type": "money", "params": {"currency": "CNY"}},
+                {"key": "urgent", "type": "bool"},
+                {"key": "owner", "type": "member"},
+            ],
+            "status_map": {"待办": "planned", "处理中": "in_progress", "已完成": "done"},
+            "meta": {"visibility": "department"},
+        })),
+    ).fetchone()[0]
+    board_path = f"/departments/{org}/{board_page}"
+    board_entries = [
+        ("看板甲", "planned", {"stage": "待办", "amount": "1234.5", "urgent": "true",
+                              "owner": str(member)}),
+        ("看板乙", "planned", {"stage": "待办"}),
+        ("看板丙", "planned", {"stage": "待办"}),
+        ("看板丁", "in_progress", {"stage": "处理中"}),
+        ("看板戊", "in_progress", {"stage": "处理中"}),
+        ("看板己", "done", {"stage": "已完成"}),
+        ("看板庚", "planned", {}),
+        ("看板辛", "planned", {"stage": "未配置词"}),
+    ]
+    board_ids = []
+    for index, (title, standard, extra) in enumerate(board_entries):
+        board_ids.append(db.execute(
+            """INSERT INTO oams.interface_entries (interface_id,title,status,reported_by,entry_mode,extra,reported_at)
+               VALUES (%s,%s,%s,%s,'live',%s::jsonb, now() + %s * interval '1 minute') RETURNING entry_id""",
+            (board_page, title, standard, member, json.dumps(extra), index),
+        ).fetchone()[0])
+    board_html = request(address, "GET", board_path, cookie=cookie)[2].decode()
+    columns = re.findall(r'data-state="([^"]+)".*?wh-board-col-count">(\d+)<', board_html, re.S)
+    # 状态字段空值时回填的是标准态，「看板庚」按 planned 反查回「待办」。
+    assert columns == [("待办", "4"), ("处理中", "2"), ("已完成", "1"), ("其他", "1")], columns
+    assert f'href="{board_path}?record={board_ids[0]}"' in board_html
+    assert "记录清单" in board_html and f'record={board_ids[0]}' in board_html
+    detail_html = request(address, "GET", f"{board_path}?record={board_ids[0]}", cookie=cookie)[2].decode()
+    assert "记录详情" in detail_html and "看板甲" in detail_html
+    assert "示例管理员" in detail_html, detail_html
+    assert "¥1,234.50" in detail_html, detail_html
+    assert "<dd>是</dd>" in detail_html, detail_html
+    assert "<dd>待办</dd>" in detail_html, detail_html
+    picked = request(address, "GET", f"{board_path}?record={uuid.uuid4()}", cookie=cookie)[2].decode()
+    assert "从列表点一条记录" in picked
+    empty_page = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id,slug,name,status,schema_version,descriptor)
+           SELECT org_unit_id,'detail-empty','空详情','active',schema_version,
+                  jsonb_build_object('schema_version',schema_version,'name','空详情','org_unit_code','DEMO',
+                      'fields',descriptor->'fields',
+                      'modules',jsonb_build_array(jsonb_build_object('type','record_detail',
+                          'params',jsonb_build_object('title','记录详情'))))
+           FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""",
+        (board_page,),
+    ).fetchone()[0]
+    empty_html = request(address, "GET", f"/departments/{org}/{empty_page}", cookie=cookie)[2].decode()
+    assert "这一页还没有记录。" in empty_html
+
     # 应用连接与签发：码认不了人，认人发生在人点允许那一刻，票不会活过人点那一下。
     from oams.mcp.live import LiveConfig, OamsLive
     all_scopes = ["entries:read:dept", "interfaces:draft", "entries:write", "interfaces:review",

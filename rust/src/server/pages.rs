@@ -1437,6 +1437,10 @@ fn find_node(descriptor: &Value, key: &str) -> Option<Value> {
 }
 
 fn find_record_list(descriptor: &Value) -> Option<Value> {
+    find_module(descriptor, "record_list")
+}
+
+fn find_module(descriptor: &Value, kind: &str) -> Option<Value> {
     use std::collections::VecDeque;
     let mut pending: VecDeque<Value> = descriptor
         .get("modules")
@@ -1444,7 +1448,7 @@ fn find_record_list(descriptor: &Value) -> Option<Value> {
         .map(|items| items.iter().cloned().collect())
         .unwrap_or_default();
     while let Some(candidate) = pending.pop_front() {
-        if candidate.get("type").and_then(Value::as_str) == Some("record_list") {
+        if candidate.get("type").and_then(Value::as_str) == Some(kind) {
             return Some(candidate);
         }
         if let Some(children) = candidate.get("children").and_then(Value::as_array) {
@@ -1867,7 +1871,7 @@ pub(super) async fn api_entries(
                     WHEN 'progress_value' THEN e.progress_value::text WHEN 'note' THEN e.note WHEN 'evidence' THEN e.evidence END,
                 e.extra->>(f->>'key')))
                 FROM jsonb_array_elements(active.descriptor->'fields') f
-                WHERE f ? 'key' AND f->>'map_to' <> 'display_only'), '{{}}'::jsonb)) AS row
+                WHERE f ? 'key'), '{{}}'::jsonb)) AS row
         FROM active JOIN oams.interface_entries e ON e.interface_id=active.interface_id AND e.status_entry='active'
         ORDER BY e.reported_at DESC,e.entry_id DESC LIMIT $3
     ) SELECT EXISTS(SELECT 1 FROM target), EXISTS(SELECT 1 FROM authorized),
@@ -2096,16 +2100,38 @@ pub(super) async fn published(
             let list_params = find_record_list(&descriptor)
                 .map(|node| node["params"].clone())
                 .unwrap_or(Value::Null);
+            let choices = load_choices(&pool, &org, &descriptor).await;
             let list_data = load_records(
                 &pool,
                 &page,
                 &member,
                 &descriptor,
-                &params,
-                &list_params,
-                token,
+                &ListRequest {
+                    params: &params,
+                    list_params: &list_params,
+                    token,
+                },
+                &choices,
             )
             .await;
+            let board = match find_module(&descriptor, "board") {
+                Some(node) => load_board(&pool, &page, &descriptor, &node, &choices).await,
+                None => None,
+            };
+            let detail = match find_module(&descriptor, "record_detail") {
+                Some(node) => Some(
+                    load_detail(
+                        &pool,
+                        &page,
+                        &descriptor,
+                        &node,
+                        params.get("record").map(String::as_str),
+                        &choices,
+                    )
+                    .await,
+                ),
+                None => None,
+            };
             let context = RenderContext {
                 org: &org,
                 page: &page,
@@ -2121,6 +2147,8 @@ pub(super) async fn published(
                 statuses: status_rows(&descriptor, &distribution, false),
                 sample: false,
                 records: list_data,
+                board,
+                detail,
             };
             let modules = render_modules(
                 descriptor["modules"].as_array().map_or(&[], Vec::as_slice),
@@ -2415,6 +2443,8 @@ struct RenderContext<'a> {
     statuses: Vec<StatusRow>,
     sample: bool,
     records: Option<RecordData>,
+    board: Option<BoardData>,
+    detail: Option<DetailState>,
 }
 
 type StatusGroup = (Option<String>, Option<String>, u64);
@@ -2560,6 +2590,12 @@ fn render_modules(
             }
             "record_list" if context.records.is_some() => {
                 render_record_list(context.records.as_ref().unwrap(), params, context)
+            }
+            "board" if context.board.is_some() => {
+                render_board(params, context.board.as_ref().unwrap(), context)
+            }
+            "record_detail" if context.detail.is_some() => {
+                render_record_detail(params, context.detail.as_ref().unwrap())
             }
             "tabs" => render_tabs(node, form, depth + 1, context)?,
             "page_nav" => render_page_nav(node, form, depth + 1, context)?,
@@ -3111,6 +3147,224 @@ fn record_size(params: &Value) -> u64 {
     params["page_size"].as_u64().unwrap_or(10).clamp(5, 50)
 }
 
+/// 看板最多取多少条：多出来的那一条只用来判断「还有更多」。
+const BOARD_LIMIT: u64 = 200;
+const BOARD_OTHER: &str = "其他";
+const BOARD_BLANK: &str = "未填写";
+const STANDARD_STATUSES: [&str; 4] = ["planned", "in_progress", "blocked", "done"];
+
+/// 成员名单与关联记录候选：记录清单、详情、看板共用的展示口径。
+#[derive(Default)]
+struct FieldChoices {
+    members: HashMap<String, String>,
+    relations: HashMap<String, HashMap<String, String>>,
+}
+
+async fn load_choices(pool: &PgPool, org: &str, descriptor: &Value) -> FieldChoices {
+    let mut choices = FieldChoices::default();
+    let fields: Vec<&Value> = descriptor["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    if fields
+        .iter()
+        .any(|field| field["type"].as_str() == Some("member"))
+    {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT member_id::text, display_name FROM oams.workforce_members WHERE employment_status = 'active'",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        choices.members = rows.into_iter().collect();
+    }
+    for field in fields
+        .iter()
+        .filter(|field| field["type"].as_str() == Some("relation"))
+    {
+        let Some(key) = field["key"].as_str() else {
+            continue;
+        };
+        let Some(target) = field["params"]["target"].as_str() else {
+            continue;
+        };
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT e.entry_id::text, e.title FROM oams.interface_entries e
+             JOIN oams.interfaces i ON i.interface_id = e.interface_id
+             WHERE i.org_unit_id = $1::text::uuid AND i.slug = $2 AND i.status = 'active'
+               AND e.status_entry = 'active' AND e.entry_mode = 'live'
+             ORDER BY e.reported_at DESC, e.entry_id DESC LIMIT 200",
+        )
+        .bind(org)
+        .bind(target)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        choices
+            .relations
+            .insert(key.to_owned(), rows.into_iter().collect());
+    }
+    choices
+}
+
+/// 同一份展示口径：开关是／否、金额带符号、多选顿号、成员与关联出名字。
+fn display_text(field: &Value, raw: &str, choices: &FieldChoices) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    match field["type"].as_str().unwrap_or("text") {
+        "bool" => {
+            if raw == "true" {
+                "是".to_owned()
+            } else {
+                "否".to_owned()
+            }
+        }
+        "money" => money_text(field, raw),
+        "multi_enum" => raw
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("、"),
+        "member" => choices.members.get(raw).cloned().unwrap_or_default(),
+        "relation" => field["key"]
+            .as_str()
+            .and_then(|key| choices.relations.get(key))
+            .and_then(|targets| targets.get(raw))
+            .cloned()
+            .unwrap_or_default(),
+        _ => raw.to_owned(),
+    }
+}
+
+/// 金额写法：`¥1,200.00`；币种不认识就印代码，与 Python 的 `money_text` 同口径。
+fn money_text(field: &Value, raw: &str) -> String {
+    let text = raw.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    let currency = field["params"]["currency"].as_str().unwrap_or("CNY");
+    let Some(cents) = decimal_cents(text) else {
+        return text.to_owned();
+    };
+    let negative = cents < 0;
+    let cents = cents.unsigned_abs();
+    let whole = cents / 100;
+    let fraction = cents % 100;
+    let mut digits = whole.to_string();
+    let mut grouped = String::new();
+    while digits.len() > 3 {
+        let split = digits.len() - 3;
+        grouped.insert_str(0, &format!(",{}", &digits[split..]));
+        digits.truncate(split);
+    }
+    grouped.insert_str(0, &digits);
+    let sign = match currency {
+        "CNY" | "JPY" => "¥",
+        "USD" => "$",
+        "EUR" => "€",
+        "HKD" => "HK$",
+        "GBP" => "£",
+        _ => "",
+    };
+    let body = format!(
+        "{}{}.{:02}",
+        if negative { "-" } else { "" },
+        grouped,
+        fraction
+    );
+    if sign.is_empty() {
+        format!("{currency} {body}")
+    } else {
+        format!("{sign}{body}")
+    }
+}
+
+/// 十进制串换成「分」，四舍六入五取偶（与 Decimal 的 ROUND_HALF_EVEN 一致）。
+fn decimal_cents(text: &str) -> Option<i128> {
+    let mut chars = text.chars();
+    let negative = match chars.clone().next() {
+        Some('-') => {
+            chars.next();
+            true
+        }
+        Some('+') => {
+            chars.next();
+            false
+        }
+        _ => false,
+    };
+    let rest: String = chars.collect();
+    let (whole_text, fraction_text) = match rest.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (rest.as_str(), ""),
+    };
+    let whole_text = if whole_text.is_empty() {
+        "0"
+    } else {
+        whole_text
+    };
+    if !whole_text.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction_text.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole: i128 = whole_text.parse().ok()?;
+    let mut cents = whole.checked_mul(100)?;
+    let digits: Vec<u8> = fraction_text.bytes().map(|byte| byte - b'0').collect();
+    cents += digits.first().copied().unwrap_or(0) as i128 * 10;
+    cents += digits.get(1).copied().unwrap_or(0) as i128;
+    let round_up = match digits.get(2).copied() {
+        Some(5) => {
+            let tail = digits.get(3..).unwrap_or(&[]);
+            tail.iter().any(|digit| *digit != 0) || cents % 2 == 1
+        }
+        Some(digit) => digit > 5,
+        None => false,
+    };
+    if round_up {
+        cents += 1;
+    }
+    Some(if negative { -cents } else { cents })
+}
+
+/// 一条记录压成给人看的单元格：`(字段 key, 标签, 展示串)`。
+fn record_cells(
+    parsed: &Value,
+    keys: &[String],
+    labels: &[(String, String)],
+    by_key: &HashMap<String, &Value>,
+    choices: &FieldChoices,
+) -> Vec<(String, String, String)> {
+    keys.iter()
+        .map(|key| {
+            let label = labels
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| key.clone());
+            let raw = parsed[key].as_str().unwrap_or_default();
+            let text = match by_key.get(key) {
+                Some(field) => {
+                    let shown = display_text(field, raw, choices);
+                    if shown.is_empty()
+                        && !raw.is_empty()
+                        && matches!(field["type"].as_str(), Some("member" | "relation"))
+                    {
+                        "—".to_owned()
+                    } else {
+                        shown
+                    }
+                }
+                None => raw.to_owned(),
+            };
+            (key.clone(), label, text)
+        })
+        .collect()
+}
+
 fn record_order(sort: &str) -> &'static str {
     RECORD_SORTS
         .iter()
@@ -3120,16 +3374,24 @@ fn record_order(sort: &str) -> &'static str {
 }
 
 /// 整页口径的取数：本页启用版、active 条目、live 模式，筛选与搜索走白名单列。
+struct ListRequest<'a> {
+    params: &'a HashMap<String, String>,
+    list_params: &'a Value,
+    token: &'a str,
+}
+
 #[allow(clippy::manual_div_ceil)]
 async fn load_records(
     pool: &PgPool,
     active_id: &str,
     member: &str,
     descriptor: &Value,
-    params: &HashMap<String, String>,
-    list_params: &Value,
-    token: &str,
+    request: &ListRequest<'_>,
+    choices: &FieldChoices,
 ) -> Option<RecordData> {
+    let params = request.params;
+    let list_params = request.list_params;
+    let token = request.token;
     let fields = descriptor["fields"].as_array()?.clone();
     let fields_json = serde_json::to_string(&fields).ok()?;
     let by_key: HashMap<String, &Value> = fields
@@ -3256,7 +3518,7 @@ async fn load_records(
                         WHEN 'note' THEN e.note WHEN 'evidence' THEN e.evidence END,
                     e.extra->>(f->>'key')))
                     FROM jsonb_array_elements(${fields}::jsonb) f
-                    WHERE f ? 'key' AND f->>'map_to' <> 'display_only'), '{{}}')::text
+                    WHERE f ? 'key'), '{{}}')::text
          FROM oams.interface_entries e
          LEFT JOIN oams.workforce_members m ON m.member_id = e.reported_by
          LEFT JOIN LATERAL (SELECT field->>'key' AS key FROM jsonb_array_elements(
@@ -3318,20 +3580,8 @@ async fn load_records(
         .map(
             |(entry_id, reporter_by, reporter, reported_at, title, word, values)| {
                 let parsed = serde_json::from_str::<Value>(&values).unwrap_or(Value::Null);
-                let cells = shown_keys
-                    .iter()
-                    .map(|key| {
-                        let label = labels
-                            .iter()
-                            .find(|(name, _)| name == key)
-                            .map(|(_, label)| label.clone())
-                            .unwrap_or_else(|| key.clone());
-                        (
-                            key.clone(),
-                            label,
-                            parsed[key].as_str().unwrap_or_default().to_owned(),
-                        )
-                    })
+                let cells = record_cells(&parsed, &shown_keys, &labels, &by_key, choices)
+                    .into_iter()
                     .filter(|(_, _, text)| !text.is_empty())
                     .collect();
                 let buttons = actions
@@ -3426,6 +3676,405 @@ async fn load_records(
     })
 }
 
+struct BoardCard {
+    entry_id: String,
+    title: String,
+    reported_at: String,
+    values: Vec<(String, String, String)>,
+}
+
+struct BoardColumn {
+    key: String,
+    label: String,
+    count: u64,
+    cards: Vec<BoardCard>,
+}
+
+struct BoardData {
+    columns: Vec<BoardColumn>,
+    total: u64,
+    limit: u64,
+    truncated: bool,
+}
+
+fn field_label(field: &Value) -> String {
+    field["label"]
+        .as_str()
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| field["key"].as_str().unwrap_or_default())
+        .to_owned()
+}
+
+/// 看板分列的列序：状态按字段 `options`，枚举同样按 `options`。
+fn board_plan(descriptor: &Value, field: &Value) -> (bool, Vec<String>) {
+    if field["map_to"].as_str() == Some("status") {
+        let mut words: Vec<String> = field["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|option| !option.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        if let Some(mapping) = descriptor["status_map"].as_object() {
+            for word in mapping.keys() {
+                if !words.iter().any(|known| known == word) {
+                    words.push(word.clone());
+                }
+            }
+        }
+        (true, words)
+    } else {
+        (
+            false,
+            field["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+}
+
+/// 这条记录进哪一列：先对部门词/选项，再按标准态反查，最后是「其他 / 未填写」。
+fn board_column_name(
+    descriptor: &Value,
+    status_kind: bool,
+    word: &str,
+    standard: &str,
+    keys: &[String],
+) -> String {
+    if keys.iter().any(|key| key == word) {
+        return word.to_owned();
+    }
+    if status_kind {
+        if !word.is_empty() && !STANDARD_STATUSES.contains(&word) {
+            return BOARD_OTHER.to_owned();
+        }
+        let standard = if word.is_empty() { standard } else { word };
+        if let Some(mapping) = descriptor["status_map"].as_object() {
+            for (known, state) in mapping {
+                if state.as_str() == Some(standard) && keys.iter().any(|key| key == known) {
+                    return known.clone();
+                }
+            }
+        }
+        return if word.is_empty() {
+            BOARD_BLANK.to_owned()
+        } else {
+            BOARD_OTHER.to_owned()
+        };
+    }
+    if word.is_empty() {
+        BOARD_BLANK.to_owned()
+    } else {
+        BOARD_OTHER.to_owned()
+    }
+}
+
+async fn load_board(
+    pool: &PgPool,
+    active_id: &str,
+    descriptor: &Value,
+    node: &Value,
+    choices: &FieldChoices,
+) -> Option<BoardData> {
+    let mut params = node["params"].clone();
+    if let Some(key) = node["params"]["query_key"]
+        .as_str()
+        .filter(|key| !key.is_empty())
+        && let (Some(target), Some(query)) = (
+            params.as_object_mut(),
+            descriptor["queries"].get(key).and_then(Value::as_object),
+        )
+    {
+        for (name, value) in query {
+            target.insert(name.clone(), value.clone());
+        }
+    }
+    let fields = descriptor["fields"].as_array()?.clone();
+    let by_key: HashMap<String, &Value> = fields
+        .iter()
+        .filter(|field| field["key"].is_string())
+        .map(|field| (field["key"].as_str().unwrap_or_default().to_owned(), field))
+        .collect();
+    let group_by = params["group_by"].as_str().unwrap_or_default();
+    let Some(field) = by_key.get(group_by).copied() else {
+        return Some(BoardData {
+            columns: Vec::new(),
+            total: 0,
+            limit: BOARD_LIMIT,
+            truncated: false,
+        });
+    };
+    let (status_kind, words) = board_plan(descriptor, field);
+    let shown: Vec<&Value> = params["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|key| by_key.get(key).copied())
+        .collect();
+    let shown_keys: Vec<String> = shown
+        .iter()
+        .map(|field| field["key"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    let labels: Vec<(String, String)> = shown
+        .iter()
+        .map(|field| {
+            (
+                field["key"].as_str().unwrap_or_default().to_owned(),
+                field_label(field),
+            )
+        })
+        .collect();
+    let fields_json = serde_json::to_string(&fields).ok()?;
+    let rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT e.entry_id::text, e.title,
+                to_char(e.reported_at AT TIME ZONE 'Asia/Shanghai', 'MM-DD HH24:MI'),
+                COALESCE(e.extra->>$2, ''), e.status,
+                COALESCE((SELECT jsonb_object_agg(f->>'key', COALESCE(
+                    CASE f->>'map_to' WHEN 'title' THEN e.title WHEN 'status' THEN
+                        COALESCE(e.extra->>(f->>'key'), e.status)
+                        WHEN 'blocked_reason' THEN e.blocked_reason
+                        WHEN 'progress_value' THEN e.progress_value::text
+                        WHEN 'note' THEN e.note WHEN 'evidence' THEN e.evidence END,
+                    e.extra->>(f->>'key')))
+                    FROM jsonb_array_elements($3::jsonb) f
+                    WHERE f ? 'key'), '{}')::text
+         FROM oams.interface_entries e
+         WHERE e.interface_id = $1::text::uuid AND e.status_entry = 'active' AND e.entry_mode = 'live'
+         ORDER BY e.reported_at DESC, e.entry_id DESC LIMIT 201",
+    )
+    .bind(active_id)
+    .bind(group_by)
+    .bind(&fields_json)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let truncated = rows.len() as u64 > BOARD_LIMIT;
+    let mut columns: Vec<BoardColumn> = words
+        .iter()
+        .map(|word| BoardColumn {
+            key: word.clone(),
+            label: word.clone(),
+            count: 0,
+            cards: Vec::new(),
+        })
+        .collect();
+    let mut cards = 0u64;
+    for (entry_id, title, reported_at, word, standard, values) in
+        rows.into_iter().take(BOARD_LIMIT as usize)
+    {
+        let name = board_column_name(descriptor, status_kind, word.trim(), &standard, &words);
+        let index = match columns.iter().position(|column| column.key == name) {
+            Some(index) => index,
+            None => {
+                columns.push(BoardColumn {
+                    key: name.clone(),
+                    label: name.clone(),
+                    count: 0,
+                    cards: Vec::new(),
+                });
+                columns.len() - 1
+            }
+        };
+        let parsed = serde_json::from_str::<Value>(&values).unwrap_or(Value::Null);
+        let cells = record_cells(&parsed, &shown_keys, &labels, &by_key, choices)
+            .into_iter()
+            .take(2)
+            .collect();
+        columns[index].cards.push(BoardCard {
+            entry_id,
+            title,
+            reported_at,
+            values: cells,
+        });
+        columns[index].count += 1;
+        cards += 1;
+    }
+    // 「未填写 / 其他」排在最后，且只在真有记录时出现。
+    let mut ordered: Vec<BoardColumn> = Vec::new();
+    let mut blanks: Vec<BoardColumn> = Vec::new();
+    for column in columns {
+        if column.key == BOARD_BLANK || column.key == BOARD_OTHER {
+            if column.count > 0 {
+                blanks.push(column);
+            }
+        } else {
+            ordered.push(column);
+        }
+    }
+    ordered.extend(blanks);
+    let total = if truncated {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM oams.interface_entries e
+             WHERE e.interface_id = $1::text::uuid AND e.status_entry = 'active' AND e.entry_mode = 'live'",
+        )
+        .bind(active_id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(cards as i64) as u64
+    } else {
+        cards
+    };
+    Some(BoardData {
+        columns: ordered,
+        total,
+        limit: BOARD_LIMIT,
+        truncated,
+    })
+}
+
+/// 记录详情：选中一条就画它，没选就提示去列表点，整页还没记录时说人话。
+enum DetailState {
+    Record {
+        head: String,
+        reporter: String,
+        reported_at: String,
+        facts: Vec<(String, String)>,
+    },
+    Pick,
+    Empty,
+}
+
+async fn load_detail(
+    pool: &PgPool,
+    active_id: &str,
+    descriptor: &Value,
+    node: &Value,
+    record: Option<&str>,
+    choices: &FieldChoices,
+) -> DetailState {
+    let fields = descriptor["fields"].as_array().cloned().unwrap_or_default();
+    let by_key: HashMap<String, &Value> = fields
+        .iter()
+        .filter(|field| field["key"].is_string())
+        .map(|field| (field["key"].as_str().unwrap_or_default().to_owned(), field))
+        .collect();
+    let named: Vec<String> = node["params"]["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|key| by_key.contains_key(*key))
+        .map(str::to_owned)
+        .collect();
+    let keys: Vec<String> = if named.is_empty() {
+        fields
+            .iter()
+            .filter_map(|field| field["key"].as_str().map(str::to_owned))
+            .collect()
+    } else {
+        named
+    };
+    let labels: Vec<(String, String)> = keys
+        .iter()
+        .map(|key| {
+            let label = by_key
+                .get(key)
+                .map(|field| field_label(field))
+                .unwrap_or_else(|| key.clone());
+            (key.clone(), label)
+        })
+        .collect();
+    let wanted = record.filter(|id| canonical_uuid(id));
+    if let Some(wanted) = wanted {
+        let fields_json = serde_json::to_string(&fields).unwrap_or_else(|_| "[]".to_owned());
+        let found: Option<(String, String, String, String)> = sqlx::query_as(
+            "SELECT e.title, COALESCE(m.display_name, ''),
+                    to_char(e.reported_at AT TIME ZONE 'Asia/Shanghai', 'MM-DD HH24:MI'),
+                    COALESCE((SELECT jsonb_object_agg(f->>'key', COALESCE(
+                        CASE f->>'map_to' WHEN 'title' THEN e.title WHEN 'status' THEN
+                            COALESCE(e.extra->>(f->>'key'), e.status)
+                            WHEN 'blocked_reason' THEN e.blocked_reason
+                            WHEN 'progress_value' THEN e.progress_value::text
+                            WHEN 'note' THEN e.note WHEN 'evidence' THEN e.evidence END,
+                        e.extra->>(f->>'key')))
+                        FROM jsonb_array_elements($3::jsonb) f
+                        WHERE f ? 'key'), '{}')::text
+             FROM oams.interface_entries e
+             LEFT JOIN oams.workforce_members m ON m.member_id = e.reported_by
+             WHERE e.entry_id = $2::text::uuid AND e.interface_id = $1::text::uuid
+               AND e.status_entry = 'active'",
+        )
+        .bind(active_id)
+        .bind(wanted)
+        .bind(&fields_json)
+        .fetch_optional(pool)
+        .await
+        .unwrap_or(None);
+        if let Some((title, reporter, reported_at, values)) = found {
+            let parsed = serde_json::from_str::<Value>(&values).unwrap_or(Value::Null);
+            let title_key = keys
+                .iter()
+                .find(|key| {
+                    by_key
+                        .get(*key)
+                        .map(|field| field["map_to"].as_str() == Some("title"))
+                        .unwrap_or(false)
+                })
+                .cloned()
+                .or_else(|| keys.first().cloned());
+            let head = title_key
+                .as_deref()
+                .map(|key| display_text(by_key[key], parsed[key].as_str().unwrap_or(""), choices))
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| title.clone());
+            let facts = keys
+                .iter()
+                .zip(labels.iter())
+                .map(|(key, (_, label))| {
+                    let raw = parsed[key].as_str().unwrap_or_default();
+                    let text = match by_key.get(key) {
+                        Some(field) => {
+                            let shown = display_text(field, raw, choices);
+                            if shown.is_empty()
+                                && !raw.is_empty()
+                                && matches!(field["type"].as_str(), Some("member" | "relation"))
+                            {
+                                "—".to_owned()
+                            } else {
+                                shown
+                            }
+                        }
+                        None => raw.to_owned(),
+                    };
+                    (
+                        label.clone(),
+                        if text.is_empty() {
+                            "—".to_owned()
+                        } else {
+                            text
+                        },
+                    )
+                })
+                .collect();
+            return DetailState::Record {
+                head,
+                reporter,
+                reported_at,
+                facts,
+            };
+        }
+    }
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM oams.interface_entries e
+         WHERE e.interface_id = $1::text::uuid AND e.status_entry = 'active' AND e.entry_mode = 'live'",
+    )
+    .bind(active_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    if total == 0 {
+        DetailState::Empty
+    } else {
+        DetailState::Pick
+    }
+}
+
 fn record_link(params: &HashMap<String, String>, page: u64, show_mine: bool) -> String {
     let mut pairs: Vec<(String, String)> = params
         .iter()
@@ -3443,6 +4092,127 @@ fn record_link(params: &HashMap<String, String>, page: u64, show_mine: bool) -> 
         serializer.append_pair(&name, &value);
     }
     serializer.finish()
+}
+
+fn render_board(params: &Value, board: &BoardData, context: &RenderContext<'_>) -> String {
+    let mut html = String::from("<section class=\"wh-m wh-display wh-board\" data-type=\"board\">");
+    if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
+        html.push_str(&format!(
+            "<h4 class=\"wh-module-title\">{}</h4>",
+            escape_text(title)
+        ));
+    }
+    if board.columns.is_empty() {
+        html.push_str("<p class=\"wh-empty\">还没有记录。</p></section>");
+        return html;
+    }
+    html.push_str("<div class=\"wh-board-cols\">");
+    for column in &board.columns {
+        html.push_str(&format!(
+            "<section class=\"wh-board-col\" data-state=\"{}\"><header class=\"wh-board-col-head\"><span class=\"wh-board-col-name\">{}</span><span class=\"wh-board-col-count\">{}</span></header><div class=\"wh-board-cards\">",
+            escape_text(&column.key),
+            escape_text(&column.label),
+            column.count
+        ));
+        for card in &column.cards {
+            html.push_str(&format!(
+                "<a class=\"wh-board-card\" href=\"{}\"><span class=\"wh-board-card-title\">{}</span>",
+                escape_text(&record_href(context, &card.entry_id)),
+                escape_text(&card.title)
+            ));
+            if !card.values.is_empty() {
+                html.push_str("<span class=\"wh-board-card-fields\">");
+                for (_, label, text) in &card.values {
+                    html.push_str(&format!(
+                        "<span class=\"wh-board-card-field\"><span class=\"wh-board-card-key\">{}</span><span class=\"wh-board-card-value\">{}</span></span>",
+                        escape_text(label),
+                        escape_text(text)
+                    ));
+                }
+                html.push_str("</span>");
+            }
+            if !card.reported_at.is_empty() {
+                html.push_str(&format!(
+                    "<span class=\"wh-board-card-time\">{}</span>",
+                    escape_text(&card.reported_at)
+                ));
+            }
+            html.push_str("</a>");
+        }
+        if column.cards.is_empty() {
+            html.push_str("<p class=\"wh-board-empty\">没有</p>");
+        }
+        html.push_str("</div></section>");
+    }
+    html.push_str("</div>");
+    if board.truncated {
+        html.push_str(&format!(
+            "<p class=\"wh-board-note\">共 {} 条，仅列出最近 {} 条。</p>",
+            board.total, board.limit
+        ));
+    }
+    html.push_str("</section>");
+    html
+}
+
+fn render_record_detail(params: &Value, detail: &DetailState) -> String {
+    let mut html = String::from(
+        "<section class=\"wh-m wh-display wh-record-detail\" data-type=\"record_detail\">",
+    );
+    if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
+        html.push_str(&format!(
+            "<h4 class=\"wh-module-title\">{}</h4>",
+            escape_text(title)
+        ));
+    }
+    match detail {
+        DetailState::Record {
+            head,
+            reporter,
+            reported_at,
+            facts,
+        } => {
+            html.push_str(&format!(
+                "<div class=\"wh-record-detail-head\"><span class=\"wh-record-title\">{}</span><span class=\"wh-record-meta\"><span class=\"wh-record-who\">{}</span><span class=\"wh-record-when\">{}</span></span></div><dl class=\"wh-record-facts\">",
+                escape_text(head),
+                escape_text(reporter),
+                escape_text(reported_at)
+            ));
+            for (label, text) in facts {
+                html.push_str(&format!(
+                    "<div class=\"wh-record-fact\"><dt>{}</dt><dd>{}</dd></div>",
+                    escape_text(label),
+                    escape_text(text)
+                ));
+            }
+            html.push_str("</dl>");
+        }
+        DetailState::Empty => {
+            html.push_str("<p class=\"wh-empty\">这一页还没有记录。</p>");
+        }
+        DetailState::Pick => {
+            html.push_str("<p class=\"wh-empty\">从列表点一条记录，它的内容显示在这里。</p>");
+        }
+    }
+    html.push_str("</section>");
+    html
+}
+
+/// 点一行看详情：带着当前的页码、筛选与子页打开同一条记录。
+fn record_href(context: &RenderContext<'_>, entry_id: &str) -> String {
+    let mut pairs: Vec<(String, String)> = context
+        .query
+        .iter()
+        .filter(|(name, _)| name.as_str() != "record")
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    pairs.push(("record".to_owned(), entry_id.to_owned()));
+    pairs.sort();
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (name, value) in pairs {
+        serializer.append_pair(&name, &value);
+    }
+    format!("{}?{}", context.path, serializer.finish())
 }
 
 fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext) -> String {
@@ -3548,8 +4318,9 @@ fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext
                 .collect::<Vec<_>>()
                 .join("");
             format!(
-                "<li class=\"wh-record-item{}\"><div class=\"wh-record-row\"><span class=\"wh-record-main\"><span class=\"wh-record-title\">{}</span><span class=\"wh-record-fields\">{}</span></span><span class=\"wh-record-side\"><span class=\"wh-badge\">{}</span><span class=\"wh-record-meta\"><span>{}</span><span>{}</span></span></span></div><span class=\"wh-record-acts\">{}</span></li>",
+                "<li class=\"wh-record-item{}\"><a class=\"wh-record-row\" href=\"{}\"><span class=\"wh-record-main\"><span class=\"wh-record-title\">{}</span><span class=\"wh-record-fields\">{}</span></span><span class=\"wh-record-side\"><span class=\"wh-badge\">{}</span><span class=\"wh-record-meta\"><span>{}</span><span>{}</span></span></span></a><span class=\"wh-record-acts\">{}</span></li>",
                 if row.mine { " is-mine" } else { "" },
+                escape_text(&record_href(context, &row.entry_id)),
                 escape_text(&row.title),
                 cells,
                 escape_text(&row.word),
@@ -3594,8 +4365,133 @@ fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext
 
 #[cfg(test)]
 mod tests {
-    use super::{RenderContext, progress_count, render_modules, status_rows};
+    use super::{
+        BoardColumn, BoardData, DetailState, FieldChoices, RenderContext, board_column_name,
+        decimal_cents, money_text, progress_count, render_board, render_modules, status_rows,
+    };
     use serde_json::json;
+
+    #[test]
+    fn money_follows_the_same_rounding_as_the_python_side() {
+        let field = json!({"type": "money", "params": {"currency": "CNY"}});
+        let shown = |raw: &str| money_text(&field, raw);
+        assert_eq!(shown("1234.5"), "¥1,234.50");
+        assert_eq!(shown("0.005"), "¥0.00");
+        assert_eq!(shown("0.015"), "¥0.02");
+        assert_eq!(shown("-1200"), "¥-1,200.00");
+        assert_eq!(shown("12.3456"), "¥12.35");
+        assert_eq!(decimal_cents("1e3"), None);
+        let unknown = json!({"type": "money", "params": {"currency": "CHF"}});
+        assert_eq!(money_text(&unknown, "8"), "CHF 8.00");
+    }
+
+    #[test]
+    fn board_columns_reverse_lookup_standard_states() {
+        let descriptor = json!({"status_map": {"待办": "planned", "处理中": "in_progress"}});
+        let keys = ["待办".to_owned(), "处理中".to_owned()];
+        assert_eq!(
+            board_column_name(&descriptor, true, "待办", "planned", &keys),
+            "待办"
+        );
+        // 条目里没留部门词时回填的是标准态，按 status_map 反查回那一列。
+        assert_eq!(
+            board_column_name(&descriptor, true, "in_progress", "in_progress", &keys),
+            "处理中"
+        );
+        assert_eq!(
+            board_column_name(&descriptor, true, "抄错词", "planned", &keys),
+            "其他"
+        );
+        // 状态字段空值时回填的是标准态，照样反查回那一列。
+        assert_eq!(
+            board_column_name(&descriptor, true, "", "planned", &keys),
+            "待办"
+        );
+        // 这页没配「done」的词：标准态反查不到就落「其他」。
+        assert_eq!(
+            board_column_name(&descriptor, true, "done", "done", &keys),
+            "其他"
+        );
+        // 真没值、也反查不到时才落「未填写」。
+        assert_eq!(
+            board_column_name(&descriptor, true, "", "done", &keys),
+            "未填写"
+        );
+        // 枚举字段没填才是真「未填写」（状态字段的空值会回填标准态）。
+        assert_eq!(
+            board_column_name(&descriptor, false, "", "", &keys),
+            "未填写"
+        );
+        assert_eq!(
+            board_column_name(&descriptor, false, "未配置选项", "", &keys),
+            "其他"
+        );
+    }
+
+    #[test]
+    fn board_renders_counts_and_card_links() {
+        let board = BoardData {
+            columns: vec![BoardColumn {
+                key: "待办".into(),
+                label: "待办".into(),
+                count: 1,
+                cards: vec![super::BoardCard {
+                    entry_id: "e-1".into(),
+                    title: "看板甲".into(),
+                    reported_at: "12-01 09:30".into(),
+                    values: vec![("amount".into(), "金额".into(), "¥1,234.50".into())],
+                }],
+            }],
+            total: 1,
+            limit: 200,
+            truncated: false,
+        };
+        let context = RenderContext {
+            path: "/departments/org/page",
+            query: [("tab".to_owned(), "board".to_owned())]
+                .into_iter()
+                .collect(),
+            ..RenderContext::default()
+        };
+        let html = render_board(&json!({"title": "进度看板"}), &board, &context);
+        assert!(html.contains("进度看板") && html.contains("wh-board-col-count\">1<"));
+        assert!(html.contains("/departments/org/page?record=e-1&amp;tab=board"));
+        assert!(html.contains("¥1,234.50"));
+        let empty = render_board(
+            &json!({}),
+            &BoardData {
+                columns: Vec::new(),
+                total: 0,
+                limit: 200,
+                truncated: false,
+            },
+            &context,
+        );
+        assert!(empty.contains("还没有记录。"));
+    }
+
+    #[test]
+    fn record_detail_never_prints_a_bare_member_id() {
+        let choices = FieldChoices::default();
+        let _ = choices;
+        let html = super::render_record_detail(
+            &json!({"title": "记录详情"}),
+            &DetailState::Record {
+                head: "看板甲".into(),
+                reporter: "示例管理员".into(),
+                reported_at: "12-01 09:30".into(),
+                facts: vec![("负责".into(), "—".into())],
+            },
+        );
+        assert!(html.contains("看板甲") && html.contains("<dd>—</dd>"));
+        assert!(
+            super::render_record_detail(&json!({}), &DetailState::Empty).contains("还没有记录")
+        );
+        assert!(
+            super::render_record_detail(&json!({}), &DetailState::Pick)
+                .contains("从列表点一条记录")
+        );
+    }
 
     #[test]
     fn status_distribution_does_not_guess_between_department_words() {
