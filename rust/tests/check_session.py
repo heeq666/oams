@@ -452,6 +452,14 @@ def verify(db, address, member, uploads):
                 {"key": "rank", "type": "rank_list", "params": {"metric_key": "amount"}},
                 {"key": "count", "type": "metric_card", "params": {"metric_key": "demo.count"}},
                 {"key": "chart", "type": "status_chart"},
+                {"key": "lookup", "type": "lookup_box", "params": {
+                    "key_field": "order_no", "label": "单号"}},
+                {"key": "ext", "type": "external_lookup", "params": {
+                    "source": "demo", "label": "关键词"}},
+                {"key": "feed", "type": "activity_feed", "params": {"limit": 5}},
+                {"key": "blockers", "type": "blocker_list", "params": {"title": "阻塞"}},
+                {"key": "metric", "type": "metric_input", "params": {
+                    "title": "金额录入", "unit": "元"}},
             ],
             "metrics": [{"metric_key": "demo.count", "mode": "emit", "agg": "count",
                          "from_field": "title", "unit": "条"}],
@@ -465,6 +473,10 @@ def verify(db, address, member, uploads):
                 {"key": "evidence_url", "type": "text"},
                 {"key": "note", "map_to": "note", "type": "text"},
                 {"key": "items", "map_to": "display_only", "type": "text"},
+                {"key": "order_no", "map_to": "order_no", "type": "text"},
+                {"key": "blocked_reason", "map_to": "blocked_reason", "type": "text"},
+                {"key": "needs_decision", "type": "bool"},
+                {"key": "metric_value", "map_to": "metric_value", "type": "number"},
             ],
             "status_map": {"待办": "planned", "处理中": "in_progress"},
             "meta": {"visibility": "department"},
@@ -475,7 +487,7 @@ def verify(db, address, member, uploads):
         """INSERT INTO oams.interface_entries (interface_id,title,status,reported_by,entry_mode,note,extra)
            VALUES (%s,'块示例','planned',%s,'live','备注一',%s::jsonb)""",
         (blocks_page, member, json.dumps({
-            "status": "待办", "amount": "1500", "due": "2020-01-01",
+            "status": "待办", "amount": "1500", "due": "2020-01-01", "order_no": "A-100",
             "image_url": "https://example.com/record.png",
             "evidence_url": "https://example.com/proof.pdf",
             "items": json.dumps([{"name": "螺丝", "qty": "3"}]),
@@ -487,9 +499,15 @@ def verify(db, address, member, uploads):
     assert "有 1 条金额超标" in blocks_html and "is-warn" in blocks_html, blocks_html[:4000]
     assert "1 条已过期" in blocks_html
     assert "条压了一小时" not in blocks_html
-    assert "螺丝" in blocks_html and 'data-label="数量">3<' in blocks_html
-    assert "¥1,500.00" in blocks_html and "备注一" in blocks_html
+    # 这一页有会产出记录的模块，所以是通用填报表单：格子按名字画，值为最新一条记录。
+    assert '<form method="post"' in blocks_html
+    assert 'name="items.0.name"' in blocks_html and 'value="螺丝"' in blocks_html
+    assert 'name="amount@0"' in blocks_html and 'value="1500"' in blocks_html
     assert "立项" in blocks_html and "wh-dot-done" in blocks_html
+    assert "当前页面未开放查询。" in blocks_html
+    assert "还没有动态。" in blocks_html
+    assert 'name="blocked_reason"' in blocks_html and 'name="needs_decision"' in blocks_html
+    assert 'name="metric_value"' in blocks_html
     assert "https://example.com/pic.png" in blocks_html and "示意图" in blocks_html
     assert "图片暂时取不到。" in blocks_html
     assert "https://example.com/proof.pdf" in blocks_html and "还没有贴凭证。" not in blocks_html
@@ -497,6 +515,10 @@ def verify(db, address, member, uploads):
     assert "外部系统" in blocks_html and "嵌入地址要以 https:// 开头" in blocks_html
     assert "还没有排行数据。" in blocks_html
     assert '<span class="wh-metric-value">1</span>' in blocks_html
+    hit_html = request(address, "GET", blocks_path + "?lookup=A-100", cookie=cookie)[2].decode()
+    assert "A-100" in hit_html and "1500" in hit_html
+    miss_html = request(address, "GET", blocks_path + "?lookup=Z-999", cookie=cookie)[2].decode()
+    assert "本页没有该单号。此查询仅限当前页面。" in miss_html
     # 换成第二版：同一个页面重新发布后，指标与状态分布要把上一版的记录一起算。
     db.execute("UPDATE oams.interfaces SET status = 'archived' WHERE interface_id = %s", (blocks_page,))
     blocks_v2 = db.execute(
@@ -514,6 +536,97 @@ def verify(db, address, member, uploads):
     assert '<span class="wh-metric-value">2</span>' in v2_html
     assert 'wh-status-value">2<' in v2_html
     assert "1 条已过期" in v2_html
+
+    # 通用填报：明细表一行一条记录，子表挂在每条上，写库与审计同一事务。
+    fill_page = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id,slug,name,status,schema_version,descriptor)
+           VALUES (%s,'fill-example','通用填报','active','0.2',%s) RETURNING interface_id""",
+        (org, psycopg.types.json.Jsonb({
+            "schema_version": "0.2", "name": "通用填报", "org_unit_code": "DEMO",
+            "modules": [
+                {"key": "rows", "type": "table", "params": {
+                    "title": "明细", "rows": 2, "columns": [
+                        {"key": "title", "label": "事项"},
+                        {"key": "amount", "label": "金额"}]}},
+                {"key": "items", "type": "sub_list", "params": {
+                    "store_key": "items", "fields": [
+                        {"key": "name", "label": "名称", "type": "text"},
+                        {"key": "qty", "label": "数量", "type": "number"}]}},
+                {"key": "steps", "type": "timeline", "params": {
+                    "title": "里程碑", "items": []}},
+                {"key": "feed", "type": "activity_feed", "params": {"limit": 5}},
+            ],
+            "fields": [
+                {"key": "title", "map_to": "title", "type": "text", "required": True},
+                {"key": "stage", "map_to": "status", "type": "enum",
+                 "options": ["待办", "处理中"]},
+                {"key": "amount", "type": "money"},
+                {"key": "note", "map_to": "note", "type": "text"},
+                {"key": "items", "map_to": "display_only", "type": "text"},
+            ],
+            "status_map": {"待办": "planned", "处理中": "in_progress"},
+            "meta": {"visibility": "department"},
+        })),
+    ).fetchone()[0]
+    fill_path = f"/departments/{org}/{fill_page}"
+    fill_html = request(address, "GET", fill_path, cookie=cookie)[2].decode()
+    assert 'name="title@0"' in fill_html and 'name="items.0.name"' in fill_html
+    fill_csrf = re.search(r'name="csrf" value="([a-f0-9]+)"', fill_html).group(1)
+    posted = {
+        "csrf": fill_csrf,
+        "title@0": "表格甲", "amount@0": "10",
+        "title@1": "表格乙", "amount@1": "20",
+        "stage": "待办", "note": "一句备注",
+        "items.0.name": "螺丝", "items.0.qty": "2",
+    }
+    saved = request(address, "POST", fill_path, cookie=cookie, form=posted)
+    assert saved[0] == 303 and "saved=2" in saved[1]["location"], saved
+    made = db.execute(
+        """SELECT title, status, note, extra FROM oams.interface_entries
+           WHERE interface_id = %s ORDER BY title""", (fill_page,)).fetchall()
+    assert [row[0] for row in made] == ["表格乙", "表格甲"]
+    assert all(row[1] == "planned" and row[2] == "一句备注" for row in made)
+    first_extra, second_extra = sorted((row[3] for row in made), key=lambda extra: extra["amount"])
+    assert first_extra["amount"] == "10" and second_extra["amount"] == "20"
+    assert first_extra["items"] == [{"name": "螺丝", "qty": "2"}]
+    assert db.execute(
+        """SELECT count(*) FROM oams.workforce_audit_events
+           WHERE subject_type = 'interface_entry' AND subject_id IN
+             (SELECT entry_id FROM oams.interface_entries WHERE interface_id = %s)""",
+        (fill_page,)).fetchone()[0] == 2
+    feed_html = request(address, "GET", fill_path, cookie=cookie)[2].decode()
+    assert feed_html.count("填写了页面条目") == 2
+    # 子表填了字却漏了列：整次不落库，并说清是哪一列。
+    before = db.execute("SELECT count(*) FROM oams.interface_entries WHERE interface_id = %s",
+                        (fill_page,)).fetchone()[0]
+    refused = request(address, "POST", fill_path, cookie=cookie,
+                      form={**posted, "items.0.qty": "abc"})
+    assert refused[0] == 400 and "要写成数字" in refused[2].decode(), (refused[0], refused[2][:600])
+    missing = request(address, "POST", fill_path, cookie=cookie,
+                      form={**posted, "items.0.qty": ""})
+    assert missing[0] == 400 and "「数量」必填" in missing[2].decode(), (missing[0], missing[2][:600])
+    assert request(address, "POST", fill_path, cookie=cookie,
+                   form={"csrf": fill_csrf})[0] == 400
+    assert db.execute("SELECT count(*) FROM oams.interface_entries WHERE interface_id = %s",
+                      (fill_page,)).fetchone()[0] == before
+
+    # 嵌入探活：地址打不开就不画 iframe；写了 probe: false 的块照常画。
+    probe_page = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id,slug,name,status,schema_version,descriptor)
+           SELECT org_unit_id,'probe-example','探活示例','active',schema_version,
+                  jsonb_build_object('schema_version',schema_version,'name','探活示例','org_unit_code','DEMO',
+                      'fields','[]'::jsonb,
+                      'modules',jsonb_build_array(
+                          jsonb_build_object('type','embed_frame','params',jsonb_build_object(
+                              'url','https://nonexistent-oams.invalid/e')),
+                          jsonb_build_object('type','embed_frame','params',jsonb_build_object(
+                              'url','https://nonexistent-oams.invalid/skip','probe',false))))
+           FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""",
+        (blocks_page,),
+    ).fetchone()[0]
+    probe_html = request(address, "GET", f"/departments/{org}/{probe_page}", cookie=cookie)[2].decode()
+    assert "这个地址打不开，可以单独打开查看" in probe_html
+    assert 'src="https://nonexistent-oams.invalid/skip"' in probe_html
 
     # 应用连接与签发：码认不了人，认人发生在人点允许那一刻，票不会活过人点那一下。
     from oams.mcp.live import LiveConfig, OamsLive
@@ -1842,7 +1955,8 @@ def rehearsal_directory():
     try:
         yield directory
     finally:
-        shutil.rmtree(directory)
+        if not os.environ.get("OAMS_KEEP_REHEARSAL"):
+            shutil.rmtree(directory)
 
 
 def main(pg_bin, server_path, legacy_schema=None):
@@ -1930,7 +2044,7 @@ def main(pg_bin, server_path, legacy_schema=None):
                     with psycopg.connect(db_url, autocommit=True) as db:
                         member = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
                         rollback = verify(db, address, member, uploads)
-                except AssertionError as failure:
+                except Exception as failure:  # noqa: BLE001 - 连不上时也要看到服务端说了什么
                     raise AssertionError(f"{failure}\n{server_stderr.read()}") from failure
                 finally:
                     server.terminate()

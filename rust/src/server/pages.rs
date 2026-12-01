@@ -1,6 +1,7 @@
 use super::session::{cookie, digest, private};
 use axum::{
     Form, Json,
+    body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{Html, Redirect, Response},
@@ -10,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
 use sqlx::PgPool;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 // 一次查询内核对会话、有效岗位、授权和页面可见性，减少分步查询时状态变化的窗口。
@@ -2070,8 +2071,12 @@ pub(super) async fn published(
             let values = load_page_values(&pool, &page, &descriptor).await;
             let prefill =
                 |key: &str| escape_text(values.get(key).map(String::as_str).unwrap_or(""));
+            let extra_inputs = has_extra_inputs(&descriptor);
+            let uses_progress_form =
+                can_write && !extra_inputs && progress_form(&descriptor).is_some();
+            let generic_form = can_write && !uses_progress_form && has_input_producers(&descriptor);
             let mut form = String::new();
-            if can_write && let Some(fields) = progress_form(&descriptor) {
+            if uses_progress_form && let Some(fields) = progress_form(&descriptor) {
                 form = format!(
                     "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label>标题 <input name=\"{}\" value=\"{}\" required></label><label>状态 <select name=\"{}\">",
                     csrf(token, b"oams:interface-form:v1"),
@@ -2148,10 +2153,16 @@ pub(super) async fn published(
                 .map(|data| data.show_mine)
                 .unwrap_or(false);
             let notices = load_notices(&pool, &page, &descriptor, &member, show_mine).await;
+            let activities = load_activities(&pool, &page).await;
+            let lookup_result = match params.get("lookup") {
+                Some(query) => load_lookup(&pool, &page, &descriptor, query).await,
+                None => String::new(),
+            };
             let host = headers
                 .get("host")
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
+            let embeds = probe_embeds(embed_targets(&descriptor, host.as_deref())).await;
             let context = RenderContext {
                 org: &org,
                 page: &page,
@@ -2174,6 +2185,12 @@ pub(super) async fn published(
                 notices,
                 host,
                 choices,
+                form_active: generic_form,
+                uid: Cell::new(0),
+                seen: RefCell::new(HashSet::new()),
+                lookup_result,
+                activities,
+                embeds,
             };
             let modules = render_modules(
                 descriptor["modules"].as_array().map_or(&[], Vec::as_slice),
@@ -2182,6 +2199,15 @@ pub(super) async fn published(
                 false,
                 &context,
             );
+            let modules = if generic_form {
+                let extra = unshown_fields(&context);
+                format!(
+                    "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">{modules}{extra}<button class=\"wh-btn\" type=\"submit\">提交</button></form>",
+                    csrf(token, b"oams:interface-form:v1")
+                )
+            } else {
+                modules
+            };
             let notice = if saved == "1" {
                 "<p role=\"status\">已保存 1 条记录</p>"
             } else if archived == "1" {
@@ -2475,6 +2501,12 @@ struct RenderContext<'a> {
     notices: Vec<NoticeData>,
     host: Option<String>,
     choices: FieldChoices,
+    form_active: bool,
+    uid: Cell<usize>,
+    seen: RefCell<HashSet<String>>,
+    lookup_result: String,
+    activities: Vec<(String, String, String)>,
+    embeds: HashMap<String, bool>,
 }
 
 type StatusGroup = (Option<String>, Option<String>, u64);
@@ -2645,6 +2677,11 @@ fn render_modules(
             "embed_frame" => render_embed(params, context),
             "image_block" => render_image_block(params, context),
             "evidence_gallery" => render_evidence_gallery(params, context),
+            "lookup_box" => render_lookup_box(params, context),
+            "external_lookup" => render_external_lookup(params),
+            "activity_feed" => render_activity_feed(params, context),
+            "blocker_list" => render_blocker_list(params, context),
+            "metric_input" => render_metric_input(params, context),
             "tabs" => render_tabs(node, form, depth + 1, context)?,
             "page_nav" => render_page_nav(node, form, depth + 1, context)?,
             "steps" => render_steps(params)?,
@@ -3025,7 +3062,7 @@ pub(super) async fn submit(
     Path((org, page)): Path<(String, String)>,
     Query(view): Query<PageView>,
     headers: HeaderMap,
-    Form(input): Form<HashMap<String, String>>,
+    body: Bytes,
 ) -> Response {
     let Some(token) = cookie(&headers) else {
         return private(StatusCode::UNAUTHORIZED);
@@ -3033,18 +3070,64 @@ pub(super) async fn submit(
     if !canonical_uuid(&org) || !canonical_uuid(&page) {
         return private(StatusCode::NOT_FOUND);
     }
+    // 同名键要全留着：开关会发一个 false 一个 true，表格每行各有一套。
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let posted = |name: &str| {
+        pairs
+            .iter()
+            .find(|(key, value)| key == name && !value.trim().is_empty())
+            .map(|(_, value)| value.as_str())
+            .unwrap_or("")
+    };
     // 固定长度摘要用常量时间比较。
     let expected = csrf(token, b"oams:interface-form:v1");
     if !bool::from(subtle::ConstantTimeEq::ct_eq(
         expected.as_bytes(),
-        input.get("csrf").map_or("", String::as_str).as_bytes(),
+        posted("csrf").as_bytes(),
     )) {
         return private(StatusCode::FORBIDDEN);
     }
-    match save(&pool, token, &org, &page, input).await {
-        Ok(StatusCode::SEE_OTHER) => {
+    let descriptor: Option<(String,)> = sqlx::query_as(
+        "SELECT descriptor::text FROM oams.interfaces WHERE interface_id = $1::text::uuid AND status = 'active'",
+    )
+    .bind(&page)
+    .fetch_optional(&pool)
+    .await
+    .unwrap_or(None);
+    let Some((descriptor_text,)) = descriptor else {
+        return private(StatusCode::NOT_FOUND);
+    };
+    let descriptor: Value = serde_json::from_str(&descriptor_text).unwrap_or(Value::Null);
+    let generic = progress_form(&descriptor).is_none() || has_extra_inputs(&descriptor);
+    let result = if generic {
+        save_generic(&pool, token, &org, &page, &pairs).await
+    } else {
+        save(
+            &pool,
+            token,
+            &org,
+            &page,
+            pairs
+                .iter()
+                .filter(|(_, value)| !value.trim().is_empty())
+                .fold(HashMap::new(), |mut map, (key, value)| {
+                    map.entry(key.clone()).or_insert_with(|| value.clone());
+                    map
+                }),
+        )
+        .await
+        .map(|status| {
+            if status == StatusCode::SEE_OTHER {
+                SaveOutcome::Saved(1)
+            } else {
+                SaveOutcome::Status(status)
+            }
+        })
+    };
+    match result {
+        Ok(SaveOutcome::Saved(count)) => {
             let mut query = url::form_urlencoded::Serializer::new(String::new());
-            query.append_pair("saved", "1");
+            query.append_pair("saved", &count.to_string());
             if let Some(tab) = view.tab.as_deref().filter(|tab| !tab.is_empty()) {
                 query.append_pair("tab", tab);
             }
@@ -3053,9 +3136,403 @@ pub(super) async fn submit(
                 query.finish()
             )))
         }
-        Ok(status) => private(status),
+        Ok(SaveOutcome::Status(status)) => private(status),
+        Ok(SaveOutcome::Refused(message)) => private((
+            StatusCode::BAD_REQUEST,
+            Html(format!(
+                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>没有交上</h1><p>{}</p><p><a href=\"/departments/{org}/{page}\">回到页面</a></p></main></html>",
+                escape_text(&message)
+            )),
+        )),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
+}
+
+/// 一次提交的结果：存了几条、被拒的原因（给人看的一句话）、或直接回某个状态码。
+enum SaveOutcome {
+    Saved(usize),
+    Refused(String),
+    Status(StatusCode),
+}
+
+/// 一行格子的读取结果：标准列 + 部门自己的列。
+struct PostedRecord {
+    title: Option<String>,
+    status: Option<String>,
+    blocked_reason: Option<String>,
+    progress_value: Option<i32>,
+    note: Option<String>,
+    evidence: Option<String>,
+    extra: Map<String, Value>,
+}
+
+fn posted_non_empty(values: &[String]) -> String {
+    values
+        .iter()
+        .map(|value| value.trim())
+        .find(|value| !value.is_empty())
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// 子表声明的列（store_key → 列定义）。
+fn sub_list_specs(descriptor: &Value) -> HashMap<String, Value> {
+    let mut specs = HashMap::new();
+    let mut pending: Vec<&Value> = descriptor["modules"]
+        .as_array()
+        .map(|items| items.iter().collect())
+        .unwrap_or_default();
+    while let Some(node) = pending.pop() {
+        if node["type"].as_str() == Some("sub_list")
+            && let Some(key) = node["params"]["store_key"]
+                .as_str()
+                .filter(|key| !key.is_empty())
+        {
+            specs.insert(key.to_owned(), node["params"].clone());
+        }
+        if let Some(children) = node["children"].as_array() {
+            pending.extend(children.iter());
+        }
+    }
+    specs
+}
+
+fn money_ok(raw: &str) -> bool {
+    let (whole, fraction) = match raw.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (raw, None),
+    };
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) || whole.len() > 15 {
+        return false;
+    }
+    if whole.len() > 1 && whole.starts_with('0') {
+        return false;
+    }
+    match fraction {
+        Some(fraction) => {
+            !fraction.is_empty()
+                && fraction.len() <= 2
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        }
+        None => true,
+    }
+}
+
+/// 把一组格子读成一条记录；返回给人看的那句话表示没通过。
+fn read_one_record(
+    fields: &[Value],
+    status_map: &Map<String, Value>,
+    posted: &HashMap<String, Vec<String>>,
+) -> Result<PostedRecord, String> {
+    let mut record = PostedRecord {
+        title: None,
+        status: None,
+        blocked_reason: None,
+        progress_value: None,
+        note: None,
+        evidence: None,
+        extra: Map::new(),
+    };
+    for field in fields {
+        let Some(key) = field["key"].as_str() else {
+            continue;
+        };
+        let raw = match posted.get(key) {
+            Some(values) => posted_non_empty(values),
+            None => String::new(),
+        };
+        let label = field_label(field);
+        let map_to = field["map_to"].as_str().unwrap_or("");
+        if raw.is_empty() {
+            if field["required"].as_bool().unwrap_or(false) && map_to == "title" {
+                return Err(format!("「{label}」必填"));
+            }
+            continue;
+        }
+        match field["type"].as_str().unwrap_or("text") {
+            "money" if !money_ok(&raw) => {
+                return Err(format!("「{label}」要写成金额：不能是负数，最多两位小数"));
+            }
+            "bool" if !matches!(raw.as_str(), "true" | "false") => {
+                return Err(format!("「{label}」只能填是或否"));
+            }
+            "multi_enum" => {
+                let allowed: Vec<&str> = field["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                if let Some(wrong) = raw
+                    .split(',')
+                    .map(str::trim)
+                    .find(|part| !part.is_empty() && !allowed.contains(part))
+                {
+                    return Err(format!("「{label}」里有不在选项里的值：{wrong}"));
+                }
+            }
+            _ => {}
+        }
+        match map_to {
+            "status" => {
+                let Some(standard) = status_map.get(&raw).and_then(Value::as_str) else {
+                    return Err(format!(
+                        "状态「{raw}」未映射，请联系本部门页面维护者补充映射"
+                    ));
+                };
+                record.status = Some(standard.to_owned());
+                record.extra.insert(key.to_owned(), Value::String(raw));
+            }
+            "progress_value" => {
+                let Ok(number) = raw.parse::<i32>() else {
+                    return Err("完成进度必须是数字".to_owned());
+                };
+                if !(0..=100).contains(&number) {
+                    return Err("完成进度必须在 0 到 100 之间".to_owned());
+                }
+                record.progress_value = Some(number);
+            }
+            "title" => record.title = Some(raw),
+            "blocked_reason" => record.blocked_reason = Some(raw),
+            "note" => record.note = Some(raw),
+            "evidence" => record.evidence = Some(raw),
+            _ => {
+                record.extra.insert(key.to_owned(), Value::String(raw));
+            }
+        }
+    }
+    if record.status.as_deref() == Some("blocked")
+        && record
+            .blocked_reason
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        return Err("标记为阻塞时必须写明卡在哪、在等谁".to_owned());
+    }
+    Ok(record)
+}
+
+/// 子表格子 → 这一条记录要存的明细行。
+fn read_sub_lists(
+    specs: &HashMap<String, Value>,
+    cells: &std::collections::BTreeMap<String, Vec<(usize, String, String)>>,
+) -> Result<Map<String, Value>, String> {
+    let mut stored = Map::new();
+    for (store_key, params) in specs {
+        let columns: Vec<&Value> = params["fields"].as_array().into_iter().flatten().collect();
+        let max_rows = params["max_rows"].as_u64().unwrap_or(20) as usize;
+        let Some(raw_cells) = cells.get(store_key) else {
+            continue;
+        };
+        let mut rows: std::collections::BTreeMap<usize, HashMap<String, String>> =
+            std::collections::BTreeMap::new();
+        for (child, column, value) in raw_cells {
+            rows.entry(*child)
+                .or_default()
+                .insert(column.clone(), value.trim().to_owned());
+        }
+        if rows.len() > max_rows {
+            return Err(format!("子表最多填写 {max_rows} 行"));
+        }
+        let mut saved = Vec::new();
+        for (_, row) in rows {
+            if row.values().all(|value| value.is_empty()) {
+                continue;
+            }
+            let mut clean = Map::new();
+            for column in &columns {
+                let key = column["key"].as_str().unwrap_or_default();
+                let label = field_label(column);
+                let raw = row.get(key).map(String::as_str).unwrap_or("").trim();
+                if raw.is_empty() {
+                    return Err(format!("「{label}」必填"));
+                }
+                match column["type"].as_str() {
+                    Some("number" | "money") if raw.parse::<f64>().is_err() => {
+                        return Err(format!("「{label}」要写成数字"));
+                    }
+                    Some("enum")
+                        if !column["options"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|option| option.as_str() == Some(raw)) =>
+                    {
+                        return Err(format!("「{label}」要从给出的选项中选择"));
+                    }
+                    _ => {}
+                }
+                clean.insert(key.to_owned(), Value::String(raw.to_owned()));
+            }
+            saved.push(Value::Object(clean));
+        }
+        stored.insert(store_key.clone(), Value::Array(saved));
+    }
+    Ok(stored)
+}
+
+/// 通用填报：表格一行一条记录，其余控件并进同一条；子表挂在每条记录上。
+async fn save_generic(
+    pool: &PgPool,
+    token: &str,
+    org: &str,
+    page: &str,
+    pairs: &[(String, String)],
+) -> Result<SaveOutcome, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let query = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT} SELECT {PAGE_COLUMNS} {PUBLISHED_SCOPE} AND i.org_unit_id = $2::text::uuid AND i.interface_id = $3::text::uuid FOR UPDATE OF i"
+    );
+    let Some((_, descriptor, member, can_write, _)) =
+        sqlx::query_as::<_, (String, String, String, bool, String)>(&query)
+            .bind(digest(token))
+            .bind(org)
+            .bind(page)
+            .fetch_optional(&mut *tx)
+            .await?
+    else {
+        return Ok(SaveOutcome::Status(StatusCode::NOT_FOUND));
+    };
+    if !can_write {
+        return Ok(SaveOutcome::Status(StatusCode::FORBIDDEN));
+    }
+    let Ok(descriptor) = serde_json::from_str::<Value>(&descriptor) else {
+        return Ok(SaveOutcome::Status(StatusCode::UNPROCESSABLE_ENTITY));
+    };
+    let fields: Vec<Value> = descriptor["fields"].as_array().cloned().unwrap_or_default();
+    let status_map = descriptor["status_map"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let specs = sub_list_specs(&descriptor);
+    // 带 @行号 的格子按行归组；子表格子另放一处。
+    let mut rows: std::collections::BTreeMap<Option<usize>, HashMap<String, Vec<String>>> =
+        std::collections::BTreeMap::new();
+    let mut cells: std::collections::BTreeMap<String, Vec<(usize, String, String)>> =
+        std::collections::BTreeMap::new();
+    for (name, value) in pairs {
+        if name == "csrf" || name == "lookup" || name == "tab" {
+            continue;
+        }
+        let (base, slot) = match name.rsplit_once('@') {
+            Some((before, index)) if !before.is_empty() && index.parse::<usize>().is_ok() => {
+                (before.to_owned(), index.parse::<usize>().ok())
+            }
+            _ => (name.clone(), None),
+        };
+        let mut parts = base.splitn(3, '.');
+        if let (Some(marker), Some(child), Some(column)) =
+            (parts.next(), parts.next(), parts.next())
+            && specs.contains_key(marker)
+            && let Ok(child) = child.parse::<usize>()
+            && !column.is_empty()
+        {
+            cells.entry(marker.to_owned()).or_default().push((
+                child,
+                column.to_owned(),
+                value.clone(),
+            ));
+            continue;
+        }
+        if !fields
+            .iter()
+            .any(|field| field["key"].as_str() == Some(base.as_str()))
+        {
+            continue;
+        }
+        rows.entry(slot)
+            .or_default()
+            .entry(base)
+            .or_default()
+            .push(value.clone());
+    }
+    let has_content = |values: &HashMap<String, Vec<String>>| {
+        values
+            .values()
+            .any(|group| group.iter().any(|value| !value.trim().is_empty()))
+    };
+    let shared = rows.remove(&None).unwrap_or_default();
+    let numbered: Vec<(usize, HashMap<String, Vec<String>>)> = rows
+        .into_iter()
+        .filter_map(|(slot, values)| slot.map(|slot| (slot, values)))
+        .filter(|(_, values)| has_content(values))
+        .collect();
+    let mut solid: Vec<HashMap<String, Vec<String>>> = Vec::new();
+    if numbered.is_empty() {
+        if has_content(&shared) {
+            solid.push(shared);
+        }
+    } else {
+        for (_, mut values) in numbered {
+            for (key, group) in &shared {
+                values.entry(key.clone()).or_insert_with(|| group.clone());
+            }
+            solid.push(values);
+        }
+    }
+    if solid.is_empty() {
+        return Ok(SaveOutcome::Refused(
+            "一格都没填：填一条再提交。".to_owned(),
+        ));
+    }
+    // 先把每一行都判完，再动手写：一行有问题就整次不落库。
+    let mut planned = Vec::new();
+    for posted in solid {
+        match read_one_record(&fields, &status_map, &posted) {
+            Ok(mut record) => {
+                match read_sub_lists(&specs, &cells) {
+                    Ok(stored) => {
+                        for (key, value) in stored {
+                            record.extra.insert(key, value);
+                        }
+                    }
+                    Err(problem) => return Ok(SaveOutcome::Refused(problem)),
+                }
+                planned.push(record);
+            }
+            Err(problem) => return Ok(SaveOutcome::Refused(problem)),
+        }
+    }
+    let mut created = 0usize;
+    for record in planned {
+        let entry: (String, Option<String>) = sqlx::query_as(
+            "INSERT INTO oams.interface_entries
+               (interface_id, title, status, blocked_reason, needs_decision, progress_value,
+                note, evidence, extra, reported_by, entry_mode)
+             VALUES ($1::text::uuid, $2, $3, $4, false, $5, $6, $7, $8::jsonb, $9::text::uuid, 'live')
+             RETURNING entry_id::text, title",
+        )
+        .bind(page)
+        .bind(&record.title)
+        .bind(&record.status)
+        .bind(&record.blocked_reason)
+        .bind(record.progress_value)
+        .bind(&record.note)
+        .bind(&record.evidence)
+        .bind(Value::Object(record.extra).to_string())
+        .bind(&member)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO oams.workforce_audit_events
+               (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+             VALUES ($1::text::uuid, 'interface_entry.created', 'interface_entry', $2::text::uuid, $3, $4::jsonb)",
+        )
+        .bind(&member)
+        .bind(&entry.0)
+        .bind(format!(
+            "在部门页面填了一条「{}」（正式）",
+            entry.1.as_deref().unwrap_or("")
+        ))
+        .bind(json!({"entry_id": entry.0, "title": entry.1}).to_string())
+        .execute(&mut *tx)
+        .await?;
+        created += 1;
+    }
+    tx.commit().await?;
+    Ok(SaveOutcome::Saved(created))
 }
 
 async fn save(
@@ -4252,6 +4729,151 @@ fn render_record_detail(params: &Value, detail: &DetailState) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// 填报控件：按字段类型画一个能交上去的控件，名字就是字段 key
+// ---------------------------------------------------------------------------
+
+/// 一个标准来源（字段 key 或声明过的 map_to）对应的字段。
+fn field_for<'a>(context: &'a RenderContext<'_>, source: &str) -> Option<&'a Value> {
+    context.descriptor?["fields"]
+        .as_array()?
+        .iter()
+        .find(|field| {
+            field["key"].as_str() == Some(source) || field["map_to"].as_str() == Some(source)
+        })
+}
+
+/// 这个字段当前的展示值（最新一条记录），没有就是空串。
+fn field_value<'a>(context: &'a RenderContext<'_>, field: &Value) -> &'a str {
+    field["key"]
+        .as_str()
+        .and_then(|key| context.values.get(key))
+        .map(String::as_str)
+        .unwrap_or("")
+}
+
+/// 画一个控件并记下这个字段已经画过（页尾就不再多补一个输入框）。
+///
+/// 名字默认就是字段 key；表格每行传 `key@行号`，子表传 `store_key.行.列`。
+fn field_input(
+    context: &RenderContext<'_>,
+    field: &Value,
+    name: &str,
+    textarea: bool,
+    value: &str,
+) -> String {
+    let key = field["key"].as_str().unwrap_or_default();
+    context.seen.borrow_mut().insert(key.to_owned());
+    let number = context.uid.get() + 1;
+    context.uid.set(number);
+    let id = format!("wh-f-{number}");
+    let label = escape_text(&field_label(field));
+    let name = escape_text(name);
+    let value = escape_text(value);
+    match field["type"].as_str().unwrap_or("text") {
+        "enum" => {
+            let mut options = String::new();
+            for option in field["options"].as_array().into_iter().flatten() {
+                let Some(option) = option.as_str() else {
+                    continue;
+                };
+                let selected = if option == value { " selected" } else { "" };
+                options.push_str(&format!(
+                    "<option{selected}>{}</option>",
+                    escape_text(option)
+                ));
+            }
+            format!(
+                "<label class=\"wh-field\" for=\"{id}\">{label}<select class=\"wh-input\" id=\"{id}\" name=\"{name}\"><option value=\"\">请选择</option>{options}</select></label>"
+            )
+        }
+        "bool" => format!(
+            "<label class=\"wh-field wh-field-bool\" for=\"{id}\">{label}<input type=\"hidden\" name=\"{name}\" value=\"false\"><input class=\"wh-input\" id=\"{id}\" name=\"{name}\" type=\"checkbox\" value=\"true\"{checked}></label>",
+            checked = if value == "true" { " checked" } else { "" }
+        ),
+        "date" => format!(
+            "<label class=\"wh-field\" for=\"{id}\">{label}<input class=\"wh-input\" id=\"{id}\" name=\"{name}\" type=\"date\" value=\"{value}\"></label>"
+        ),
+        "number" | "money" | "percent" => format!(
+            "<label class=\"wh-field\" for=\"{id}\">{label}<input class=\"wh-input\" id=\"{id}\" name=\"{name}\" type=\"number\" step=\"any\" value=\"{value}\"></label>"
+        ),
+        "multi_enum" => {
+            let picked: Vec<&str> = value.split(',').map(str::trim).collect();
+            let mut options = String::new();
+            for option in field["options"].as_array().into_iter().flatten() {
+                let Some(option) = option.as_str() else {
+                    continue;
+                };
+                let on = if picked.contains(&option) {
+                    " checked"
+                } else {
+                    ""
+                };
+                options.push_str(&format!(
+                    "<label><input type=\"checkbox\" name=\"{name}\" value=\"{}\"{on}> {}</label>",
+                    escape_text(option),
+                    escape_text(option)
+                ));
+            }
+            format!(
+                "<div class=\"wh-field\" role=\"group\" aria-label=\"{label}\">{label}<div class=\"wh-inline\">{options}</div></div>"
+            )
+        }
+        _ if textarea => format!(
+            "<label class=\"wh-field\" for=\"{id}\">{label}<textarea class=\"wh-input\" id=\"{id}\" name=\"{name}\">{value}</textarea></label>"
+        ),
+        _ => format!(
+            "<label class=\"wh-field\" for=\"{id}\">{label}<input class=\"wh-input\" id=\"{id}\" name=\"{name}\" type=\"text\" value=\"{value}\"></label>"
+        ),
+    }
+}
+
+/// 按标准来源画控件：页面上没有这个字段就不画。
+fn input_for(context: &RenderContext<'_>, source: &str, textarea: bool) -> String {
+    match field_for(context, source) {
+        Some(field) => {
+            let key = field["key"].as_str().unwrap_or(source);
+            let value = field_value(context, field).to_owned();
+            field_input(context, field, key, textarea, &value)
+        }
+        None => String::new(),
+    }
+}
+
+/// 页尾补上没有任何模块画到的字段：作者声明了、模块没画，就还是得能填。
+fn unshown_fields(context: &RenderContext<'_>) -> String {
+    let Some(fields) = context
+        .descriptor
+        .and_then(|descriptor| descriptor["fields"].as_array())
+    else {
+        return String::new();
+    };
+    // 先把还没画过的字段挑出来，再逐个画（画控件时也会记这个字段，不能同时读着）。
+    let pending: Vec<Value> = {
+        let seen = context.seen.borrow();
+        fields
+            .iter()
+            .filter(|field| field["key"].as_str().is_some_and(|key| !seen.contains(key)))
+            .cloned()
+            .collect()
+    };
+    let mut html = String::new();
+    for field in &pending {
+        let Some(key) = field["key"].as_str() else {
+            continue;
+        };
+        let textarea = matches!(field["map_to"].as_str(), Some("note" | "blocked_reason"));
+        let value = field_value(context, field).to_owned();
+        html.push_str(&field_input(context, field, key, textarea, &value));
+    }
+    if html.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<section class=\"wh-m wh-input wh-unshown-fields\"><div class=\"wh-card-body\">{html}</div></section>"
+    )
+}
+
+// ---------------------------------------------------------------------------
 // 数据模块渲染：子表、明细表、时间线、条件提醒、排行、嵌入、图片、凭证
 // ---------------------------------------------------------------------------
 
@@ -4454,6 +5076,9 @@ fn render_notice(params: &Value, notice: &NoticeData, context: &RenderContext<'_
 }
 
 fn render_sub_list(params: &Value, context: &RenderContext<'_>) -> String {
+    if context.form_active {
+        return render_sub_list_input(params, context);
+    }
     let fields: Vec<&Value> = params["fields"].as_array().into_iter().flatten().collect();
     let store_key = params["store_key"].as_str().unwrap_or("sub_list");
     let max_rows = params["max_rows"].as_u64().unwrap_or(20).clamp(1, 200);
@@ -4494,7 +5119,274 @@ fn render_sub_list(params: &Value, context: &RenderContext<'_>) -> String {
     html
 }
 
+/// 子表在填报态：一份带名字的格子，名字是 `store_key.行号.列名`。
+fn render_sub_list_input(params: &Value, context: &RenderContext<'_>) -> String {
+    let fields: Vec<&Value> = params["fields"].as_array().into_iter().flatten().collect();
+    let store_key = params["store_key"].as_str().unwrap_or("sub_list");
+    let rows: Vec<Value> = context
+        .values
+        .get(store_key)
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|parsed| parsed.as_array().cloned())
+        .unwrap_or_default();
+    let max_rows = params["max_rows"].as_u64().unwrap_or(20).clamp(1, 200) as usize;
+    let mut html = String::from(
+        "<section class=\"wh-m wh-sub-list wh-input\" data-type=\"sub_list\"><div class=\"wh-sub-list-scroll\"><table class=\"wh-table wh-sub-list-table\" data-sub-list><thead><tr>",
+    );
+    for field in &fields {
+        html.push_str(&format!("<th>{}</th>", escape_text(&field_label(field))));
+    }
+    html.push_str("</tr></thead><tbody>");
+    let rows: Vec<Value> = if rows.is_empty() {
+        vec![json!({})]
+    } else {
+        rows.into_iter().take(max_rows).collect()
+    };
+    for (index, row) in rows.iter().enumerate() {
+        html.push_str(&format!("<tr data-row=\"{index}\">"));
+        for field in &fields {
+            let key = field["key"].as_str().unwrap_or_default();
+            let name = format!("{store_key}.{index}.{key}");
+            let shown = row[key].as_str().unwrap_or_default();
+            html.push_str(&format!(
+                "<td data-label=\"{}\">{}</td>",
+                escape_text(&field_label(field)),
+                field_input(context, field, &name, false, shown)
+            ));
+        }
+        html.push_str("</tr>");
+    }
+    html.push_str("</tbody></table></div></section>");
+    html
+}
+
+/// 明细表在填报态：一行一条记录，格子名带 `@行号`。
+fn render_table_input(params: &Value, context: &RenderContext<'_>) -> String {
+    let columns: Vec<&Value> = params["columns"].as_array().into_iter().flatten().collect();
+    if columns.is_empty() {
+        return String::new();
+    }
+    let rows = params["rows"].as_u64().unwrap_or(1).clamp(1, 5);
+    let mut html =
+        String::from("<section class=\"wh-m wh-table-module wh-input\" data-type=\"table\">");
+    if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
+        html.push_str(&format!(
+            "<h4 class=\"wh-module-title\">{}</h4>",
+            escape_text(title)
+        ));
+    }
+    html.push_str("<table class=\"wh-table\"><thead><tr>");
+    for column in &columns {
+        html.push_str(&format!("<th>{}</th>", escape_text(&field_label(column))));
+    }
+    html.push_str("</tr></thead><tbody>");
+    for row in 0..rows {
+        html.push_str(&format!("<tr data-row=\"{row}\">"));
+        for column in &columns {
+            let key = column["key"].as_str().unwrap_or_default();
+            let name = format!("{key}@{row}");
+            let value = if row == 0 {
+                field_value(context, column).to_owned()
+            } else {
+                String::new()
+            };
+            html.push_str(&format!(
+                "<td data-label=\"{}\">{}</td>",
+                escape_text(&field_label(column)),
+                field_input(context, column, &name, false, &value)
+            ));
+        }
+        html.push_str("</tr>");
+    }
+    html.push_str("</tbody></table></section>");
+    html
+}
+
+fn render_blocker_list(params: &Value, context: &RenderContext<'_>) -> String {
+    let mut html =
+        String::from("<section class=\"wh-m wh-blocker-list\" data-type=\"blocker_list\">");
+    if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
+        html.push_str(&format!(
+            "<h4 class=\"wh-module-title\">{}</h4>",
+            escape_text(title)
+        ));
+    }
+    if context.form_active {
+        html.push_str(&input_for(context, "title", false));
+        html.push_str(&input_for(context, "blocked_reason", true));
+        html.push_str(&input_for(context, "needs_decision", false));
+        html.push_str(&input_for(context, "status", false));
+        html.push_str("</section>");
+        return html;
+    }
+    let title = value_of(context, "title");
+    let reason = value_of(context, "blocked_reason");
+    let needs = value_of(context, "needs_decision");
+    let word = value_of(context, "status");
+    html.push_str(&format!(
+        "<div class=\"wh-row\"><span class=\"wh-title\">{}</span>{}</div>",
+        escape_text(if title.is_empty() {
+            "阻塞事项"
+        } else {
+            title
+        }),
+        if word.is_empty() {
+            "<span class=\"wh-badge wh-badge-empty\">—</span>".to_owned()
+        } else {
+            format!("<span class=\"wh-badge\">{}</span>", escape_text(word))
+        }
+    ));
+    if !reason.is_empty() {
+        html.push_str(&format!("<p class=\"wh-note\">{}</p>", escape_text(reason)));
+    } else if !title.is_empty() {
+        html.push_str("<p class=\"wh-empty\">未填写原因</p>");
+    } else {
+        html.push_str("<p class=\"wh-empty\">当前没有阻塞。</p>");
+    }
+    if !needs.is_empty() && needs != "false" {
+        let shown = if needs == "true" { "是" } else { needs };
+        html.push_str(&format!(
+            "<p class=\"wh-evidence\">需要决策：{}</p>",
+            escape_text(shown)
+        ));
+    }
+    html.push_str("</section>");
+    html
+}
+
+fn render_metric_input(params: &Value, context: &RenderContext<'_>) -> String {
+    let unit = params["unit"].as_str().unwrap_or_default();
+    let mut html =
+        String::from("<section class=\"wh-m wh-metric-input\" data-type=\"metric_input\">");
+    if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
+        html.push_str(&format!(
+            "<h4 class=\"wh-module-title\">{}</h4>",
+            escape_text(title)
+        ));
+    }
+    if context.form_active {
+        html.push_str(&input_for(context, "title", false));
+        html.push_str("<div class=\"wh-inline\">");
+        html.push_str(&input_for(context, "metric_value", false));
+        if !unit.is_empty() {
+            html.push_str(&format!(
+                "<span class=\"wh-unit\">{}</span>",
+                escape_text(unit)
+            ));
+        }
+        html.push_str("</div></section>");
+        return html;
+    }
+    let title = value_of(context, "title");
+    let raw = value_of(context, "metric_value");
+    let shown = if raw.is_empty() {
+        "<em class=\"wh-num-empty\">未填</em>".to_owned()
+    } else {
+        escape_text(&format_number(raw, unit))
+    };
+    html.push_str(&format!(
+        "<div class=\"wh-row\"><span class=\"wh-title\">{}</span><span class=\"wh-num\">{}{}</span></div></section>",
+        escape_text(if title.is_empty() { "数值录入" } else { title }),
+        shown,
+        escape_text(unit)
+    ));
+    html
+}
+
+/// 查件框：普通 GET 表单，结果区装后端算好的那一块。
+fn render_lookup_box(params: &Value, context: &RenderContext<'_>) -> String {
+    let key_field = params["key_field"]
+        .as_str()
+        .filter(|key| !key.trim().is_empty())
+        .unwrap_or("order_no");
+    let label = params["label"]
+        .as_str()
+        .filter(|label| !label.is_empty())
+        .unwrap_or("单号");
+    let number = context.uid.get() + 1;
+    context.uid.set(number);
+    let uid = format!("wh-lookup-{number}");
+    let mut html = format!(
+        "<section class=\"wh-m wh-display wh-lookup-box\" data-type=\"lookup_box\" data-key-field=\"{}\">",
+        escape_text(key_field)
+    );
+    if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
+        html.push_str(&format!(
+            "<h4 class=\"wh-module-title\">{}</h4>",
+            escape_text(title)
+        ));
+    }
+    let disabled = if context.form_active { "" } else { " disabled" };
+    html.push_str(&format!(
+        "<form class=\"wh-lookup-form\" method=\"get\" action=\"{}\"><label class=\"wh-field-label\" for=\"{uid}-input\">{}</label><div class=\"wh-lookup-line\"><input class=\"wh-input\" id=\"{uid}-input\" name=\"lookup\" type=\"search\" placeholder=\"输入{}\" autocomplete=\"off\"{disabled}><button class=\"wh-lookup-go\" type=\"submit\"{disabled}>查询</button></div></form><div class=\"wh-lookup-result\" id=\"{uid}-result\" aria-live=\"polite\">{}</div></section>",
+        escape_text(context.path),
+        escape_text(label),
+        escape_text(label),
+        if context.lookup_result.is_empty() {
+            "<p class=\"wh-empty\">输入单号后在这里看结果。</p>".to_owned()
+        } else {
+            context.lookup_result.clone()
+        }
+    ));
+    html
+}
+
+/// 外部查询：Rust 侧还没有登记来源，按「未开放」画，与 Python 同一条判据。
+fn render_external_lookup(_params: &Value) -> String {
+    "<section class=\"wh-m wh-display wh-lookup-box\" data-type=\"external_lookup\"><p class=\"wh-empty\">当前页面未开放查询。</p></section>".to_owned()
+}
+
+fn render_activity_feed(params: &Value, context: &RenderContext<'_>) -> String {
+    let limit = params["limit"].as_u64().unwrap_or(10) as usize;
+    let mut html = String::from(
+        "<section class=\"wh-m wh-display wh-activity-feed\" data-type=\"activity_feed\">",
+    );
+    if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
+        html.push_str(&format!(
+            "<h4 class=\"wh-module-title\">{}</h4>",
+            escape_text(title)
+        ));
+    }
+    if context.activities.is_empty() {
+        html.push_str("<p class=\"wh-empty\">还没有动态。</p></section>");
+        return html;
+    }
+    html.push_str("<ul class=\"wh-feed\">");
+    for (when, what, who) in context.activities.iter().take(limit) {
+        html.push_str(&format!(
+            "<li><span class=\"wh-feed-when\">{}</span><span class=\"wh-feed-what\">{}</span><span class=\"wh-feed-who\">{}</span></li>",
+            escape_text(when),
+            escape_text(what),
+            escape_text(who)
+        ));
+    }
+    html.push_str("</ul></section>");
+    html
+}
+
+fn render_timeline(params: &Value, context: &RenderContext<'_>) -> String {
+    if context.form_active {
+        render_timeline_input(params, context)
+    } else {
+        render_timeline_plain(params, context)
+    }
+}
+
+/// 时间线在填报态：声明节点照画，下面补标题、日期和状态三个控件。
+fn render_timeline_input(params: &Value, context: &RenderContext<'_>) -> String {
+    let html = render_timeline_plain(params, context);
+    let html = html.trim_end_matches("</section>").to_owned();
+    let mut form = String::new();
+    form.push_str(&input_for(context, "title", false));
+    form.push_str(&input_for(context, "due_at", false));
+    form.push_str(&input_for(context, "status", false));
+    format!("{html}<div class=\"wh-grid-3\">{form}</div></section>")
+}
+
 fn render_table_module(params: &Value, context: &RenderContext<'_>) -> String {
+    if context.form_active {
+        return render_table_input(params, context);
+    }
     let columns: Vec<&Value> = params["columns"].as_array().into_iter().flatten().collect();
     if columns.is_empty() {
         return String::new();
@@ -4544,7 +5436,7 @@ fn render_table_module(params: &Value, context: &RenderContext<'_>) -> String {
     html
 }
 
-fn render_timeline(params: &Value, context: &RenderContext<'_>) -> String {
+fn render_timeline_plain(params: &Value, context: &RenderContext<'_>) -> String {
     let items: Vec<&Value> = params["items"].as_array().into_iter().flatten().collect();
     let mut html = String::from("<section class=\"wh-m wh-timeline\" data-type=\"timeline\">");
     if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
@@ -4640,6 +5532,76 @@ fn render_rank_list(params: &Value, context: &RenderContext<'_>) -> String {
     html
 }
 
+/// 这一页要探活的嵌入地址：去重、跳过 `probe: false`、不合规与同源的都不白探。
+fn embed_targets(descriptor: &Value, host: Option<&str>) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    let mut pending: Vec<&Value> = descriptor["modules"]
+        .as_array()
+        .map(|items| items.iter().collect())
+        .unwrap_or_default();
+    while let Some(node) = pending.pop() {
+        if node["type"].as_str() == Some("embed_frame")
+            && node["params"]["probe"].as_bool() != Some(false)
+            && let Some(raw) = node["params"]["url"].as_str()
+            && embed_problem(raw).is_empty()
+        {
+            let url = raw.trim().to_owned();
+            if !same_origin(&url, host) && !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
+        if let Some(children) = node["children"].as_array() {
+            pending.extend(children.iter());
+        }
+    }
+    urls
+}
+
+fn same_origin(candidate: &str, host: Option<&str>) -> bool {
+    let Some(host) = host.map(|host| host.split(':').next().unwrap_or(host)) else {
+        return false;
+    };
+    url::Url::parse(candidate)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(|name| name.to_owned()))
+        .is_some_and(|name| name.eq_ignore_ascii_case(host))
+}
+
+/// 服务端探活：3 秒硬超时，HEAD 不认就退 GET；有回应且不是 5xx 算能打开。
+async fn probe_embeds(urls: Vec<String>) -> HashMap<String, bool> {
+    let mut results = HashMap::new();
+    if urls.is_empty() {
+        return results;
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .user_agent("OAMS-probe/1.0")
+        .build()
+    else {
+        return results;
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    for url in urls {
+        let client = client.clone();
+        tasks.spawn(async move {
+            let reachable = match client.head(&url).send().await {
+                Ok(response) => response.status().as_u16() < 500,
+                Err(_) => match client.get(&url).send().await {
+                    Ok(response) => response.status().as_u16() < 500,
+                    Err(_) => false,
+                },
+            };
+            (url, reachable)
+        });
+    }
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok((url, reachable)) = joined {
+            results.insert(url, reachable);
+        }
+    }
+    results
+}
+
 fn render_embed(params: &Value, context: &RenderContext<'_>) -> String {
     let raw = params["url"].as_str().unwrap_or_default();
     let mut title = params["title"]
@@ -4661,21 +5623,15 @@ fn render_embed(params: &Value, context: &RenderContext<'_>) -> String {
     if problem.is_empty() {
         let candidate = raw.trim();
         open_href = candidate.to_owned();
-        let host_name = context
-            .host
-            .as_deref()
-            .map(|host| host.split(':').next().unwrap_or(host));
-        let same_origin = host_name.is_some_and(|host| {
-            url::Url::parse(candidate)
-                .ok()
-                .and_then(|parsed| parsed.host_str().map(|name| name.to_owned()))
-                .is_some_and(|name| name.eq_ignore_ascii_case(host))
-        });
-        if same_origin {
+        if same_origin(candidate, context.host.as_deref()) {
             reason = "本站页面不能这样嵌入，请直接打开".to_owned();
         } else {
             url = candidate.to_owned();
         }
+    }
+    if !url.is_empty() && context.embeds.get(&url) == Some(&false) {
+        // 服务端探过：打不开就别画一块空白等浏览器转圈。
+        reason = "这个地址打不开，可以单独打开查看".to_owned();
     }
     let open_icon = "<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M14 4h6v6\"/><path d=\"M20 4 11 13\"/><path d=\"M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5\"/></svg>";
     let height = params["height"].as_u64().filter(|height| *height > 0);
@@ -4765,6 +5721,11 @@ fn render_evidence_gallery(params: &Value, context: &RenderContext<'_>) -> Strin
             escape_text(title)
         ));
     }
+    if context.form_active {
+        html.push_str(&input_for(context, "title", false));
+        html.push_str(&input_for(context, "evidence_url", false));
+        html.push_str(&input_for(context, "note", true));
+    }
     let heading = value_of(context, "title");
     if !heading.is_empty() {
         html.push_str(&format!(
@@ -4791,6 +5752,215 @@ fn render_evidence_gallery(params: &Value, context: &RenderContext<'_>) -> Strin
         html.push_str(&format!("<p class=\"wh-meta\">{}</p>", escape_text(note)));
     }
     html.push_str("</section>");
+    html
+}
+
+/// 模块树里有没有会产出记录、或需要填空的模块。
+fn modules_contain(descriptor: &Value, kinds: &[&str]) -> bool {
+    let mut pending: Vec<&Value> = descriptor["modules"]
+        .as_array()
+        .map(|items| items.iter().collect())
+        .unwrap_or_default();
+    while let Some(node) = pending.pop() {
+        if let Some(kind) = node["type"].as_str()
+            && kinds.contains(&kind)
+        {
+            return true;
+        }
+        if let Some(children) = node["children"].as_array() {
+            pending.extend(children.iter());
+        }
+    }
+    false
+}
+
+/// 除单进度模块外，还要单独收格子的模块：有它们就不能走那张精简表单。
+fn has_extra_inputs(descriptor: &Value) -> bool {
+    modules_contain(
+        descriptor,
+        &[
+            "table",
+            "timeline",
+            "sub_list",
+            "evidence_gallery",
+            "blocker_list",
+            "metric_input",
+            "image_block",
+        ],
+    )
+}
+
+/// 会产出记录的模块（与 Python 模块注册表里的 produces 一致）。
+fn has_input_producers(descriptor: &Value) -> bool {
+    modules_contain(
+        descriptor,
+        &[
+            "progress_row",
+            "table",
+            "timeline",
+            "evidence_gallery",
+            "blocker_list",
+            "metric_input",
+        ],
+    )
+}
+
+/// 审计事件的说法：页面动态流只印中文，不印机器键；不认识的说一句中性话。
+fn describe_event(event_type: &str) -> &'static str {
+    match event_type {
+        "interface.created" => "新建了页面版本",
+        "interface.review_requested" => "提交了页面送审",
+        "interface.review_withdrawn" => "撤回了送审",
+        "interface.review_stage_passed" => "通过了本级页面审核",
+        "interface.approved" => "通过了页面版本",
+        "interface.rejected" => "退回了页面版本",
+        "interface.copied" => "复制了页面",
+        "interface.access_changed" => "调整了页面权限",
+        "interface.entries_exported" => "导出了页面条目",
+        "interface_entry.created" => "填写了页面条目",
+        "interface_entry.file_attached" => "贴了凭证文件",
+        "interface_entry.image_added" => "传了一张图片",
+        "interface_entry.retracted" => "撤回了条目",
+        "interface_entry.transitioned" => "改了条目状态",
+        "interface_entry.edited" => "修改了页面条目",
+        "interface_entry.linked" => "挂了条目关联",
+        "interface_entry.unlinked" => "解除了条目关联",
+        _ => "完成了一次操作",
+    }
+}
+
+/// 这一页真发生过的动作：审计表里属于本页条目与页面的那几条，按时间倒序。
+async fn load_activities(pool: &PgPool, page_id: &str) -> Vec<(String, String, String)> {
+    let sql = "SELECT e.event_type,
+                to_char(e.occurred_at AT TIME ZONE 'Asia/Shanghai', 'MM-DD HH24:MI'),
+                COALESCE(m.display_name, '')
+         FROM oams.workforce_audit_events e
+         LEFT JOIN oams.workforce_members m ON m.member_id = e.actor_member_id
+         WHERE (e.subject_type = 'interface_entry' AND e.subject_id IN (
+                  SELECT x.entry_id FROM oams.interface_entries x
+                  WHERE x.interface_id IN (SELECT v.interface_id FROM oams.interfaces v
+                    WHERE (v.org_unit_id, v.slug) = (SELECT w.org_unit_id, w.slug FROM oams.interfaces w
+                      WHERE w.interface_id = $1::text::uuid))))
+            OR (e.subject_type = 'interface' AND e.subject_id IN (
+                  SELECT v.interface_id FROM oams.interfaces v
+                  WHERE (v.org_unit_id, v.slug) = (SELECT w.org_unit_id, w.slug FROM oams.interfaces w
+                    WHERE w.interface_id = $1::text::uuid)))
+         ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT 10";
+    let rows: Vec<(String, String, String)> = sqlx::query_as(sql)
+        .bind(page_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    rows.into_iter()
+        .map(|(event, when, who)| (when, describe_event(&event).to_owned(), who))
+        .collect()
+}
+
+/// 查件框的结果块：按这一页声明的单号字段找最新一条，连同「还有几条」与旧版提示。
+async fn load_lookup(pool: &PgPool, page_id: &str, descriptor: &Value, query: &str) -> String {
+    const PROMPT: &str = "<p class=\"wh-empty\">输入单号后在这里看结果。</p>";
+    let Some(box_node) = find_module(descriptor, "lookup_box") else {
+        return String::new();
+    };
+    let key_field = box_node["params"]["key_field"]
+        .as_str()
+        .filter(|key| !key.trim().is_empty())
+        .unwrap_or("order_no");
+    let fields = descriptor["fields"].as_array().cloned().unwrap_or_default();
+    let key = fields.iter().find(|field| {
+        field["map_to"].as_str() == Some(key_field) || field["key"].as_str() == Some(key_field)
+    });
+    let Some(key) = key else {
+        return String::new();
+    };
+    let text = query.trim().chars().take(100).collect::<String>();
+    if text.is_empty() {
+        return PROMPT.to_owned();
+    }
+    let column = match key["map_to"].as_str() {
+        Some(target @ ("title" | "blocked_reason" | "note" | "evidence")) => format!("e.{target}"),
+        Some("status") => "e.status".to_owned(),
+        Some("progress_value") => "e.progress_value::text".to_owned(),
+        _ => "e.extra->>$2".to_owned(),
+    };
+    let sql = format!(
+        "SELECT e.entry_id::text, e.interface_id::text,
+                COALESCE((SELECT jsonb_object_agg(f->>'key', COALESCE(
+                    CASE f->>'map_to' WHEN 'title' THEN e.title WHEN 'status' THEN
+                        COALESCE(e.extra->>(f->>'key'), e.status)
+                        WHEN 'blocked_reason' THEN e.blocked_reason
+                        WHEN 'progress_value' THEN e.progress_value::text
+                        WHEN 'note' THEN e.note WHEN 'evidence' THEN e.evidence END,
+                    e.extra->>(f->>'key')))
+                    FROM jsonb_array_elements($3::jsonb) f WHERE f ? 'key'), '{{}}')::text
+         FROM oams.interface_entries e
+         WHERE PAGE_SCOPE AND e.status_entry = 'active' AND e.entry_mode = 'live'
+           AND {column} = $2
+         ORDER BY e.reported_at DESC, e.entry_id DESC LIMIT 2"
+    )
+    .replace("PAGE_SCOPE", PAGE_SCOPE);
+    let fields_json = serde_json::to_string(&fields).unwrap_or_else(|_| "[]".to_owned());
+    let rows: Vec<(String, String, String)> = sqlx::query_as(&sql)
+        .bind(page_id)
+        .bind(&text)
+        .bind(&fields_json)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    let Some((entry_id, version_id, values)) = rows.first() else {
+        return "<p class=\"wh-empty\">本页没有该单号。此查询仅限当前页面。</p>".to_owned();
+    };
+    let _ = entry_id;
+    let parsed: HashMap<String, Value> = serde_json::from_str(values).unwrap_or_default();
+    let mut lines = String::new();
+    for field in &fields {
+        let Some(key) = field["key"].as_str() else {
+            continue;
+        };
+        let raw = match field["map_to"].as_str() {
+            Some("status") => parsed
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            _ => parsed
+                .get(key)
+                .map(|value| match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+                .unwrap_or_default(),
+        };
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let label = escape_text(&field_label(field));
+        let shown = escape_text(raw);
+        if field["map_to"].as_str() == Some("evidence_url") {
+            let url = safe_url(raw);
+            if !url.is_empty() {
+                lines.push_str(&format!(
+                    "<div class=\"wh-lookup-line\"><dt>{label}</dt><dd><a class=\"wh-link\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{shown}</a></dd></div>",
+                    escape_text(&url)
+                ));
+                continue;
+            }
+        }
+        lines.push_str(&format!(
+            "<div class=\"wh-lookup-line\"><dt>{label}</dt><dd>{shown}</dd></div>"
+        ));
+    }
+    let mut html = format!(
+        "<div class=\"wh-lookup-hit\" data-lookup-hit=\"1\"><dl class=\"wh-lookup-fields\">{lines}</dl>"
+    );
+    if *version_id != page_id {
+        html.push_str("<p class=\"wh-meta\">该条目记在更早的版本上，字段按当前版本显示。</p>");
+    }
+    if rows.len() > 1 {
+        html.push_str("<p class=\"wh-meta\">另外还有 1 条同号，这里显示最新的一条。</p>");
+    }
+    html.push_str("</div>");
     html
 }
 
@@ -5023,6 +6193,62 @@ fn civil_days(text: &str) -> Option<i64> {
     let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     Some(era * 146097 + doe - 719468)
+}
+
+/// 指标数字的写法：整数不带小数，非整数两位，比例带 %，元过万写成「万」。
+fn format_number(raw: &str, unit: &str) -> String {
+    let Ok(number) = raw.trim().replace(',', "").parse::<f64>() else {
+        return raw.to_owned();
+    };
+    if !number.is_finite() {
+        return raw.to_owned();
+    }
+    if unit == "元" {
+        return if number.abs() >= 10000.0 {
+            format!(
+                "¥{} 万",
+                group_thousands(&format!("{:.2}", number / 10000.0))
+            )
+        } else {
+            format!("¥{}", group_thousands(&format!("{number:.2}")))
+        };
+    }
+    let text = if number.fract() == 0.0 {
+        group_thousands(&format!("{number:.0}"))
+    } else {
+        group_thousands(&format!("{number:.2}"))
+    };
+    if unit == "%" {
+        return format!("{text}%");
+    }
+    if unit.is_empty() {
+        text
+    } else {
+        format!("{text} {unit}")
+    }
+}
+
+/// `1234.50` → `1,234.50`：整数部分按三位加逗号，小数原样留着。
+fn group_thousands(text: &str) -> String {
+    let (whole, fraction) = match text.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (text, None),
+    };
+    let (sign, digits) = match whole.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", whole),
+    };
+    let mut grouped = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    match fraction {
+        Some(fraction) => format!("{sign}{grouped}.{fraction}"),
+        None => format!("{sign}{grouped}"),
+    }
 }
 
 /// 点一行看详情：带着当前的页码、筛选与子页打开同一条记录。
@@ -5512,6 +6738,20 @@ mod tests {
         };
         let plain = render_notice(&json!({"text": "{count} 条到期"}), &quiet, &context);
         assert!(plain.contains("2 条到期") && !plain.contains("<details"));
+    }
+
+    #[tokio::test]
+    async fn embed_probe_reports_reachability_without_a_http_client_crash() {
+        let results = super::probe_embeds(vec![
+            "https://example.com/".to_owned(),
+            "https://nonexistent-oams.invalid/e".to_owned(),
+        ])
+        .await;
+        assert_eq!(results.get("https://example.com/"), Some(&true));
+        assert_eq!(
+            results.get("https://nonexistent-oams.invalid/e"),
+            Some(&false)
+        );
     }
 
     #[test]
