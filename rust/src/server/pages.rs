@@ -2067,31 +2067,42 @@ pub(super) async fn published(
             let Ok(distribution) = serde_json::from_str::<Vec<StatusGroup>>(&distribution) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
+            let values = load_page_values(&pool, &page, &descriptor).await;
+            let prefill =
+                |key: &str| escape_text(values.get(key).map(String::as_str).unwrap_or(""));
             let mut form = String::new();
             if can_write && let Some(fields) = progress_form(&descriptor) {
                 form = format!(
-                    "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label>标题 <input name=\"{}\" required></label><label>状态 <select name=\"{}\">",
+                    "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label>标题 <input name=\"{}\" value=\"{}\" required></label><label>状态 <select name=\"{}\">",
                     csrf(token, b"oams:interface-form:v1"),
                     fields.title,
+                    prefill(fields.title),
                     fields.status
                 );
+                let chosen = values.get(fields.status).cloned().unwrap_or_default();
                 for status in fields.ordered_options {
                     let text = escape_text(status);
-                    form.push_str(&format!("<option>{text}</option>"));
+                    let selected = if *status == chosen { " selected" } else { "" };
+                    form.push_str(&format!("<option{selected}>{text}</option>"));
                 }
                 form.push_str(&format!(
-                    "</select></label><label>依据 <input name=\"{}\" required></label>",
-                    fields.evidence
+                    "</select></label><label>依据 <input name=\"{}\" value=\"{}\" required></label>",
+                    fields.evidence,
+                    prefill(fields.evidence)
                 ));
                 if let Some(key) = fields.blocked_reason {
-                    form.push_str(&format!("<label>阻塞原因 <input name=\"{key}\"></label>"));
+                    form.push_str(&format!(
+                        "<label>阻塞原因 <input name=\"{key}\" value=\"{}\"></label>",
+                        prefill(key)
+                    ));
                 }
                 if let Some(key) = fields.progress {
-                    form.push_str(&format!("<label>完成进度（%） <input name=\"{key}\" type=\"number\" min=\"0\" max=\"100\" step=\"1\"></label>"));
+                    form.push_str(&format!("<label>完成进度（%） <input name=\"{key}\" type=\"number\" min=\"0\" max=\"100\" step=\"1\" value=\"{}\"></label>", prefill(key)));
                 }
                 if let Some(key) = fields.note {
                     form.push_str(&format!(
-                        "<label>备注 <textarea name=\"{key}\"></textarea></label>"
+                        "<label>备注 <textarea name=\"{key}\">{}</textarea></label>",
+                        prefill(key)
                     ));
                 }
                 form.push_str("<button>提交</button></form>");
@@ -2132,6 +2143,15 @@ pub(super) async fn published(
                 ),
                 None => None,
             };
+            let show_mine = list_data
+                .as_ref()
+                .map(|data| data.show_mine)
+                .unwrap_or(false);
+            let notices = load_notices(&pool, &page, &descriptor, &member, show_mine).await;
+            let host = headers
+                .get("host")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             let context = RenderContext {
                 org: &org,
                 page: &page,
@@ -2149,6 +2169,11 @@ pub(super) async fn published(
                 records: list_data,
                 board,
                 detail,
+                descriptor: Some(&descriptor),
+                values,
+                notices,
+                host,
+                choices,
             };
             let modules = render_modules(
                 descriptor["modules"].as_array().map_or(&[], Vec::as_slice),
@@ -2445,6 +2470,11 @@ struct RenderContext<'a> {
     records: Option<RecordData>,
     board: Option<BoardData>,
     detail: Option<DetailState>,
+    descriptor: Option<&'a Value>,
+    values: HashMap<String, String>,
+    notices: Vec<NoticeData>,
+    host: Option<String>,
+    choices: FieldChoices,
 }
 
 type StatusGroup = (Option<String>, Option<String>, u64);
@@ -2597,6 +2627,24 @@ fn render_modules(
             "record_detail" if context.detail.is_some() => {
                 render_record_detail(params, context.detail.as_ref().unwrap())
             }
+            "notice_rule" => {
+                // 同一页有几块提醒时按 key 取自己那一块；只有一块时不用给 key。
+                let notice = match node["key"].as_str() {
+                    Some(key) => context
+                        .notices
+                        .iter()
+                        .find(|notice| notice.key.as_deref() == Some(key))?,
+                    None => context.notices.first()?,
+                };
+                render_notice(params, notice, context)
+            }
+            "sub_list" => render_sub_list(params, context),
+            "table" => render_table_module(params, context),
+            "timeline" => render_timeline(params, context),
+            "rank_list" => render_rank_list(params, context),
+            "embed_frame" => render_embed(params, context),
+            "image_block" => render_image_block(params, context),
+            "evidence_gallery" => render_evidence_gallery(params, context),
             "tabs" => render_tabs(node, form, depth + 1, context)?,
             "page_nav" => render_page_nav(node, form, depth + 1, context)?,
             "steps" => render_steps(params)?,
@@ -3147,6 +3195,9 @@ fn record_size(params: &Value) -> u64 {
     params["page_size"].as_u64().unwrap_or(10).clamp(5, 50)
 }
 
+/// 整页口径：换版后，记在早先那一版上的条目仍是这一页的条目。
+const PAGE_SCOPE: &str = "e.interface_id IN (SELECT v.interface_id FROM oams.interfaces v WHERE (v.org_unit_id, v.slug) = (SELECT w.org_unit_id, w.slug FROM oams.interfaces w WHERE w.interface_id = $1::text::uuid))";
+
 /// 看板最多取多少条：多出来的那一条只用来判断「还有更多」。
 const BOARD_LIMIT: u64 = 200;
 const BOARD_OTHER: &str = "其他";
@@ -3451,9 +3502,9 @@ async fn load_records(
         })
         .collect();
     let mut index = 2;
-    let mut where_sql = String::from(
-        "e.interface_id = $1::text::uuid AND e.status_entry = 'active' AND e.entry_mode = 'live'",
-    );
+    let mut where_sql =
+        String::from("PAGE_SCOPE AND e.status_entry = 'active' AND e.entry_mode = 'live'")
+            .replace("PAGE_SCOPE", PAGE_SCOPE);
     if show_mine {
         where_sql.push_str(&format!(" AND e.reported_by = ${}::text::uuid", index));
         index += 1;
@@ -3617,8 +3668,7 @@ async fn load_records(
             },
         )
         .collect();
-    let options: Vec<(String, String)> = sqlx::query_as(
-        "SELECT k, v FROM (
+    let options_sql = "SELECT k, v FROM (
             SELECT f->>'key' AS k,
                    CASE f->>'map_to'
                        WHEN 'title' THEN e.title
@@ -3630,16 +3680,17 @@ async fn load_records(
                        ELSE e.extra->>(f->>'key')
                    END AS v
             FROM jsonb_array_elements($2::jsonb) f, oams.interface_entries e
-            WHERE e.interface_id = $1::text::uuid AND e.status_entry = 'active' AND e.entry_mode = 'live'
+            WHERE PAGE_SCOPE AND e.status_entry = 'active' AND e.entry_mode = 'live'
          ) t WHERE v IS NOT NULL AND btrim(v) <> '' AND k = ANY($3::text[])
-         GROUP BY k, v ORDER BY k, v",
-    )
-    .bind(active_id)
-    .bind(&fields_json)
-    .bind(&declared_filters)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+         GROUP BY k, v ORDER BY k, v"
+        .replace("PAGE_SCOPE", PAGE_SCOPE);
+    let options: Vec<(String, String)> = sqlx::query_as(&options_sql)
+        .bind(active_id)
+        .bind(&fields_json)
+        .bind(&declared_filters)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
     let filter_fields = declared_filters
         .iter()
         .map(|key| FilterField {
@@ -3831,8 +3882,7 @@ async fn load_board(
         })
         .collect();
     let fields_json = serde_json::to_string(&fields).ok()?;
-    let rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(
-        "SELECT e.entry_id::text, e.title,
+    let board_sql = "SELECT e.entry_id::text, e.title,
                 to_char(e.reported_at AT TIME ZONE 'Asia/Shanghai', 'MM-DD HH24:MI'),
                 COALESCE(e.extra->>$2, ''), e.status,
                 COALESCE((SELECT jsonb_object_agg(f->>'key', COALESCE(
@@ -3845,15 +3895,16 @@ async fn load_board(
                     FROM jsonb_array_elements($3::jsonb) f
                     WHERE f ? 'key'), '{}')::text
          FROM oams.interface_entries e
-         WHERE e.interface_id = $1::text::uuid AND e.status_entry = 'active' AND e.entry_mode = 'live'
-         ORDER BY e.reported_at DESC, e.entry_id DESC LIMIT 201",
-    )
-    .bind(active_id)
-    .bind(group_by)
-    .bind(&fields_json)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+         WHERE PAGE_SCOPE AND e.status_entry = 'active' AND e.entry_mode = 'live'
+         ORDER BY e.reported_at DESC, e.entry_id DESC LIMIT 201"
+        .replace("PAGE_SCOPE", PAGE_SCOPE);
+    let rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(&board_sql)
+        .bind(active_id)
+        .bind(group_by)
+        .bind(&fields_json)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
     let truncated = rows.len() as u64 > BOARD_LIMIT;
     let mut columns: Vec<BoardColumn> = words
         .iter()
@@ -3910,8 +3961,9 @@ async fn load_board(
     ordered.extend(blanks);
     let total = if truncated {
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM oams.interface_entries e
-             WHERE e.interface_id = $1::text::uuid AND e.status_entry = 'active' AND e.entry_mode = 'live'",
+            &"SELECT count(*) FROM oams.interface_entries e
+             WHERE PAGE_SCOPE AND e.status_entry = 'active' AND e.entry_mode = 'live'"
+                .replace("PAGE_SCOPE", PAGE_SCOPE),
         )
         .bind(active_id)
         .fetch_one(pool)
@@ -3983,8 +4035,7 @@ async fn load_detail(
     let wanted = record.filter(|id| canonical_uuid(id));
     if let Some(wanted) = wanted {
         let fields_json = serde_json::to_string(&fields).unwrap_or_else(|_| "[]".to_owned());
-        let found: Option<(String, String, String, String)> = sqlx::query_as(
-            "SELECT e.title, COALESCE(m.display_name, ''),
+        let detail_sql = "SELECT e.title, COALESCE(m.display_name, ''),
                     to_char(e.reported_at AT TIME ZONE 'Asia/Shanghai', 'MM-DD HH24:MI'),
                     COALESCE((SELECT jsonb_object_agg(f->>'key', COALESCE(
                         CASE f->>'map_to' WHEN 'title' THEN e.title WHEN 'status' THEN
@@ -3997,15 +4048,16 @@ async fn load_detail(
                         WHERE f ? 'key'), '{}')::text
              FROM oams.interface_entries e
              LEFT JOIN oams.workforce_members m ON m.member_id = e.reported_by
-             WHERE e.entry_id = $2::text::uuid AND e.interface_id = $1::text::uuid
-               AND e.status_entry = 'active'",
-        )
-        .bind(active_id)
-        .bind(wanted)
-        .bind(&fields_json)
-        .fetch_optional(pool)
-        .await
-        .unwrap_or(None);
+             WHERE e.entry_id = $2::text::uuid AND PAGE_SCOPE
+               AND e.status_entry = 'active'"
+            .replace("PAGE_SCOPE", PAGE_SCOPE);
+        let found: Option<(String, String, String, String)> = sqlx::query_as(&detail_sql)
+            .bind(active_id)
+            .bind(wanted)
+            .bind(&fields_json)
+            .fetch_optional(pool)
+            .await
+            .unwrap_or(None);
         if let Some((title, reporter, reported_at, values)) = found {
             let parsed = serde_json::from_str::<Value>(&values).unwrap_or(Value::Null);
             let title_key = keys
@@ -4061,8 +4113,9 @@ async fn load_detail(
         }
     }
     let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM oams.interface_entries e
-         WHERE e.interface_id = $1::text::uuid AND e.status_entry = 'active' AND e.entry_mode = 'live'",
+        &"SELECT count(*) FROM oams.interface_entries e
+         WHERE PAGE_SCOPE AND e.status_entry = 'active' AND e.entry_mode = 'live'"
+            .replace("PAGE_SCOPE", PAGE_SCOPE),
     )
     .bind(active_id)
     .fetch_one(pool)
@@ -4196,6 +4249,780 @@ fn render_record_detail(params: &Value, detail: &DetailState) -> String {
     }
     html.push_str("</section>");
     html
+}
+
+// ---------------------------------------------------------------------------
+// 数据模块渲染：子表、明细表、时间线、条件提醒、排行、嵌入、图片、凭证
+// ---------------------------------------------------------------------------
+
+/// 一条记录在条件提醒里用到的部分：值、状态词、距今小时。
+struct NoticeEntry {
+    entry_id: String,
+    title: String,
+    standard: String,
+    word: String,
+    hours: f64,
+    values: HashMap<String, String>,
+}
+
+struct NoticeData {
+    key: Option<String>,
+    count: usize,
+    items: Vec<(String, String)>,
+}
+
+/// 上一版记录的展示串（与 Python 的 `_interface_values` 同一套回填口径）。
+fn map_values(descriptor: &Value, entry: &Value) -> HashMap<String, String> {
+    let mut values = HashMap::new();
+    let Some(fields) = descriptor["fields"].as_array() else {
+        return values;
+    };
+    for field in fields {
+        let Some(key) = field["key"].as_str() else {
+            continue;
+        };
+        let raw = match field["map_to"].as_str() {
+            Some("status") => entry["status"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_default(),
+            Some(
+                target @ ("title" | "blocked_reason" | "progress_value" | "note" | "evidence"),
+            ) => {
+                let column = entry[target].as_str().unwrap_or_default();
+                column.to_owned()
+            }
+            _ => entry["extra"]
+                .get(key)
+                .map(|value| match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+                .unwrap_or_default(),
+        };
+        values.insert(key.to_owned(), raw);
+    }
+    values
+}
+
+/// 这一页最新一条正式记录的值：表单回填与图片、凭证、子表这些块都读它。
+async fn load_page_values(
+    pool: &PgPool,
+    active_id: &str,
+    descriptor: &Value,
+) -> HashMap<String, String> {
+    let entry: Option<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('title', title, 'status', status,
+            'blocked_reason', blocked_reason, 'progress_value', progress_value,
+            'note', note, 'evidence', evidence, 'extra', COALESCE(extra, '{}'::jsonb))
+         FROM oams.interface_entries
+         WHERE interface_id = $1::text::uuid AND status_entry = 'active' AND entry_mode = 'live'
+         ORDER BY reported_at DESC, entry_id DESC LIMIT 1",
+    )
+    .bind(active_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    match entry {
+        Some(entry) => map_values(descriptor, &entry),
+        None => HashMap::new(),
+    }
+}
+
+fn value_of<'a>(context: &'a RenderContext<'_>, source: &str) -> &'a str {
+    let field_key = context.descriptor.and_then(|descriptor| {
+        descriptor["fields"]
+            .as_array()
+            .and_then(|fields| {
+                fields.iter().find(|field| {
+                    field["key"].as_str() == Some(source)
+                        || field["map_to"].as_str() == Some(source)
+                })
+            })
+            .and_then(|field| field["key"].as_str())
+    });
+    context
+        .values
+        .get(field_key.unwrap_or(source))
+        .map(String::as_str)
+        .unwrap_or("")
+}
+
+fn safe_url(value: &str) -> String {
+    let raw = value.trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    match url::Url::parse(raw) {
+        Ok(url) => match url.scheme().to_ascii_lowercase().as_str() {
+            "http" | "https" | "mailto" => raw.to_owned(),
+            _ => String::new(),
+        },
+        // 没有 scheme 的相对地址：链接可以，图片另有判据。
+        Err(_) => {
+            if raw.starts_with("//") {
+                String::new()
+            } else {
+                raw.to_owned()
+            }
+        }
+    }
+}
+
+fn safe_image_url(value: &str) -> String {
+    let raw = safe_url(value);
+    if raw.is_empty() {
+        return String::new();
+    }
+    match url::Url::parse(&raw) {
+        Ok(url) => match url.scheme().to_ascii_lowercase().as_str() {
+            "http" | "https" => raw,
+            _ => String::new(),
+        },
+        Err(_) => {
+            if raw.starts_with('/') && !raw.starts_with("//") {
+                raw
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
+fn embed_problem(raw: &str) -> &'static str {
+    let text = raw.trim();
+    if text.is_empty() {
+        return "嵌入地址要以 https:// 开头";
+    }
+    if text
+        .chars()
+        .any(|ch| ch.is_whitespace() || (ch as u32) < 0x20)
+    {
+        return "嵌入地址里不能有空格或换行";
+    }
+    // 与 Python 的 urlsplit 同一判据：`https:///x` 这种没有主机的地址不算完整网址。
+    let authority = text
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .filter(|rest| !rest.starts_with('/'));
+    match authority.map(|_| url::Url::parse(text)) {
+        Some(Ok(url))
+            if url.scheme().eq_ignore_ascii_case("https")
+                && url.host_str().is_some_and(|host| !host.is_empty())
+                && url.username().is_empty()
+                && url.password().is_none() =>
+        {
+            ""
+        }
+        _ => "嵌入地址要以 https:// 开头",
+    }
+}
+
+fn render_notice(params: &Value, notice: &NoticeData, context: &RenderContext<'_>) -> String {
+    let tone = match params["tone"].as_str() {
+        Some("warn") => "warn",
+        _ => "info",
+    };
+    // 数量由后端填好，模板不再拼（与 Python 同一句话）。
+    let text = params["text"]
+        .as_str()
+        .unwrap_or_default()
+        .replace("{count}", &notice.count.to_string());
+    let mut html = String::from("<section class=\"wh-m\" data-type=\"notice_rule\">");
+    if notice.items.is_empty() {
+        html.push_str(&format!(
+            "<div class=\"wh-notice-bar is-{tone}\"><span class=\"wh-notice-sum\"><span class=\"wh-notice-dot\" aria-hidden=\"true\"></span><span class=\"wh-notice-text\">{}</span></span></div>",
+            escape_text(&text)
+        ));
+    } else {
+        html.push_str(&format!(
+            "<details class=\"wh-notice-bar is-{tone}\"><summary class=\"wh-notice-sum\"><span class=\"wh-notice-dot\" aria-hidden=\"true\"></span><span class=\"wh-notice-text\">{}</span><span class=\"wh-notice-more\">看这几条</span></summary><ul class=\"wh-notice-items\">",
+            escape_text(&text)
+        ));
+        for (title, entry_id) in notice.items.iter().take(3) {
+            html.push_str(&format!(
+                "<li><a class=\"wh-notice-item\" href=\"{}\">{}</a></li>",
+                escape_text(&record_href(context, entry_id)),
+                escape_text(title)
+            ));
+        }
+        html.push_str("</ul></details>");
+    }
+    html.push_str("</section>");
+    html
+}
+
+fn render_sub_list(params: &Value, context: &RenderContext<'_>) -> String {
+    let fields: Vec<&Value> = params["fields"].as_array().into_iter().flatten().collect();
+    let store_key = params["store_key"].as_str().unwrap_or("sub_list");
+    let max_rows = params["max_rows"].as_u64().unwrap_or(20).clamp(1, 200);
+    let rows: Vec<Value> = context
+        .values
+        .get(store_key)
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|parsed| parsed.as_array().cloned())
+        .unwrap_or_default();
+    let mut html = String::from("<section class=\"wh-m wh-sub-list\" data-type=\"sub_list\">");
+    if rows.is_empty() {
+        html.push_str("<p class=\"wh-empty\">还没有明细。</p>");
+    } else {
+        html.push_str("<div class=\"wh-sub-list-scroll\"><table class=\"wh-table wh-sub-list-table\"><thead><tr>");
+        for field in &fields {
+            html.push_str(&format!("<th>{}</th>", escape_text(&field_label(field))));
+        }
+        html.push_str("</tr></thead><tbody>");
+        for row in rows.iter().take(max_rows as usize) {
+            html.push_str("<tr>");
+            for field in &fields {
+                let key = field["key"].as_str().unwrap_or_default();
+                let cell = row[key]
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or("—");
+                html.push_str(&format!(
+                    "<td data-label=\"{}\">{}</td>",
+                    escape_text(&field_label(field)),
+                    escape_text(cell)
+                ));
+            }
+            html.push_str("</tr>");
+        }
+        html.push_str("</tbody></table></div>");
+    }
+    html.push_str("</section>");
+    html
+}
+
+fn render_table_module(params: &Value, context: &RenderContext<'_>) -> String {
+    let columns: Vec<&Value> = params["columns"].as_array().into_iter().flatten().collect();
+    if columns.is_empty() {
+        return String::new();
+    }
+    let has_values = columns.iter().any(|column| {
+        column["key"]
+            .as_str()
+            .map(|key| !value_of(context, key).is_empty())
+            .unwrap_or(false)
+    });
+    let mut html = String::from("<section class=\"wh-m wh-table-module\" data-type=\"table\">");
+    if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
+        html.push_str(&format!(
+            "<h4 class=\"wh-module-title\">{}</h4>",
+            escape_text(title)
+        ));
+    }
+    if !has_values {
+        html.push_str("<p class=\"wh-empty\">还没有明细。</p></section>");
+        return html;
+    }
+    html.push_str("<table class=\"wh-table\"><thead><tr>");
+    for column in &columns {
+        html.push_str(&format!("<th>{}</th>", escape_text(&field_label(column))));
+    }
+    html.push_str("</tr></thead><tbody><tr>");
+    for column in &columns {
+        let label = field_label(column);
+        let text = value_of(context, column["key"].as_str().unwrap_or_default());
+        let shown = match context.descriptor.and_then(|descriptor| {
+            descriptor["fields"].as_array().and_then(|fields| {
+                fields
+                    .iter()
+                    .find(|field| field["key"].as_str() == column["key"].as_str())
+            })
+        }) {
+            Some(field) => display_text(field, text, &context.choices),
+            None => text.to_owned(),
+        };
+        html.push_str(&format!(
+            "<td data-label=\"{}\">{}</td>",
+            escape_text(&label),
+            escape_text(if shown.is_empty() { "—" } else { &shown })
+        ));
+    }
+    html.push_str("</tr></tbody></table></section>");
+    html
+}
+
+fn render_timeline(params: &Value, context: &RenderContext<'_>) -> String {
+    let items: Vec<&Value> = params["items"].as_array().into_iter().flatten().collect();
+    let mut html = String::from("<section class=\"wh-m wh-timeline\" data-type=\"timeline\">");
+    if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
+        html.push_str(&format!(
+            "<h4 class=\"wh-module-title\">{}</h4>",
+            escape_text(title)
+        ));
+    }
+    let current = value_of(context, "title");
+    if items.is_empty() && current.is_empty() {
+        html.push_str("<p class=\"wh-empty\">还没有里程碑。</p></section>");
+        return html;
+    }
+    html.push_str("<ol class=\"wh-timeline-list\">");
+    for item in &items {
+        let tone = match item["status"].as_str() {
+            Some("done") => "done",
+            Some("blocked") => "blocked",
+            _ => "planned",
+        };
+        html.push_str(&format!(
+            "<li class=\"wh-timeline-item\"><span class=\"wh-dot wh-dot-{tone}\"></span><span class=\"wh-timeline-text\">{}</span>",
+            escape_text(item["text"].as_str().unwrap_or_default())
+        ));
+        if let Some(due) = item["due"].as_str().filter(|due| !due.is_empty()) {
+            html.push_str(&format!(
+                "<span class=\"wh-meta\">{}</span>",
+                escape_text(due)
+            ));
+        }
+        html.push_str("</li>");
+    }
+    if !current.is_empty() {
+        html.push_str(&format!(
+            "<li class=\"wh-timeline-item\"><span class=\"wh-dot wh-dot-planned\"></span><span class=\"wh-timeline-text\">{}</span><span class=\"wh-meta\">{}</span></li>",
+            escape_text(current),
+            escape_text({
+                let due = value_of(context, "due_at");
+                if due.is_empty() { "未排期" } else { due }
+            })
+        ));
+    }
+    html.push_str("</ol></section>");
+    html
+}
+
+fn render_rank_list(params: &Value, context: &RenderContext<'_>) -> String {
+    let key = params["metric_key"].as_str().unwrap_or_default();
+    let limit = params["limit"].as_u64().unwrap_or(5).clamp(1, 20) as usize;
+    let mut rows: Vec<(String, &PageMetric)> = context
+        .metrics
+        .iter()
+        .filter_map(|(name, metric)| {
+            name.strip_prefix("rank.")
+                .and_then(|rest| rest.strip_prefix(key))
+                .and_then(|label| label.strip_prefix('.'))
+                .map(|label| (label.to_owned(), *metric))
+        })
+        .collect();
+    rows.sort_by(|left, right| right.1.3.cmp(&left.1.3));
+    let title = params["title"]
+        .as_str()
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            context
+                .metrics
+                .get(key)
+                .map(|metric| format!("{} 排行", metric.1))
+        })
+        .unwrap_or_default();
+    let mut html = format!(
+        "<section class=\"wh-m wh-display wh-rank-list\" data-type=\"rank_list\"><h4 class=\"wh-rank-title\">{}</h4>",
+        escape_text(&title)
+    );
+    if rows.is_empty() {
+        html.push_str("<p class=\"wh-empty\">还没有排行数据。</p>");
+    } else {
+        html.push_str("<ol class=\"wh-rank-rows\">");
+        for (index, (label, metric)) in rows.iter().take(limit).enumerate() {
+            let value = metric.3.as_deref().unwrap_or("—");
+            html.push_str(&format!(
+                "<li><span class=\"wh-rank-no\">{}</span><span class=\"wh-rank-label\">{}</span><span class=\"wh-rank-value\">{}{}</span></li>",
+                index + 1,
+                escape_text(label),
+                escape_text(value),
+                escape_text(&metric.2)
+            ));
+        }
+        html.push_str("</ol>");
+    }
+    html.push_str("</section>");
+    html
+}
+
+fn render_embed(params: &Value, context: &RenderContext<'_>) -> String {
+    let raw = params["url"].as_str().unwrap_or_default();
+    let mut title = params["title"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if title.is_empty() {
+        title = context
+            .descriptor
+            .and_then(|descriptor| descriptor["name"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+    }
+    let problem = embed_problem(raw);
+    let mut url = String::new();
+    let mut open_href = String::new();
+    let mut reason = problem.to_owned();
+    if problem.is_empty() {
+        let candidate = raw.trim();
+        open_href = candidate.to_owned();
+        let host_name = context
+            .host
+            .as_deref()
+            .map(|host| host.split(':').next().unwrap_or(host));
+        let same_origin = host_name.is_some_and(|host| {
+            url::Url::parse(candidate)
+                .ok()
+                .and_then(|parsed| parsed.host_str().map(|name| name.to_owned()))
+                .is_some_and(|name| name.eq_ignore_ascii_case(host))
+        });
+        if same_origin {
+            reason = "本站页面不能这样嵌入，请直接打开".to_owned();
+        } else {
+            url = candidate.to_owned();
+        }
+    }
+    let open_icon = "<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M14 4h6v6\"/><path d=\"M20 4 11 13\"/><path d=\"M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5\"/></svg>";
+    let height = params["height"].as_u64().filter(|height| *height > 0);
+    let mut html =
+        String::from("<section class=\"wh-m wh-display wh-embed\" data-type=\"embed_frame\">");
+    if !open_href.is_empty() {
+        html.push_str(&format!(
+            "<a class=\"wh-embed-open-float\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"在新标签页打开\" aria-label=\"在新标签页打开\">{open_icon}</a>",
+            escape_text(&open_href)
+        ));
+    }
+    html.push_str(&format!(
+        "<div class=\"wh-embed-body\"{}>",
+        height
+            .map(|height| format!(" data-height=\"{}\"", height.max(320)))
+            .unwrap_or_default()
+    ));
+    if !reason.is_empty() {
+        html.push_str(&format!(
+            "<div class=\"wh-embed-fallback\"><span>{}</span>",
+            escape_text(&reason)
+        ));
+        if !open_href.is_empty() {
+            html.push_str(&format!(
+                "<a class=\"wh-embed-open\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"在新标签页打开\" aria-label=\"在新标签页打开\">{open_icon}</a>",
+                escape_text(&open_href)
+            ));
+        }
+        html.push_str("</div>");
+    } else {
+        html.push_str(&format!(
+            "<iframe class=\"wh-embed-frame\" src=\"{}\" title=\"{}\" sandbox=\"allow-scripts allow-forms allow-same-origin allow-popups allow-downloads\" referrerpolicy=\"no-referrer\"></iframe><div hidden><div class=\"wh-embed-fallback\"><span>这个地址没能加载，可以单独打开查看</span><a class=\"wh-embed-open\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"在新标签页打开\" aria-label=\"在新标签页打开\">{open_icon}</a></div></div><div class=\"wh-embed-skeleton\" aria-hidden=\"true\"></div>",
+            escape_text(&url),
+            escape_text(&title),
+            escape_text(&open_href)
+        ));
+    }
+    html.push_str("</div></section>");
+    html
+}
+
+fn render_image_block(params: &Value, context: &RenderContext<'_>) -> String {
+    let src = [params["src"].as_str(), Some(value_of(context, "image_url"))]
+        .into_iter()
+        .flatten()
+        .map(safe_image_url)
+        .find(|url| !url.is_empty())
+        .unwrap_or_default();
+    let wrote_address = [params["src"].as_str(), Some(value_of(context, "image_url"))]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.trim().is_empty());
+    let caption = params["caption"].as_str().unwrap_or_default();
+    let fit = match params["fit"].as_str() {
+        Some("contain") => "contain",
+        _ => "cover",
+    };
+    let mut html =
+        String::from("<section class=\"wh-m wh-image-block\" data-type=\"image_block\">");
+    if !src.is_empty() {
+        html.push_str(&format!(
+            "<div class=\"wh-image-block-slot\"><img class=\"wh-image-block-pic wh-fit-{fit}\" src=\"{}\" alt=\"{}\" loading=\"lazy\" onload=\"this.closest('.wh-image-block').classList.add('wh-image-block-ready')\" onerror=\"this.closest('.wh-image-block').classList.add('wh-image-block-failed')\"><span class=\"wh-image-block-skeleton\" aria-hidden=\"true\"></span><span class=\"wh-image-block-broken\"><span class=\"wh-image-block-broken-text\">图片暂时取不到。</span></span></div>",
+            escape_text(&src),
+            escape_text(caption)
+        ));
+    } else if wrote_address {
+        html.push_str("<div class=\"wh-image-block-slot\"><span class=\"wh-image-block-broken\"><span class=\"wh-image-block-broken-text\">图片暂时取不到。</span></span></div>");
+    } else {
+        html.push_str("<p class=\"wh-empty\">还没有图片。</p>");
+    }
+    if !caption.is_empty() {
+        html.push_str(&format!(
+            "<p class=\"wh-meta\">{}</p>",
+            escape_text(caption)
+        ));
+    }
+    html.push_str("</section>");
+    html
+}
+
+fn render_evidence_gallery(params: &Value, context: &RenderContext<'_>) -> String {
+    let mut html =
+        String::from("<section class=\"wh-m wh-evidence-gallery\" data-type=\"evidence_gallery\">");
+    if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
+        html.push_str(&format!(
+            "<h4 class=\"wh-module-title\">{}</h4>",
+            escape_text(title)
+        ));
+    }
+    let heading = value_of(context, "title");
+    if !heading.is_empty() {
+        html.push_str(&format!(
+            "<p class=\"wh-evidence-title\">{}</p>",
+            escape_text(heading)
+        ));
+    }
+    let url = safe_url(value_of(context, "evidence_url"));
+    if url.is_empty() {
+        html.push_str("<p class=\"wh-empty\">还没有贴凭证。</p>");
+    } else {
+        let label = {
+            let evidence = value_of(context, "evidence");
+            if evidence.is_empty() { &url } else { evidence }
+        };
+        html.push_str(&format!(
+            "<a class=\"wh-link\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>",
+            escape_text(&url),
+            escape_text(label)
+        ));
+    }
+    let note = value_of(context, "note");
+    if !note.is_empty() {
+        html.push_str(&format!("<p class=\"wh-meta\">{}</p>", escape_text(note)));
+    }
+    html.push_str("</section>");
+    html
+}
+
+/// 条件提醒：与记录列表同一处取数（本页启用版、active、live、同一套「只看本人」）。
+async fn load_notices(
+    pool: &PgPool,
+    active_id: &str,
+    descriptor: &Value,
+    member: &str,
+    show_mine: bool,
+) -> Vec<NoticeData> {
+    let mut nodes: Vec<&Value> = Vec::new();
+    let mut pending: Vec<&Value> = descriptor["modules"]
+        .as_array()
+        .map(|items| items.iter().collect())
+        .unwrap_or_default();
+    while let Some(node) = pending.pop() {
+        if node["type"].as_str() == Some("notice_rule") {
+            nodes.push(node);
+        }
+        if let Some(children) = node["children"].as_array() {
+            pending.extend(children.iter());
+        }
+    }
+    nodes.reverse();
+    if nodes.is_empty() {
+        return Vec::new();
+    }
+    let fields = descriptor["fields"].as_array().cloned().unwrap_or_default();
+    let status_key = fields
+        .iter()
+        .find(|field| field["map_to"].as_str() == Some("status"))
+        .and_then(|field| field["key"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let fields_json = serde_json::to_string(&fields).unwrap_or_else(|_| "[]".to_owned());
+    let mine_sql = if show_mine {
+        " AND e.reported_by = $4::text::uuid"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "SELECT e.entry_id::text, e.title, e.status,
+                COALESCE(NULLIF(e.extra->>$2, ''), e.status),
+                (EXTRACT(EPOCH FROM (now() - e.reported_at)) / 3600)::float8,
+                COALESCE((SELECT jsonb_object_agg(f->>'key', COALESCE(
+                    CASE f->>'map_to' WHEN 'title' THEN e.title WHEN 'status' THEN
+                        COALESCE(e.extra->>(f->>'key'), e.status)
+                        WHEN 'blocked_reason' THEN e.blocked_reason
+                        WHEN 'progress_value' THEN e.progress_value::text
+                        WHEN 'note' THEN e.note WHEN 'evidence' THEN e.evidence END,
+                    e.extra->>(f->>'key')))
+                    FROM jsonb_array_elements($3::jsonb) f WHERE f ? 'key'), '{{}}')::text
+         FROM oams.interface_entries e
+         WHERE PAGE_SCOPE AND e.status_entry = 'active' AND e.entry_mode = 'live'{mine_sql}
+         ORDER BY e.reported_at DESC, e.entry_id DESC LIMIT 500"
+    )
+    .replace("PAGE_SCOPE", PAGE_SCOPE);
+    let mut query = sqlx::query_as::<_, (String, String, String, String, f64, String)>(&sql)
+        .bind(active_id)
+        .bind(&status_key);
+    if show_mine {
+        query = query.bind(member);
+    }
+    let rows = query
+        .bind(&fields_json)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    let entries: Vec<NoticeEntry> = rows
+        .into_iter()
+        .map(|(entry_id, title, standard, word, hours, values)| {
+            let parsed = serde_json::from_str::<HashMap<String, Value>>(&values)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(key, value)| {
+                    let text = match value {
+                        Value::String(text) => text,
+                        Value::Null => String::new(),
+                        other => other.to_string(),
+                    };
+                    (key, text)
+                })
+                .collect();
+            NoticeEntry {
+                entry_id,
+                title,
+                standard,
+                word,
+                hours,
+                values: parsed,
+            }
+        })
+        .collect();
+    let today =
+        sqlx::query_scalar::<_, String>("SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date::text")
+            .fetch_one(pool)
+            .await
+            .ok()
+            .and_then(|text| civil_days(&text));
+    let by_key: HashMap<String, &Value> = fields
+        .iter()
+        .filter(|field| field["key"].is_string())
+        .map(|field| (field["key"].as_str().unwrap_or_default().to_owned(), field))
+        .collect();
+    let mut notices = Vec::new();
+    for node in nodes {
+        let params = &node["params"];
+        let field = params["field"]
+            .as_str()
+            .filter(|key| !key.is_empty())
+            .and_then(|key| by_key.get(key).copied());
+        let op = params["op"].as_str().unwrap_or_default();
+        let value = params["value"].as_f64().unwrap_or(0.0);
+        let age_hours = params["age_hours"].as_u64().unwrap_or(0);
+        let status_in: Vec<&str> = params["status_in"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|word| !word.trim().is_empty())
+            .collect();
+        let limit = params["limit"].as_u64().unwrap_or(3).clamp(1, 10) as usize;
+        let matched: Vec<&NoticeEntry> = entries
+            .iter()
+            .filter(|entry| {
+                notice_matches(
+                    entry.field_value(field),
+                    field,
+                    op,
+                    value,
+                    age_hours,
+                    &status_in,
+                    entry,
+                    today,
+                )
+            })
+            .collect();
+        if matched.is_empty() {
+            continue;
+        }
+        notices.push(NoticeData {
+            key: node["key"].as_str().map(str::to_owned),
+            count: matched.len(),
+            items: matched
+                .iter()
+                .take(limit)
+                .map(|entry| (entry.title.clone(), entry.entry_id.clone()))
+                .collect(),
+        });
+    }
+    notices
+}
+
+impl NoticeEntry {
+    /// 这一条在某字段上的原值：状态走标准列，其余走存下来的值。
+    fn field_value(&self, field: Option<&Value>) -> Option<&str> {
+        let field = field?;
+        if field["map_to"].as_str() == Some("status") {
+            return Some(self.standard.as_str());
+        }
+        let key = field["key"].as_str()?;
+        self.values.get(key).map(String::as_str)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn notice_matches(
+    raw: Option<&str>,
+    field: Option<&Value>,
+    op: &str,
+    value: f64,
+    age_hours: u64,
+    status_in: &[&str],
+    entry: &NoticeEntry,
+    today: Option<i64>,
+) -> bool {
+    if !status_in.is_empty()
+        && !status_in.iter().any(|word| *word == entry.word)
+        && !status_in.iter().any(|word| *word == entry.standard)
+    {
+        return false;
+    }
+    if age_hours > 0 {
+        return entry.hours > age_hours as f64;
+    }
+    let Some(field) = field else {
+        return false;
+    };
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return false;
+    };
+    let left = if field["type"].as_str() == Some("date") {
+        match (civil_days(raw), today) {
+            (Some(day), Some(today)) => (day - today) as f64,
+            _ => return false,
+        }
+    } else {
+        let cleaned: String = raw
+            .chars()
+            .filter(|ch| !matches!(ch, ',' | '¥' | ' '))
+            .collect();
+        match cleaned.parse::<f64>() {
+            Ok(number) if number.is_finite() => number,
+            _ => return false,
+        }
+    };
+    match op {
+        "gt" => left > value,
+        "lt" => left < value,
+        "eq" => left == value,
+        "ne" => left != value,
+        _ => false,
+    }
+}
+
+/// `YYYY-MM-DD` → 距 1970-01-01 的天数（Howard Hinnant 的民用历算法）。
+fn civil_days(text: &str) -> Option<i64> {
+    let head = text.get(..10)?;
+    let mut parts = head.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146097 + doe - 719468)
 }
 
 /// 点一行看详情：带着当前的页码、筛选与子页打开同一条记录。
@@ -4366,10 +5193,14 @@ fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext
 #[cfg(test)]
 mod tests {
     use super::{
-        BoardColumn, BoardData, DetailState, FieldChoices, RenderContext, board_column_name,
-        decimal_cents, money_text, progress_count, render_board, render_modules, status_rows,
+        BoardColumn, BoardData, DetailState, FieldChoices, NoticeEntry, RenderContext,
+        board_column_name, civil_days, decimal_cents, embed_problem, money_text, notice_matches,
+        progress_count, render_board, render_embed, render_evidence_gallery, render_image_block,
+        render_modules, render_notice, render_rank_list, render_sub_list, render_table_module,
+        render_timeline, safe_image_url, safe_url, status_rows,
     };
     use serde_json::json;
+    use std::collections::HashMap;
 
     #[test]
     fn money_follows_the_same_rounding_as_the_python_side() {
@@ -4491,6 +5322,196 @@ mod tests {
             super::render_record_detail(&json!({}), &DetailState::Pick)
                 .contains("从列表点一条记录")
         );
+    }
+
+    #[test]
+    fn civil_date_math_matches_the_python_helper() {
+        assert_eq!(civil_days("1970-01-01"), Some(0));
+        assert_eq!(civil_days("1970-01-02"), Some(1));
+        assert_eq!(civil_days("2026-12-01"), Some(20788));
+        assert_eq!(civil_days("2026-13-01"), None);
+        assert_eq!(civil_days("不是日期"), None);
+    }
+
+    fn notice_entry() -> NoticeEntry {
+        NoticeEntry {
+            entry_id: "e-1".into(),
+            title: "看板甲".into(),
+            standard: "planned".into(),
+            word: "待办".into(),
+            hours: 0.5,
+            values: [("amount".to_owned(), "1500".to_owned())]
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn notice_rules_only_count_records_that_can_be_compared() {
+        let entry = notice_entry();
+        let amount = json!({"key": "amount", "type": "money"});
+        let due = json!({"key": "due", "type": "date"});
+        let today = civil_days("2026-12-01");
+        // 金额超阈值、状态词对得上。
+        assert!(notice_matches(
+            Some("1500"),
+            Some(&amount),
+            "gt",
+            1000.0,
+            0,
+            &["待办"],
+            &entry,
+            today
+        ));
+        // 状态词不在范围里：不算。
+        assert!(!notice_matches(
+            Some("1500"),
+            Some(&amount),
+            "gt",
+            1000.0,
+            0,
+            &["已完结"],
+            &entry,
+            today
+        ));
+        // 空值、读不出数字：不算（不是 0）。
+        assert!(!notice_matches(
+            Some(""),
+            Some(&amount),
+            "gt",
+            0.0,
+            0,
+            &[],
+            &entry,
+            today
+        ));
+        assert!(!notice_matches(
+            Some("待定"),
+            Some(&amount),
+            "gt",
+            0.0,
+            0,
+            &[],
+            &entry,
+            today
+        ));
+        // 日期按「距今多少天」比：往后 5 天 → 5 天。
+        assert!(notice_matches(
+            Some("2026-12-06"),
+            Some(&due),
+            "gt",
+            3.0,
+            0,
+            &[],
+            &entry,
+            today
+        ));
+        // 停留时长按小时比：这条 0.5 小时，门槛 1 小时不算，门槛 0 小时也不是「按小时比」。
+        assert!(!notice_matches(None, None, "", 0.0, 1, &[], &entry, today));
+        assert!(!notice_matches(None, None, "", 0.0, 0, &[], &entry, today));
+    }
+
+    #[test]
+    fn urls_only_keep_the_schemes_they_should() {
+        assert_eq!(safe_url("https://example.com/a"), "https://example.com/a");
+        assert_eq!(safe_url("mailto:a@example.com"), "mailto:a@example.com");
+        assert_eq!(safe_url("javascript:alert(1)"), "");
+        assert_eq!(safe_url("data:text/html,x"), "");
+        assert_eq!(safe_url("/files/1"), "/files/1");
+        assert_eq!(safe_image_url("/images/1"), "/images/1");
+        assert_eq!(safe_image_url("//evil.example/x"), "");
+        assert_eq!(safe_image_url("javascript:alert(1)"), "");
+        assert_eq!(
+            safe_image_url("https://example.com/x.png"),
+            "https://example.com/x.png"
+        );
+        assert_eq!(embed_problem("https://example.com/e"), "");
+        assert_eq!(
+            embed_problem("http://example.com/e"),
+            "嵌入地址要以 https:// 开头"
+        );
+        assert_eq!(
+            embed_problem("https:///nohost"),
+            "嵌入地址要以 https:// 开头"
+        );
+    }
+
+    fn block_context() -> RenderContext<'static> {
+        let mut values = HashMap::new();
+        values.insert(
+            "image_url".to_owned(),
+            "https://example.com/p.png".to_owned(),
+        );
+        values.insert(
+            "evidence_url".to_owned(),
+            "https://example.com/proof.pdf".to_owned(),
+        );
+        values.insert("note".to_owned(), "备注一".to_owned());
+        values.insert("amount".to_owned(), "1500".to_owned());
+        values.insert(
+            "items".to_owned(),
+            "[{\"name\":\"螺丝\",\"qty\":\"3\"}]".to_owned(),
+        );
+        RenderContext {
+            path: "/departments/org/page",
+            values,
+            ..RenderContext::default()
+        }
+    }
+
+    #[test]
+    fn block_modules_draw_what_the_record_says() {
+        let context = block_context();
+        let sub = render_sub_list(
+            &json!({"store_key": "items", "fields": [
+                {"key": "name", "label": "名称"}, {"key": "qty", "label": "数量"}]}),
+            &context,
+        );
+        assert!(sub.contains("螺丝") && sub.contains("<td data-label=\"数量\">3</td>"));
+        let table = render_table_module(
+            &json!({"columns": [{"key": "amount", "label": "金额"}]}),
+            &context,
+        );
+        assert!(table.contains("<td data-label=\"金额\">1500</td>"));
+        let timeline = render_timeline(
+            &json!({"items": [{"text": "立项", "status": "done", "due": "12-01"}]}),
+            &context,
+        );
+        assert!(timeline.contains("立项") && timeline.contains("wh-dot-done"));
+        let image = render_image_block(&json!({"src": "javascript:alert(1)"}), &context);
+        assert!(image.contains("图片暂时取不到。"));
+        let picture = render_image_block(&json!({"caption": "说明"}), &context);
+        assert!(picture.contains("https://example.com/p.png") && picture.contains("说明"));
+        let evidence = render_evidence_gallery(&json!({}), &context);
+        assert!(evidence.contains("https://example.com/proof.pdf") && evidence.contains("备注一"));
+        let embed = render_embed(&json!({"url": "http://example.com/e"}), &context);
+        assert!(embed.contains("嵌入地址要以 https:// 开头"));
+        let rank = render_rank_list(&json!({"metric_key": "amount"}), &context);
+        assert!(rank.contains("还没有排行数据。"));
+    }
+
+    #[test]
+    fn notice_bar_fills_the_count_and_links_records() {
+        let context = block_context();
+        let notice = super::NoticeData {
+            key: Some("n1".into()),
+            count: 3,
+            items: vec![("看板甲".into(), "e-1".into())],
+        };
+        let html = render_notice(
+            &json!({"key": "n1", "text": "有 {count} 条要处理", "tone": "warn"}),
+            &notice,
+            &context,
+        );
+        assert!(html.contains("有 3 条要处理") && html.contains("is-warn"));
+        assert!(html.contains("/departments/org/page?record=e-1"));
+        let quiet = super::NoticeData {
+            key: None,
+            count: 2,
+            items: Vec::new(),
+        };
+        let plain = render_notice(&json!({"text": "{count} 条到期"}), &quiet, &context);
+        assert!(plain.contains("2 条到期") && !plain.contains("<details"));
     }
 
     #[test]

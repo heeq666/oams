@@ -417,6 +417,104 @@ def verify(db, address, member, uploads):
     empty_html = request(address, "GET", f"/departments/{org}/{empty_page}", cookie=cookie)[2].decode()
     assert "这一页还没有记录。" in empty_html
 
+    # 条件提醒、子表、明细表、时间线、图片、凭证、嵌入与排行：都按整页口径画出来。
+    blocks_page = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id,slug,name,status,schema_version,descriptor)
+           VALUES (%s,'blocks-example','块示例','active','0.2',%s) RETURNING interface_id""",
+        (org, psycopg.types.json.Jsonb({
+            "schema_version": "0.2", "name": "块示例", "org_unit_code": "DEMO",
+            "modules": [
+                {"key": "n1", "type": "notice_rule", "params": {
+                    "field": "amount", "op": "gt", "value": 1000, "tone": "warn",
+                    "text": "有 {count} 条金额超标", "limit": 2}},
+                {"key": "n2", "type": "notice_rule", "params": {
+                    "field": "due", "op": "lt", "value": 0, "text": "{count} 条已过期"}},
+                {"key": "n3", "type": "notice_rule", "params": {
+                    "age_hours": 1, "status_in": ["待办"], "text": "{count} 条压了一小时"}},
+                {"key": "items", "type": "sub_list", "params": {
+                    "store_key": "items", "fields": [
+                        {"key": "name", "label": "名称", "type": "text"},
+                        {"key": "qty", "label": "数量", "type": "number"}]}},
+                {"key": "detail", "type": "table", "params": {
+                    "title": "明细", "columns": [
+                        {"key": "amount", "label": "金额"}, {"key": "note", "label": "备注"}]}},
+                {"key": "steps", "type": "timeline", "params": {
+                    "title": "里程碑",
+                    "items": [{"text": "立项", "status": "done", "due": "12-01"}]}},
+                {"key": "pic", "type": "image_block", "params": {
+                    "src": "https://example.com/pic.png", "caption": "示意图"}},
+                {"key": "pic-bad", "type": "image_block", "params": {"src": "javascript:alert(1)"}},
+                {"key": "proof", "type": "evidence_gallery", "params": {"title": "凭证"}},
+                {"key": "embed", "type": "embed_frame", "params": {
+                    "url": "https://example.com/embed", "title": "外部系统", "height": 200}},
+                {"key": "embed-bad", "type": "embed_frame", "params": {
+                    "url": "http://example.com/embed"}},
+                {"key": "rank", "type": "rank_list", "params": {"metric_key": "amount"}},
+                {"key": "count", "type": "metric_card", "params": {"metric_key": "demo.count"}},
+                {"key": "chart", "type": "status_chart"},
+            ],
+            "metrics": [{"metric_key": "demo.count", "mode": "emit", "agg": "count",
+                         "from_field": "title", "unit": "条"}],
+            "fields": [
+                {"key": "title", "map_to": "title", "type": "text"},
+                {"key": "status", "map_to": "status", "type": "enum",
+                 "options": ["待办", "处理中"]},
+                {"key": "amount", "type": "money"},
+                {"key": "due", "type": "date"},
+                {"key": "image_url", "type": "text"},
+                {"key": "evidence_url", "type": "text"},
+                {"key": "note", "map_to": "note", "type": "text"},
+                {"key": "items", "map_to": "display_only", "type": "text"},
+            ],
+            "status_map": {"待办": "planned", "处理中": "in_progress"},
+            "meta": {"visibility": "department"},
+        })),
+    ).fetchone()[0]
+    blocks_path = f"/departments/{org}/{blocks_page}"
+    db.execute(
+        """INSERT INTO oams.interface_entries (interface_id,title,status,reported_by,entry_mode,note,extra)
+           VALUES (%s,'块示例','planned',%s,'live','备注一',%s::jsonb)""",
+        (blocks_page, member, json.dumps({
+            "status": "待办", "amount": "1500", "due": "2020-01-01",
+            "image_url": "https://example.com/record.png",
+            "evidence_url": "https://example.com/proof.pdf",
+            "items": json.dumps([{"name": "螺丝", "qty": "3"}]),
+        }, ensure_ascii=False)),
+    )
+    blocks_status, _, blocks_body = request(address, "GET", blocks_path, cookie=cookie)
+    blocks_html = blocks_body.decode()
+    assert blocks_status == 200, (blocks_status, blocks_html[:2000])
+    assert "有 1 条金额超标" in blocks_html and "is-warn" in blocks_html, blocks_html[:4000]
+    assert "1 条已过期" in blocks_html
+    assert "条压了一小时" not in blocks_html
+    assert "螺丝" in blocks_html and 'data-label="数量">3<' in blocks_html
+    assert "¥1,500.00" in blocks_html and "备注一" in blocks_html
+    assert "立项" in blocks_html and "wh-dot-done" in blocks_html
+    assert "https://example.com/pic.png" in blocks_html and "示意图" in blocks_html
+    assert "图片暂时取不到。" in blocks_html
+    assert "https://example.com/proof.pdf" in blocks_html and "还没有贴凭证。" not in blocks_html
+    assert 'class="wh-embed-frame" src="https://example.com/embed"' in blocks_html
+    assert "外部系统" in blocks_html and "嵌入地址要以 https:// 开头" in blocks_html
+    assert "还没有排行数据。" in blocks_html
+    assert '<span class="wh-metric-value">1</span>' in blocks_html
+    # 换成第二版：同一个页面重新发布后，指标与状态分布要把上一版的记录一起算。
+    db.execute("UPDATE oams.interfaces SET status = 'archived' WHERE interface_id = %s", (blocks_page,))
+    blocks_v2 = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id,slug,name,status,schema_version,version_no,descriptor)
+           SELECT org_unit_id,slug,name,'active',schema_version,2,descriptor
+           FROM oams.interfaces WHERE interface_id = %s RETURNING interface_id""",
+        (blocks_page,),
+    ).fetchone()[0]
+    db.execute(
+        """INSERT INTO oams.interface_entries (interface_id,title,status,reported_by,entry_mode,extra)
+           VALUES (%s,'第二版记录','planned',%s,'live','{"status":"待办","amount":"50"}'::jsonb)""",
+        (blocks_v2, member),
+    )
+    v2_html = request(address, "GET", f"/departments/{org}/{blocks_v2}", cookie=cookie)[2].decode()
+    assert '<span class="wh-metric-value">2</span>' in v2_html
+    assert 'wh-status-value">2<' in v2_html
+    assert "1 条已过期" in v2_html
+
     # 应用连接与签发：码认不了人，认人发生在人点允许那一刻，票不会活过人点那一下。
     from oams.mcp.live import LiveConfig, OamsLive
     all_scopes = ["entries:read:dept", "interfaces:draft", "entries:write", "interfaces:review",
