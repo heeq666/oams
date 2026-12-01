@@ -143,8 +143,6 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
 
 #[derive(Deserialize)]
 pub(super) struct PageView {
-    saved: Option<String>,
-    archived: Option<String>,
     tab: Option<String>,
 }
 
@@ -1438,6 +1436,24 @@ fn find_node(descriptor: &Value, key: &str) -> Option<Value> {
     None
 }
 
+fn find_record_list(descriptor: &Value) -> Option<Value> {
+    use std::collections::VecDeque;
+    let mut pending: VecDeque<Value> = descriptor
+        .get("modules")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().cloned().collect())
+        .unwrap_or_default();
+    while let Some(candidate) = pending.pop_front() {
+        if candidate.get("type").and_then(Value::as_str) == Some("record_list") {
+            return Some(candidate);
+        }
+        if let Some(children) = candidate.get("children").and_then(Value::as_array) {
+            pending.extend(children.iter().cloned());
+        }
+    }
+    None
+}
+
 fn like_escape(text: &str) -> String {
     text.chars().fold(String::new(), |mut escaped, letter| {
         if matches!(letter, '\\' | '%' | '_') {
@@ -1886,9 +1902,12 @@ pub(super) async fn api_entries(
 pub(super) async fn published(
     State(pool): State<PgPool>,
     Path((org, page)): Path<(String, String)>,
-    Query(view): Query<PageView>,
+    Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
+    let tab = params.get("tab").cloned().unwrap_or_default();
+    let saved = params.get("saved").cloned().unwrap_or_default();
+    let archived = params.get("archived").cloned().unwrap_or_default();
     if !canonical_uuid(&org) || !canonical_uuid(&page) {
         return private(StatusCode::NOT_FOUND);
     }
@@ -1932,7 +1951,7 @@ pub(super) async fn published(
               FROM record_groups GROUP BY status
          ) states
         )
-        SELECT p.name, p.descriptor, p.can_write, p.page_id, CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
+        SELECT p.name, p.descriptor, p.can_write, p.page_id, p.member_id::text, CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
             SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.reported_at DESC, entry.entry_id DESC)
             FROM (SELECT e.entry_id, e.reported_at, e.title, COALESCE(e.extra->>status_field.key, e.extra->>'status', e.status) AS status, e.evidence, e.blocked_reason, e.progress_value, e.note
                   FROM oams.interface_entries e
@@ -1995,7 +2014,17 @@ pub(super) async fn published(
               AND jsonb_typeof(binding->'metric_key') = 'string' AND btrim(binding->>'metric_key') <> ''
               AND field->>'map_to' IN ('title', 'status', 'blocked_reason', 'progress_value', 'note', 'evidence', 'amount')
         ), '[]'::jsonb)::text ELSE '[]' END FROM published p CROSS JOIN record_stats totals");
-    type PublishedPage = (String, String, bool, String, String, String, String, String);
+    type PublishedPage = (
+        String,
+        String,
+        bool,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    );
     match sqlx::query_as::<_, PublishedPage>(&query)
         .bind(digest(token))
         .bind(&org)
@@ -2008,6 +2037,7 @@ pub(super) async fn published(
             descriptor,
             can_write,
             current,
+            member,
             records,
             counts,
             distribution,
@@ -2063,9 +2093,25 @@ pub(super) async fn published(
                 form.push_str("<button>提交</button></form>");
             }
             let path = format!("/departments/{org}/{page}");
+            let list_params = find_record_list(&descriptor)
+                .map(|node| node["params"].clone())
+                .unwrap_or(Value::Null);
+            let list_data = load_records(
+                &pool,
+                &page,
+                &member,
+                &descriptor,
+                &params,
+                &list_params,
+                token,
+            )
+            .await;
             let context = RenderContext {
+                org: &org,
+                page: &page,
+                query: params.clone(),
                 path: &path,
-                tab: view.tab.as_deref().unwrap_or_default(),
+                tab: &tab,
                 metrics: metrics
                     .iter()
                     .rev()
@@ -2074,6 +2120,7 @@ pub(super) async fn published(
                 nav_counter: Cell::new(0),
                 statuses: status_rows(&descriptor, &distribution, false),
                 sample: false,
+                records: list_data,
             };
             let modules = render_modules(
                 descriptor["modules"].as_array().map_or(&[], Vec::as_slice),
@@ -2082,9 +2129,9 @@ pub(super) async fn published(
                 false,
                 &context,
             );
-            let notice = if view.saved.as_deref() == Some("1") {
+            let notice = if saved == "1" {
                 "<p role=\"status\">已保存 1 条记录</p>"
-            } else if view.archived.as_deref() == Some("1") {
+            } else if archived == "1" {
                 "<p role=\"status\">已打开当前发布版本</p>"
             } else {
                 ""
@@ -2100,7 +2147,7 @@ pub(super) async fn published(
                     token,
                     &org,
                     &page,
-                    view.tab.as_deref()
+                    Some(tab.as_str())
                 )
             )))
         }
@@ -2360,10 +2407,14 @@ fn progress_count(modules: &Value, depth: usize) -> Option<usize> {
 struct RenderContext<'a> {
     path: &'a str,
     tab: &'a str,
+    org: &'a str,
+    page: &'a str,
+    query: HashMap<String, String>,
     metrics: HashMap<&'a str, &'a PageMetric>,
     nav_counter: Cell<usize>,
     statuses: Vec<StatusRow>,
     sample: bool,
+    records: Option<RecordData>,
 }
 
 type StatusGroup = (Option<String>, Option<String>, u64);
@@ -2506,6 +2557,9 @@ fn render_modules(
                     };
                     format!("<div class=\"wh-m wh-container wh-{kind}{columns} wh-gap-{gap}\" data-type=\"{kind}\">{children}</div>")
                 }
+            }
+            "record_list" if context.records.is_some() => {
+                render_record_list(context.records.as_ref().unwrap(), params, context)
             }
             "tabs" => render_tabs(node, form, depth + 1, context)?,
             "page_nav" => render_page_nav(node, form, depth + 1, context)?,
@@ -3017,6 +3071,525 @@ pub(super) fn escape_text(value: &str) -> String {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+type RecordSqlRow = (String, String, String, String, String, String, String);
+
+struct RecordRow {
+    entry_id: String,
+    mine: bool,
+    title: String,
+    title_key: String,
+    reporter: String,
+    reported_at: String,
+    word: String,
+    values: Vec<(String, String, String)>,
+    actions: Vec<(String, String)>,
+}
+
+struct FilterField {
+    key: String,
+    label: String,
+    value: String,
+    options: Vec<String>,
+}
+
+struct RecordData {
+    rows: Vec<RecordRow>,
+    total: u64,
+    page: u64,
+    pages: u64,
+    filters: Vec<FilterField>,
+    csrf: String,
+    q: String,
+    sort: String,
+    show_mine: bool,
+    search: bool,
+}
+
+fn record_size(params: &Value) -> u64 {
+    params["page_size"].as_u64().unwrap_or(10).clamp(5, 50)
+}
+
+fn record_order(sort: &str) -> &'static str {
+    RECORD_SORTS
+        .iter()
+        .find(|(name, _)| *name == sort)
+        .map(|(_, order)| *order)
+        .unwrap_or(RECORD_SORTS[0].1)
+}
+
+/// 整页口径的取数：本页启用版、active 条目、live 模式，筛选与搜索走白名单列。
+#[allow(clippy::manual_div_ceil)]
+async fn load_records(
+    pool: &PgPool,
+    active_id: &str,
+    member: &str,
+    descriptor: &Value,
+    params: &HashMap<String, String>,
+    list_params: &Value,
+    token: &str,
+) -> Option<RecordData> {
+    let fields = descriptor["fields"].as_array()?.clone();
+    let fields_json = serde_json::to_string(&fields).ok()?;
+    let by_key: HashMap<String, &Value> = fields
+        .iter()
+        .filter(|field| field["key"].is_string())
+        .map(|field| (field["key"].as_str().unwrap_or_default().to_owned(), field))
+        .collect();
+    let declared_filters: Vec<String> = list_params["filter"]
+        .as_array()
+        .map(|keys| {
+            keys.iter()
+                .filter_map(|key| key.as_str())
+                .filter(|key| by_key.contains_key(*key))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let size = record_size(list_params);
+    let page_no = params
+        .get("page")
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(1u64)
+        .max(1);
+    let declared_sort = list_params["sort"].as_str().unwrap_or("reported_at_desc");
+    let declared_sort = if RECORD_SORTS.iter().any(|(name, _)| *name == declared_sort) {
+        declared_sort.to_owned()
+    } else {
+        "reported_at_desc".to_owned()
+    };
+    let sort = params
+        .get("sort")
+        .filter(|sort| RECORD_SORTS.iter().any(|(name, _)| *name == sort.as_str()))
+        .unwrap_or(&declared_sort.to_owned())
+        .clone();
+    let declared_mine = list_params["show_mine"].as_bool().unwrap_or(false);
+    let show_mine = match params.get("show_mine") {
+        None => declared_mine,
+        Some(text) => matches!(text.as_str(), "1" | "true" | "on" | "yes"),
+    };
+    let search = list_params["search"].as_bool().unwrap_or(false);
+    let q = search
+        .then(|| {
+            params
+                .get("q")
+                .map(|text| text.trim().chars().take(200).collect::<String>())
+        })
+        .flatten()
+        .filter(|text| !text.is_empty());
+    let picked: Vec<(String, String)> = declared_filters
+        .iter()
+        .filter_map(|key| {
+            params
+                .get(&format!("f_{key}"))
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+                .map(|value| (key.clone(), value.to_owned()))
+        })
+        .collect();
+    let mut index = 2;
+    let mut where_sql = String::from(
+        "e.interface_id = $1::text::uuid AND e.status_entry = 'active' AND e.entry_mode = 'live'",
+    );
+    if show_mine {
+        where_sql.push_str(&format!(" AND e.reported_by = ${}::text::uuid", index));
+        index += 1;
+    }
+    if q.is_some() {
+        where_sql.push_str(&format!(" AND e.title ILIKE ${}", index));
+        index += 1;
+    }
+    let value_sql = |key: &str, at: usize| {
+        let map_to = by_key
+            .get(key)
+            .and_then(|field| field["map_to"].as_str())
+            .unwrap_or("");
+        let expression = match map_to {
+            "status" => "COALESCE(NULLIF(e.extra->>KEY, ''), e.status)".to_owned(),
+            "title" => "e.title".to_owned(),
+            "blocked_reason" => "e.blocked_reason".to_owned(),
+            "progress_value" => "e.progress_value::text".to_owned(),
+            "note" => "e.note".to_owned(),
+            "evidence" => "e.evidence".to_owned(),
+            _ => "e.extra->>KEY".to_owned(),
+        };
+        expression.replace("KEY", &format!("${at}"))
+    };
+    for (key, _) in &picked {
+        let expression = value_sql(key, index);
+        index += 1;
+        where_sql.push_str(&format!(" AND {expression} = ${index}"));
+        index += 1;
+    }
+    let fields_index = index;
+    let mut bindings: Vec<String> = Vec::new();
+    for (key, value) in &picked {
+        bindings.push(key.clone());
+        bindings.push(value.clone());
+    }
+    let count_sql = format!("SELECT count(*) FROM oams.interface_entries e WHERE {where_sql}");
+    let mut count = sqlx::query_scalar::<_, i64>(&count_sql).bind(active_id);
+    if show_mine {
+        count = count.bind(member);
+    }
+    if q.is_some() {
+        count = count.bind(format!(
+            "%{}%",
+            like_escape(q.as_deref().unwrap_or_default())
+        ));
+    }
+    for binding in &bindings {
+        count = count.bind(binding);
+    }
+    let total: i64 = count.fetch_one(pool).await.unwrap_or(0);
+    let pages = (total as u64 + size - 1) / size;
+    let page_no = page_no.min(pages.max(1));
+    let sql = format!(
+        "SELECT e.entry_id::text, e.reported_by::text, COALESCE(m.display_name,''),
+                e.reported_at::text, e.title, COALESCE(e.extra->>status_field.key, e.extra->>'status', e.status),
+                COALESCE((SELECT jsonb_object_agg(f->>'key', COALESCE(
+                    CASE f->>'map_to' WHEN 'title' THEN e.title WHEN 'status' THEN
+                        COALESCE(e.extra->>(f->>'key'), e.status)
+                        WHEN 'blocked_reason' THEN e.blocked_reason
+                        WHEN 'progress_value' THEN e.progress_value::text
+                        WHEN 'note' THEN e.note WHEN 'evidence' THEN e.evidence END,
+                    e.extra->>(f->>'key')))
+                    FROM jsonb_array_elements(${fields}::jsonb) f
+                    WHERE f ? 'key' AND f->>'map_to' <> 'display_only'), '{{}}')::text
+         FROM oams.interface_entries e
+         LEFT JOIN oams.workforce_members m ON m.member_id = e.reported_by
+         LEFT JOIN LATERAL (SELECT field->>'key' AS key FROM jsonb_array_elements(
+             CASE WHEN jsonb_typeof(${fields}::jsonb) = 'array' THEN ${fields}::jsonb ELSE '[]'::jsonb END
+         ) field WHERE field->>'map_to' = 'status' LIMIT 1) status_field ON true
+         WHERE {where_sql}
+         ORDER BY {order} LIMIT {size} OFFSET {offset}",
+        order = record_order(&sort),
+        offset = (page_no - 1) * size,
+        fields = fields_index
+    );
+    let mut query = sqlx::query_as::<_, RecordSqlRow>(&sql);
+    query = query.bind(active_id);
+    if show_mine {
+        query = query.bind(member);
+    }
+    if q.is_some() {
+        query = query.bind(format!(
+            "%{}%",
+            like_escape(q.as_deref().unwrap_or_default())
+        ));
+    }
+    for binding in &bindings {
+        query = query.bind(binding);
+    }
+    query = query.bind(&fields_json);
+    let rows: Vec<RecordSqlRow> = query.fetch_all(pool).await.unwrap_or_default();
+    let labels: Vec<(String, String)> = fields
+        .iter()
+        .filter_map(|field| {
+            let key = field["key"].as_str()?;
+            Some((
+                key.to_owned(),
+                field["label"].as_str().unwrap_or(key).to_owned(),
+            ))
+        })
+        .collect();
+    let shown_keys = list_params["fields"]
+        .as_array()
+        .map(|keys| {
+            keys.iter()
+                .filter_map(|key| key.as_str())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| labels.iter().map(|(key, _)| key.clone()).collect());
+    let actions = descriptor["actions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let title_key = fields
+        .iter()
+        .find(|field| field["map_to"].as_str() == Some("title"))
+        .and_then(|field| field["key"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let record_rows = rows
+        .into_iter()
+        .map(
+            |(entry_id, reporter_by, reporter, reported_at, title, word, values)| {
+                let parsed = serde_json::from_str::<Value>(&values).unwrap_or(Value::Null);
+                let cells = shown_keys
+                    .iter()
+                    .map(|key| {
+                        let label = labels
+                            .iter()
+                            .find(|(name, _)| name == key)
+                            .map(|(_, label)| label.clone())
+                            .unwrap_or_else(|| key.clone());
+                        (
+                            key.clone(),
+                            label,
+                            parsed[key].as_str().unwrap_or_default().to_owned(),
+                        )
+                    })
+                    .filter(|(_, _, text)| !text.is_empty())
+                    .collect();
+                let buttons = actions
+                    .iter()
+                    .filter(|action| {
+                        action["from"]
+                            .as_array()
+                            .map(|from| {
+                                from.iter()
+                                    .any(|state| state.as_str() == Some(word.as_str()))
+                            })
+                            .unwrap_or(false)
+                    })
+                    .filter_map(|action| {
+                        let key = action["key"].as_str()?.to_owned();
+                        Some((
+                            key.clone(),
+                            action["label"].as_str().unwrap_or(&key).to_owned(),
+                        ))
+                    })
+                    .collect();
+                RecordRow {
+                    entry_id,
+                    mine: reporter_by == member,
+                    title,
+                    title_key: title_key.clone(),
+                    reporter,
+                    reported_at,
+                    word,
+                    values: cells,
+                    actions: buttons,
+                }
+            },
+        )
+        .collect();
+    let options: Vec<(String, String)> = sqlx::query_as(
+        "SELECT k, v FROM (
+            SELECT f->>'key' AS k,
+                   CASE f->>'map_to'
+                       WHEN 'title' THEN e.title
+                       WHEN 'status' THEN COALESCE(e.extra->>(f->>'key'), e.status)
+                       WHEN 'blocked_reason' THEN e.blocked_reason
+                       WHEN 'progress_value' THEN e.progress_value::text
+                       WHEN 'note' THEN e.note
+                       WHEN 'evidence' THEN e.evidence
+                       ELSE e.extra->>(f->>'key')
+                   END AS v
+            FROM jsonb_array_elements($2::jsonb) f, oams.interface_entries e
+            WHERE e.interface_id = $1::text::uuid AND e.status_entry = 'active' AND e.entry_mode = 'live'
+         ) t WHERE v IS NOT NULL AND btrim(v) <> '' AND k = ANY($3::text[])
+         GROUP BY k, v ORDER BY k, v",
+    )
+    .bind(active_id)
+    .bind(&fields_json)
+    .bind(&declared_filters)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let filter_fields = declared_filters
+        .iter()
+        .map(|key| FilterField {
+            key: key.clone(),
+            label: by_key
+                .get(key)
+                .and_then(|field| field["label"].as_str())
+                .unwrap_or(key)
+                .to_owned(),
+            value: picked
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default(),
+            options: options
+                .iter()
+                .filter(|(name, _)| name == key)
+                .take(20)
+                .map(|(_, value)| value.clone())
+                .collect(),
+        })
+        .collect();
+    Some(RecordData {
+        rows: record_rows,
+        total: total as u64,
+        page: page_no,
+        pages,
+        filters: filter_fields,
+        csrf: csrf(token, ENTRY_ACTION_PURPOSE),
+        q: q.unwrap_or_default(),
+        sort,
+        show_mine,
+        search,
+    })
+}
+
+fn record_link(params: &HashMap<String, String>, page: u64, show_mine: bool) -> String {
+    let mut pairs: Vec<(String, String)> = params
+        .iter()
+        .filter(|(name, _)| !matches!(name.as_str(), "page" | "show_mine"))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    pairs.push((
+        "show_mine".to_owned(),
+        if show_mine { "1" } else { "0" }.to_owned(),
+    ));
+    pairs.push(("page".to_owned(), page.to_string()));
+    pairs.sort();
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (name, value) in pairs {
+        serializer.append_pair(&name, &value);
+    }
+    serializer.finish()
+}
+
+fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext) -> String {
+    let title = params["title"]
+        .as_str()
+        .filter(|title| !title.is_empty())
+        .map(|title| format!("<h4 class=\"wh-module-title\">{}</h4>", escape_text(title)))
+        .unwrap_or_default();
+    let base = context.path;
+    let bar = if data.filters.is_empty() && !data.search {
+        String::new()
+    } else {
+        let selects = data
+            .filters
+            .iter()
+            .map(|field| {
+                let options = field
+                    .options
+                    .iter()
+                    .map(|value| {
+                        format!(
+                            "<option value=\"{}\"{}>{}</option>",
+                            escape_text(value),
+                            if *value == field.value { " selected" } else { "" },
+                            escape_text(value)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("");
+                format!(
+                    "<label>{}<select name=\"f_{}\"><option value=\"\">全部</option>{}</select></label>",
+                    escape_text(&field.label),
+                    field.key,
+                    options
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        let search = if data.search {
+            format!(
+                "<label>搜索<input type=\"search\" name=\"q\" value=\"{}\" placeholder=\"按标题搜索\"></label>",
+                escape_text(&data.q)
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "<form class=\"wh-record-toolbar\" method=\"get\" action=\"{base}?\"><input type=\"hidden\" name=\"show_mine\" value=\"{}\"><input type=\"hidden\" name=\"sort\" value=\"{}\">{}<button class=\"wh-btn-sm\" type=\"submit\">筛选</button></form>",
+            if data.show_mine { "1" } else { "0" },
+            escape_text(&data.sort),
+            selects + &search
+        )
+    };
+    let head = format!(
+        "<div class=\"wh-record-head\"><span>共 {} 条</span><a href=\"{}?{}\" role=\"switch\" aria-checked=\"{}\">只看我提交的</a></div>",
+        data.total,
+        base,
+        record_link(&context.query, 1, !data.show_mine),
+        if data.show_mine { "true" } else { "false" }
+    );
+    if data.rows.is_empty() {
+        let empty = if data.show_mine {
+            "这一页还没有我提交的记录。"
+        } else {
+            "这一页还没有记录。"
+        };
+        return format!(
+            "<section class=\"wh-m wh-record-list\" data-type=\"record_list\">{title}{bar}{head}<p class=\"wh-empty\">{empty}</p></section>"
+        );
+    }
+    let rows = data
+        .rows
+        .iter()
+        .map(|row| {
+            let cells = row
+                .values
+                .iter()
+                .filter(|(key, _, _)| key != &row.title_key)
+                .map(|(_, label, text)| {
+                    format!(
+                        "<span class=\"wh-record-field\"><span class=\"wh-record-label\">{}</span><span class=\"wh-record-value\">{}</span></span>",
+                        escape_text(label),
+                        escape_text(text)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("");
+            let action_base = format!("/departments/{}/{}", context.org, context.page);
+            let buttons = row
+                .actions
+                .iter()
+                .map(|(key, label)| {
+                    format!(
+                        "<form method=\"post\" action=\"{}/entries/{}/transition?next={}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"action\" value=\"{}\"><button class=\"wh-btn-sm\" type=\"submit\">{}</button></form>",
+                        action_base,
+                        row.entry_id,
+                        url::form_urlencoded::byte_serialize(format!("{base}?{}", record_link(&context.query, data.page, data.show_mine)).as_bytes()).collect::<String>(),
+                        data.csrf,
+                        key,
+                        escape_text(label)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("");
+            format!(
+                "<li class=\"wh-record-item{}\"><div class=\"wh-record-row\"><span class=\"wh-record-main\"><span class=\"wh-record-title\">{}</span><span class=\"wh-record-fields\">{}</span></span><span class=\"wh-record-side\"><span class=\"wh-badge\">{}</span><span class=\"wh-record-meta\"><span>{}</span><span>{}</span></span></span></div><span class=\"wh-record-acts\">{}</span></li>",
+                if row.mine { " is-mine" } else { "" },
+                escape_text(&row.title),
+                cells,
+                escape_text(&row.word),
+                escape_text(&row.reporter),
+                escape_text(&row.reported_at),
+                buttons
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    let pager = if data.pages > 1 {
+        format!(
+            "<nav class=\"wh-record-pager\" aria-label=\"翻页\">{}<span>第 {} / {} 页</span>{}</nav>",
+            if data.page > 1 {
+                format!(
+                    "<a class=\"wh-btn-sm\" href=\"{}?{}\">上一页</a>",
+                    base,
+                    record_link(&context.query, data.page - 1, data.show_mine)
+                )
+            } else {
+                "<span class=\"wh-btn-sm is-off\" aria-disabled=\"true\">上一页</span>".to_owned()
+            },
+            data.page,
+            data.pages,
+            if data.page < data.pages {
+                format!(
+                    "<a class=\"wh-btn-sm\" href=\"{}?{}\">下一页</a>",
+                    base,
+                    record_link(&context.query, data.page + 1, data.show_mine)
+                )
+            } else {
+                "<span class=\"wh-btn-sm is-off\" aria-disabled=\"true\">下一页</span>".to_owned()
+            }
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "<section class=\"wh-m wh-display wh-record-list\" data-type=\"record_list\">{title}{bar}{head}<ul class=\"wh-record-rows\">{rows}</ul>{pager}</section>"
+    )
 }
 
 #[cfg(test)]

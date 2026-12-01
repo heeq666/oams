@@ -296,6 +296,55 @@ def verify(db, address, member, uploads):
         form={"csrf": action_token, "action": "resume", "note": "x"}, cookie=cookie)
     assert offside[0] == 303 and offside[1]["location"] == f"/departments/{org}/{action_page}?saved=transitioned"
 
+    # 记录清单模块：筛选、只看本人、搜索与翻页都走整页口径，链接保住当前条件。
+    list_page = db.execute(
+        """INSERT INTO oams.interfaces (org_unit_id,slug,name,status,schema_version,descriptor)
+           VALUES (%s,'list-example','清单示例','active','0.2',%s) RETURNING interface_id""",
+        (org, psycopg.types.json.Jsonb({
+            "schema_version": "0.2", "name": "清单示例", "org_unit_code": "DEMO",
+            "modules": [{"key": "list", "type": "record_list", "params": {
+                "title": "记录清单", "fields": ["title", "stage"], "filter": ["stage"],
+                "search": True, "page_size": 5, "sort": "reported_at_desc"}}],
+            "fields": [{"key": "title", "map_to": "title", "type": "text"},
+                       {"key": "stage", "map_to": "status", "type": "enum", "options": ["待办", "处理中"]}],
+            "status_map": {"待办": "planned", "处理中": "in_progress"},
+            "meta": {"visibility": "department"},
+        })),
+    ).fetchone()[0]
+    list_path = f"/departments/{org}/{list_page}"
+    list_ids = []
+    for index in range(12):
+        list_ids.append(db.execute(
+            """INSERT INTO oams.interface_entries (interface_id,title,status,reported_by,entry_mode,extra,reported_at)
+               VALUES (%s,%s,%s,%s,'live',%s::jsonb, now() + %s * interval '1 minute') RETURNING entry_id""",
+            (list_page, f"列表记录{index:02d}", "planned" if index % 3 else "in_progress",
+             outsider if index >= 10 else member,
+             json.dumps({"stage": "处理中" if index % 3 else "待办"}), index),
+        ).fetchone()[0])
+    listed = request(address, "GET", list_path, cookie=cookie)[2].decode()
+    assert "记录清单" in listed and "共 12 条" in listed and "列表记录11" in listed
+    def rows_of(html):
+        return re.findall(r"列表记录\d+", html[html.index("wh-record-rows"):html.index("</ul>")])
+    assert rows_of(listed) == ["列表记录11", "列表记录10", "列表记录09", "列表记录08", "列表记录07"]
+    assert "第 1 / 3 页" in listed
+    assert 'name="f_stage"' in listed and 'name="q"' in listed
+    second = request(address, "GET", list_path + "?page=2", cookie=cookie)[2].decode()
+    assert "第 2 / 3 页" in second and rows_of(second) == ["列表记录06", "列表记录05", "列表记录04", "列表记录03", "列表记录02"]
+    last = request(address, "GET", list_path + "?page=9", cookie=cookie)[2].decode()
+    assert "第 3 / 3 页" in last and rows_of(last) == ["列表记录01", "列表记录00"]
+    mine = request(address, "GET", list_path + "?show_mine=1", cookie=cookie)[2].decode()
+    assert "共 10 条" in mine and "列表记录10" not in rows_of(mine) and 'aria-checked="true"' in mine
+    filtered = request(address, "GET", list_path + "?f_stage=%E5%A4%84%E7%90%86%E4%B8%AD", cookie=cookie)[2].decode()
+    assert "共 8 条" in filtered and rows_of(filtered) == ["列表记录11", "列表记录10", "列表记录08", "列表记录07", "列表记录05"]
+    searched = request(address, "GET", list_path + "?q=%E5%88%97%E8%A1%A8%E8%AE%B0%E5%BD%9511", cookie=cookie)[2].decode()
+    assert "共 1 条" in searched and rows_of(searched) == ["列表记录11"]
+    kept = request(address, "GET", list_path + "?f_stage=%E5%A4%84%E7%90%86%E4%B8%AD&page=2", cookie=cookie)[2].decode()
+    kept_link = list_path + "?f_stage=%E5%A4%84%E7%90%86%E4%B8%AD"
+    assert f'href="{kept_link}&page=1&show_mine=0"' in kept and f'href="{kept_link}&page=3"' not in kept
+    assert rows_of(kept) == ["列表记录04", "列表记录02", "列表记录01"] and "第 2 / 2 页" in kept
+    first = request(address, "GET", list_path + "?f_stage=%E5%A4%84%E7%90%86%E4%B8%AD&page=0", cookie=cookie)[2].decode()
+    assert first.count("第 1 / 2 页") == 1 and f'href="{kept_link}&page=2&show_mine=0"' in first
+
     # 应用连接与签发：码认不了人，认人发生在人点允许那一刻，票不会活过人点那一下。
     from oams.mcp.live import LiveConfig, OamsLive
     all_scopes = ["entries:read:dept", "interfaces:draft", "entries:write", "interfaces:review",
