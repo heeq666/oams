@@ -103,6 +103,8 @@ fn router(pool: PgPool) -> Router {
             "/connect/{code}",
             axum::routing::post(apps::connect_approve),
         )
+        .route("/apps", get(apps::apps_page))
+        .route("/apps/connect", axum::routing::post(apps::apps_connect))
         .route("/apps/{id}/revoke", axum::routing::post(apps::web_revoke))
         .route(
             "/v1/interfaces/{id}/entries/{entry}/actions",

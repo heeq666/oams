@@ -7,7 +7,7 @@
 use super::pages::HUMAN_MEMBER;
 use axum::{
     Form, Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{Html, Response},
 };
@@ -111,6 +111,7 @@ type GrantRow = (
     String,
     bool,
 );
+type GrantRow2 = (String, String, Vec<String>, String, String, Option<String>);
 
 /// 这个人本来就有的权限，加上岗位席位；码上申请的只在这里面挑。
 type Powers = (String, bool, bool, bool, bool, bool, bool, bool);
@@ -803,6 +804,131 @@ async fn revoke(
             private(StatusCode::SERVICE_UNAVAILABLE)
         }
     }
+}
+
+#[derive(Deserialize)]
+pub(super) struct AppsView {
+    disconnected: Option<String>,
+    #[serde(default)]
+    invalid_code: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ConnectInput {
+    code: Option<String>,
+    csrf: String,
+}
+
+fn host_of(headers: &HeaderMap) -> String {
+    headers
+        .get("host")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("127.0.0.1")
+        .to_owned()
+}
+
+/// 我允许过的应用：范围用人话写、有效期写日期，每条一个「断开」。
+pub(super) async fn apps_page(
+    State(pool): State<PgPool>,
+    Query(view): Query<AppsView>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return redirect("/login?next=/apps".to_owned());
+    };
+    let sql = format!(
+        "{HUMAN_MEMBER}
+         SELECT a.authorization_id::text, app.name, a.scopes, a.approved_at::text,
+                a.valid_until::text, a.last_token_issued_at::text
+         FROM member m
+         JOIN oams.app_authorizations a ON a.member_id = m.member_id
+         JOIN oams.connected_apps app ON app.app_id = a.app_id
+         WHERE a.revoked_at IS NULL AND a.valid_until > now()
+         ORDER BY a.approved_at DESC"
+    );
+    let rows: Vec<GrantRow2> = sqlx::query_as::<_, GrantRow2>(&sql)
+        .bind(digest(token))
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default();
+    let form_token = csrf(token, APPS_PAGE_PURPOSE);
+    let base = format!("http://{}", host_of(&headers));
+    let prompt = format!(
+        "请帮我连接 OAMS。先读接入指南 {base}/connect-guide，再按指南申请我账号能授予你的全部权限。\
+         请把六位连接码和确认链接发给我，等我在 OAMS 点「允许连接」后再完成连接。如果连不上，简单告诉我原因。"
+    );
+    let cards = rows
+        .iter()
+        .map(|(id, app_name, scopes, approved, valid, issued)| {
+            let pills = if scopes.is_empty() {
+                "<p class=\"meta\">未授权任何权限项</p>".to_owned()
+            } else {
+                format!(
+                    "<p>{}</p>",
+                    scopes
+                        .iter()
+                        .map(|scope| format!("<span>{}</span>", escape_text(label(scope))))
+                        .collect::<Vec<_>>()
+                        .join("")
+                )
+            };
+            format!(
+                "<section><h3>{}</h3><p>授权于 {} · 有效期至 {}{}</p>{}<form method=\"post\" action=\"/apps/{}/revoke\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><button class=\"wh-btn\" type=\"submit\">断开连接</button></form></section>",
+                escape_text(app_name),
+                escape_text(approved),
+                escape_text(valid),
+                if issued.is_none() { " · 等待 AI 完成连接".to_owned() } else { String::new() },
+                pills,
+                id
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    let notice = match (&view.disconnected, view.invalid_code) {
+        (Some(count), _) if count != "0" => {
+            format!("<p role=\"status\">已断开，相关授权同时失效（{count} 项）。</p>")
+        }
+        (Some(_), _) => "<p role=\"status\">已断开，相关授权同时失效。</p>".to_owned(),
+        (None, true) => "<p role=\"alert\">请输入 AI 返回的六位数字连接码。</p>".to_owned(),
+        (None, false) => String::new(),
+    };
+    private(Html(format!(
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main>\
+         <h1>连接 AI</h1>\
+         <section><h2>1. 给 AI 发一条新消息</h2><p>复制下方指令，在 AI 中新开对话，粘贴并发送。</p>\
+         <textarea readonly rows=\"7\">{}</textarea></section>\
+         <section><h2>2. 输入 AI 返回的连接码</h2>\
+         <form method=\"post\" action=\"/apps/connect\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">\
+         <label>连接码<input name=\"code\" inputmode=\"numeric\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" required></label>\
+         <button class=\"wh-btn\" type=\"submit\">核对授权</button></form>{notice}</section>\
+         <h2>我的授权（{} 项）</h2>{}</main></html>",
+        escape_text(&prompt),
+        rows.len(),
+        if cards.is_empty() {
+            "<p class=\"meta\">当前没有应用代表成员执行操作。</p>".to_owned()
+        } else {
+            cards
+        }
+    )))
+}
+
+/// 人在页面上输入连接码：码认不了人，把人带到确认页去点。
+pub(super) async fn apps_connect(headers: HeaderMap, Form(input): Form<ConnectInput>) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return redirect("/login?next=/apps".to_owned());
+    };
+    if !bool::from(subtle::ConstantTimeEq::ct_eq(
+        csrf(token, APPS_PAGE_PURPOSE).as_bytes(),
+        input.csrf.as_bytes(),
+    )) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let code = input.code.unwrap_or_default().trim().to_owned();
+    if code.len() != 6 || !code.chars().all(|digit| digit.is_ascii_digit()) {
+        return redirect("/apps?invalid_code=1".to_owned());
+    }
+    redirect(format!("/connect/{code}"))
 }
 
 pub(super) async fn api_revoke(

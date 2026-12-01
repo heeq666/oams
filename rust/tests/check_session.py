@@ -342,6 +342,34 @@ def verify(db, address, member, uploads):
     assert request(address, "GET", "/v1/me", bearer=ticket["token"])[0] == 401
     assert db.execute("SELECT revoked_at IS NOT NULL, revoke_reason FROM oams.app_authorizations "
         "WHERE authorization_id = %s", (authorization[0],)).fetchone() == (True, "演练断开")
+
+    # 「连接 AI」页：指令、连接码入口、我的授权与断开。
+    apps_html = request(address, "GET", "/apps", cookie=cookie)[2].decode()
+    assert "连接 AI" in apps_html and "/connect-guide" in apps_html and "签发演练" not in apps_html
+    apps_token = re.search(r'name="csrf" value="([^"]+)"', apps_html).group(1)
+    assert request(address, "POST", "/apps/connect", form={"csrf": "forged", "code": "123456"}, cookie=cookie)[0] == 403
+    typed = request(address, "POST", "/apps/connect", form={"csrf": apps_token, "code": "123456"}, cookie=cookie)
+    assert typed[0] in (302, 303) and typed[1]["location"] == "/connect/123456"
+    assert request(address, "POST", "/apps/connect", form={"csrf": apps_token, "code": "12"}, cookie=cookie)[1]["location"] == "/apps?invalid_code=1"
+    second = json.loads(request(address, "POST", "/api/apps/codes",
+        payload={"name": "页面断开演练", "scopes": all_scopes})[2])
+    second_html = request(address, "GET", f"/connect/{second['code']}", cookie=cookie)[2].decode()
+    second_csrf = re.search(r'name="csrf" value="([^"]+)"', second_html).group(1)
+    request(address, "POST", f"/connect/{second['code']}",
+        form={"csrf": second_csrf, "approve_all": "true"}, cookie=cookie)
+    second_ticket = json.loads(request(address, "POST", "/api/apps/token", payload={"code": second["code"]})[2])
+    listed = request(address, "GET", "/apps", cookie=cookie)[2].decode()
+    open_count = db.execute("SELECT count(*) FROM oams.app_authorizations a JOIN oams.connected_apps p USING (app_id) "
+        "WHERE a.member_id = %s AND a.revoked_at IS NULL AND a.valid_until > now()", (member,)).fetchone()[0]
+    assert "页面断开演练" in listed and "断开连接" in listed and f"我的授权（{open_count} 项）" in listed
+    severed_page = json.loads(request(address, "POST",
+        f"/apps/{second_ticket['authorization_id']}/revoke", form={"csrf": apps_token}, cookie=cookie)[2])
+    assert severed_page["revoked"] and severed_page["sessions_revoked"] >= 1
+    assert request(address, "GET", "/v1/me", bearer=second_ticket["token"])[0] == 401
+    after = request(address, "GET", "/apps", cookie=cookie)[2].decode()
+    after_count = db.execute("SELECT count(*) FROM oams.app_authorizations a JOIN oams.connected_apps p USING (app_id) "
+        "WHERE a.member_id = %s AND a.revoked_at IS NULL AND a.valid_until > now()", (member,)).fetchone()[0]
+    assert "页面断开演练" not in after and f"我的授权（{after_count} 项）" in after
     other = json.loads(request(address, "POST", "/api/apps/codes",
         payload={"name": "断开他人演练", "scopes": all_scopes})[2])
     other_code = other["code"]
