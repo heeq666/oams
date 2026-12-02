@@ -13,6 +13,7 @@ use sha2::Sha256;
 use sqlx::PgPool;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 // 一次查询内核对会话、有效岗位、授权和页面可见性，减少分步查询时状态变化的窗口。
 pub(super) const HUMAN_MEMBER: &str = "
@@ -5793,7 +5794,7 @@ async fn probe_embeds(urls: Vec<String>) -> HashMap<String, bool> {
         return results;
     }
     let Ok(client) = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
+        .timeout(Duration::from_secs(3))
         .user_agent("OAMS-probe/1.0")
         .build()
     else {
@@ -5803,13 +5804,20 @@ async fn probe_embeds(urls: Vec<String>) -> HashMap<String, bool> {
     for url in urls {
         let client = client.clone();
         tasks.spawn(async move {
-            let reachable = match client.head(&url).send().await {
-                Ok(response) => response.status().as_u16() < 500,
-                Err(_) => match client.get(&url).send().await {
+            // 整个探活（HEAD 不认再 GET）一起受 3 秒预算约束：两次请求各 3 秒会让
+            // 一页最多等 6 秒，页面本身反而像卡死了。
+            let probe = async {
+                match client.head(&url).send().await {
                     Ok(response) => response.status().as_u16() < 500,
-                    Err(_) => false,
-                },
+                    Err(_) => match client.get(&url).send().await {
+                        Ok(response) => response.status().as_u16() < 500,
+                        Err(_) => false,
+                    },
+                }
             };
+            let reachable = tokio::time::timeout(Duration::from_secs(3), probe)
+                .await
+                .unwrap_or(false);
             (url, reachable)
         });
     }

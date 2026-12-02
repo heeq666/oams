@@ -15,6 +15,8 @@ const WORK_ITEM_FORM: &[u8] = b"oams:work-item-form:v1";
 const POSITION_FORM: &[u8] = b"oams:position-form:v1";
 const MEMBER_FORM: &[u8] = b"oams:member-form:v1";
 const GRANT_FORM: &[u8] = b"oams:grant-form:v1";
+const ORG_FORM: &[u8] = b"oams:org-form:v1";
+const APP_FORM: &[u8] = b"oams:apps-form:v1";
 
 /// 当前会话的成员与它有的权限（allow 减去 deny，按资源+动作）。
 struct Admin {
@@ -405,6 +407,31 @@ pub(super) async fn grants_list(State(pool): State<PgPool>, headers: HeaderMap) 
         ));
     }
     content.push_str("</tbody></table>");
+    if admin.company {
+        let apps: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT app_id::text, name, status FROM oams.connected_apps ORDER BY name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default();
+        if !apps.is_empty() {
+            content.push_str("<section class=\"card\"><h2>已接入应用</h2><table class=\"wh-table\"><thead><tr><th>应用</th><th>状态</th><th>启停</th></tr></thead><tbody>");
+            for (id, name, status) in &apps {
+                let (state, next, label) = if status == "disabled" {
+                    ("停用", "active", "启用")
+                } else {
+                    ("启用", "disabled", "停用")
+                };
+                content.push_str(&format!(
+                    "<tr><td>{}</td><td>{state}</td><td><form method=\"post\" action=\"/settings/apps/{}/status\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"status\" value=\"{next}\"><input name=\"reason\" maxlength=\"120\" placeholder=\"理由\" required><button class=\"wh-btn-sm\" type=\"submit\">{label}</button></form></td></tr>",
+                    escape_text(name),
+                    escape_text(id),
+                    csrf(token, APP_FORM)
+                ));
+            }
+            content.push_str("</tbody></table></section>");
+        }
+    }
     private(Html(super::shell::page(
         "成员与权限",
         &super::shell::rails("/admin/grants"),
@@ -623,8 +650,8 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
             csrf(token, MEMBER_FORM)
         ));
     }
-    content.push_str("<table class=\"wh-table\"><thead><tr><th>姓名</th><th>工号</th><th>岗位</th><th>部门</th><th>状态</th></tr></thead><tbody>");
-    for (_, code, name, status, title, org) in &rows {
+    content.push_str("<table class=\"wh-table\"><thead><tr><th>姓名</th><th>工号</th><th>岗位</th><th>部门</th><th>状态</th><th></th></tr></thead><tbody>");
+    for (member_id, code, name, status, title, org) in &rows {
         let state = match status.as_str() {
             "active" => "在职",
             "pending" => "待启用",
@@ -632,8 +659,17 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
             "departed" => "离职",
             other => other,
         };
+        let action = if can_manage && status == "active" {
+            format!(
+                "<form method=\"post\" action=\"/admin/members/{}/token\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"wh-btn-sm\" type=\"submit\">签发登录令牌</button></form>",
+                escape_text(member_id),
+                csrf(token, MEMBER_FORM)
+            )
+        } else {
+            String::new()
+        };
         content.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{state}</td></tr>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{state}</td><td>{action}</td></tr>",
             escape_text(name),
             escape_text(code.as_deref().unwrap_or("—")),
             escape_text(if title.is_empty() { "—" } else { title }),
@@ -750,6 +786,259 @@ pub(super) async fn assignments_create(
     private(Redirect::to("/admin/members?assigned=1"))
 }
 
+pub(super) async fn member_token(
+    State(pool): State<PgPool>,
+    axum::extract::Path(member_id): axum::extract::Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some(token) = super::session::cookie(&headers) else {
+        return login_redirect("/admin/members");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/admin/members");
+    };
+    if !admin.can("workforce.members", "manage") {
+        return denied("签发登录令牌需要 workforce.members/manage 权限。");
+    }
+    if form_value(&pairs, "csrf") != csrf(token, MEMBER_FORM)
+        || !super::pages::canonical_uuid(&member_id)
+    {
+        return private(StatusCode::FORBIDDEN);
+    }
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    let issued = URL_SAFE_NO_PAD.encode(bytes);
+    let created: Option<String> = sqlx::query_scalar(
+        "INSERT INTO oams.workforce_sessions (member_id, token_digest, token_version, expires_at, auth_provider)
+         SELECT m.member_id, $2, m.token_version, now() + interval '8 hours', 'administrator-issued'
+         FROM oams.workforce_members m
+         WHERE m.member_id = $1::text::uuid AND m.employment_status = 'active'
+         RETURNING session_id::text",
+    )
+    .bind(&member_id)
+    .bind(super::session::digest(&issued))
+    .fetch_optional(&pool)
+    .await
+    .unwrap_or(None);
+    let Some(session) = created else {
+        return private(Redirect::to("/admin/members?error=token"));
+    };
+    let _ = sqlx::query(
+        "INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, metadata)
+         VALUES ($1::text::uuid, 'session.issued', 'member', $2::text::uuid, '由组织管理页面签发了登录会话', $3::jsonb)",
+    )
+    .bind(&admin.member)
+    .bind(&member_id)
+    .bind(serde_json::json!({"session_id": session}).to_string())
+    .execute(&pool)
+    .await;
+    let base =
+        std::env::var("OAMS_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18947".to_owned());
+    let login = format!("{}/login?token={issued}", base.trim_end_matches('/'));
+    private(Html(super::shell::page(
+        "登录令牌",
+        &super::shell::rails("/admin/members"),
+        &[],
+        &[],
+        &format!(
+            "<h1>已签发登录令牌</h1><p class=\"sub\">这串令牌只显示这一次；8 小时后失效，成员可随时重新签发。</p><p><a href=\"{0}\">打开登录链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{0}</textarea><p><a href=\"/admin/members\">回到成员</a></p>",
+            escape_text(&login)
+        ),
+    )))
+}
+
+pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = super::session::cookie(&headers) else {
+        return login_redirect("/setup");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/setup");
+    };
+    if !admin.can("workforce.org_units", "manage") {
+        return denied("新建部门需要 workforce.org_units/manage 权限。");
+    }
+    let orgs: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT org_unit_id::text, org_code, name, unit_type FROM oams.org_units WHERE status = 'active' ORDER BY unit_type DESC, org_code",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default();
+    let mut options = String::new();
+    for (id, code, name, _) in &orgs {
+        options.push_str(&format!(
+            "<option value=\"{}\">{} · {}</option>",
+            escape_text(id),
+            escape_text(code),
+            escape_text(name)
+        ));
+    }
+    let mut rows = String::new();
+    for (_, code, name, kind) in &orgs {
+        let label = if kind == "company" {
+            "公司"
+        } else {
+            "部门"
+        };
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{label}</td></tr>",
+            escape_text(code),
+            escape_text(name)
+        ));
+    }
+    let content = format!(
+        "<h1>组织</h1><p class=\"sub\">新建部门后，再到「成员」「岗位」里安排人。</p><form method=\"post\" action=\"/setup/org-units\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建部门</h2><label>部门编号<input name=\"org_code\" maxlength=\"40\" required></label><label>名称<input name=\"name\" maxlength=\"80\" required></label><label>上级<select name=\"parent_org_unit_id\"><option value=\"\">（无）</option>{options}</select></label><label>类型<select name=\"unit_type\"><option value=\"department\">部门</option><option value=\"team\">小组</option></select></label><button type=\"submit\">新建</button></form><table class=\"wh-table\"><thead><tr><th>编号</th><th>名称</th><th>类型</th></tr></thead><tbody>{rows}</tbody></table>",
+        csrf(token, ORG_FORM)
+    );
+    private(Html(super::shell::page(
+        "组织",
+        &super::shell::rails("/setup"),
+        &[],
+        &[],
+        &content,
+    )))
+}
+
+pub(super) async fn org_create(
+    State(pool): State<PgPool>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some(token) = super::session::cookie(&headers) else {
+        return login_redirect("/setup");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/setup");
+    };
+    if !admin.can("workforce.org_units", "manage") {
+        return denied("新建部门需要 workforce.org_units/manage 权限。");
+    }
+    if form_value(&pairs, "csrf") != csrf(token, ORG_FORM) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let kind = if form_value(&pairs, "unit_type") == "team" {
+        "team"
+    } else {
+        "department"
+    };
+    let created: Option<String> = sqlx::query_scalar(
+        "INSERT INTO oams.org_units (org_code, name, parent_org_unit_id, unit_type)
+         VALUES ($1, $2, NULLIF($3, '')::text::uuid, $4) RETURNING org_unit_id::text",
+    )
+    .bind(form_value(&pairs, "org_code"))
+    .bind(form_value(&pairs, "name"))
+    .bind(form_value(&pairs, "parent_org_unit_id"))
+    .bind(kind)
+    .fetch_optional(&pool)
+    .await
+    .unwrap_or(None);
+    let Some(created) = created else {
+        return private(Redirect::to("/setup?error=duplicate"));
+    };
+    let _ = sqlx::query(
+        "INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason) VALUES ($1::text::uuid, 'org_unit.created', 'org_unit', $2::text::uuid, $3)",
+    )
+    .bind(&admin.member)
+    .bind(&created)
+    .bind(format!("新建了部门「{}」", form_value(&pairs, "name")))
+    .execute(&pool)
+    .await;
+    private(Redirect::to("/setup?created=1"))
+}
+
+pub(super) async fn app_status(
+    State(pool): State<PgPool>,
+    axum::extract::Path(app_id): axum::extract::Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some(token) = super::session::cookie(&headers) else {
+        return login_redirect("/admin/grants");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/admin/grants");
+    };
+    if !admin.company {
+        return denied("只有公司级管理员能改应用状态。");
+    }
+    if form_value(&pairs, "csrf") != csrf(token, APP_FORM) || !super::pages::canonical_uuid(&app_id)
+    {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let status = if form_value(&pairs, "status") == "disabled" {
+        "disabled"
+    } else {
+        "active"
+    };
+    let reason = form_value(&pairs, "reason");
+    if reason.is_empty() {
+        return private(Redirect::to("/admin/grants?app_error=reason"));
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let app: Option<(String, String)> = sqlx::query_as(
+        "SELECT name, status FROM oams.connected_apps WHERE app_id = $1::text::uuid FOR UPDATE",
+    )
+    .bind(&app_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap_or(None);
+    let Some((name, previous)) = app else {
+        return private(StatusCode::NOT_FOUND);
+    };
+    let mut revoked = 0i64;
+    if status == "disabled" {
+        revoked = sqlx::query(
+            "UPDATE oams.workforce_sessions SET revoked_at = now()
+             WHERE auth_provider = 'connected-app:' || $1 AND revoked_at IS NULL",
+        )
+        .bind(&app_id)
+        .execute(&mut *tx)
+        .await
+        .map(|done| done.rows_affected() as i64)
+        .unwrap_or(0);
+    }
+    match sqlx::query("UPDATE oams.connected_apps SET status = $1 WHERE app_id = $2::text::uuid")
+        .bind(status)
+        .bind(&app_id)
+        .execute(&mut *tx)
+        .await
+    {
+        Ok(_) => {}
+        Err(error) => eprintln!("app status update failed: {error}"),
+    }
+    let event = if status == "disabled" {
+        "app.status.disabled"
+    } else {
+        "app.status.enabled"
+    };
+    let verb = if status == "disabled" {
+        "停用"
+    } else {
+        "启用"
+    };
+    let _ = sqlx::query(
+        "INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+         VALUES ($1::text::uuid, $2, 'connected_app', $3::text::uuid, $4, $5::jsonb)",
+    )
+    .bind(&admin.member)
+    .bind(event)
+    .bind(&app_id)
+    .bind(format!("{verb}应用「{name}」。理由：{reason}"))
+    .bind(serde_json::json!({"status": status, "previous_status": previous, "sessions_revoked": revoked}).to_string())
+    .execute(&mut *tx)
+    .await;
+    let _ = tx.commit().await;
+    private(Redirect::to("/admin/grants?app_changed=1"))
+}
+
 pub(super) async fn settings(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     let Some(token) = super::session::cookie(&headers) else {
         return login_redirect("/settings");
@@ -760,6 +1049,12 @@ pub(super) async fn settings(State(pool): State<PgPool>, headers: HeaderMap) -> 
     let mut content = String::from("<h1>设置</h1><section class=\"card\"><h2>入口</h2><ul>");
     content.push_str("<li><a href=\"/settings/help\">使用文档</a></li>");
     content.push_str("<li><a href=\"/apps\">连接 AI 与我的授权</a></li>");
+    if admin.can("workforce.org_units", "manage") {
+        content.push_str("<li><a href=\"/setup\">组织（新建部门）</a></li>");
+    }
+    if admin.can("workforce.members", "manage") {
+        content.push_str("<li><a href=\"/admin/members\">成员与登录令牌</a></li>");
+    }
     if admin.can("workforce.work_items", "manage") || admin.company {
         content.push_str("<li><a href=\"/admin/work-items\">工作项</a></li>");
         content.push_str("<li><a href=\"/admin/positions\">岗位</a></li>");
