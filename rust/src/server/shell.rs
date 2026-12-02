@@ -16,6 +16,13 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         ("/reviews", "页面审核"),
         ("/apps", "连接 AI"),
         ("/collab", "协作室"),
+        ("/admin/work-items", "工作项"),
+        ("/admin/members", "成员"),
+        ("/admin/positions", "岗位"),
+        ("/admin/grants", "成员与权限"),
+        ("/admin/audit", "审计"),
+        ("/settings", "设置"),
+        ("/activities", "活动"),
     ]
     .iter()
     .map(|(href, label)| (href.to_string(), label.to_string(), *href == current))

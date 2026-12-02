@@ -6129,7 +6129,7 @@ fn has_input_producers(descriptor: &Value) -> bool {
 }
 
 /// 审计事件的说法：页面动态流只印中文，不印机器键；不认识的说一句中性话。
-fn describe_event(event_type: &str) -> &'static str {
+pub(super) fn describe_event(event_type: &str) -> &'static str {
     match event_type {
         "interface.created" => "新建了页面版本",
         "interface.review_requested" => "提交了页面送审",

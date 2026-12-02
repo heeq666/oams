@@ -3,6 +3,10 @@ use serde_json::{Value, json};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use std::{env, net::SocketAddr, process::ExitCode, time::Duration};
 
+#[path = "../server/activities.rs"]
+mod activities;
+#[path = "../server/admin.rs"]
+mod admin;
 #[path = "../server/apps.rs"]
 mod apps;
 #[path = "../server/board.rs"]
@@ -175,6 +179,53 @@ fn router(pool: PgPool) -> Router {
                 )
             }),
         )
+        .route(
+            "/activities",
+            get(activities::list).post(activities::create),
+        )
+        .route("/activities/{activity_id}/view", get(activities::detail))
+        .route(
+            "/activities/{activity_id}/items",
+            axum::routing::post(activities::add_item),
+        )
+        .route(
+            "/activities/{activity_id}/vote",
+            axum::routing::post(activities::vote),
+        )
+        .route(
+            "/activities/{activity_id}/start",
+            axum::routing::post(activities::start),
+        )
+        .route(
+            "/activities/{activity_id}/end",
+            axum::routing::post(activities::end),
+        )
+        .route(
+            "/admin/work-items",
+            get(admin::work_items_list).post(admin::work_items_create),
+        )
+        .route(
+            "/admin/positions",
+            get(admin::positions_list).post(admin::positions_create),
+        )
+        .route(
+            "/admin/grants",
+            get(admin::grants_list).post(admin::grants_create),
+        )
+        .route(
+            "/admin/grants/{grant_id}/revoke",
+            axum::routing::post(admin::grant_revoke),
+        )
+        .route(
+            "/admin/members",
+            get(admin::members_list).post(admin::members_create),
+        )
+        .route(
+            "/admin/assignments",
+            axum::routing::post(admin::assignments_create),
+        )
+        .route("/admin/audit", get(admin::audit_list))
+        .route("/settings", get(admin::settings))
         .route("/board", get(board::board))
         .route("/roster", get(info::roster))
         .route("/settings/help", get(info::help))
