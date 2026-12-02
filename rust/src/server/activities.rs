@@ -42,6 +42,47 @@ async fn tx_for<'a>(
     Ok(tx)
 }
 
+/// 主持人判定：本场创建者，或名单里身份是 host 的人；顺带取状态与部门。
+async fn host_activity(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    activity_id: &str,
+    me: &str,
+) -> Option<(String, String, String)> {
+    sqlx::query_as(
+        "SELECT a.status, a.title, a.org_unit_id::text
+         FROM oams.activities a
+         WHERE a.activity_id = $1::text::uuid
+           AND (a.created_by = $2::text::uuid
+                OR EXISTS (SELECT 1 FROM oams.activity_participants p
+                           WHERE p.activity_id = a.activity_id AND p.member_id = $2::text::uuid
+                             AND p.role = 'host'))",
+    )
+    .bind(activity_id)
+    .bind(me)
+    .fetch_optional(&mut **tx)
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn audit_activity(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    me: &str,
+    activity_id: &str,
+    event: &str,
+    reason: &str,
+) {
+    let _ = sqlx::query(
+        "INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason) VALUES ($1::text::uuid, $2, 'activity', $3::text::uuid, $4)",
+    )
+    .bind(me)
+    .bind(event)
+    .bind(activity_id)
+    .bind(reason)
+    .execute(&mut **tx)
+    .await;
+}
+
 fn form_value<'a>(pairs: &'a [(String, String)], name: &str) -> &'a str {
     pairs
         .iter()
@@ -221,35 +262,67 @@ pub(super) async fn detail(
     }
     let header_sql = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}
-SELECT a.title, a.status, o.name, a.options::text, (a.created_by = $3::text::uuid)
+SELECT a.title, a.status, o.name, a.options::text,
+         (a.created_by = $3::text::uuid OR EXISTS (
+            SELECT 1 FROM oams.activity_participants p
+            WHERE p.activity_id = a.activity_id AND p.member_id = $3::text::uuid AND p.role = 'host')),
+         COALESCE(a.current_item_id::text, '')
          FROM oams.activities a JOIN oams.org_units o USING (org_unit_id)
          WHERE a.activity_id = $2::text::uuid
            AND (a.org_unit_id IN (SELECT org_unit_id FROM department_scope)
                 OR a.activity_id IN (SELECT activity_id FROM oams.activity_participants WHERE member_id = $3::text::uuid))"
     );
-    let header: Option<(String, String, String, String, bool)> = match sqlx::query_as(&header_sql)
-        .bind(digest(token))
-        .bind(&activity_id)
-        .bind(&me)
-        .fetch_optional(&mut *tx)
-        .await
-    {
-        Ok(value) => value,
-        Err(error) => {
-            eprintln!("activity detail header error: {error}");
-            None
-        }
-    };
-    let Some((title, status, org, options, host)) = header else {
+    let header: Option<(String, String, String, String, bool, String)> =
+        match sqlx::query_as(&header_sql)
+            .bind(digest(token))
+            .bind(&activity_id)
+            .bind(&me)
+            .fetch_optional(&mut *tx)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                eprintln!("activity detail header error: {error}");
+                None
+            }
+        };
+    let Some((title, status, org, options, host, current)) = header else {
         return private(StatusCode::NOT_FOUND);
     };
-    let items: Vec<(String, String, Option<String>)> = sqlx::query_as(
+    let items: Vec<(String, String, Option<String>, i32)> = sqlx::query_as(
         "SELECT i.item_id::text, i.title,
-                (SELECT v.value FROM oams.activity_votes v WHERE v.item_id = i.item_id AND v.member_id = $2::text::uuid)
+                (SELECT v.value FROM oams.activity_votes v WHERE v.item_id = i.item_id AND v.member_id = $2::text::uuid),
+                i.position
          FROM oams.activity_items i WHERE i.activity_id = $1::text::uuid ORDER BY i.position, i.title",
     )
     .bind(&activity_id)
     .bind(&me)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap_or_default();
+    let people: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT p.member_id::text, m.display_name, p.role
+         FROM oams.activity_participants p JOIN oams.workforce_members m USING (member_id)
+         WHERE p.activity_id = $1::text::uuid ORDER BY (p.role <> 'host'), m.display_name",
+    )
+    .bind(&activity_id)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap_or_default();
+    let candidates: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT m.member_id::text, m.display_name
+         FROM oams.workforce_members m
+         JOIN oams.position_assignments a ON a.member_id = m.member_id
+         JOIN oams.positions p USING (position_id)
+         WHERE p.org_unit_id = (SELECT org_unit_id FROM oams.activities WHERE activity_id = $1::text::uuid)
+           AND m.employment_status = 'active'
+           AND a.status IN ('active', 'scheduled') AND a.starts_at <= now()
+           AND (a.ends_at IS NULL OR now() < a.ends_at)
+           AND NOT EXISTS (SELECT 1 FROM oams.activity_participants x
+                           WHERE x.activity_id = $1::text::uuid AND x.member_id = m.member_id)
+         ORDER BY m.display_name",
+    )
+    .bind(&activity_id)
     .fetch_all(&mut *tx)
     .await
     .unwrap_or_default();
@@ -273,14 +346,22 @@ SELECT a.title, a.status, o.name, a.options::text, (a.created_by = $3::text::uui
         }
     );
     if host {
-        content.push_str(&format!(
-            "<form method=\"post\" action=\"/activities/{}/items\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>加一项</h2><label>标题<input name=\"title\" maxlength=\"120\" required></label><button type=\"submit\">加入</button></form>",
-            escape_text(&activity_id),
-            csrf(token, ACTIVITY_FORM)
-        ));
-        if status != "live" {
+        if status != "ended" {
             content.push_str(&format!(
-                "<form method=\"post\" action=\"/activities/{}/start\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">开始投票</button></form>",
+                "<form method=\"post\" action=\"/activities/{}/items\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>加一项</h2><label>标题<input name=\"title\" maxlength=\"120\" required></label><button type=\"submit\">加入</button></form>",
+                escape_text(&activity_id),
+                csrf(token, ACTIVITY_FORM)
+            ));
+        }
+        if status == "draft" || status == "ended" {
+            let action = if status == "draft" { "start" } else { "resume" };
+            let label = if status == "draft" {
+                "开始投票"
+            } else {
+                "恢复活动"
+            };
+            content.push_str(&format!(
+                "<form method=\"post\" action=\"/activities/{}/{action}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">{label}</button></form>",
                 escape_text(&activity_id),
                 csrf(token, ACTIVITY_FORM)
             ));
@@ -292,12 +373,81 @@ SELECT a.title, a.status, o.name, a.options::text, (a.created_by = $3::text::uui
                 csrf(token, ACTIVITY_FORM)
             ));
         }
-    }
-    for (item_id, item_title, mine) in &items {
         content.push_str(&format!(
-            "<section class=\"card\"><h2>{}</h2>",
-            escape_text(item_title)
+            "<section class=\"card\"><h2>参与人（{}）</h2><ul>",
+            people.len()
         ));
+        for (member_id, name, role) in &people {
+            let tag = if role == "host" {
+                "主持人"
+            } else {
+                "投票人"
+            };
+            let remove = if status == "ended" {
+                String::new()
+            } else {
+                format!(
+                    "<form method=\"post\" action=\"/activities/{}/people\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"member_id\" value=\"{}\"><input type=\"hidden\" name=\"action\" value=\"remove\"><button class=\"wh-btn-sm\" type=\"submit\">移出</button></form>",
+                    escape_text(&activity_id),
+                    csrf(token, ACTIVITY_FORM),
+                    escape_text(member_id)
+                )
+            };
+            content.push_str(&format!("<li>{}（{tag}） {remove}</li>", escape_text(name)));
+        }
+        content.push_str("</ul>");
+        if status != "ended" && !candidates.is_empty() {
+            let mut options = String::new();
+            for (member_id, name) in &candidates {
+                options.push_str(&format!(
+                    "<option value=\"{}\">{}</option>",
+                    escape_text(member_id),
+                    escape_text(name)
+                ));
+            }
+            content.push_str(&format!(
+                "<form method=\"post\" action=\"/activities/{}/people\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"action\" value=\"add\"><label>加入<select name=\"member_id\">{options}</select></label><button class=\"wh-btn-sm\" type=\"submit\">加入</button></form>",
+                escape_text(&activity_id),
+                csrf(token, ACTIVITY_FORM)
+            ));
+        }
+        content.push_str("</section>");
+    }
+    for (item_id, item_title, mine, position) in &items {
+        let is_current = *item_id == current;
+        content.push_str(&format!(
+            "<section class=\"card\"{}><h2>{}. {}{}</h2>",
+            if is_current {
+                " aria-current=\"true\""
+            } else {
+                ""
+            },
+            position,
+            escape_text(item_title),
+            if is_current { " · 当前" } else { "" }
+        ));
+        if host && status != "ended" {
+            let mut controls = String::new();
+            controls.push_str(&format!(
+                "<form method=\"post\" action=\"/activities/{}/items/{}/move\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"dir\" value=\"up\"><button class=\"wh-btn-sm\" type=\"submit\">上移</button></form>",
+                escape_text(&activity_id), escape_text(item_id), csrf(token, ACTIVITY_FORM)
+            ));
+            controls.push_str(&format!(
+                "<form method=\"post\" action=\"/activities/{}/items/{}/move\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"dir\" value=\"down\"><button class=\"wh-btn-sm\" type=\"submit\">下移</button></form>",
+                escape_text(&activity_id), escape_text(item_id), csrf(token, ACTIVITY_FORM)
+            ));
+            if status == "live" && !is_current {
+                controls.push_str(&format!(
+                    "<form method=\"post\" action=\"/activities/{}/switch\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"item_id\" value=\"{}\"><button class=\"wh-btn-sm\" type=\"submit\">切到这一项</button></form>",
+                    escape_text(&activity_id), csrf(token, ACTIVITY_FORM), escape_text(item_id)
+                ));
+            }
+            controls.push_str(&format!(
+                "<form method=\"post\" action=\"/activities/{}/items/{}/delete\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"wh-btn-sm\" type=\"submit\">删除</button></form>",
+                escape_text(&activity_id), escape_text(item_id), csrf(token, ACTIVITY_FORM)
+            ));
+            content.push_str(&format!("<p class=\"wh-inline\">{controls}</p>"));
+        }
         for choice in &choices {
             let count = counts
                 .iter()
@@ -366,7 +516,7 @@ pub(super) async fn add_item(
         "INSERT INTO oams.activity_items (activity_id, position, title)
          SELECT a.activity_id, COALESCE((SELECT max(position) + 1 FROM oams.activity_items WHERE activity_id = a.activity_id), 1), $3
          FROM oams.activities a
-         WHERE a.activity_id = $1::text::uuid AND a.created_by = $2::text::uuid AND a.status = 'draft'",
+         WHERE a.activity_id = $1::text::uuid AND a.created_by = $2::text::uuid AND a.status IN ('draft', 'live')",
     )
     .bind(&activity_id)
     .bind(&me)
@@ -437,6 +587,350 @@ pub(super) async fn vote(
     private(Redirect::to(&format!("/activities/{activity_id}/view")))
 }
 
+pub(super) async fn people_change(
+    State(pool): State<PgPool>,
+    Path(activity_id): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some(token) = super::session::cookie(&headers) else {
+        return login();
+    };
+    let Some(me) = member(&pool, token).await else {
+        return login();
+    };
+    let Ok(mut tx) = tx_for(&pool, &me).await else {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    if form_value(&pairs, "csrf") != csrf(token, ACTIVITY_FORM)
+        || !super::pages::canonical_uuid(&activity_id)
+    {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let Some((status, _, org)) = host_activity(&mut tx, &activity_id, &me).await else {
+        return private(StatusCode::FORBIDDEN);
+    };
+    if status == "ended" {
+        return private(StatusCode::CONFLICT);
+    }
+    let target = form_value(&pairs, "member_id");
+    if !super::pages::canonical_uuid(target) {
+        return private(StatusCode::BAD_REQUEST);
+    }
+    match form_value(&pairs, "action") {
+        "add" => {
+            let allowed: Option<(i64,)> = sqlx::query_as(
+                "SELECT count(*) FROM oams.workforce_members m
+                 JOIN oams.position_assignments a ON a.member_id = m.member_id
+                 JOIN oams.positions p USING (position_id)
+                 WHERE m.member_id = $1::text::uuid AND m.employment_status = 'active'
+                   AND p.org_unit_id = $2::text::uuid
+                   AND a.status IN ('active', 'scheduled') AND a.starts_at <= now()
+                   AND (a.ends_at IS NULL OR now() < a.ends_at)",
+            )
+            .bind(target)
+            .bind(&org)
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap_or(None);
+            if allowed.map(|(count,)| count).unwrap_or(0) == 0 {
+                return private(StatusCode::FORBIDDEN);
+            }
+            let _ = sqlx::query(
+                "INSERT INTO oams.activity_participants (activity_id, member_id, role)
+                 VALUES ($1::text::uuid, $2::text::uuid, 'voter')
+                 ON CONFLICT (activity_id, member_id) DO NOTHING",
+            )
+            .bind(&activity_id)
+            .bind(target)
+            .execute(&mut *tx)
+            .await;
+        }
+        "remove" => {
+            let role: Option<(String,)> = sqlx::query_as(
+                "SELECT role FROM oams.activity_participants WHERE activity_id = $1::text::uuid AND member_id = $2::text::uuid",
+            )
+            .bind(&activity_id)
+            .bind(target)
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap_or(None);
+            let Some((role,)) = role else {
+                return private(StatusCode::NOT_FOUND);
+            };
+            if role == "host" {
+                let hosts: (i64,) = sqlx::query_as(
+                    "SELECT count(*) FROM oams.activity_participants WHERE activity_id = $1::text::uuid AND role = 'host'",
+                )
+                .bind(&activity_id)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap_or((0,));
+                if hosts.0 <= 1 {
+                    return private(StatusCode::CONFLICT);
+                }
+            }
+            let _ = sqlx::query(
+                "DELETE FROM oams.activity_participants WHERE activity_id = $1::text::uuid AND member_id = $2::text::uuid",
+            )
+            .bind(&activity_id)
+            .bind(target)
+            .execute(&mut *tx)
+            .await;
+        }
+        _ => return private(StatusCode::BAD_REQUEST),
+    }
+    let _ = tx.commit().await;
+    private(Redirect::to(&format!("/activities/{activity_id}/view")))
+}
+
+pub(super) async fn item_move(
+    State(pool): State<PgPool>,
+    Path((activity_id, item_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some(token) = super::session::cookie(&headers) else {
+        return login();
+    };
+    let Some(me) = member(&pool, token).await else {
+        return login();
+    };
+    let Ok(mut tx) = tx_for(&pool, &me).await else {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    if form_value(&pairs, "csrf") != csrf(token, ACTIVITY_FORM)
+        || !super::pages::canonical_uuid(&activity_id)
+        || !super::pages::canonical_uuid(&item_id)
+    {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let Some((status, _, _)) = host_activity(&mut tx, &activity_id, &me).await else {
+        return private(StatusCode::FORBIDDEN);
+    };
+    if status == "ended" {
+        return private(StatusCode::CONFLICT);
+    }
+    let ids: Vec<(String,)> = sqlx::query_as(
+        "SELECT item_id::text FROM oams.activity_items WHERE activity_id = $1::text::uuid ORDER BY position, title",
+    )
+    .bind(&activity_id)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap_or_default();
+    let order: Vec<String> = ids.into_iter().map(|(id,)| id).collect();
+    let Some(index) = order.iter().position(|id| *id == item_id) else {
+        return private(StatusCode::NOT_FOUND);
+    };
+    let step: i64 = if form_value(&pairs, "dir") == "down" {
+        1
+    } else {
+        -1
+    };
+    let other = index as i64 + step;
+    if other < 0 || other as usize >= order.len() {
+        return private(Redirect::to(&format!("/activities/{activity_id}/view")));
+    }
+    let mut reordered = order.clone();
+    reordered.swap(index, other as usize);
+    // 先全取负再依次落正：唯一键在中间那一刻也不会撞车。
+    let _ = sqlx::query(
+        "UPDATE oams.activity_items SET position = -position WHERE activity_id = $1::text::uuid",
+    )
+    .bind(&activity_id)
+    .execute(&mut *tx)
+    .await;
+    for (at, id) in reordered.iter().enumerate() {
+        let _ = sqlx::query(
+            "UPDATE oams.activity_items SET position = $3 WHERE activity_id = $1::text::uuid AND item_id = $2::text::uuid",
+        )
+        .bind(&activity_id)
+        .bind(id)
+        .bind((at + 1) as i32)
+        .execute(&mut *tx)
+        .await;
+    }
+    let _ = tx.commit().await;
+    private(Redirect::to(&format!("/activities/{activity_id}/view")))
+}
+
+pub(super) async fn item_delete(
+    State(pool): State<PgPool>,
+    Path((activity_id, item_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some(token) = super::session::cookie(&headers) else {
+        return login();
+    };
+    let Some(me) = member(&pool, token).await else {
+        return login();
+    };
+    let Ok(mut tx) = tx_for(&pool, &me).await else {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    if form_value(&pairs, "csrf") != csrf(token, ACTIVITY_FORM)
+        || !super::pages::canonical_uuid(&activity_id)
+        || !super::pages::canonical_uuid(&item_id)
+    {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let Some((status, title, _)) = host_activity(&mut tx, &activity_id, &me).await else {
+        return private(StatusCode::FORBIDDEN);
+    };
+    if status == "ended" {
+        return private(StatusCode::CONFLICT);
+    }
+    let item: Option<(String, i32)> = sqlx::query_as(
+        "SELECT title, position FROM oams.activity_items WHERE activity_id = $1::text::uuid AND item_id = $2::text::uuid",
+    )
+    .bind(&activity_id)
+    .bind(&item_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap_or(None);
+    let Some((item_title, position)) = item else {
+        return private(StatusCode::NOT_FOUND);
+    };
+    let _ = sqlx::query(
+        "UPDATE oams.activities SET current_item_id = NULL WHERE activity_id = $1::text::uuid AND current_item_id = $2::text::uuid",
+    )
+    .bind(&activity_id)
+    .bind(&item_id)
+    .execute(&mut *tx)
+    .await;
+    let _ = sqlx::query("DELETE FROM oams.activity_items WHERE activity_id = $1::text::uuid AND item_id = $2::text::uuid")
+        .bind(&activity_id)
+        .bind(&item_id)
+        .execute(&mut *tx)
+        .await;
+    audit_activity(
+        &mut tx,
+        &me,
+        &activity_id,
+        "activity.item_delete",
+        &format!("删掉了活动「{title}」的第 {position} 项「{item_title}」。"),
+    )
+    .await;
+    let _ = tx.commit().await;
+    private(Redirect::to(&format!("/activities/{activity_id}/view")))
+}
+
+pub(super) async fn resume(
+    State(pool): State<PgPool>,
+    Path(activity_id): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some(token) = super::session::cookie(&headers) else {
+        return login();
+    };
+    let Some(me) = member(&pool, token).await else {
+        return login();
+    };
+    let Ok(mut tx) = tx_for(&pool, &me).await else {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    if form_value(&pairs, "csrf") != csrf(token, ACTIVITY_FORM)
+        || !super::pages::canonical_uuid(&activity_id)
+    {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let Some((status, title, _)) = host_activity(&mut tx, &activity_id, &me).await else {
+        return private(StatusCode::FORBIDDEN);
+    };
+    if status != "ended" {
+        return private(StatusCode::CONFLICT);
+    }
+    let first: Option<(String,)> = sqlx::query_as(
+        "SELECT item_id::text FROM oams.activity_items WHERE activity_id = $1::text::uuid ORDER BY position, title LIMIT 1",
+    )
+    .bind(&activity_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap_or(None);
+    let Some((first,)) = first else {
+        return private(StatusCode::CONFLICT);
+    };
+    let _ = sqlx::query(
+        "UPDATE oams.activities SET status = 'live', ended_at = NULL, current_item_id = $2::text::uuid WHERE activity_id = $1::text::uuid",
+    )
+    .bind(&activity_id)
+    .bind(&first)
+    .execute(&mut *tx)
+    .await;
+    audit_activity(
+        &mut tx,
+        &me,
+        &activity_id,
+        "activity.resume",
+        &format!("恢复了活动「{title}」。"),
+    )
+    .await;
+    let _ = tx.commit().await;
+    private(Redirect::to(&format!("/activities/{activity_id}/view")))
+}
+
+pub(super) async fn switch_item(
+    State(pool): State<PgPool>,
+    Path(activity_id): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some(token) = super::session::cookie(&headers) else {
+        return login();
+    };
+    let Some(me) = member(&pool, token).await else {
+        return login();
+    };
+    let Ok(mut tx) = tx_for(&pool, &me).await else {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let item = form_value(&pairs, "item_id").to_owned();
+    let csrf_ok = form_value(&pairs, "csrf") == csrf(token, ACTIVITY_FORM);
+    let ids_ok = super::pages::canonical_uuid(&activity_id) && super::pages::canonical_uuid(&item);
+    if !csrf_ok || !ids_ok {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let Some((status, title, _)) = host_activity(&mut tx, &activity_id, &me).await else {
+        return private(StatusCode::FORBIDDEN);
+    };
+    if status != "live" {
+        return private(StatusCode::CONFLICT);
+    }
+    let found: Option<(i32, String)> = sqlx::query_as(
+        "SELECT position, title FROM oams.activity_items WHERE activity_id = $1::text::uuid AND item_id = $2::text::uuid",
+    )
+    .bind(&activity_id)
+    .bind(&item)
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap_or(None);
+    let Some((position, item_title)) = found else {
+        return private(StatusCode::NOT_FOUND);
+    };
+    let _ = sqlx::query("UPDATE oams.activities SET current_item_id = $2::text::uuid WHERE activity_id = $1::text::uuid")
+        .bind(&activity_id)
+        .bind(&item)
+        .execute(&mut *tx)
+        .await;
+    audit_activity(
+        &mut tx,
+        &me,
+        &activity_id,
+        "activity.switch_item",
+        &format!("活动「{title}」切到第 {position} 项「{item_title}」。"),
+    )
+    .await;
+    let _ = tx.commit().await;
+    private(Redirect::to(&format!("/activities/{activity_id}/view")))
+}
+
 pub(super) async fn start(
     State(pool): State<PgPool>,
     Path(activity_id): Path<String>,
@@ -475,12 +969,22 @@ async fn set_status(
     if form_value(&pairs, "csrf") != csrf(token, ACTIVITY_FORM) {
         return private(StatusCode::FORBIDDEN);
     }
+    let Some((current, title, _)) = host_activity(&mut tx, &activity_id, &me).await else {
+        return private(StatusCode::FORBIDDEN);
+    };
     let sql = if action == "start" {
-        "UPDATE oams.activities SET status = 'live', started_at = now()
+        if current != "draft" {
+            return private(StatusCode::CONFLICT);
+        }
+        "UPDATE oams.activities SET status = 'live', started_at = now(),
+           current_item_id = (SELECT item_id FROM oams.activity_items WHERE activity_id = $1::text::uuid ORDER BY position, title LIMIT 1)
          WHERE activity_id = $1::text::uuid AND created_by = $2::text::uuid AND status = 'draft'
            AND EXISTS (SELECT 1 FROM oams.activity_items WHERE activity_id = $1::text::uuid)"
     } else {
-        "UPDATE oams.activities SET status = 'ended', ended_at = now()
+        if current != "live" {
+            return private(StatusCode::CONFLICT);
+        }
+        "UPDATE oams.activities SET status = 'ended', ended_at = now(), current_item_id = NULL
          WHERE activity_id = $1::text::uuid AND created_by = $2::text::uuid AND status = 'live'"
     };
     let updated = sqlx::query(sql)
@@ -493,6 +997,12 @@ async fn set_status(
     if updated == 0 {
         return private(StatusCode::CONFLICT);
     }
+    let (event, reason) = if action == "start" {
+        ("activity.start", format!("开始了活动「{title}」。"))
+    } else {
+        ("activity.end", format!("结束了活动「{title}」。"))
+    };
+    audit_activity(&mut tx, &me, &activity_id, event, &reason).await;
     let _ = tx.commit().await;
     private(Redirect::to(&format!("/activities/{activity_id}/view")))
 }

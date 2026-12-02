@@ -200,6 +200,26 @@ fn router(pool: PgPool) -> Router {
             "/activities/{activity_id}/end",
             axum::routing::post(activities::end),
         )
+        .route(
+            "/activities/{activity_id}/resume",
+            axum::routing::post(activities::resume),
+        )
+        .route(
+            "/activities/{activity_id}/switch",
+            axum::routing::post(activities::switch_item),
+        )
+        .route(
+            "/activities/{activity_id}/people",
+            axum::routing::post(activities::people_change),
+        )
+        .route(
+            "/activities/{activity_id}/items/{item_id}/move",
+            axum::routing::post(activities::item_move),
+        )
+        .route(
+            "/activities/{activity_id}/items/{item_id}/delete",
+            axum::routing::post(activities::item_delete),
+        )
         .route("/setup", get(admin::setup_page))
         .route("/setup/org-units", axum::routing::post(admin::org_create))
         .route(
