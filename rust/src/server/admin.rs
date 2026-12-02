@@ -1046,26 +1046,28 @@ pub(super) async fn settings(State(pool): State<PgPool>, headers: HeaderMap) -> 
     let Some(admin) = admin(&pool, token).await else {
         return login_redirect("/settings");
     };
-    let mut content = String::from("<h1>设置</h1><section class=\"card\"><h2>入口</h2><ul>");
-    content.push_str("<li><a href=\"/settings/help\">使用文档</a></li>");
-    content.push_str("<li><a href=\"/apps\">连接 AI 与我的授权</a></li>");
+    let mut content = String::from(
+        "<h1>设置</h1><section class=\"card\"><h2>入口</h2><div class=\"page-links\">",
+    );
+    content.push_str("<a class=\"page-link\" href=\"/settings/help\">使用文档</a>");
+    content.push_str("<a class=\"page-link\" href=\"/apps\">连接 AI 与我的授权</a>");
     if admin.can("workforce.org_units", "manage") {
-        content.push_str("<li><a href=\"/setup\">组织（新建部门）</a></li>");
+        content.push_str("<a class=\"page-link\" href=\"/setup\">组织（新建部门）</a>");
     }
     if admin.can("workforce.members", "manage") {
-        content.push_str("<li><a href=\"/admin/members\">成员与登录令牌</a></li>");
+        content.push_str("<a class=\"page-link\" href=\"/admin/members\">成员与登录令牌</a>");
     }
     if admin.can("workforce.work_items", "manage") || admin.company {
-        content.push_str("<li><a href=\"/admin/work-items\">工作项</a></li>");
-        content.push_str("<li><a href=\"/admin/positions\">岗位</a></li>");
+        content.push_str("<a class=\"page-link\" href=\"/admin/work-items\">工作项</a>");
+        content.push_str("<a class=\"page-link\" href=\"/admin/positions\">岗位</a>");
     }
     if admin.can("workforce.grants", "manage") {
-        content.push_str("<li><a href=\"/admin/grants\">成员与权限</a></li>");
+        content.push_str("<a class=\"page-link\" href=\"/admin/grants\">成员与权限</a>");
     }
     if admin.can("workforce.audit", "read") || admin.company {
-        content.push_str("<li><a href=\"/admin/audit\">审计</a></li>");
+        content.push_str("<a class=\"page-link\" href=\"/admin/audit\">审计</a>");
     }
-    content.push_str("</ul></section>");
+    content.push_str("</div></section>");
     private(Html(super::shell::page(
         "设置",
         &super::shell::rails(""),

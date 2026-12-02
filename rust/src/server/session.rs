@@ -87,23 +87,14 @@ fn safe_page_segment(value: &str) -> bool {
 }
 
 fn form(invalid: bool, next: &str) -> Response {
-    let alert = if invalid {
-        "<p role=\"alert\">令牌无效、已过期或已被吊销。</p>"
+    let error = if invalid {
+        "<p class=\"auth-error\" role=\"alert\">令牌无效、已过期或已被吊销。</p>"
     } else {
         ""
     };
-    private(Html(super::shell::upgrade(
-        &format!(
-            "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>登录 · OAMS</title>\
-         <main><h1>登录</h1>{alert}<form method=\"post\" action=\"/login\">\
-         <input type=\"hidden\" name=\"next\" value=\"{next}\">\
-         <label for=\"token\">会话令牌</label>\
-         <input id=\"token\" name=\"token\" type=\"password\" autocomplete=\"off\" required>\
-         <button>登录</button></form></main></html>"
-        ),
-        "登录",
-        "",
-    )))
+    private(Html(super::shell::auth_page(&format!(
+        "<div class=\"auth-wrap\"><div class=\"auth-col\"><a class=\"auth-brand\" href=\"/login\" aria-label=\"OAMS\"><img src=\"/static/brand/logo-login.png\" alt=\"OAMS\" width=\"77\" height=\"60\"></a><form method=\"post\" action=\"/login\" class=\"auth-card\"><h1>登录</h1><p class=\"sub\">使用管理员发放的会话令牌登录。</p><input type=\"hidden\" name=\"next\" value=\"{next}\">{error}<div class=\"field\"><label for=\"token\">会话令牌</label><input id=\"token\" name=\"token\" type=\"password\" autocomplete=\"off\" required placeholder=\"粘贴令牌，或直接打开管理员给的链接\"></div><button type=\"submit\">登录</button><p class=\"auth-help\">无令牌时，请联系所在部门的负责人或系统管理员获取登录链接。</p></form><p class=\"auth-foot\">OAMS · 内部系统，仅限公司网络访问</p></div></div>"
+    ))))
 }
 
 pub(super) fn private(response: impl IntoResponse) -> Response {

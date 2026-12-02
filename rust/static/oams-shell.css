@@ -1164,3 +1164,43 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .flash.error { bottom: calc(var(--statusbar-h) + 20px); }
   .dev-switch { bottom: calc(var(--statusbar-h) + 16px); }
   body.has-collab .dev-switch { bottom: calc(var(--statusbar-h) + 34px); }
+
+/* ---- 部门页面目录（Rust 这一屏专用，2026-12-02） ------------------------- */
+.dept-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.dept-cards .card { margin: 0; }
+.dept-cards h2 { margin: 0 0 12px; font-size: 15px; }
+.page-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.page-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 13px;
+}
+.page-link:hover { background: var(--subtle); }
+.page-tag { color: var(--muted); font-size: 12px; }
+
+/* ---- Rust 这版管理页表单的收尾间距（2026-12-02） ------------------------ */
+main.page-body .card label {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+main.page-body .card label input,
+main.page-body .card label select,
+main.page-body .card label textarea {
+  width: 100%;
+  min-width: 0;
+  color: var(--ink);
+}
+main.page-body .card form button[type="submit"] { margin-top: 4px; }
+main.page-body .card > h2 { margin-top: 0; }

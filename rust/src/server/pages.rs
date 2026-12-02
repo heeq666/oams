@@ -117,25 +117,51 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
     let Ok(rows) = serde_json::from_str::<Vec<DirectoryRow>>(&rows) else {
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let mut content = String::from("<h1>部门页面</h1>");
+    let mut content = String::from(
+        "<h1>部门页面</h1><p class=\"sub\">选择部门里的页面开始填报、查看或新建。</p>",
+    );
     if rows.is_empty() {
-        content.push_str("<p>暂无可访问的发布页</p>");
+        content.push_str("<p class=\"sub\">暂无可访问的发布页。</p>");
     } else {
-        content.push_str("<ul>");
+        // 先按部门分组，再画成卡片：同一个部门下面的页面排在一起。
+        let mut order: Vec<String> = Vec::new();
+        let mut groups: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
         for (department, name, org, page, status) in rows {
             let (path, state) = match status.as_str() {
                 "new" => (format!("/departments/{org}/new"), ""),
-                "draft" => (format!("/departments/{org}/{page}/draft"), " · 草稿"),
-                "pending" => (format!("/departments/{org}/{page}/draft"), " · 待审核"),
+                "draft" => (format!("/departments/{org}/{page}/draft"), "草稿"),
+                "pending" => (format!("/departments/{org}/{page}/draft"), "待审核"),
                 _ => (format!("/departments/{org}/{page}"), ""),
             };
-            content.push_str(&format!(
-                "<li>{} · <a href=\"{path}\">{}</a>{state}</li>",
-                escape_text(&department),
-                escape_text(&name)
-            ));
+            if !groups.contains_key(&department) {
+                order.push(department.clone());
+            }
+            groups
+                .entry(department)
+                .or_default()
+                .push((path, name, state.to_owned()));
         }
-        content.push_str("</ul>");
+        content.push_str("<div class=\"dept-cards\">");
+        for department in order {
+            content.push_str(&format!(
+                "<section class=\"card\"><h2>{}</h2><div class=\"page-links\">",
+                escape_text(&department)
+            ));
+            for (path, name, state) in groups.remove(&department).unwrap_or_default() {
+                let tag = if state.is_empty() {
+                    String::new()
+                } else {
+                    format!("<span class=\"page-tag\">{state}</span>")
+                };
+                content.push_str(&format!(
+                    "<a class=\"page-link\" href=\"{}\">{}{tag}</a>",
+                    escape_text(&path),
+                    escape_text(&name)
+                ));
+            }
+            content.push_str("</div></section>");
+        }
+        content.push_str("</div>");
     }
     private(Html(super::shell::page(
         "部门页面",
