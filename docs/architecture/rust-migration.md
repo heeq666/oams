@@ -127,6 +127,18 @@ Rust 协作网页可向尚未发言的群发送第一条文字消息。读取会
 
 部署服务上的核对脚本扩展到了这些动作：两项活动开始后切换当前项、上移、把测试成员加进再移出、结束后恢复、删第二项，库里状态、`current_item_id`、项目顺序和参与人名单逐条对过；隔离演练随后全绿。
 
+## 试用站切换（2026-12-02）
+
+试用站已从 Python 切到 Rust，同一端口 `127.0.0.1:18947`、同一数据库 `oams_win_test`、同一附件目录。
+
+- 停用并保留了 Python 计划任务 `OAMS-Test-27aa070-Web`（`Disabled`），进程已退出；没有删任务，回退一条命令。
+- Rust 以 Windows 服务 `OAMSRustTrial` 运行，账户 `oams-svc`，开机自启，监听 18947；数据库连接 `/health/ready` 为 ready。
+- 切换后带会话逐页核对并全部 200：部门页面、进度、审核、看板、花名册、设置、使用文档、成员、岗位、授权、审计、工作项、组织、活动、协作室、连接 AI；`/connect-guide` 正常。
+- 会话要重登一次：Rust 读 `oams_session`，Python 测试站原来用另一个 cookie 名；令牌本身仍在库里。
+- 已知差异：Python 独有的独立查件路由 `/lookup` 在 Rust 没有（页面内的查件框照样能用）；`/dev/*`、`/setup/interfaces` 等调试入口不在 Rust。
+
+回退：停 `OAMSRustTrial`（`nssm stop OAMSRustTrial`）→ `schtasks /Change /TN OAMS-Test-27aa070-Web /ENABLE` → `schtasks /Run /TN OAMS-Test-27aa070-Web`。数据、附件与权限表都没动。
+
 ## 主服务切换条件
 
 | 范围 | 已验收 | 切换前还要完成 |
