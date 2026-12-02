@@ -169,15 +169,16 @@ def verify(db, address, member, uploads):
             WHERE interface_id = %s""", (blocked_page,),
     )
     status, _, overview = request(address, "GET", blocked_path, cookie=cookie)
-    assert status == 200 and "概览说明" in overview.decode() and b"<form" not in overview
+    # 外壳顶栏自带一个退出的 <form>：判「这一屏有没有录入表单」要看 csrf 隐藏域。
+    assert status == 200 and "概览说明" in overview.decode() and b'name="csrf"' not in overview
     assert f'href="{blocked_path}?tab=report"' in overview.decode()
     status, _, tab = request(address, "GET", blocked_path + "?tab=2", cookie=cookie)
-    assert status == 200 and b"<form" in tab and "概览说明" not in tab.decode()
+    assert status == 200 and b'name="csrf"' in tab and "概览说明" not in tab.decode()
     blocked_path += "?tab=report"
     status, _, blocked_html = request(address, "GET", blocked_path, cookie=cookie)
     assert status == 200 and b'name="blocked_reason"' in blocked_html
     assert '<h3 class="wh-card-title">进度</h3>' in blocked_html.decode()
-    assert blocked_html.index(b'&lt;') < blocked_html.index(b'<form')
+    assert blocked_html.index(b'&lt;') < blocked_html.index(b'name="csrf"')
     assert "&lt;说明&gt;" in blocked_html.decode()
     assert request(address, "GET", "/static/oams-modules.css")[1]["content-type"].startswith("text/css")
     assert b'name="progress_value"' in blocked_html
@@ -324,7 +325,8 @@ def verify(db, address, member, uploads):
     listed = request(address, "GET", list_path, cookie=cookie)[2].decode()
     assert "记录清单" in listed and "共 12 条" in listed and "列表记录11" in listed
     def rows_of(html):
-        return re.findall(r"列表记录\d+", html[html.index("wh-record-rows"):html.index("</ul>")])
+        start = html.index("wh-record-rows")
+        return re.findall(r"列表记录\d+", html[start:html.index("</ul>", start)])
     assert rows_of(listed) == ["列表记录11", "列表记录10", "列表记录09", "列表记录08", "列表记录07"]
     assert "第 1 / 3 页" in listed
     assert 'name="f_stage"' in listed and 'name="q"' in listed
@@ -1467,7 +1469,7 @@ def verify(db, address, member, uploads):
     assert status == 200 and "&lt;说明&gt;" in report_preview.decode()
     assert "<fieldset disabled><legend>填报示例</legend>" in report_preview.decode()
     assert b'<input type="number" min="0" max="100" value="45">' in report_preview
-    assert b"<form" not in report_preview and "等待样品" not in report_preview.decode()
+    assert b'name="csrf"' not in report_preview and "等待样品" not in report_preview.decode()
     assert request(address, "POST", public_path, cookie=outsider_cookie, form=outside_review)[0] == 404
     status, headers, _ = request(address, "POST", public_path, cookie=cookie, form=review_form)
     assert status == 303 and headers["location"] == "/reviews?saved=approved"

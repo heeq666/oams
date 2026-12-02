@@ -92,13 +92,16 @@ fn form(invalid: bool, next: &str) -> Response {
     } else {
         ""
     };
-    private(Html(format!(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>登录 · OAMS</title>\
+    private(Html(super::shell::upgrade(
+        &format!(
+            "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>登录 · OAMS</title>\
          <main><h1>登录</h1>{alert}<form method=\"post\" action=\"/login\">\
          <input type=\"hidden\" name=\"next\" value=\"{next}\">\
          <label for=\"token\">会话令牌</label>\
          <input id=\"token\" name=\"token\" type=\"password\" autocomplete=\"off\" required>\
          <button>登录</button></form></main></html>"
+        ),
+        "登录",
     )))
 }
 

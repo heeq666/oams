@@ -116,9 +116,7 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
     let Ok(rows) = serde_json::from_str::<Vec<DirectoryRow>>(&rows) else {
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let mut content = String::from(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>部门页面 · OAMS</title><main><h1>部门页面</h1><a href=\"/collab\">协作室</a>",
-    );
+    let mut content = String::from("<h1>部门页面</h1>");
     if rows.is_empty() {
         content.push_str("<p>暂无可访问的发布页</p>");
     } else {
@@ -138,8 +136,7 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
         }
         content.push_str("</ul>");
     }
-    content.push_str("</main></html>");
-    private(Html(content))
+    private(Html(super::shell::frame("部门页面", "", &content)))
 }
 
 #[derive(Deserialize)]
@@ -2215,19 +2212,24 @@ pub(super) async fn published(
             } else {
                 ""
             };
-            private(Html(format!(
-                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css\"><main><h1>{}</h1>{notice}<div class=\"wh-interface\"><div class=\"wh-interface-body\">{modules}</div></div>{}{}{}</main></html>",
-                escape_text(&name),
-                counts.render(),
-                render_metrics(&metrics),
-                render_recent_records(
-                    &records,
-                    &descriptor,
-                    token,
-                    &org,
-                    &page,
-                    Some(tab.as_str())
-                )
+            let sidebar = shell_sidebar(&pool, token, &org, &page).await;
+            private(Html(super::shell::frame(
+                &name,
+                &sidebar,
+                &format!(
+                    "<h1>{}</h1>{notice}<div class=\"wh-interface\"><div class=\"wh-interface-body\">{modules}</div></div>{}{}{}",
+                    escape_text(&name),
+                    counts.render(),
+                    render_metrics(&metrics),
+                    render_recent_records(
+                        &records,
+                        &descriptor,
+                        token,
+                        &org,
+                        &page,
+                        Some(tab.as_str())
+                    )
+                ),
             )))
         }
         Ok(None) => private(StatusCode::NOT_FOUND),
@@ -2653,11 +2655,27 @@ fn render_modules(
             "record_list" if context.records.is_some() => {
                 render_record_list(context.records.as_ref().unwrap(), params, context)
             }
+            "record_list" if context.sample => render_empty_record_list(params),
             "board" if context.board.is_some() => {
                 render_board(params, context.board.as_ref().unwrap(), context)
             }
+            "board" if context.sample => {
+                let board = context.descriptor.map_or(
+                    BoardData {
+                        columns: Vec::new(),
+                        total: 0,
+                        limit: BOARD_LIMIT,
+                        truncated: false,
+                    },
+                    |descriptor| sample_board(descriptor, params),
+                );
+                render_board(params, &board, context)
+            }
             "record_detail" if context.detail.is_some() => {
                 render_record_detail(params, context.detail.as_ref().unwrap())
+            }
+            "record_detail" if context.sample => {
+                render_record_detail(params, &DetailState::Empty)
             }
             "notice_rule" => {
                 // 同一页有几块提醒时按 key 取自己那一块；只有一块时不用给 key。
@@ -2665,10 +2683,15 @@ fn render_modules(
                     Some(key) => context
                         .notices
                         .iter()
-                        .find(|notice| notice.key.as_deref() == Some(key))?,
-                    None => context.notices.first()?,
+                        .find(|notice| notice.key.as_deref() == Some(key)),
+                    None => context.notices.first(),
                 };
-                render_notice(params, notice, context)
+                match notice {
+                    Some(notice) => render_notice(params, notice, context),
+                    // 预览没有库可查：画一条形状，数量写「若干」。
+                    None if context.sample => render_sample_notice(params),
+                    None => return None,
+                }
             }
             "sub_list" => render_sub_list(params, context),
             "table" => render_table_module(params, context),
@@ -4624,6 +4647,78 @@ fn record_link(params: &HashMap<String, String>, page: u64, show_mine: bool) -> 
     serializer.finish()
 }
 
+/// 审批预览用的空清单：标题与一句人话，不摆空表格。
+fn render_empty_record_list(params: &Value) -> String {
+    let title = params["title"]
+        .as_str()
+        .filter(|title| !title.is_empty())
+        .map(|title| format!("<h4 class=\"wh-module-title\">{}</h4>", escape_text(title)))
+        .unwrap_or_default();
+    format!(
+        "<section class=\"wh-m wh-display wh-record-list\" data-type=\"record_list\">{title}<p class=\"wh-empty\">这一页还没有记录。</p></section>"
+    )
+}
+
+/// 审批预览用的看板：按声明算出列，卡片为空——看的是「这一页长什么样」。
+fn sample_board(descriptor: &Value, params: &Value) -> BoardData {
+    let mut columns = Vec::new();
+    if let Some(field) = descriptor["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|field| field["key"].as_str() == params["group_by"].as_str())
+    {
+        let mut words: Vec<String> = field["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|word| !word.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        if field["map_to"].as_str() == Some("status")
+            && let Some(mapping) = descriptor["status_map"].as_object()
+        {
+            for word in mapping.keys() {
+                if !words.iter().any(|known| known == word) {
+                    words.push(word.clone());
+                }
+            }
+        }
+        columns = words
+            .into_iter()
+            .map(|word| BoardColumn {
+                key: word.clone(),
+                label: word,
+                count: 0,
+                cards: Vec::new(),
+            })
+            .collect();
+    }
+    BoardData {
+        columns,
+        total: 0,
+        limit: BOARD_LIMIT,
+        truncated: false,
+    }
+}
+
+/// 审批预览用的提醒条：数量写「若干」，让人看得见形状与措辞。
+fn render_sample_notice(params: &Value) -> String {
+    let tone = match params["tone"].as_str() {
+        Some("warn") => "warn",
+        _ => "info",
+    };
+    let text = params["text"]
+        .as_str()
+        .unwrap_or_default()
+        .replace("{count}", "若干");
+    format!(
+        "<section class=\"wh-m\" data-type=\"notice_rule\"><div class=\"wh-notice-bar is-{tone}\"><span class=\"wh-notice-sum\"><span class=\"wh-notice-dot\" aria-hidden=\"true\"></span><span class=\"wh-notice-text\">{}</span></span></div></section>",
+        escape_text(&text)
+    )
+}
+
 fn render_board(params: &Value, board: &BoardData, context: &RenderContext<'_>) -> String {
     let mut html = String::from("<section class=\"wh-m wh-display wh-board\" data-type=\"board\">");
     if let Some(title) = params["title"].as_str().filter(|title| !title.is_empty()) {
@@ -5755,6 +5850,33 @@ fn render_evidence_gallery(params: &Value, context: &RenderContext<'_>) -> Strin
     html
 }
 
+/// 左栏：这个部门里这个人能打开的发布页，当前那一页高亮。
+async fn shell_sidebar(pool: &PgPool, token: &str, org: &str, current: &str) -> String {
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT} SELECT COALESCE(jsonb_agg(jsonb_build_array(i.interface_id::text, i.name) ORDER BY i.name), '[]')::text {PUBLISHED_SCOPE} AND i.org_unit_id = $2::text::uuid"
+    );
+    let rows = sqlx::query_scalar::<_, String>(&sql)
+        .bind(digest(token))
+        .bind(org)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|body| serde_json::from_str::<Vec<(String, String)>>(&body).ok())
+        .unwrap_or_default();
+    let items: Vec<(String, String, bool)> = rows
+        .into_iter()
+        .map(|(id, name)| {
+            (
+                format!("/departments/{org}/{id}"),
+                name,
+                id.eq_ignore_ascii_case(current),
+            )
+        })
+        .collect();
+    super::shell::nav_list("部门页面", &items)
+}
+
 /// 模块树里有没有会产出记录、或需要填空的模块。
 fn modules_contain(descriptor: &Value, kinds: &[&str]) -> bool {
     let mut pending: Vec<&Value> = descriptor["modules"]
@@ -6753,6 +6875,40 @@ mod tests {
             Some(&false)
         );
         assert!(results.contains_key("https://example.com/"));
+    }
+
+    #[test]
+    fn preview_keeps_data_modules_visible_as_shapes() {
+        let descriptor = json!({
+            "fields": [
+                {"key": "stage", "map_to": "status", "type": "enum", "options": ["待办", "处理中"]},
+            ],
+            "status_map": {"待办": "planned", "处理中": "in_progress"},
+            "modules": [
+                {"type": "record_list", "params": {"title": "清单"}},
+                {"type": "board", "params": {"title": "看板", "group_by": "stage"}},
+                {"type": "record_detail", "params": {"title": "详情"}},
+                {"type": "notice_rule", "params": {"text": "有 {count} 条要处理"}},
+            ],
+        });
+        let sample = super::render_progress_sample(&descriptor);
+        let context = RenderContext {
+            path: "/reviews/x/preview",
+            tab: "",
+            sample: true,
+            descriptor: Some(&descriptor),
+            ..RenderContext::default()
+        };
+        let html = render_modules(
+            descriptor["modules"].as_array().unwrap(),
+            &sample,
+            0,
+            false,
+            &context,
+        );
+        assert!(html.contains("这一页还没有记录。"));
+        assert!(html.contains("data-state=\"待办\"") && html.contains("data-state=\"处理中\""));
+        assert!(html.contains("有 若干 条要处理"));
     }
 
     #[test]

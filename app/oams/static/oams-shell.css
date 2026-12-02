@@ -1,0 +1,88 @@
+/* OAMS 外壳：顶栏、左侧导航、内容区。只放框架，模块自己的样式仍在 oams-modules.css。 */
+:root {
+  --accent: #1f6f5c;
+  --on-accent: #ffffff;
+  --bg: #f7f7f5;
+  --card: #ffffff;
+  --ink: #1b1b1a;
+  --muted: #6b6b66;
+  --line: #e4e4df;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.55 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+header.topbar {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 12px 24px;
+  background: var(--accent);
+  color: var(--on-accent);
+  flex: none;
+}
+header.topbar a { color: var(--on-accent); text-decoration: none; opacity: .85; }
+header.topbar a:hover, header.topbar a:focus-visible { opacity: 1; }
+header.topbar .brand { font-weight: 600; letter-spacing: .02em; }
+header.topbar nav { display: flex; gap: 16px; flex: 1; }
+header.topbar .who { margin: 0; }
+header.topbar .shell-link {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--on-accent);
+  font: inherit;
+  opacity: .85;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+header.topbar .shell-link:hover { opacity: 1; border-color: rgba(255, 255, 255, .4); }
+.shell-frame { display: flex; flex: 1; min-height: 0; }
+.shell-side {
+  width: 240px;
+  flex: none;
+  border-right: 1px solid var(--line);
+  background: var(--card);
+  overflow: auto;
+  padding: 16px 12px;
+}
+.shell-side-group h2 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--muted);
+  margin: 0 0 8px 8px;
+  font-weight: 600;
+}
+.shell-side-group ul { list-style: none; margin: 0 0 16px; padding: 0; }
+.shell-side-group a {
+  display: block;
+  padding: 7px 10px;
+  border-radius: 8px;
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 14px;
+}
+.shell-side-group a:hover { background: var(--bg); }
+.shell-side-group a.is-current { background: var(--accent); color: var(--on-accent); }
+.shell-main {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 24px 24px 64px;
+  margin: 0;
+}
+.shell-main h1 { font-size: 20px; margin: 0 0 4px; }
+.shell-main h2 { font-size: 16px; margin: 24px 0 12px; }
+.shell-empty { color: var(--muted); }
+@media (max-width: 760px) {
+  .shell-frame { flex-direction: column; }
+  .shell-side { width: auto; border-right: 0; border-bottom: 1px solid var(--line); max-height: 32vh; }
+}

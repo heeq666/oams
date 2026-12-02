@@ -403,18 +403,21 @@ pub(super) async fn connect_page(
         } else {
             StatusCode::NOT_FOUND
         },
-        Html(format!(
-            "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>连接应用</h1><p>应用：{}（{}）</p><p>申请范围：{}</p>{}<p>确认后只授予本账号当前可委托的权限，可随时断开。</p></main></html>",
-            escape_text(row.as_ref().map(|row| row.3.as_str()).unwrap_or("—")),
-            escape_text(&code),
-            escape_text(
-                &allowed
-                    .iter()
-                    .map(|scope| label(scope))
-                    .collect::<Vec<_>>()
-                    .join("、")
+        Html(super::shell::upgrade(
+            &format!(
+                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>连接应用</h1><p>应用：{}（{}）</p><p>申请范围：{}</p>{}<p>确认后只授予本账号当前可委托的权限，可随时断开。</p></main></html>",
+                escape_text(row.as_ref().map(|row| row.3.as_str()).unwrap_or("—")),
+                escape_text(&code),
+                escape_text(
+                    &allowed
+                        .iter()
+                        .map(|scope| label(scope))
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ),
+                body
             ),
-            body
+            "连接应用",
         )),
     ))
 }
@@ -892,8 +895,9 @@ pub(super) async fn apps_page(
         (None, true) => "<p role=\"alert\">请输入 AI 返回的六位数字连接码。</p>".to_owned(),
         (None, false) => String::new(),
     };
-    private(Html(format!(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main>\
+    private(Html(super::shell::upgrade(
+        &format!(
+            "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main>\
          <h1>连接 AI</h1>\
          <section><h2>1. 给 AI 发一条新消息</h2><p>复制下方指令，在 AI 中新开对话，粘贴并发送。</p>\
          <textarea readonly rows=\"7\">{}</textarea></section>\
@@ -903,13 +907,15 @@ pub(super) async fn apps_page(
          <label>连接码<input name=\"code\" inputmode=\"numeric\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" required></label>\
          <button class=\"wh-btn\" type=\"submit\">核对授权</button></form>{notice}</section>\
          <h2>我的授权（{} 项）</h2>{}</main></html>",
-        escape_text(&prompt),
-        rows.len(),
-        if cards.is_empty() {
-            "<p class=\"meta\">当前没有应用代表成员执行操作。</p>".to_owned()
-        } else {
-            cards
-        }
+            escape_text(&prompt),
+            rows.len(),
+            if cards.is_empty() {
+                "<p class=\"meta\">当前没有应用代表成员执行操作。</p>".to_owned()
+            } else {
+                cards
+            }
+        ),
+        "连接 AI",
     )))
 }
 

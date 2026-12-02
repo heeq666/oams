@@ -17,6 +17,8 @@ mod progress;
 mod reviews;
 #[path = "../server/session.rs"]
 mod session;
+#[path = "../server/shell.rs"]
+mod shell;
 #[path = "../server/work_items.rs"]
 mod work_items;
 
@@ -125,6 +127,24 @@ fn router(pool: PgPool) -> Router {
                 (
                     [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
                     include_str!("../../../app/oams/static/oams-modules.css"),
+                )
+            }),
+        )
+        .route(
+            "/static/oams-collab.css",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../../../app/oams/static/oams-collab.css"),
+                )
+            }),
+        )
+        .route(
+            "/static/oams-shell.css",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../../../app/oams/static/oams-shell.css"),
                 )
             }),
         )

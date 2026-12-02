@@ -105,7 +105,7 @@ pub(super) async fn center(
         );
     }
     html.push_str("</tbody></table></main></html>");
-    private(Html(html))
+    private(Html(super::shell::upgrade(&html, "进度")))
 }
 
 fn append_row(html: &mut String, label: &str, org: Option<&str>, counts: [u64; 5]) {
@@ -170,5 +170,5 @@ pub(super) async fn detail(
         html.push_str("</tbody></table>");
     }
     html.push_str("</main></html>");
-    private(Html(html))
+    private(Html(super::shell::upgrade(&html, "进度")))
 }

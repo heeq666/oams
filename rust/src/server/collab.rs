@@ -186,6 +186,95 @@ pub(super) async fn unread_total(State(pool): State<PgPool>, headers: HeaderMap)
     }
 }
 
+/// 左栏：会话清单 + 通讯录（同一个部门的在岗成员）。
+async fn sidebar(pool: &PgPool, token: &str) -> String {
+    use super::pages::escape_text;
+    let threads_sql =
+        format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{COLLAB_GRANTS}{VISIBLE_THREADS}{THREAD_LIST}");
+    let threads: Value = match sqlx::query_scalar::<_, String>(&threads_sql)
+        .bind(digest(token))
+        .fetch_optional(pool)
+        .await
+    {
+        Ok(Some(body)) => serde_json::from_str(&body).unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    let contacts_sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+SELECT COALESCE(jsonb_agg(jsonb_build_array(m.member_id::text, m.display_name) ORDER BY m.display_name), '[]')::text
+FROM oams.workforce_members m CROSS JOIN member viewer
+WHERE m.employment_status = 'active' AND m.member_id <> viewer.member_id
+  AND (EXISTS (SELECT 1 FROM company_admin)
+       OR EXISTS (SELECT 1 FROM oams.position_assignments a JOIN oams.positions p USING (position_id)
+                  WHERE a.member_id = m.member_id AND p.org_unit_id IN (
+                    SELECT DISTINCT p2.org_unit_id FROM oams.position_assignments a2
+                    JOIN oams.positions p2 USING (position_id)
+                    WHERE a2.member_id = viewer.member_id AND a2.status IN ('active','scheduled'))))
+LIMIT 50"
+    );
+    let contacts: Vec<(String, String)> = sqlx::query_scalar::<_, String>(&contacts_sql)
+        .bind(digest(token))
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|body| serde_json::from_str(&body).ok())
+        .unwrap_or_default();
+    let mut html = String::new();
+    html.push_str("<section class=\"shell-side-group\"><h2>会话</h2><div class=\"collab-list\">");
+    let mut any = false;
+    for room in threads["threads"].as_array().into_iter().flatten() {
+        let Some(href) = room_href(room) else {
+            continue;
+        };
+        any = true;
+        let title = escape_text(room["title"].as_str().unwrap_or("会话"));
+        let unread = room["unread"].as_u64().unwrap_or(0);
+        html.push_str(&format!(
+            "<a class=\"collab-row\" href=\"{href}\"><span class=\"collab-row-body\"><span class=\"collab-row-name\">{title}</span></span>"
+        ));
+        if unread != 0 {
+            html.push_str(&format!(
+                "<span class=\"collab-row-unread\">{unread}</span>"
+            ));
+        }
+        html.push_str("</a>");
+    }
+    if !any {
+        html.push_str("<p class=\"collab-empty-hint\">暂无会话</p>");
+    }
+    html.push_str("</div></section>");
+    if !contacts.is_empty() {
+        html.push_str(
+            "<section class=\"shell-side-group\"><h2>通讯录</h2><ul class=\"collab-list\">",
+        );
+        for (member, name) in contacts {
+            html.push_str(&format!(
+                "<li><a class=\"collab-row\" href=\"/collab/start/dm/{}\"><span class=\"collab-row-body\"><span class=\"collab-row-name\">{}</span><span class=\"collab-row-last\">私聊</span></span></a></li>",
+                escape_text(&member),
+                escape_text(&name)
+            ));
+        }
+        html.push_str("</ul></section>");
+    }
+    html
+}
+
+fn room_href(room: &Value) -> Option<String> {
+    if let Some(id) = room["thread_id"].as_str().filter(|id| canonical_uuid(id)) {
+        return Some(format!("/collab/threads/{id}"));
+    }
+    let (kind, key) = match room["kind"].as_str() {
+        Some("manage") => ("manage", "org_unit_id"),
+        Some("fill") => ("fill", "interface_id"),
+        _ => return None,
+    };
+    let id = room["target"][key]
+        .as_str()
+        .filter(|id| canonical_uuid(id))?;
+    Some(format!("/collab/start/{kind}/{id}"))
+}
+
 pub(super) async fn browser_threads(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/collab"));
@@ -204,39 +293,29 @@ pub(super) async fn browser_threads(State(pool): State<PgPool>, headers: HeaderM
     let Ok(list) = serde_json::from_str::<Value>(&body) else {
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let mut html = String::from(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>协作室 · OAMS</title><main><a href=\"/departments\">部门页面</a><h1>协作室</h1><ul>",
-    );
+    let sidebar = sidebar(&pool, token).await;
+    let mut html = String::from("<h1>协作室</h1><h2>会话</h2><ul class=\"collab-list\">");
     let mut has_rooms = false;
     for room in list["threads"].as_array().into_iter().flatten() {
-        let path = if let Some(id) = room["thread_id"].as_str().filter(|id| canonical_uuid(id)) {
-            format!("/collab/threads/{id}")
-        } else {
-            let (kind, key) = match room["kind"].as_str() {
-                Some("manage") => ("manage", "org_unit_id"),
-                Some("fill") => ("fill", "interface_id"),
-                _ => continue,
-            };
-            let Some(id) = room["target"][key].as_str().filter(|id| canonical_uuid(id)) else {
-                continue;
-            };
-            format!("/collab/start/{kind}/{id}")
+        let Some(path) = room_href(room) else {
+            continue;
         };
         let title = super::pages::escape_text(room["title"].as_str().unwrap_or("会话"));
         let unread = room["unread"].as_u64().unwrap_or(0);
         has_rooms = true;
-        html.push_str(&format!("<li><a href=\"{path}\">{title}</a>"));
+        html.push_str(&format!("<li><a class=\"collab-row\" href=\"{path}\"><span class=\"collab-row-body\"><span class=\"collab-row-name\">{title}</span></span>"));
         if unread != 0 {
-            html.push_str(&format!(" · {unread} 条未读"));
+            html.push_str(&format!(
+                "<span class=\"collab-row-unread\">{unread}</span>"
+            ));
         }
-        html.push_str("</li>");
+        html.push_str("</a></li>");
     }
     html.push_str("</ul>");
     if !has_rooms {
-        html.push_str("<p>暂无会话</p>");
+        html.push_str("<p class=\"collab-empty-hint\">暂无会话</p>");
     }
-    html.push_str("</main></html>");
-    private(Html(html))
+    private(Html(super::shell::frame("协作室", &sidebar, &html)))
 }
 
 fn group_target(kind: &str, id: String) -> Option<ThreadTarget> {
@@ -617,7 +696,8 @@ async fn read_messages(
             return if let Some(header) = header {
                 match serde_json::from_str::<Value>(&header) {
                     Ok(info) if matches!(view, MessageView::Browser) => {
-                        render_thread(thread, token, &info, &messages)
+                        let sidebar = sidebar(pool, token).await;
+                        render_thread(thread, token, &info, &messages, &sidebar)
                     }
                     Ok(info) => private(Json(json!({"thread": info, "messages": messages}))),
                     Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
@@ -630,12 +710,17 @@ async fn read_messages(
     }
 }
 
-fn render_thread(thread: &str, token: &str, info: &Value, messages: &[Value]) -> Response {
+fn render_thread(
+    thread: &str,
+    token: &str,
+    info: &Value,
+    messages: &[Value],
+    sidebar: &str,
+) -> Response {
     use super::pages::escape_text;
     let title = escape_text(info["title"].as_str().unwrap_or("会话"));
-    let mut html = format!(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{title} · OAMS</title><main><a href=\"/collab\">协作室</a><h1>{title}</h1>"
-    );
+    let mut html =
+        format!("<h1>{title}</h1><p class=\"collab-back\"><a href=\"/collab\">全部会话</a></p>");
     if let Some(seq) = messages
         .first()
         .and_then(|message| message["seq"].as_i64())
@@ -668,8 +753,9 @@ fn render_thread(thread: &str, token: &str, info: &Value, messages: &[Value]) ->
         html.push_str("</article>");
     }
     let csrf = csrf(token, b"oams:collab-form:v1");
-    html.push_str(&format!("<form method=\"post\" action=\"/collab/threads/{thread}\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>消息 <textarea name=\"body\" maxlength=\"4000\"></textarea></label><label>图片 <input type=\"file\" name=\"image\" accept=\"image/png,image/jpeg,image/webp\"></label><button type=\"submit\">发送</button></form></main></html>"));
-    private(Html(html))
+    html.push_str(&format!("<form method=\"post\" action=\"/collab/threads/{thread}\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>消息 <textarea name=\"body\" maxlength=\"4000\"></textarea></label><label>图片 <input type=\"file\" name=\"image\" accept=\"image/png,image/jpeg,image/webp\"></label><button type=\"submit\">发送</button></form>"));
+    let heading = info["title"].as_str().unwrap_or("会话");
+    private(Html(super::shell::frame(heading, sidebar, &html)))
 }
 
 #[derive(Deserialize)]
