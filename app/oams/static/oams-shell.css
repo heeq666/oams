@@ -1,88 +1,1166 @@
-/* OAMS 外壳：顶栏、左侧导航、内容区。只放框架，模块自己的样式仍在 oams-modules.css。 */
-:root {
-  --accent: #1f6f5c;
-  --on-accent: #ffffff;
-  --bg: #f7f7f5;
-  --card: #ffffff;
-  --ink: #1b1b1a;
-  --muted: #6b6b66;
-  --line: #e4e4df;
-}
 * { box-sizing: border-box; }
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--ink);
-  font: 15px/1.55 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-header.topbar {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  padding: 12px 24px;
-  background: var(--accent);
-  color: var(--on-accent);
-  flex: none;
-}
-header.topbar a { color: var(--on-accent); text-decoration: none; opacity: .85; }
-header.topbar a:hover, header.topbar a:focus-visible { opacity: 1; }
-header.topbar .brand { font-weight: 600; letter-spacing: .02em; }
-header.topbar nav { display: flex; gap: 16px; flex: 1; }
-header.topbar .who { margin: 0; }
-header.topbar .shell-link {
-  background: transparent;
-  border: 1px solid transparent;
-  color: var(--on-accent);
-  font: inherit;
-  opacity: .85;
-  cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 6px;
-}
-header.topbar .shell-link:hover { opacity: 1; border-color: rgba(255, 255, 255, .4); }
-.shell-frame { display: flex; flex: 1; min-height: 0; }
-.shell-side {
-  width: 240px;
-  flex: none;
-  border-right: 1px solid var(--line);
-  background: var(--card);
-  overflow: auto;
-  padding: 16px 12px;
-}
-.shell-side-group h2 {
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: .06em;
-  color: var(--muted);
-  margin: 0 0 8px 8px;
-  font-weight: 600;
-}
-.shell-side-group ul { list-style: none; margin: 0 0 16px; padding: 0; }
-.shell-side-group a {
-  display: block;
-  padding: 7px 10px;
-  border-radius: 8px;
-  color: var(--ink);
-  text-decoration: none;
-  font-size: 14px;
-}
-.shell-side-group a:hover { background: var(--bg); }
-.shell-side-group a.is-current { background: var(--accent); color: var(--on-accent); }
-.shell-main {
-  flex: 1;
-  min-width: 0;
-  overflow: auto;
-  padding: 24px 24px 64px;
-  margin: 0;
-}
-.shell-main h1 { font-size: 20px; margin: 0 0 4px; }
-.shell-main h2 { font-size: 16px; margin: 24px 0 12px; }
-.shell-empty { color: var(--muted); }
-@media (max-width: 760px) {
-  .shell-frame { flex-direction: column; }
-  .shell-side { width: auto; border-right: 0; border-bottom: 1px solid var(--line); max-height: 32vh; }
-}
+  /* The shell owns the viewport: the top bar and the rail never move, and only the
+   content pane scrolls. Sticky was not enough -- both the rail and the top bar
+   asked for top:0, so scrolling slid the rail underneath the bar and hid its
+   first rows. Scroll containers make each region's behaviour explicit. */
+body { margin: 0; background: var(--bg); color: var(--ink);
+       font: 15px/1.55 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+       height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  header.topbar { display: flex; align-items: center; gap: 24px; padding: 12px 24px;
+                  background: var(--accent); color: var(--on-accent); }
+  header.topbar a { color: var(--on-accent); text-decoration: none; opacity: .85; }
+  header.topbar a:hover { opacity: 1; }
+  header.topbar .brand { font-weight: 600; letter-spacing: .02em; }
+  header.topbar nav { display: flex; gap: 16px; flex: 1; }
+  header.topbar .who { display: flex; align-items: center; gap: 12px; font-size: 14px; opacity: .9; }
+  /* main's width is set by the frame, which owns the left rail column. */
+  main { margin: 0; padding: 24px 24px 64px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 24px 0 12px; }
+  .wh-page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+  .wh-page-head h1 { margin: 0; }
+  .wh-page-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+  .wh-page-actions a, .wh-page-actions button { height: 30px; }
+  .wh-page-actions a { text-decoration: none; }
+  @media (max-width: 560px) {
+    .wh-page-head { align-items: flex-start; flex-direction: column; }
+  }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); padding: 16px; }
+  /* 权限弹窗：容器圆角走卡片档 26，内距 16；宽度夹在视口里，窄屏也不许横滚。 */
+  .access-sheet { border: 1px solid var(--line); border-radius: var(--r-card); padding: 16px;
+                  background: var(--card); color: var(--ink); width: min(880px, calc(100vw - 32px));
+                  max-height: calc(100vh - 64px); overflow: auto; }
+  .access-sheet::backdrop { background: rgba(0, 0, 0, 0.28); }
+  /* 改应用状态只收一句理由，宽度收在 460；边、圆角、遮罩与权限弹窗同一套，不另造一种面板。 */
+  .access-sheet.narrow { width: min(460px, calc(100vw - 32px)); }
+  /* 凭证预览弹窗：点缩略图在页面上弹出来看，不把人带到别的标签页去。
+     宽度夹在视口里，图片/PDF 都按剩余高度收，看完关掉就回到原来那条记录上。 */
+  .wh-preview { border: 1px solid var(--line); border-radius: var(--r-card); padding: 12px;
+                background: var(--card); color: var(--ink); overflow: visible;
+                width: min(1000px, calc(100vw - 48px)); max-height: calc(100vh - 48px); }
+  .wh-preview::backdrop { background: rgba(0, 0, 0, 0.32); }
+  /* 图片按自己的尺寸收：一张 520 宽的票不该被撑进 1000 宽的空盒子里。
+     PDF 反过来——iframe 没有尺寸，得给满宽，不然浏览器阅读器只剩一条缝。 */
+  .wh-preview[data-kind="image"] { width: fit-content; max-width: calc(100vw - 48px); }
+  .wh-preview .wh-preview-name[hidden] { display: none; }
+  /* 看凭证要能放大：舞台按倍数收放（长到贴住屏幕边才停），图在舞台里居中。
+     按住图就跟着手走，走到哪儿都行；看不全的部分由舞台边裁住，图不会跑到弹窗外面去。
+     舞台自己定高定宽，图绝对定位铺在里面。 */
+  .wh-preview .wh-preview-stage { position: relative; overflow: hidden;
+                                  border-radius: var(--r-small); touch-action: none; }
+  .wh-preview .wh-preview-stage[hidden] { display: none; }
+  .wh-preview .wh-preview-img { position: absolute; left: 50%; top: 50%;
+                                transform: translate(-50%, -50%);
+                                border-radius: var(--r-small);
+                                cursor: grab; user-select: none; -webkit-user-drag: none; }
+  .wh-preview .wh-preview-img:active { cursor: grabbing; }
+  .wh-preview .wh-preview-zoom { display: inline-flex; align-items: center; }
+  .wh-preview .wh-preview-zoom[hidden] { display: none; }
+  .wh-preview .wh-preview-pct { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .wh-preview .wh-preview-foot { margin-top: 10px; }
+  .wh-preview .wh-preview-frame { display: block; width: 100%; height: calc(100vh - 168px);
+                                  border: 0; border-radius: var(--r-small); background: var(--subtle); }
+  /* hidden 要压过上面那两条 display，否则没用的那个会跟着一起显示。 */
+  .wh-preview .wh-preview-img[hidden], .wh-preview .wh-preview-frame[hidden] { display: none; }
+  /* 图能拖出舞台，就会盖到这一条上；把它抬到最上面并垫上底色，「关闭」永远点得到。 */
+  .wh-preview .wh-preview-foot { display: flex; align-items: center; gap: 12px; margin-top: 10px;
+                                 position: relative; z-index: 3; background: var(--card);
+                                 border-radius: var(--r-small);
+                                 font-size: 13px; color: var(--muted); }
+  .wh-preview .wh-preview-name { flex: 1; min-width: 0; overflow: hidden;
+                                 text-overflow: ellipsis; white-space: nowrap; }
+  .wh-preview .wh-preview-open { color: var(--accent); text-decoration: none; }
+  .wh-preview .wh-preview-open:hover { text-decoration: underline; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
+  .metric { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); padding: 12px; }
+  .metric .n { font-size: 24px; font-weight: 600; }
+  .metric .k { color: var(--muted); font-size: 12px; }
+  .metric.alert .n { color: var(--blocked); }
+  .metric.warn .n { color: var(--decision); }
+  ul.items { list-style: none; margin: 0; padding: 0; }
+  ul.items > li { background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--line);
+                  border-radius: var(--r-small); padding: 12px 16px; margin-bottom: 8px; }
+  ul.items > li.blocked { border-left-color: var(--blocked); }
+  ul.items > li.planned { border-left-color: var(--line); }
+  .row1 { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .title { font-weight: 600; }
+  /* Position is metadata, not a state -- grey text at the row end instead of a
+     badge that competes with status colours. Warnings keep one accent each. */
+  .row1 .pos { margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .row1 .pos .vac { color: var(--blocked); font-style: normal; margin-left: 8px; }
+  /* States read as a tinted word, not a chip with a frame: the fill carries the
+     state and the text keeps its status colour, so nothing has to be outlined. */
+  .badge { font-size: 12px; line-height: 18px; padding: 1px 8px; border-radius: var(--r-pill);
+           border: 0; color: var(--ink-2); background: var(--subtle); }
+  .badge.blocked { color: var(--blocked); background: var(--danger-soft); }
+  .badge.decision { color: var(--decision); background: var(--warning-soft); }
+  .badge.agent { color: var(--agent); background: var(--agent-soft); }
+  .badge.human { color: var(--ink-2); background: var(--subtle); }
+  .badge.vacant { color: var(--blocked); background: var(--danger-soft); }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 8px; }
+  .note { margin-top: 8px; font-size: 14px; }
+  .evidence { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  /* 凭证附件（2026-11-13）：一条记录挂着的图片/PDF，排成一行小签。
+     图片给缩略图（点开原图），PDF 给一张带纸张图标的签；都不铺满整行。 */
+  .files { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
+  .files a.file-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 260px;
+                       padding: 4px 10px; font-size: 13px; color: var(--ink-2); text-decoration: none;
+                       background: var(--subtle); border-radius: var(--r-pill); }
+  .files a.file-chip:hover { color: var(--accent); }
+  .files a.file-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .files a.file-thumb { display: inline-block; line-height: 0; border-radius: var(--r-micro);
+                        overflow: hidden; border: 1px solid var(--line); background: var(--card); }
+  .files a.file-thumb img { display: block; width: 72px; height: 72px; object-fit: cover; }
+  .files .wh-icon { width: 14px; height: 14px; flex: none; }
+  /* 「传凭证」这颗按钮其实是个 label：点它打开系统的选文件窗口，不另画一个上传控件
+     （浏览器原生的文件框又宽又丑，还带一行默认文字）。尺寸跟别的 ghost 按钮一条线。 */
+  .files .file-add { height: 30px; padding: 0 12px; font-size: 13px; cursor: pointer;
+                     display: inline-flex; align-items: center; }
+  .files .file-add:hover { background: var(--subtle); }
+  .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
+  /* Keyboard users get to see where they are; WCAG 2.4.7. */
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-micro); }
+  table { width: 100%; border-collapse: collapse; background: var(--card);
+          border: 1px solid var(--line); border-radius: 0; overflow: hidden; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 14px; }
+  th { background: var(--subtle); color: var(--muted); font-weight: 500; font-size: 12px; }
+  tr:last-child td { border-bottom: none; }
+  form.inline { display: inline; }
+  /* 内距不在这里定：控件基准线那条（height 30 + padding 0 16）在后面统一覆盖，
+     写在这里是死声明，只会让下一个人以为控件内距是 6。 */
+  button, .btn { background: var(--accent); color: var(--on-accent); border: 0; border-radius: var(--r-pill);
+                 font-size: 14px; cursor: pointer; text-decoration: none; display: inline-block; }
+  button.link { background: none; color: var(--muted); padding: 0; }
+  /* 内距归「控件基准线」那条：input/select 走 0 12（height 30），textarea 走 12 12。 */
+  input, select, textarea { border: 1px solid var(--line); border-radius: var(--r-control);
+                            font-size: 14px; background: var(--card); color: var(--ink); }
+  label { font-size: 13px; color: var(--muted); }
+  .form-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
+  .field { display: flex; flex-direction: column; gap: 8px; }
+  /* 勾选行（例如 /setup 的「部门负责人」）：勾选框 16 方，与文字之间 8；
+     说明文字在下一行、跟着 .field 的 8。控件基准线管不到 16 方的框，所以这里不写高。
+     整行占满一行：勾选加一句说明是两行字，跟姓名/岗位那排挤在一起会把
+     提交按钮拽到说明文字右边，看着像按钮属于那句话。 */
+  .lead-check { flex-basis: 100%; align-items: flex-start; }
+  .lead-check label { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); }
+  .lead-check .sub { margin: 0; }
+  .flash { padding: 8px 12px; border-radius: var(--r-small); margin-bottom: 12px; font-size: 14px; background: var(--success-soft); color: var(--done); }
+  /* 出错一律落在左下角（老大 2026-11-10 定）：错误提示整页都在用 .flash.error，
+     所以把它从文档流里拿出来固定到左下角，一处改完全站生效。成功/说明型提示
+     仍然留在原地——它们是「这一页发生了一件事」的一部分，不是打断。
+     两个例外：弹窗里的错误留在弹窗里（浮到角落会跟弹窗失去联系），整页拒绝
+     （页面正文就是这句话）也留在原地。提示条从开始面板右侧起，和按钮列保持 16px 间距。 */
+  .flash.error {
+    position: fixed; left: 84px; right: 16px; bottom: calc(var(--statusbar-h) + 20px); z-index: 60;
+    width: auto; max-width: 420px;
+    margin: 0; padding: 12px 16px;
+    background: var(--danger-soft); color: var(--blocked);
+    border: 1px solid var(--blocked);
+    box-shadow: 0 8px 24px -8px rgba(15, 23, 42, .28);
+    animation: flash-rise 160ms ease-out;
+  }
+  /* 窄屏没有左侧开始面板，提示条跟内容边缘对齐，避免留下不必要的空列。 */
+  @media (max-width: 760px) {
+    .flash.error { left: 16px; right: 16px; max-width: none; }
+  }
+  dialog .flash.error,
+  .flash.error.flash-inline {
+    position: static; width: auto; max-width: none;
+    margin-bottom: 12px; padding: 8px 12px;
+    border: 0; box-shadow: none; animation: none;
+  }
+  @keyframes flash-rise {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+  }
+  /* 说明型提示（例如「你打开的是归档版本」）：一行字，无底色、无边框、无图标。
+     它不是错误也不是成功，所以不借 success-soft / danger-soft，只用正文次级色；内距上下 8。 */
+  .flash.note { background: none; color: var(--ink-2); padding: 8px 0; }
+  .pagehead { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+  .pagehead h1 { margin: 0; }
+  /* Department navigation is a segmented control on purpose: it navigates space,
+     while the chip row below it filters the list. Same page, two silhouettes. */
+  .orgnav { display: inline-flex; border: 1px solid var(--line); border-radius: var(--r-control);
+            background: var(--card); overflow: hidden; }
+  .orgnav a { font-size: 14px; color: var(--muted); text-decoration: none; }
+  .orgnav a + a { border-left: 1px solid var(--line); }
+  .orgnav a.on { background: var(--accent); color: var(--on-accent); }
+  .orgnav a:hover:not(.on) { background: var(--subtle); color: var(--ink); }
+  /* The AI-dictation scoreboard: one horizontal human/agent split, not a metric card. */
+  .channel-scorecard { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card);
+                       padding: 12px; margin-bottom: 16px; }
+  .channel-scorecard .head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .channel-scorecard .head .k { color: var(--muted); font-size: 12px; }
+  .channel-scorecard .head .n { font-size: 20px; font-weight: 600; }
+  .channel-scorecard .split { display: flex; height: 8px; border-radius: var(--r-pill); overflow: hidden;
+                              background: var(--line); margin: 8px 0; }
+  .channel-scorecard .split .agent { background: var(--agent); }
+  .channel-scorecard .split .human { background: var(--ink-2); }
+  .channel-scorecard .legend { display: flex; gap: 16px; color: var(--muted); font-size: 12px; }
+  .channel-scorecard .legend .dot { display: inline-block; width: 8px; height: 8px; border-radius: var(--r-micro); margin-right: 4px; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 16px; flex-wrap: wrap; }
+  .tabs a { border-radius: var(--r-control); border: 1px solid var(--line);
+            background: var(--card); color: var(--ink); text-decoration: none; font-size: 14px; }
+  .tabs a.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  .tabs a .cnt { margin-left: 8px; font-size: 12px; opacity: .65; }
+  /* Layers are text chips: the department selector above is navigation, stages
+     below are a flow -- both get a different silhouette, so the three rows never
+     read as the same kind of control. */
+  .tabs.layers { gap: 2px; margin-bottom: 12px; }
+  .tabs.layers a { border: none; background: transparent; color: var(--muted);
+                   padding: 6px 12px; border-radius: var(--r-small); }
+  .tabs.layers a:hover { background: var(--subtle); color: var(--ink); }
+  .tabs.layers a.on { background: var(--accent); color: var(--on-accent); }
+  .tabs.layers a .cnt { font-weight: 600; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  /* 流程条的 stage 与箭头本来紧贴（规范 §6 模块层 · flow_strip 记的是外层 0），
+     代码这边按「行内小件之间 8」收：箭头是独立元素，留 8 才不会粘住胶囊边框。 */
+  .flowstrip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+               background: var(--subtle); border: 0; border-radius: var(--r-small); padding: 12px 12px; }
+  .flowstrip .arrow, .flowstrip .fork { color: var(--muted); font-size: 13px; }
+  .flowstrip .fork { margin-left: 12px; }
+  /* Label↔Count 8（规范 §6 模块层 · flow_strip：stage 内部就是 8）。 */
+  /* 内距与高归下面那条 `.flowstrip .stage { height: 36px; padding: 0 16px }`。 */
+  .flowstrip .stage { display: inline-flex; align-items: baseline; gap: 8px;
+                      border: 1px solid var(--line); border-radius: var(--r-control); background: var(--card);
+                      color: var(--ink); font-size: 14px; text-decoration: none; }
+  .flowstrip a.stage:hover { border-color: var(--accent); }
+  .flowstrip .stage .cnt { font-size: 13px; font-weight: 600; opacity: .75; }
+  .flowstrip .stage.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  .flowstrip .stage.on .cnt { opacity: .9; }
+  .flowstrip .stage.blocked.on { background: var(--blocked); border-color: var(--blocked); }
+  .flowstrip .stage.terminal { color: var(--muted); background: var(--success-soft); border-color: var(--success-line); cursor: default; }
+  .flowstrip .stage.terminal .cnt { color: var(--done); }
+  /* A zero is not good news worth highlighting -- fade the terminal count when
+     nothing has finished, keep the colour for when there is something to show. */
+  .flowstrip .stage.terminal.zero { opacity: .55; }
+  .flowstrip .stage.terminal.zero .cnt { color: var(--muted); }
+  .flowstrip .clear { margin-left: auto; font-size: 13px; color: var(--muted); text-decoration: none; align-self: center; padding: 6px 0; }
+  .flowstrip .clear:hover { color: var(--ink); text-decoration: underline; }
+  .btn { display: inline-block; padding: 8px 12px; border-radius: var(--r-pill); background: var(--accent);
+         color: var(--on-accent); text-decoration: none; font-size: 14px; }
+  .link.danger { color: var(--blocked); }
+  .stack { margin-bottom: 16px; }
+  .form-row .check { flex-direction: row; align-items: center; gap: 8px; }
+  .bar { height: 4px; background: var(--line); border-radius: var(--r-pill); margin-top: 8px; overflow: hidden; }
+  .bar > span { display: block; height: 100%; background: var(--accent); }
+  .flowstrip .clear:hover { color: var(--ink); text-decoration: underline; }
+  .report-item { margin-bottom: 16px; }
+  .report-item form { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 16px; }
+  .report-item .field { margin: 12px 0; }
+  .report-item textarea { width: 100%; max-width: 680px; }
+  .report-item input[type="number"] { width: 160px; }
+  .progress-department { margin-bottom: 16px; }
+  .progress-department h2 { margin: 0; }
+  .progress-department h3 { font-size: 14px; margin: 16px 0 8px; }
+  .progress-department .items { margin-top: 12px; }
+  .progress-department a { color: var(--accent); }
+  /* What a version changed, on the review queue: one line per change, severity
+     first, so a reviewer's eye can skip the low ones and stop at the costly ones. */
+  .diff-block { margin-top: 12px; padding: 12px 12px; border: 0;
+                border-radius: var(--r-small); background: var(--subtle); }
+  .diff-head { margin: 0 0 8px; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+  /* 改动行真正的类在下面「review queue」那组（.diff-row / .diff-sev / .diff-area /
+     .diff-body / .diff-title / .diff-change / .diff-why2）。旧的 .diff-list /
+     .diff-list li / .diff-value / .diff-why 全仓没有一个模板输出，2026-10-31 删掉：
+     那次间距收口改的正是这里的 .diff-list gap，渲染上零效果。 */
+  .diff-area { font-size: 12px; color: var(--muted); }
+  /* 审核卡里那块「这一页长什么样」的展开板已换成缩略图（_preview_sheet.html）：
+     .preview-block / .preview-toggle / .preview-note / .preview-panel 全仓没人输出了，
+     2026-11-17 删掉。剩下这组是后端「这一版渲不出来」降级片段用的，仍然是卡内面板。 */
+  /* 这一版渲不出来时后端回的是降级片段（200，不是错误）：面板还是那块 18 的板，
+     里面换成两句说明，不再套一层边框——框里的框会把提示读成另一个页面。 */
+  .preview-degraded { display: flex; flex-direction: column; gap: 8px; }
+  .preview-degraded .caption { margin: 0; font-size: 12px; font-weight: 500; }
+  .preview-degraded .sub { margin: 0; }
+  /* The bar is a floating capsule of three grid cells now: the old flex rules
+     here (wrapping the nav onto its own row, order: 3) moved the account into
+     the middle cell and overflowed the page, so only the page padding is kept. */
+  @media (max-width: 720px) { main { padding: 64px 16px 48px; } .orgnav { flex-wrap: wrap; } }
+  /* 部门自己那几页原来在内容区顶部排成一条页签，2026-11-18 撤掉：底栏那排三级页面
+     就是同一批东西，内容区再画一遍等于同一件事说两遍。样式随之一并删除。 */
+  /* One persistent frame: the department rail is a column that stays put while the
+     content scrolls, and the top bar stays above both. */
+  .app-frame { flex: 1 1 auto; min-height: 0; overflow: hidden; display: block; }
+  /* 正文不许收窄居中（2026-11-12 老大否掉的做法：1728 的屏上 880 正文居中，
+     两边各空出 400 的白，屏幕上大半是空的）。宽屏该看到更多模块并排，那件事
+     交给模块拼贴（.wh-interface-body 的 12 列格子），不在这里改宽度。 */
+  .app-frame > main { width: 100%; height: 100%; overflow-y: auto;
+                      padding: 24px 32px 64px; min-width: 0; }
+  .app-frame > main > h1, .app-frame > main > h2, .app-frame > main > .sub,
+  .app-frame > main > p { max-width: 92ch; }
+  .app-frame > main > .card, .app-frame > main > form > .card { max-width: none; }
+  header.topbar { flex: 0 0 auto; position: relative; z-index: 20; }
+  @media (max-width: 760px) {
+    /* On a narrow screen the rail cannot stay a column: it becomes a strip above
+       the content, and the content keeps the only scrollbar. */
+    body { height: auto; overflow: visible; }
+    .app-frame { display: block; overflow: visible; }
+    .app-frame > main { height: auto; overflow: visible; padding: 16px 16px 48px; }
+  }
+
+  /* ---- shadcn/ui skin（照 shadcn 的视觉语言）-------------------------------------
+     The token names are the old ones on purpose: the rest of the app already
+     speaks --bg/--card/--ink/--line/--accent, so re-pointing the values gives
+     every page the new look without touching its markup. Status colours are
+     reserved for state; nothing decorative wears them. */
+  :root {
+    --bg: #fafafa; --card: #ffffff; --ink: #0a0a0a; --muted: #737373;
+    --line: #e5e5e5; --line-soft: #f0f0f0; --subtle: #f5f5f5;
+    --accent: #171717; --blocked: #dc2626; --decision: #d97706; --done: #16a34a;
+    --info: #2563eb; --agent: #7c3aed; --agent-soft: #f5f3ff;
+    /* 浅紫徽章（AI 代发的模型名）用的描边色，令牌 data/agent-line。 */
+    --agent-line: #ddd6fe;
+    /* Secondary ink plus derived values components need; 全部来自 §8.1 的令牌对照表。 */
+    --ink-2: #525252; --on-accent: #fafafa; --accent-hover: #404040;
+    --hover: #e5e5e5; --blocked-strong: #b91c1c; --warning-ink: #92400e;
+    --info-soft: #eff6ff;
+    --success-soft: #f0fdf4; --warning-soft: #fffbeb; --danger-soft: #fef2f2;
+    --success-line: #bbf7d0; --warning-line: #fde68a; --danger-line: #fecaca;
+    --info-line: #bfdbfe;
+    /* 圆角按「元件尺寸」分档，学苹果（2026-10-27 定，2026-10-28 修订）：
+         26 容器 / 18 中等块（含控件）/ 9 行与高亮 / 4 方框；胶囊是形状不是档。
+       相邻两档差 9 与容器内距 18 的一半同量级，内圆角加减靠算术不同靠眼睛：
+       内 = 外 − 内距（26 − 18 → 行 9，18 − 8 → 段 9）。
+          L1 26  container  卡片、弹窗、外壳浮层、内容壳、账号菜单
+          L2 18  block      输入框、下拉、文本域、分段外框、提示条、卡片内浮层、
+                           模块块、组织导航
+          L3 9   row        列表行、菜单行、侧栏行、chip、骨架条
+          L4 4   box        复选框方块、色标、小圆点
+          L5 999 pill       按钮、搜索框、徽章、开关轨、进度条、页码
+       控件（input/select/textarea）在 L2 而不是 L3：它们都长在卡片里，是二级元件；
+       30 高的盒子上 18 会被浏览器截到 15，渲染出来就是胶囊形 —— 这是要的效果
+       （2026-10-28 用户确认「就是要胶囊效果」）。但值仍写 18 不写 999，
+       因为高度一变（textarea 120 高、登录框 44 高）它就回到真正的圆角矩形。
+       表格本体 0，行间靠 hairline。 */
+    --r-card: 26px; --r-control: 18px; --r-small: 9px; --r-micro: 4px;
+    --r-pill: 999px;
+    /* legacy names, mapped onto the scale so older rules keep a sane value */
+    --r-sm: var(--r-micro); --r-md: 8px; --r-lg: var(--r-small);
+    --r-xl: var(--r-card);
+    /* 左栏是图标栏：44 的方块加左右各 12 内距 = 68。 */
+    --ring: #a1a1a1;
+    /* 面板图标的气泡是全站唯一的深色胶囊（--tip-bg / --tip-ink），浅底上只有它深。
+       动效：胶囊窗口走 .43 秒 expo.out，文字轨道反向走同样时长，所以字不动、窗口动。 */
+    --tip-bg: #1e1e23; --tip-ink: #f2f2f3;
+    --tip-shadow: 0 6px 22px rgba(27, 32, 58, .07);
+    --tip-move: .43s; --tip-ease: cubic-bezier(.16, 1, .3, 1);
+    /* 浮层的唯一层级：高于顶栏（30）与开发角标（60）。新增浮层不要自己写 z-index。 */
+    --z-popover: 70;
+  }
+  body { font-size: 14px; -webkit-font-smoothing: antialiased; }
+  /* The bar is a floating capsule, not a full-width strip: it sits 20px below
+     the top edge, spans 1360px at rest and narrows to 880px once the content
+     has scrolled 40px under it. It is a three-column grid (brand / nav /
+     account) so the navigation stays optically centred no matter how long the
+     person's position title is. The glass is transparent at rest and fills in
+     on scroll, which is what makes the narrowing legible: there is something
+     to see moving underneath it. Everything is driven by one class. */
+  /* Three states, one class:
+       at rest     -- the bar is edge-to-edge (40px gutter), the navigation is its
+                      own small glass pill in the middle, the logo sits 40px from
+                      the left edge and the account 40px from the right;
+       scrolling   -- the bar narrows to 720px, so the three parts travel inward
+                      and meet (the pill's own glass fades as the bar's takes over);
+       scrolled    -- one capsule holding logo, navigation and account.
+     The pill-at-rest is what makes the first state readable: over a #FAFAFA page
+     a fully transparent bar showed nothing at all. */
+  header.topbar { position: fixed; top: 20px; left: 50%; transform: translateX(-50%);
+                  z-index: 30; width: 100%;
+                  height: 40px; padding: 0 40px; gap: 16px;
+                  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+                  border-radius: var(--r-pill); background: rgba(255, 255, 255, 0);
+                  box-shadow: none;
+                  transition: width 240ms cubic-bezier(.4, 0, .2, 1),
+                              padding 240ms cubic-bezier(.4, 0, .2, 1),
+                              background-color 240ms cubic-bezier(.4, 0, .2, 1),
+                              box-shadow 240ms cubic-bezier(.4, 0, .2, 1),
+                              backdrop-filter 240ms cubic-bezier(.4, 0, .2, 1); }
+  header.topbar.is-scrolled { width: 720px; padding: 0 20px; }
+  /* The glass lives on this inner layer, not on <header>, for one reason:
+     an element that carries backdrop-filter becomes a backdrop root, and any
+     dropdown nested inside it can then only sample what is painted *within*
+     that root -- the page behind it stays sharp. Measured: the account menu kept
+     ~50-76% of the background's edge energy while nested in the bar, ~4-13% when
+     moved out of it. So the bar paints its own glass on a sibling layer and the
+     menus get a clean backdrop again. Keep it that way: never put
+     backdrop-filter back on header.topbar. */
+  header.topbar .bar-glass { position: absolute; inset: 0; z-index: 0; pointer-events: none;
+                             border-radius: var(--r-pill); background: rgba(255, 255, 255, 0);
+                             transition: background-color 240ms cubic-bezier(.4, 0, .2, 1),
+                                         box-shadow 240ms cubic-bezier(.4, 0, .2, 1),
+                                         backdrop-filter 240ms cubic-bezier(.4, 0, .2, 1); }
+  header.topbar.is-scrolled .bar-glass { background: rgba(255, 255, 255, .70);
+                                         -webkit-backdrop-filter: saturate(1.2) blur(10px);
+                                         backdrop-filter: saturate(1.2) blur(10px);
+                                         box-shadow: 0 4px 12px -2px rgba(15, 23, 42, .10); }
+  /* Everything else in the bar sits above that layer. */
+  header.topbar > *:not(.bar-glass) { position: relative; z-index: 1; }
+  header.topbar a { color: var(--ink); text-decoration: none;
+                     display: inline-flex; align-items: center; gap: 8px; }
+  header.topbar .brand { justify-self: start; display: flex; align-items: center; gap: 12px;
+                         font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+  /* The mark is 730x570: forcing both sides would squash it, so only the height
+     is fixed and the width follows the file's own ratio. */
+  header.topbar .brand img { display: block; width: auto; height: 30px; border-radius: var(--r-small); }
+  /* The pill lives on the navigation until the bar swallows it: same glass, same
+     shadow, so the handover on scroll reads as one object widening. */
+  header.topbar .bar-nav { display: flex; align-items: center; justify-content: center; gap: 2px;
+                           height: 40px; padding: 0 6px; border-radius: var(--r-pill);
+                           background: rgba(255, 255, 255, .70);
+                           -webkit-backdrop-filter: saturate(1.2) blur(10px);
+                           backdrop-filter: saturate(1.2) blur(10px);
+                           box-shadow: 0 4px 12px -2px rgba(15, 23, 42, .10);
+                           transition: background-color 240ms cubic-bezier(.4, 0, .2, 1),
+                                       box-shadow 240ms cubic-bezier(.4, 0, .2, 1),
+                                       backdrop-filter 240ms cubic-bezier(.4, 0, .2, 1); }
+  header.topbar.is-scrolled .bar-nav { background: transparent; box-shadow: none;
+                                       -webkit-backdrop-filter: none; backdrop-filter: none; }
+  /* "You are here" is one ink wash behind the label -- the same wash at rest and
+     after the capsule narrows, so the item does not change colour under the
+     user's eye while the shell animates. */
+  header.topbar .bar-nav a { padding: 0 16px; height: 30px; line-height: 30px;
+                             border-radius: var(--r-pill); font-size: 13px;
+                             color: var(--ink-2); white-space: nowrap; }
+  header.topbar .bar-nav a:hover { color: var(--ink); background: rgba(23, 23, 23, .05); }
+  header.topbar .bar-nav a.on { color: var(--ink); font-weight: 500;
+                                background: rgba(23, 23, 23, .10); }
+  /* The account block is one line: inside the 720px capsule its column is
+     narrower than a long job title, so the title truncates instead of wrapping. */
+  header.topbar .who { justify-self: end; display: flex; align-items: center; gap: 12px;
+                       min-width: 0; max-width: 100%; white-space: nowrap;
+                       color: var(--ink-2); font-size: 12px; }
+  header.topbar .who .who-role { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* The avatar IS the account menu. It is a fixed 30px circle: inside a flex
+     row a long job title otherwise squeezed it into an ellipse. */
+  header.topbar .account { flex: 0 0 auto; display: flex; }
+  /* 头像是按钮，不再是 <details>：面板必须挂在 body 上（见 .wh-popover 的注释），
+     开合状态用 aria-expanded 表达——一个元素一个状态，不再"触发器在这、面板在那"。 */
+  header.topbar .account .avatar { width: 30px; min-width: 30px; height: 30px; flex: 0 0 30px;
+                                   padding: 0; border: 0; cursor: pointer; line-height: 30px;
+                                   border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent);
+                                   display: grid; place-items: center; font-size: 12px;
+                                   font-weight: 500; }
+  header.topbar .account .avatar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  header.topbar .account .avatar[aria-expanded="true"] { box-shadow: 0 0 0 3px rgba(23, 23, 23, .14); }
+  /* 嵌入页只改变内容区底色，顶栏仍沿用全局同一套滚动胶囊和玻璃状态。 */
+   /* 内容区同色：裸页的底、嵌入块自己的底、以及加载骨架的底，都从这一页的底色来，
+     顶栏与内容之间不留第二种颜色。骨架比底色深一点点（字色 8% 压上去），
+     深底页面不会闪一块浅灰。 */
+  body.has-page-tint .app-frame > main.is-bare { background: var(--page-tint); }
+  body.has-page-tint .app-frame > main.is-bare .wh-embed-body { background: var(--page-tint); }
+  body.has-page-tint .app-frame > main.is-bare .wh-embed-skeleton {
+    background: color-mix(in srgb, var(--page-tint-ink) 8%, var(--page-tint));
+  }
+  /* ---- 浮层载体 ---------------------------------------------------------
+     面板档浮层的唯一长相（design-system-v1 §7.3）：位置、层级、玻璃、圆角、投影
+     只写在这里，面板自己只声明宽度与内边距。谁要新加浮层，带上 data-wh-popover
+     和 .wh-popover 就够了，摆放与关闭归 static/wh-popover.js。
+
+     position: fixed 是硬要求，且面板必须直挂 <body>：<details>、带 transform /
+     filter / opacity<1 / mask 的容器都是 backdrop root，backdrop-filter 只能采样
+     它内部的绘制内容，玻璃就退化成一层平白——账号菜单一度"比顶栏胶囊透得多"就是
+     这个原因（实测同一块条纹：details 里残留 p2p 94，body 上 4）。 */
+  .wh-popover { position: fixed; z-index: var(--z-popover);
+                border-radius: var(--r-card);
+                background: rgba(255, 255, 255, .78);
+                -webkit-backdrop-filter: saturate(1.3) blur(16px);
+                backdrop-filter: saturate(1.3) blur(16px);
+                box-shadow: 0 4px 12px -2px rgba(15, 23, 42, .10); }
+  .wh-popover[hidden] { display: none; }
+  /* 内距 16 是几何算出来的，不是手感：弹层圆角 28、行高亮 12，只有内距 = 28 − 12
+     时两圈弧线才同心（角上的白缝 = 边上的白缝 = 16）。内距给小了角缝会变窄，
+     首末行高亮看着就像咬在弹层的圆角上。推导见 docs/design/design-system-v1.md §3.1。 */
+  .account-menu { min-width: 208px; padding: 16px; text-align: left; }
+  .account-menu .menu-head { padding: 8px 12px 12px; margin-bottom: 8px;
+                             border-bottom: 1px solid var(--line); }
+  .account-menu .menu-name { color: var(--ink); font-size: 13px; font-weight: 500; }
+  .account-menu .menu-role { margin-top: 2px; color: var(--muted); font-size: 12px;
+                             overflow: hidden; text-overflow: ellipsis; }
+  .account-menu .menu-item { display: block; width: 100%; height: 32px; padding: 0 12px;
+                             border: 0; border-radius: var(--r-small); background: none;
+                             color: var(--ink); font-size: 13px; font-weight: 400;
+                             line-height: 32px; text-align: left; cursor: pointer; }
+  .account-menu .menu-item:hover { background: var(--subtle); color: var(--ink); }
+  /* 导航改成开始面板后，图标方块只在面板行里用（.start-item 的 24 见方图标）。 */
+  .rail-ico { width: 24px; height: 24px; display: block; }
+  /* 换部门图标：按行当分组，一格一个图形，当前那个描深边、底色跟选中的左栏瓦片一样。 */
+  .icon-groups { display: flex; flex-wrap: wrap; gap: 12px 16px; margin: 12px 0 16px; }
+  .icon-group { display: flex; flex-direction: column; gap: 8px; }
+  .icon-group-title { font-size: 12px; line-height: 16px; color: var(--muted); }
+  .icon-row { display: flex; gap: 8px; }
+  .icon-cell { width: 44px; height: 44px; display: grid; place-items: center; padding: 0;
+               border: 1px solid var(--line); border-radius: var(--r-control);
+               background: var(--card); color: var(--ink-2); cursor: pointer; }
+  .icon-cell:hover { background: var(--line-soft); color: var(--ink); }
+  .icon-cell.on { border-color: var(--accent); background: var(--hover); color: var(--ink); }
+  /* The content area sits on the same ground as the rail: on the canvas the
+     white belongs to the panels inside it, not to a big white sheet. */
+  .app-frame > main { background: var(--bg); border-radius: var(--r-card) 0 0 var(--r-card);
+                      padding: 32px 32px 40px; }
+  h1 { font-size: 24px; font-weight: 600; letter-spacing: -.01em; }
+  h2 { font-size: 15px; font-weight: 600; }
+  .sub { font-size: 13px; color: var(--muted); }
+  /* 容器内距 16（浮层、卡片、面板同一档） */
+  .card { border-radius: var(--r-card); padding: 16px; border: 0; }
+  .card + .card { margin-top: 16px; }
+  /* 同栏相邻面板之间要有竖向节奏：没有描边时两块白面板贴在一起会粘成一大块，
+     28 的圆角还会互相啃出缺口。卡片↔卡片已有 20px，这里补齐其余组合。 */
+  .card + .grid, .grid + .grid, .grid + .channel-scorecard,
+  .card + .channel-scorecard, .grid + .card { margin-top: 16px; }
+  /* 指标行在中等屏幕上按 3 列、窄屏按 2 列排，不让 auto-fit 排出「5+1」这种
+     孤儿行；宽屏保持 auto-fit，5 个指标就是 5 等分。 */
+  @media (max-width: 1100px) { .grid.metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 620px) { .grid.metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .card > h2:first-child { margin-top: 0; }
+  .card-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .card-head .spacer { margin-left: auto; }
+  button, .btn { background: var(--accent); border-radius: var(--r-pill); padding: 8px 16px;
+                 font-size: 14px; font-weight: 500; }
+  button:hover, .btn:hover { opacity: .9; }
+  .btn-ghost, button.ghost { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
+  .btn-ghost:hover, button.ghost:hover { background: var(--subtle); opacity: 1; }
+  .btn-danger, button.danger { background: var(--card); color: var(--blocked); border: 1px solid var(--line); }
+  .btn-danger:hover, button.danger:hover { background: var(--danger-soft); opacity: 1; }
+  /* 控件基准线 30（见 docs/design/design-system-v1.md §3）：与 Input / Select / Button
+     同高。内距上下 0、左右 12，靠 height 撑高，不要再靠 padding 凑高度——那会算出 35.5 / 36
+     这种非整数档，跟按钮排在一行就错位。textarea 例外：高度由 min-height 决定。
+     圆角取中等块档 18：输入框/下拉/文本域都长在卡片里，是二级元件，不跟着卡片的容器档 26
+     （与「卡片里拉出来的浮层走 18」同一条嵌套规则）。30 高时 18 被浏览器截到 15。 */
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea {
+                            border-radius: var(--r-control); font-size: 14px;
+                            border-color: var(--line); box-sizing: border-box; }
+  input:not([type="checkbox"]):not([type="radio"]), select { height: 30px; padding: 0 12px; }
+  /* 文本域只许往下拉：默认 resize: both，拖右下角会写 inline width，绕过 width:100%
+     把框横着拉出卡片（2026-11-12 老大踩到）。max-width 再兜一道：别的路径写死宽度
+     也不越界，拉高仍在正常流里，卡片会跟着长。 */
+  textarea { min-height: 120px; padding: 12px 12px; line-height: 20px;
+             resize: vertical; max-width: 100%; }
+  /* 下拉框的收起态：系统箭头换成同一支 12px 的细线箭头（text/muted），给箭头留出
+     34px 的右内边距，否则长选项会顶到箭头上。展开态由 wh-select.js 接管。 */
+  select:not([multiple]) { appearance: none; -webkit-appearance: none; padding-right: 34px;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M2 4.5 6 8.5l4-4' fill='none' stroke='%23737373' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+    background-repeat: no-repeat; background-position: right 12px center; background-size: 12px 12px; }
+  select.is-open { border-color: var(--ring); box-shadow: 0 0 0 3px rgba(15, 23, 42, .04); }
+  /* 展开层：长相与菜单同一个 .wh-popover（§7.3），这里只加行密度。行 32 高、圆角
+     12、选中行加勾；一行一条选项，不折行。内距 8 见 .account-menu 上面那段注释：
+     弹层 28 配行 12 时，8 的内距才能让角上的留白明显大于边上的留白。 */
+  .wh-list { padding: 16px; max-height: 320px; overflow-y: auto;
+             overscroll-behavior: contain; }
+  /* 对勾↔文字 8（规范 §6 的 Menu 行：勾与文字之间就是 8）。 */
+  .wh-list .wh-opt { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px;
+                     border-radius: var(--r-small); color: var(--ink); font-size: 13px; line-height: 32px;
+                     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  .wh-list .wh-opt .tick { flex: 0 0 12px; width: 12px; color: var(--accent); font-size: 12px; }
+  /* 当前行：键盘上下走到的行、鼠标停住的行，同一个 .is-active。鼠标也要亮，
+     不然「滑过去没反应、还得盲按回车」（2026-11-12 老大指出）。底色取 --hover
+     而不是 --subtle：面板本身是 92% 白的玻璃，叠在浅色页面上时 --subtle 差太浅，
+     看不出哪行是当前行。 */
+  .wh-list .wh-opt.is-active { background: var(--hover); }
+  .wh-list .wh-opt:hover:not([aria-disabled="true"]):not(.is-active) { background: var(--subtle); }
+  .wh-list .wh-opt[aria-selected="true"] { font-weight: 500; }
+  .wh-list .wh-opt[aria-disabled="true"] { color: var(--muted); cursor: default; }
+  .wh-list .wh-group { padding: 8px 12px 4px; color: var(--muted); font-size: 11px; line-height: 14px; }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--ring);
+                                              box-shadow: 0 0 0 3px rgba(15, 23, 42, .04); }
+  label { font-size: 13px; color: var(--ink); }
+  table { border: none; border-radius: 0; background: transparent; }
+  /* 行高 30 = 18px 行盒 + 上下各 6px（分隔线算在 30 里）：与模块明细表 .wh-table 同一档，
+     全站只有一种表格密度（2026-10-26 统一）。字号 13、表头 12 + bg/subtle 底；
+     内容不折行，超宽靠省略号，不靠缩字号（design-system-v1 §6）。 */
+  th { background: var(--subtle); color: var(--muted); font-size: 12px; font-weight: 500;
+       text-transform: none; padding: 6px 8px; line-height: 18px;
+       border-bottom: 1px solid var(--line);
+       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+  td { padding: 6px 8px; line-height: 18px; border-bottom: 1px solid var(--line-soft); font-size: 13px;
+       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+  tr:last-child td { border-bottom: none; }
+  /* pills: one look for every discrete state, colour only for what it means */
+  .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--r-pill);
+          font-size: 12px; background: var(--subtle); color: var(--ink); white-space: nowrap; }
+  .pill.neutral { background: var(--subtle); color: var(--muted); }
+  .pill.success { background: var(--success-soft); color: var(--done); }
+  .pill.warning { background: var(--warning-soft); color: var(--decision); }
+  .pill.danger  { background: var(--danger-soft);  color: var(--blocked); }
+  .pill.info    { background: var(--info-soft); color: var(--info); }
+  .pill.agent   { background: var(--agent-soft); color: var(--agent); }
+  /* 页面详情那一屏的可见范围：跟在页面标题（渲染内容里的 h2）同一行的右端。
+     用浮动而不是 flex 包裹，是因为整块渲染内容都在同一个 div 里，包起来会把表单
+     也摆成一行；浮动只让标题那一段文字给徽章让位，下面的表单不受影响。
+     左边留 12：标题是长句时会在这里折行，不贴着徽章的脸。 */
+  .page-visibility { float: right; margin: 0 0 8px 12px; }
+  /* 表格里的胶囊按「字」对齐，不按「底」对齐：胶囊自带左右内距 8，直接放进单元格
+     会让「已启用」比表头「状态」右移 8px，一眼看着这一列没对齐（2026-11-04 用户指出
+     「状态和已启用的字没对齐」）。把胶囊整体左挪它自己的内距，胶囊里的字就落回表头
+     那条竖线；代价是胶囊底贴到单元格左沿——宁可底色齐边，也不要字错位。
+     只认单元格里的第一个元素：前面已经有字（如「本部门 已启用」）时对齐的是那行字。 */
+  td > .pill:first-child, td > .badge:first-child { margin-left: -8px; }
+  /* 动作格里的链接不许折行（2026-11-06）：窄档放行 `td` 折行是为了长文字，但
+     「打开填写 →」这类**动作**一折就变成「打开填写」/「→」两行，读起来像两个控件。
+     整格保持一行，宽度不够时让它去挤前面那些文字列（文字列本来就能折）。 */
+  td:last-child > a { white-space: nowrap; }
+  .strip { padding: 8px 12px; border-radius: var(--r-control); font-size: 12px; line-height: 1.6; }
+  .strip.warning { background: var(--warning-soft); color: var(--warning-ink); }
+  .strip.neutral { background: var(--subtle); color: var(--muted); }
+  .stack-12 { display: flex; flex-direction: column; gap: 12px; }
+  .stack-16 { display: flex; flex-direction: column; gap: 16px; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .row .spacer { margin-left: auto; }
+  /* 分段控件：外框控件档 20、里面的段小控件档 12（与外层差 8，符合 §3.1 的
+     嵌套公式：20 − 2×3 内距 ≈ 14，向下取 12）。以前外框写 12、段写 8，两圈
+     弧线只差 4，和高亮贴死是同一个病。 */
+  /* 分段控件：外框 20 + 内距 8 + 段 12 —— 20 − 8 = 12 正好同心，段的高亮角缝等于边缝。 */
+  .seg { display: inline-flex; padding: 8px; gap: 2px; background: var(--subtle);
+         border-radius: var(--r-control); }
+  .seg a, .seg button { padding: 6px 16px; border-radius: var(--r-small); font-size: 13px;
+                        color: var(--muted); text-decoration: none; background: transparent; font-weight: 400; }
+  .seg a.on { background: var(--card); color: var(--ink); font-weight: 500;
+              box-shadow: 0 1px 2px rgba(15, 23, 42, .06); }
+  .seg a:hover { color: var(--ink); }
+  .crumb-meta { font-size: 12px; color: var(--muted); }
+  .empty { font-size: 13px; }
+  /* login: no shell, so the page owns the whole window */
+  body.auth { display: block; height: auto; overflow: auto; background: var(--bg); }
+  .auth-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center;
+               padding: 48px 24px; }
+  .auth-col { width: 400px; max-width: 100%; display: flex; flex-direction: column; gap: 0; }
+  .auth-brand { display: block; }
+  .auth-brand img { display: block; width: 77px; height: 60px; }
+  .auth-card { margin-top: 24px; background: var(--card); border: 1px solid var(--line);
+               border-radius: var(--r-xl); padding: 32px; }
+  .auth-card h1 { font-size: 24px; margin: 0 0 8px; }
+  .auth-card .sub { margin: 0 0 24px; }
+  .auth-card .field { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+  .auth-card input { width: 100%; height: 44px; }
+  .auth-card button { width: 100%; height: 44px; font-size: 14px; }
+  .auth-error { margin: 0 0 12px; font-size: 12px; color: var(--blocked); }
+  .auth-help { margin: 16px 0 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
+  .auth-foot { margin: 20px 0 0; font-size: 12px; color: var(--muted); }
+  /* review queue */
+  .review-card .card-head { align-items: baseline; }
+  .review-card .title-line { font-size: 16px; font-weight: 600; }
+  .review-card .meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  /* 步骤条本身在组件层（oams-modules.css）；这里只给它在卡片里的位置。 */
+  .review-steps { margin: 0 0 12px; }
+  .diff-row { display: flex; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line-soft); }
+  .diff-sev { width: 56px; flex: none; }
+  .diff-area { width: 56px; flex: none; font-size: 12px; color: var(--muted); border: 0;
+               background: transparent; padding: 0; }
+  .diff-body { flex: 1 1 auto; min-width: 0; }
+  .diff-title { font-size: 13px; font-weight: 500; }
+  .diff-change { font-size: 13px; color: var(--muted); margin-top: 2px; }
+  .diff-why2 { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .decide { display: flex; flex-direction: column; gap: 16px; }
+  .decide .caption { font-size: 12px; font-weight: 500; }
+  .decide .hint { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .decide .controls { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  /* 选择器不写 [type="text"]：模板里的输入框多数没写 type，那类选择器会全部落空，
+     输入框退回浏览器默认的 20 字宽（172px），右边空出一大片。 */
+  .decide .controls input:not([type="checkbox"]):not([type="radio"]) { flex: 1 1 auto; min-width: 220px; height: 30px; }
+  .decide .controls select { width: 300px; height: 30px; }
+  .decide .controls button { height: 30px; flex: none; }
+  /* ---- 内容区 12 栅格（docs/design/layout-grid.md）----
+     排多列只用这一套：跨度白名单 12 / 8 / 6 / 4 / 3，禁止手写 fr 比例或像素列宽。
+     例外只有「指标行」——数量可变，仍走 .grid 的 auto-fit（见同文件 .grid 定义）。 */
+  .grid-12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
+  .grid-12 > * { min-width: 0; }
+  .span-12 { grid-column: span 12; }
+  .span-8  { grid-column: span 8; }
+  .span-6  { grid-column: span 6; }
+  .span-4  { grid-column: span 4; }
+  .span-3  { grid-column: span 3; }
+  /* 两种表面绑定两种对齐：有底的面板同行等高；无底的分区不参与撑高。 */
+  .grid-12 > .card { align-self: stretch; }
+  .grid-12 > :not(.card) { align-self: start; }
+  /* 栅格里的兄弟卡片由 gap 负责间距，别让通用的 .card + .card 再推一次。 */
+  .grid-12 > .card + .card { margin-top: 0; }
+  /* ---- 三页（进度中心 / 看板 / 审核）落栅格时补的几条 ----
+     1) 指标行与计分卡、diff 与决定区同排：两块都有底，行高必须齐平，
+        所以指标格要跟着同行最高的那块走（auto-fit 默认只按内容高）。 */
+  .grid-12 > .grid.metrics { align-self: stretch; align-content: stretch; grid-auto-rows: 1fr; }
+  /* 6 个指标挤在 8 列里时 auto-fit 会排出「5 + 1」的孤儿行，宽屏固定 3 列两行。 */
+  @media (min-width: 1090px) {
+    .grid-12 > .grid.metrics.span-8 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  .grid-12 > .channel-scorecard { margin: 0; align-self: stretch; }
+  /* 2) 审核页：决定区也做成有底的小面板，才能和左边的 diff 齐平；
+     决定按钮在右栏，审核时不用滚到卡底。 */
+  .review-card > .grid-12 { margin-top: 16px; }
+  .review-card .diff-block { margin-top: 0; }
+  .review-card .decide { background: var(--subtle); border-radius: var(--r-small); padding: 12px; }
+  /* diff 有底、决定区有底：两块都要拉满行高，短的那块不许浮在中间。 */
+  .grid-12 > .diff-block,
+  .grid-12 > .decide { align-self: stretch; }
+  /* 3) 进度中心：部门卡右栏是一块浅底小面板（4 个数字 + 一个入口）。
+     数字在前、词在后，横着铺满 4 列会因为两端对齐把「未完成」和「3」拉开半屏。 */
+  .progress-side { display: flex; flex-direction: column; gap: 12px;
+                   background: var(--subtle); border-radius: var(--r-small); padding: 12px; }
+  .progress-side .side-row { display: flex; align-items: baseline; gap: 8px; font-size: 13px; }
+  .progress-side .side-row .n { font-size: 16px; font-weight: 600; min-width: 20px; }
+  .progress-side .side-row .k { color: var(--muted); }
+  .progress-side .side-link { font-size: 13px; }
+  /* 只折叠两档：900–1089 把 2:1 拆成上下、4 档/3 档退到两栏或单列；<900 全部单列。 */
+  @media (max-width: 1089px) {
+    .span-8, .span-4 { grid-column: span 12; }
+    .span-3 { grid-column: span 6; }
+  }
+  @media (max-width: 899px) {
+    .span-8, .span-6, .span-4, .span-3 { grid-column: span 12; }
+  }
+  .role-list { display: flex; flex-direction: column; margin-top: 8px; }
+  .role-row { padding: 12px 0; border-top: 1px solid var(--line-soft); }
+  .role-row:first-child { border-top: none; }
+  .role-caps { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  /* 窄屏先把退回原因收窄，让三件还在同一行；到手机宽度才整行铺开。 */
+  @media (max-width: 900px) {
+    .decide .controls select { width: 180px; }
+    .decide .controls input:not([type="checkbox"]):not([type="radio"]) { min-width: 160px; }
+  }
+  @media (max-width: 560px) {
+    .decide .controls select,
+    .decide .controls input:not([type="checkbox"]):not([type="radio"]) { width: 100%; min-width: 0; }
+    .decide .controls button { width: auto; margin-left: auto; }
+    .app-frame > main { padding: 20px 16px 48px; }
+  }
+  /* Radius by role, applied last so the older per-component rules above cannot
+     leave an 8px block next to a 28px one. Read the token comment at the top of
+     :root for the five tiers; this block is the only place that picks one. */
+  .card, .metric, .channel-scorecard, .detail, .panel, .auth-card,
+  .wh-popover { border-radius: var(--r-card); }
+  /* 下拉框展开层是「卡片里拉出来的」：外层卡片已经占了容器档 26，同一处不重复用 26，
+     走中等块 18（与模块块面同档，见 docs/design/design-system-v1.md §3 的嵌套规则）。
+     账号菜单 / 开发菜单挂在外壳上，仍是 26。行高与行圆角不动（32 / 9），
+     18 - 16 内距 = 2 小于行圆角 9，不会咬角。 */
+  .wh-list { border-radius: var(--r-control); }
+  button, .btn, .btn-ghost, .btn-danger, .btn-sm, button.ghost, button.danger,
+  button.sm, .pill, .badge, .tabs a, .flowstrip .stage { border-radius: var(--r-pill); }
+  /* 芯片高度对齐控件基准线 30：内距改成 0 16 之后靠 height 定高，
+     否则 padding 6 + 行盒 20 + 1px 描边会算出 34，和输入框站不到一条线上。 */
+  .tabs a, .orgnav a { height: 30px; padding: 0 16px; display: inline-flex; align-items: center; }
+  .flowstrip .stage { height: 36px; padding: 0 16px; align-items: center; }
+  .strip, .flash, .diff-block,
+  .wh-interface .wh-container, .seg, .orgnav { border-radius: var(--r-control); }
+  /* 输入框 / 下拉 / 文本域取中等块档 18（2026-10-28 用户拍板）：它们都长在卡片里，
+     是二级元件，不跟着卡片的容器档 26 —— 与「卡片里拉出来的浮层走 18」同一条嵌套规则。
+     30 高时 18 会被浏览器截到 15，看起来接近胶囊，这是有意的。
+     行、chip、侧栏行、菜单行仍是 9（它们是「行」，不是控件）。 */
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea,
+  td input, td select, td textarea,
+  .wh-interface input.wh-input, .wh-interface textarea.wh-input,
+  .wh-interface select.wh-input { border-radius: var(--r-control); }
+  ul.items > li, .tabs.layers a,
+  .account-menu .menu-item { border-radius: var(--r-small); }
+  /* A 16px box cannot take the 20px control radius -- it would become a circle. */
+  input[type="checkbox"] { border-radius: var(--r-micro); }
+  input[type="radio"] { border-radius: var(--r-pill); }
+  /* The box is 16px and its label sits 8px away -- the same 8px step that
+     separates a card from the block inside it, so tick + text never touch. */
+  input[type="checkbox"], input[type="radio"] {
+    width: 16px; height: 16px; margin: 0; padding: 0; flex: 0 0 auto;
+    accent-color: var(--accent); vertical-align: -2px;
+  }
+  thead tr:first-child th { border-radius: 0; }
+  /* No outline anywhere: every surface is a filled panel on the page ground.
+     Separation comes from the ground colour and the radius, never from a
+     hairline -- the same choice the canvas screens make. */
+  .card, .metric, .channel-scorecard, .detail, .panel, .review-card,
+  ul.items > li, .auth-card, .flowstrip, .tabs a, .orgnav, .orgnav a + a { border: 0; }
+  /* The segmented switches keep their silhouette as a filled track. */
+  .orgnav { background: var(--subtle); }
+  .orgnav a + a { border-left: 0; }
+  .orgnav a.on { background: var(--card); color: var(--ink); font-weight: 500; }
+  .tabs a { background: var(--subtle); }
+
+  /* ---- floating capsule shell -------------------------------------------
+     The bar floats over the frame, so content scrolls beneath its glass. Its
+     20px top offset, 40px height and 20px content gap give every page the same
+     20/40/20 geometry. */
+  body { display: block; height: 100vh; overflow: hidden; }
+  .app-frame { height: 100vh; }
+  .app-frame > main { position: relative; padding: 80px 32px 40px; }
+
+  /* 铺满页（2026-11-21）：页面只摆嵌入系统时，内容区仍在全局顶栏下方留 20px；
+     内容不垫白卡、不留内部距、不圆角，并铺到底栏上沿。顶栏顶 20、高 40，内容从 80 开始；
+     fixed + inset 只负责钉住内容区上下沿，不再叠加基础规则内距。 */
+  :root { --bare-top: 80px; }
+  .app-frame > main.is-bare {
+    /* 下沿直接贴到底栏上沿，避免内容区与底栏之间出现空隙。 */
+    position: fixed; inset: var(--bare-top) 0 var(--statusbar-h) 0;
+    height: auto; min-height: 0; padding: 0; overflow: hidden;
+    background: transparent; border-radius: 0;
+  }
+  /* 卡在铺满页里只剩一层壳：没有面、没有边、没有内距，内容直接贴着对方系统。 */
+  .card.is-bare {
+    display: flex; flex-direction: column; height: 100%;
+    padding: 0; border: 0; border-radius: 0; background: transparent;
+  }
+  /* 「这一页开给谁看」不归铺满页回答，那枚可见范围标记收掉。 */
+  .card.is-bare .page-visibility { display: none; }
+  /* 铺满页只摆这一块：main 里其它东西（说明句、别的块）一律不画；界面壳上那行页标题
+     也收掉，它会把对方系统往下推 35。 */
+  main.is-bare > :not(.bar-sentinel):not(.card.is-bare) { display: none; }
+  main.is-bare .wh-interface-title { display: none; }
+  /* 唯一的模块撑满内容区：界面壳与 12 格都交给这一块，嵌入块再把它分给 iframe；
+     作者自己写了高度的那一档不动（模块层按 --oams-embed-h 给，后端脚本就地改数）。 */
+  main.is-bare .wh-interface {
+    display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
+  }
+  main.is-bare .wh-interface-body { flex: 1 1 auto; height: 100%; min-height: 0; }
+  main.is-bare .wh-interface-body { align-items: stretch; grid-auto-rows: 1fr; }
+  main.is-bare .wh-interface-body > .wh-m { display: flex; flex-direction: column; min-height: 0; }
+  main.is-bare .wh-embed {
+    flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0;
+    padding: 0; border: 0; border-radius: 0; background: transparent;
+  }
+  main.is-bare .wh-embed-body { margin-top: 0; border: 0; border-radius: 0; }
+  /* 骨架在模块层是 9 的行圆角；铺满页里内容区已经是方的，圆角会在左上/右上
+     各留出一小块背后的颜色（放大看像缺了一角），跟着一起归零。 */
+  main.is-bare .wh-embed-skeleton { border-radius: 0; }
+  main.is-bare .wh-embed-body:not([data-height]) { flex: 1 1 auto; height: auto; min-height: 0; }
+  /* 页内导航（2026-11-18）：页面自带一条左侧竖栏时，让出左边距，让那条栏贴着
+     内容区左沿——它属于页面自己的一列，不该被页面留白再包一层。窄屏那条栏由
+     模块层收掉（≤1024），这里不加媒体查询就只在宽屏生效。 */
+  @media (min-width: 1025px) {
+    .app-frame > main:has(.wh-pagenav) { padding-left: 0; }
+  }
+  .bar-sentinel { position: absolute; top: 0; left: 0; width: 1px; height: 40px;
+                  pointer-events: none; }
+  /* Buttons: one pill, four roles -- solid ink primary, quiet grey secondary,
+     red destructive, and a bare text link. 按钮与输入框同为 30 高（2026-10-27 从 36
+     降一档）：卡片内距 18，控件 30，控件才像长在卡片里而不是压在上面；顶栏导航胶囊
+     也是 30，三者同高才对齐。胶囊圆角 = 半高。 */
+  button, .btn { height: 30px; padding: 0 16px; border-radius: var(--r-pill);
+                 background: var(--accent); color: var(--on-accent); border: 0;
+                 font-size: 13px; font-weight: 500; line-height: 30px; }
+  button:hover, .btn:hover { background: var(--accent-hover); opacity: 1; }
+  .btn-ghost, button.ghost { background: var(--subtle); color: var(--ink); border: 0; }
+  .btn-ghost:hover, button.ghost:hover { background: var(--hover); opacity: 1; }
+  .btn-danger, button.danger { background: var(--blocked); color: var(--on-accent); border: 0; }
+  .btn-danger:hover, button.danger:hover { background: var(--blocked-strong); opacity: 1; }
+  .btn-sm, button.sm { height: 32px; line-height: 30px; padding: 0 12px; font-size: 12px; }
+  button.link, .link { background: none; border: 0; height: auto; line-height: inherit;
+                       padding: 0; color: var(--muted); font-size: 12px; font-weight: 400; }
+  button.link:hover, .link:hover { background: none; color: var(--ink); opacity: 1; }
+  .badge, .pill { min-height: 20px; padding: 1px 8px; font-size: 12px; line-height: 18px; }
+  /* 单元格里的控件跟控件基准线同高（30），不另立一档：同一行里 30 与 32 并排会
+     差 1px，表格行高由 td 内距撑，不靠控件高撑。 */
+  td input, td select, td textarea { height: 30px; padding: 0 12px; font-size: 13px; }
+  @media (max-width: 900px) {
+    header.topbar { width: 100%; padding: 0 16px; gap: 12px; }
+    header.topbar.is-scrolled { width: 100%; padding: 0 16px; }
+    /* No room for a pill inside the bar on a phone: the bar itself becomes the
+       glass once the page scrolls, and stays invisible before that. */
+    header.topbar .bar-nav { background: transparent; box-shadow: none; padding: 0;
+                             -webkit-backdrop-filter: none; backdrop-filter: none; }
+    header.topbar .brand .wordmark { display: none; }
+    header.topbar .bar-nav a { padding: 0 12px; }
+    header.topbar .who .who-role { display: none; }
+    .app-frame > main { padding: 80px 16px 40px; }
+    /* 窄屏表格：表头保持单行（表头折成「类/型」很难看），单元格允许折行。
+       nowrap 的单元格在 768 下会把六列表撑出 main，所以只放行 td。 */
+    table th { white-space: nowrap; }
+    /* keep-all：中文不再一字一行（「常/规」「项/目」），只在标点或空格处断。 */
+    table td { white-space: normal; word-break: keep-all; }
+  }
+  /* 窄档减列（2026-11-16 拍板）：模块表有「≤1100 每条拆一块」，外壳自己的
+     列表表没有，只能按列分级——宁可在窄屏少显示几列，也不能把「调整权限」
+     这类唯一能点的按钮推到屏幕外。桌面档（1024 起）一列都不少。
+     .col-narrow ≤900（768 这档）隐藏；.col-phone ≤560（手机）隐藏。 */
+  @media (max-width: 900px) { .col-narrow { display: none; } }
+  @media (max-width: 560px) { .col-phone { display: none; } }
+  @media (max-width: 760px) {
+    /* 786 那条 `body { height: 100vh; overflow: hidden; }` 写在文末、同特异性，
+       排在前面那条窄屏规则之后，所以窄屏下 body 仍是「视口高 + 裁切」，内容比
+       屏幕高就滚不动。这里必须再盖一次，而且位置要在它后面。 */
+    body { height: auto; overflow: visible; }
+    .app-frame { height: auto; }
+    /* 窄屏这条侧栏得真的横过来：上面两条规则里 flex-direction 还是 column，
+       不覆盖就是内容顶上去被吃掉一截。框架从顶栏下方统一留 20px 后开始。 */
+    .app-frame { margin-top: 80px; }
+    /* The marker must stay rendered: a display:none element never intersects, so
+       the capsule would think the page had already scrolled on first paint. */
+    .bar-sentinel { height: 1px; }
+  }
+
+  /* Design-stage shortcut marker. Pinned to the corner, out of the layout, so it
+     cannot shift the capsule or a page's own controls. It doubles as the identity
+     switch: the same marker that says "you are not signed in" is the one that
+     lets you look at the page as somebody else, which is when you need it. */
+  .dev-switch { position: fixed; right: 16px; bottom: 16px; z-index: 60; }
+  /* 登录后右下角多了协作室入口（48 圆，右 24 下 24），角标要让到它左边，
+     并且和它的圆心对齐：24 + (48 - 28) / 2 = 34，右边距 = 24 + 48 + 12 = 84。 */
+  body.has-collab .dev-switch { right: 84px; bottom: 34px; }
+  .dev-switch > .dev-badge { border: 0; font-family: inherit; }
+  .dev-badge {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: var(--r-pill);
+    background: var(--accent);
+    color: var(--on-accent);
+    font-size: 12px;
+    line-height: 28px;
+    letter-spacing: .01em;
+    box-shadow: 0 4px 12px -2px rgba(15, 23, 42, .10);
+    cursor: pointer;
+    user-select: none;
+  }
+  .dev-badge[aria-expanded="true"] { box-shadow: 0 0 0 3px rgba(23, 23, 23, .14), 0 4px 12px -2px rgba(15, 23, 42, .10); }
+  .dev-badge .dot { width: 6px; height: 6px; border-radius: var(--r-pill); background: var(--done); }
+  .dev-badge .caret { margin-left: 2px; opacity: .65; font-size: 11px; }
+  /* 长相归 .wh-popover：这里只说这个面板多宽、内边距多少。 */
+  .dev-menu { min-width: 268px; padding: 16px; }
+  .dev-menu-head {
+    margin: 0;
+    padding: 8px 12px;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .dev-menu form { margin: 0; }
+  .dev-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    width: 100%;
+    height: 34px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: var(--r-small);
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .dev-item:hover, .dev-item.is-on { background: var(--subtle); }
+  .dev-item .nm { font-weight: 500; }
+  .dev-item .role { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .dev-menu .sep { height: 1px; margin: 8px 0; background: var(--line); }
+
+  /* ---- 底部状态栏与开始面板（2026-11-17） ------------------------------------
+     左栏不再在内容区占一列：它变成底栏最左边的一颗开始按钮，竖排入口从按钮
+     上方浮起。底栏贴底全宽、浮在内容之上，内容区底内距就是它的高度。 */
+  :root { --statusbar-h: 44px; }   /* 全站底栏统一 44px，总高度含边界 */
+  .app-frame, .app-frame.no-rail { display: block; }
+  .app-frame > main { padding-bottom: calc(var(--statusbar-h) + 16px); }
+
+  .statusbar { position: fixed; right: 0; bottom: 0; left: 0; z-index: 30;
+               box-sizing: border-box; height: var(--statusbar-h);
+               display: flex; align-items: center; gap: 8px; padding: 0 8px;
+               background: var(--card); border-top: 0; }
+  /* 页面与底栏是一整块（2026-11-18 老大否掉「纸浮在栏上」那版）：不投影，圆角画在
+     页面底部两角，底面直接压在底栏上沿，底栏自己的上沿不圆。不画描边、不发丝线、
+     不加内高光；--statusbar-h 仍留给其它定位用。 */
+  @media (min-width: 761px) {
+    .app-frame > main {
+      height: calc(100vh - var(--statusbar-h));
+      padding-bottom: 28px;
+      /* 页面底边两角用最大容器档 26（与卡片一致，不再用 40 那条具名例外）。
+         页面自己不投影：贴边那道暗带由下面的 body::after 画，叠在内容之上。 */
+      border-radius: 0 0 var(--r-card) var(--r-card);
+      /* 左右留白一样宽，左边按那颗圆形按钮算：圆在 x 12–56，右边 12；
+         内容左边缘 = 56 + 12 = 68，右侧同样 68。窄屏 ≤760 不动。 */
+      padding-left: 68px;
+      padding-right: 68px;
+    }
+    /* 页面底部两个圆角缺口里要露出底栏同款玻璃，否则圆角与页面身下的地面同色、
+       看不见。衬底必须在页面「下面」：贴住底栏上沿往上一个圆角高度，页面
+       不透明处把它整块挡住，只有两个缺口露出来。放 .statusbar 里会画在页面上面，
+       页底会多出一条白带（实测 249→251），也仍然没有弧线。 */
+    body::before { content: ""; position: fixed; left: 0; right: 0;
+                   bottom: var(--statusbar-h); height: var(--r-card);
+                   background: rgba(255, 255, 255, .70);
+                   pointer-events: none; z-index: 0; }
+    /* 贴边暗带：跟着圆角一起弯，只在页面内侧压一道很淡的影。
+       不能写成 main 自己的 inset —— 阴影绘在背景之上、子元素之下，页面底部整段
+       被内容块（白底）盖住，实测 x=200、y=810–854 全是 255，影根本看不见；
+       这里用一层压在内容之上的浮层（z 5，底栏 30 之下），不吃鼠标。 */
+    body::after { content: ""; position: fixed; left: 0; right: 0;
+                  bottom: var(--statusbar-h); height: var(--r-card);
+                  border-radius: 0 0 var(--r-card) var(--r-card);
+                  /* 贴边暗带用渐变、不用 inset 阴影：inset 的最深点落在离底边约 8px 处、
+                     底边反而变浅，看着像一块浮灰；渐变的最深处就在底边、往上淡出，
+                     弧线那段也不会有侧边阴影叠出深浅不均。 */
+                  background: none;
+                  background-image: linear-gradient(to top,
+                    rgba(15, 23, 42, .070) 0px,
+                    rgba(15, 23, 42, .040) 8px,
+                    rgba(15, 23, 42, .013) 17px,
+                    rgba(15, 23, 42, 0) 26px);
+                  box-shadow: none;
+                  pointer-events: none; z-index: 5; }
+    .statusbar { background: rgba(255, 255, 255, .70);
+                 -webkit-backdrop-filter: saturate(1.2) blur(10px);
+                 backdrop-filter: saturate(1.2) blur(10px);
+                 /* 分离感交给页面内侧那道暗带（body::after），底栏上沿只留一丝极淡的影。 */
+                 box-shadow: 0 -3px 8px -2px rgba(15, 23, 42, .03);
+                 border-top: 0;
+                 border-top-left-radius: 0;
+                 border-top-right-radius: 0; }
+    /* 三级项目整体右移：行内距 12 + 行起点 72，第一颗文字左边缘就是 84。 */
+    .statusbar { padding-left: 72px; }
+  }
+  .statusbar .start-btn { flex: none; width: 44px; height: 44px; padding: 0;
+                          display: grid; place-items: center; border: 0;
+                          border-radius: var(--r-control); background: none;
+                          color: var(--ink-2); cursor: pointer; }
+  .statusbar .start-btn:hover { background: var(--line-soft); color: var(--ink); }
+  .statusbar .start-btn[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+  .start-btn svg { width: 24px; height: 24px; display: block; }
+  /* 开始按钮（≥761）：54×30 的胶囊，左边 7、上下各 7 居中，中心落在 x=34 ——
+     与开始面板那一列 44 圆的圆心同一条竖线。规则必须排在上面那条之后，
+     同特异性按先后覆盖。窄屏 ≤760 保持 44×44 见方。 */
+  @media (min-width: 761px) {
+    .statusbar .start-btn { position: absolute; left: 7px; top: 7px;
+                            width: 54px; height: 30px;
+                            border-radius: var(--r-control);
+                            background: var(--line); }
+  }
+
+  /* 底栏那一排是我打开过的具体页面（三级）：按第一次打开的先后往后追加，点哪个都
+     不挪位置；没有关闭。当前这一页在名字下面画一条 2px 小横线，不换整块高亮。
+     装不下就横滚，名字太长截断加省略号。 */
+  .statusbar-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
+                    gap: 8px; overflow-x: auto; scrollbar-width: none;
+                    scroll-snap-type: x proximity; }
+  .statusbar-tabs::-webkit-scrollbar { display: none; }
+  /* 底栏那排是当前栏目的三级页面，由服务端给，固定一颗不多一颗不少：装不下就在
+     这一排里横着翻页（滚动条不画），不许丢标签、不许把底栏挤出屏幕。名字过长才截断。 */
+  .statusbar-tab { flex: none; display: inline-flex; align-items: center;
+                   gap: 8px; max-width: 220px; height: 30px; padding: 0 12px;
+                   overflow: hidden; scroll-snap-align: start;
+                   border-radius: var(--r-small); color: var(--muted);
+                   text-decoration: none; font-size: 13px; }
+  .statusbar-roster { flex: none; display: inline-flex; align-items: center;
+                   gap: 8px; max-width: 220px; height: 30px; padding: 0 12px;
+                   border-radius: var(--r-small); color: var(--muted);
+                   text-decoration: none; font-size: 13px; }
+  /* 进场：淡入 + 上浮 4px，逐颗 25ms 错开、最多 100ms；悬停底色是 160ms 的过渡。 */
+  .statusbar-tab, .statusbar-roster {
+    animation: statusbar-in 180ms cubic-bezier(.16, 1, .3, 1) both;
+    transition: background-color 160ms cubic-bezier(.4, 0, .2, 1),
+                color 160ms cubic-bezier(.4, 0, .2, 1); }
+  #statusbar-tabs .statusbar-tab:nth-child(2) { animation-delay: 25ms; }
+  #statusbar-tabs .statusbar-tab:nth-child(3) { animation-delay: 50ms; }
+  #statusbar-tabs .statusbar-tab:nth-child(4) { animation-delay: 75ms; }
+  #statusbar-tabs .statusbar-tab:nth-child(n + 5) { animation-delay: 100ms; }
+  .statusbar-roster { animation-delay: 100ms; }
+  @keyframes statusbar-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .statusbar-tab:hover, .statusbar-roster:hover { background: var(--line-soft); color: var(--ink); }
+  .statusbar-tab.on, .statusbar-roster.on { color: var(--ink); }
+  /* 名字过长要用省略号，所以 .label 自己必须 overflow:hidden——那条横线就不能画在框外
+     （画在外面会被这层整体裁掉，屏幕上什么都看不见）。做法是给它留 4px 下内距，
+     横线落在框内最下面 2px，字与线之间还剩 2px 空隙。 */
+  .statusbar-tab .label,
+  .statusbar-roster .label { position: relative; display: block; min-width: 0; overflow: hidden;
+                            padding-bottom: 4px;
+                            text-overflow: ellipsis; white-space: nowrap; }
+  /* 当前项：名字下面那条与字同宽的小横线，从左往右扫出来。 */
+  .statusbar-tab.on .label::after,
+  .statusbar-roster.on .label::after { content: ""; position: absolute; left: 0; right: 0;
+                                       bottom: 0; height: 2px; border-radius: var(--r-micro);
+                                       background: var(--ink-2);
+                                       transform-origin: left center;
+                                       animation: underline-sweep 180ms
+                                                  cubic-bezier(.16, 1, .3, 1) both; }
+  @keyframes underline-sweep {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
+  }
+  /* 右侧只有花名册：固定入口，不占「打开过的页面」那一列。 */
+  .statusbar-right { flex: none; margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .statusbar-roster .roster-ico { width: 16px; height: 16px; display: block; }
+
+  /* 底栏按「页面｜动作」分区：页面区（三级列表）之后一条竖线，再往后是这一屏能做的事。
+     线只给真有两颗动作的页面画——没权限的人不该看到一条空线。
+     左右各 8 的空由底栏自己的 gap 提供：这里再写 margin 就变成 16 了。 */
+  .statusbar-sep { flex: none; width: 1px; height: 16px; background: var(--line); }
+  .statusbar-actions { flex: none; display: flex; align-items: center; gap: 8px; }
+  /* 动作不是页面项：类名单独一个，别挂 .statusbar-tab——不参与当前项下划线，也不参与进场延迟。 */
+  .statusbar-action { flex: none; display: inline-flex; align-items: center;
+                      height: 30px; padding: 0 12px; border-radius: var(--r-control);
+                      color: var(--ink); text-decoration: none; font-size: 13px;
+                      transition: background-color 160ms cubic-bezier(.4, 0, .2, 1); }
+  .statusbar-action:hover { background: var(--line-soft); }
+
+  /* 开始面板：就是原来那条左栏图标列，只是不再占内容区的位置，改成浮在内容之上
+     的一层（2026-11-17）。宽 68 = 内距 12 + 图标 44 + 12；名字不在画面上，走下面
+     那颗共享胶囊。左栏原来的占位还给正文。 */
+  /* 容器本身透明：浮在内容上的只有那几颗圆底按钮，不是一张白卡。 */
+  .start-panel { position: fixed; top: auto; left: 0; bottom: calc(var(--statusbar-h) - 5px);
+                 z-index: var(--z-popover); box-sizing: border-box; width: 68px;
+                 max-height: calc(100vh - 60px - var(--statusbar-h) - 8px); overflow-y: auto;
+                 padding: 16px 12px; display: flex; flex-direction: column;
+                 align-items: center; justify-content: flex-end; gap: 8px;
+                 background: none; border: 0; box-shadow: none;
+                 opacity: 0; transform: translateY(8px) scale(.985);
+                 transition: opacity 200ms cubic-bezier(.16, 1, .3, 1),
+                             transform 200ms cubic-bezier(.16, 1, .3, 1); }
+  .start-panel[hidden] { display: none; }
+  /* 开：上浮 8px 落位、放大到原尺寸；关：反向沉 6px 再缩一点。关到动画结束才置
+     hidden，中途连点由脚本取消计时器，不会留半截。 */
+  .start-panel.is-open { opacity: 1; transform: translateY(0) scale(1); }
+  .start-panel.is-closing {
+    opacity: 0; transform: translateY(6px) scale(.99);
+    transition: opacity 140ms cubic-bezier(.4, 0, 1, 1),
+                transform 140ms cubic-bezier(.4, 0, 1, 1); }
+  /* 每颗图标自己就是一颗小号导航胶囊：底色与顶栏那颗玻璃一模一样（同一层
+     rgba 白 + 同一份模糊与投影），当前项与悬停只在圆内叠一层同款浸润，
+     不换底色，玻璃才不会被盖掉。 */
+  .start-item { position: relative; flex: none; width: 44px; height: 44px; display: grid;
+                place-items: center; padding: 0; border-radius: var(--r-pill);
+                color: var(--ink-2); text-decoration: none;
+                background-color: rgba(255, 255, 255, .70);
+                -webkit-backdrop-filter: saturate(1.2) blur(10px);
+                backdrop-filter: saturate(1.2) blur(10px);
+                box-shadow: 0 4px 12px -2px rgba(15, 23, 42, .10); }
+  .start-item:hover { color: var(--ink);
+                      background-image: linear-gradient(rgba(23, 23, 23, .05),
+                                                        rgba(23, 23, 23, .05)); }
+  .start-item.on { color: var(--ink);
+                   background-image: linear-gradient(rgba(23, 23, 23, .10),
+                                                     rgba(23, 23, 23, .10)); }
+  .start-item .rail-ico { width: 24px; height: 24px; display: block; }
+  /* 名字仍然在链接里（读屏照读、悬停胶囊也读它），只是不上画面。 */
+  .start-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+                 overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  /* 共享胶囊：整条栏只有这一个节点，跟着指针/焦点竖向滑动（原左栏那颗，照抄）。 */
+  .rail-tip { position: fixed; top: 0; left: 0; z-index: var(--z-popover);
+              height: 30px; width: 0; border-radius: var(--r-pill);
+              background: var(--tip-bg); color: var(--tip-ink);
+              box-shadow: var(--tip-shadow); overflow: hidden; pointer-events: none;
+              opacity: 0;
+              transition: transform var(--tip-move) var(--tip-ease),
+                          width var(--tip-move) var(--tip-ease),
+                          opacity .15s linear; }
+  .rail-tip.on { opacity: 1; }
+  .rail-tip .rail-tip-track { position: absolute; top: 0; left: 0;
+                              transition: transform var(--tip-move) var(--tip-ease); }
+  .rail-tip .rail-tip-row { position: absolute; top: 0; left: 0; height: 30px;
+                            line-height: 30px; white-space: nowrap;
+                            font-size: 13px; font-weight: 600; color: var(--tip-ink); }
+  @media (prefers-reduced-motion: reduce) {
+    .rail-tip, .rail-tip .rail-tip-track { transition: none; }
+    .start-panel, .start-panel.is-open, .start-panel.is-closing { transition: none; }
+    .statusbar-tab, .statusbar-roster { animation: none; transition: none; }
+    .statusbar-tab.on .label::after,
+    .statusbar-roster.on .label::after { animation: none; }
+  }
+  .rail-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+             overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  /* 贴底的浮层给底栏让位：错误提示、开发角标都往上挪一个栏高，
+     否则它们会压在底栏上，把开始按钮和标签盖掉。 */
+  .flash.error { bottom: calc(var(--statusbar-h) + 20px); }
+  .dev-switch { bottom: calc(var(--statusbar-h) + 16px); }
+  body.has-collab .dev-switch { bottom: calc(var(--statusbar-h) + 34px); }

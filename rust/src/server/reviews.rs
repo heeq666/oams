@@ -113,7 +113,7 @@ pub(super) async fn queue(State(pool): State<PgPool>, headers: HeaderMap) -> Res
         html.push_str("</ul>");
     }
     html.push_str("</main></html>");
-    private(Html(super::shell::upgrade(&html, "审核")))
+    private(Html(super::shell::upgrade(&html, "审核", "/reviews")))
 }
 
 #[derive(Deserialize)]
@@ -215,7 +215,7 @@ pub(super) async fn preview(
         ));
     }
     html.push_str("</main></html>");
-    private(Html(super::shell::upgrade(&html, "审核")))
+    private(Html(super::shell::upgrade(&html, "审核", "/reviews")))
 }
 
 const REJECT: &str = "

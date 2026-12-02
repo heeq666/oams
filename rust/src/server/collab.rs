@@ -315,7 +315,15 @@ pub(super) async fn browser_threads(State(pool): State<PgPool>, headers: HeaderM
     if !has_rooms {
         html.push_str("<p class=\"collab-empty-hint\">暂无会话</p>");
     }
-    private(Html(super::shell::frame("协作室", &sidebar, &html)))
+    private(Html(super::shell::page(
+        "协作室",
+        &super::shell::rails("/collab"),
+        &[],
+        &[],
+        &format!(
+            "<div class=\"collab-body\">{sidebar}<div class=\"collab-main\">{html}</div></div>"
+        ),
+    )))
 }
 
 fn group_target(kind: &str, id: String) -> Option<ThreadTarget> {
@@ -755,7 +763,15 @@ fn render_thread(
     let csrf = csrf(token, b"oams:collab-form:v1");
     html.push_str(&format!("<form method=\"post\" action=\"/collab/threads/{thread}\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>消息 <textarea name=\"body\" maxlength=\"4000\"></textarea></label><label>图片 <input type=\"file\" name=\"image\" accept=\"image/png,image/jpeg,image/webp\"></label><button type=\"submit\">发送</button></form>"));
     let heading = info["title"].as_str().unwrap_or("会话");
-    private(Html(super::shell::frame(heading, sidebar, &html)))
+    private(Html(super::shell::page(
+        heading,
+        &super::shell::rails("/collab"),
+        &[],
+        &[],
+        &format!(
+            "<div class=\"collab-body\">{sidebar}<div class=\"collab-main\">{html}</div></div>"
+        ),
+    )))
 }
 
 #[derive(Deserialize)]

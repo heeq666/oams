@@ -284,12 +284,19 @@ async fn rpc(
         .to_owned();
     let text = response.text().await.map_err(|_| ())?;
     let payload = if content_type.contains("text/event-stream") {
-        text.lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
-            .filter(|value| value.get("result").is_some() || value.get("error").is_some())
-            .next_back()
-            .ok_or(())?
+        let mut found = None;
+        for line in text.lines() {
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<Value>(data.trim()) else {
+                continue;
+            };
+            if value.get("result").is_some() || value.get("error").is_some() {
+                found = Some(value);
+            }
+        }
+        found.ok_or(())?
     } else {
         serde_json::from_str::<Value>(&text).map_err(|_| ())?
     };

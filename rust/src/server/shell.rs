@@ -1,54 +1,117 @@
-//! 网页外壳：顶栏、左侧导航与内容区的同一份框架。
+//! 网页外壳：顶栏（一级栏目）、底栏的开始面板（二级）、三级页签与动作区。
 //!
-//! 顶栏只放全站一级栏目；左栏放当前栏目的二级页面（部门页清单、协作会话）。
+//! 结构照搬 Python 的 base.html：顶栏只放一级栏目；「开始」面板里放当前一级下面的
+//! 二级项；底栏那排是当前二级项底下固定的三级页面，由调用方按权限算好传进来。
 
 use super::pages::escape_text;
 
-/// 外壳的一页：`title` 是页名，`sidebar` 是左栏 HTML（空则不画），`content` 是页面主体。
-pub fn frame(title: &str, sidebar: &str, content: &str) -> String {
-    let aside = if sidebar.is_empty() {
-        String::new()
-    } else {
-        format!("<aside class=\"shell-side\">{sidebar}</aside>")
-    };
+pub const NAV_SECTIONS: [(&str, &str); 2] = [("/departments", "部门应用"), ("/collab", "协作室")];
+
+/// 当前一级栏目下的二级导航。
+pub fn rails(current: &str) -> Vec<(String, String, bool)> {
+    [
+        ("/departments", "部门页面"),
+        ("/progress", "进度中心"),
+        ("/reviews", "页面审核"),
+        ("/apps", "连接 AI"),
+        ("/collab", "协作室"),
+    ]
+    .iter()
+    .map(|(href, label)| (href.to_string(), label.to_string(), *href == current))
+    .collect()
+}
+
+fn topbar() -> String {
+    let mut links = String::new();
+    for (href, label) in NAV_SECTIONS {
+        links.push_str(&format!("<a href=\"{href}\">{label}</a>"));
+    }
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css\"></head><body><header class=\"topbar\"><a class=\"brand\" href=\"/departments\">OAMS</a><nav><a href=\"/departments\">部门页面</a><a href=\"/progress\">进度</a><a href=\"/reviews\">审核</a><a href=\"/apps\">连接 AI</a><a href=\"/collab\">协作室</a></nav><form method=\"post\" action=\"/logout\" class=\"who\"><button class=\"shell-link\" type=\"submit\">退出</button></form></header><div class=\"shell-frame\">{aside}<main class=\"shell-main\">{content}</main></div></body></html>",
-        escape_text(title)
+        "<header class=\"topbar\"><a class=\"brand\" href=\"/departments\">OAMS</a><nav>{links}</nav><div class=\"who\"><form method=\"post\" action=\"/logout\" class=\"inline\"><button class=\"statusbar-action\" type=\"submit\">退出</button></form></div></header>"
     )
 }
 
-/// 把一页已有的 HTML（自带的 doctype 与 `<main>` 外壳）收进同一套顶栏。
-///
-/// 旧页面按自己的写法生成了整页，这里只取 `<main>` 里面的内容；取不到就原样放进去。
-pub fn upgrade(html: &str, title: &str) -> String {
-    let content = match (html.find("<main>"), html.rfind("</main>")) {
-        (Some(start), Some(end)) if end > start => &html[start + 6..end],
-        _ => html,
-    };
-    frame(title, "", content)
+fn start_panel(rails: &[(String, String, bool)]) -> String {
+    let mut items = String::new();
+    for (href, label, on) in rails {
+        let class = if *on { "start-item on" } else { "start-item" };
+        let current = if *on { " aria-current=\"page\"" } else { "" };
+        items.push_str(&format!(
+            "<a class=\"{class}\" href=\"{}\"{current}><span class=\"start-label\">{}</span></a>",
+            escape_text(href),
+            escape_text(label)
+        ));
+    }
+    format!(
+        "<nav class=\"start-panel\" id=\"start-panel\" aria-label=\"开始\" hidden>{items}</nav>"
+    )
 }
 
-/// 左栏里的一组链接，`(href, 文本, 是否当前)`。
-pub fn nav_list(heading: &str, items: &[(String, String, bool)]) -> String {
-    let mut html = format!(
-        "<section class=\"shell-side-group\"><h2>{}</h2><ul>",
-        escape_text(heading)
+fn statusbar(
+    rails: &[(String, String, bool)],
+    tabs: &[(String, String, bool)],
+    actions: &[(String, String)],
+) -> String {
+    let has_rails = rails.iter().any(|(_, _, _)| true);
+    let start = format!(
+        "<button type=\"button\" class=\"start-btn\" id=\"start-btn\" aria-controls=\"start-panel\" aria-expanded=\"false\" aria-haspopup=\"true\" aria-label=\"开始\" title=\"开始\"{}><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"4\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.6\"></rect><rect x=\"13\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.6\"></rect><rect x=\"4\" y=\"13\" width=\"7\" height=\"7\" rx=\"1.6\"></rect><rect x=\"13\" y=\"13\" width=\"7\" height=\"7\" rx=\"1.6\"></rect></svg></button>",
+        if has_rails { "" } else { " hidden" }
     );
-    for (href, label, current) in items {
-        if *current {
-            html.push_str(&format!(
-                "<li><a class=\"is-current\" href=\"{}\" aria-current=\"page\">{}</a></li>",
-                escape_text(href),
-                escape_text(label)
-            ));
+    let mut tab_links = String::new();
+    for (href, label, on) in tabs {
+        let class = if *on {
+            "statusbar-tab on"
         } else {
-            html.push_str(&format!(
-                "<li><a href=\"{}\">{}</a></li>",
+            "statusbar-tab"
+        };
+        let current = if *on { " aria-current=\"page\"" } else { "" };
+        tab_links.push_str(&format!(
+            "<a class=\"{class}\" href=\"{}\"{current}><span class=\"label\">{}</span></a>",
+            escape_text(href),
+            escape_text(label)
+        ));
+    }
+    let mut tail = String::new();
+    if !actions.is_empty() {
+        let mut links = String::new();
+        for (href, label) in actions {
+            links.push_str(&format!(
+                "<a class=\"statusbar-action\" href=\"{}\">{}</a>",
                 escape_text(href),
                 escape_text(label)
             ));
         }
+        tail = format!(
+            "<span class=\"statusbar-sep\" aria-hidden=\"true\"></span><div class=\"statusbar-actions\">{links}</div>"
+        );
     }
-    html.push_str("</ul></section>");
-    html
+    format!(
+        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"></div></div>"
+    )
+}
+
+/// 一整页：顶栏 + 开始面板 + 内容 + 底栏。
+pub fn page(
+    title: &str,
+    rails: &[(String, String, bool)],
+    tabs: &[(String, String, bool)],
+    actions: &[(String, String)],
+    content: &str,
+) -> String {
+    format!(
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css\"></head><body>{}<main class=\"page-body\">{content}</main>{}{}<script>(function(){{var b=document.getElementById('start-btn'),p=document.getElementById('start-panel');if(!b||!p)return;b.addEventListener('click',function(e){{e.stopPropagation();var open=p.hidden;p.hidden=!open;b.setAttribute('aria-expanded',open?'true':'false');}});document.addEventListener('click',function(){{p.hidden=true;b.setAttribute('aria-expanded','false');}});}})();</script></body></html>",
+        escape_text(title),
+        topbar(),
+        start_panel(rails),
+        statusbar(rails, tabs, actions)
+    )
+}
+
+/// 旧页面自带整页 HTML：取 `<main>` 里面的内容，套同一套外壳。
+pub fn upgrade(html: &str, title: &str, current: &str) -> String {
+    let content = match (html.find("<main>"), html.rfind("</main>")) {
+        (Some(start), Some(end)) if end > start => &html[start + 6..end],
+        _ => html,
+    };
+    page(title, &rails(current), &[], &[], content)
 }

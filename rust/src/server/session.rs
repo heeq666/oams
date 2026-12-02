@@ -102,6 +102,7 @@ fn form(invalid: bool, next: &str) -> Response {
          <button>登录</button></form></main></html>"
         ),
         "登录",
+        "",
     )))
 }
 

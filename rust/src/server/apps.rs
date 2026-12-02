@@ -418,6 +418,7 @@ pub(super) async fn connect_page(
                 body
             ),
             "连接应用",
+            "/apps",
         )),
     ))
 }
@@ -916,6 +917,7 @@ pub(super) async fn apps_page(
             }
         ),
         "连接 AI",
+        "/apps",
     )))
 }
 

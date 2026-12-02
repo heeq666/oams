@@ -136,7 +136,13 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
         }
         content.push_str("</ul>");
     }
-    private(Html(super::shell::frame("部门页面", "", &content)))
+    private(Html(super::shell::page(
+        "部门页面",
+        &super::shell::rails("/departments"),
+        &[],
+        &[],
+        &content,
+    )))
 }
 
 #[derive(Deserialize)]
@@ -2226,10 +2232,17 @@ pub(super) async fn published(
             } else {
                 ""
             };
-            let sidebar = shell_sidebar(&pool, token, &org, &page).await;
-            private(Html(super::shell::frame(
+            let tabs = shell_tabs(&pool, token, &org, &page).await;
+            let actions: Vec<(String, String)> = if can_write {
+                vec![(format!("/departments/{org}/new"), "＋ 新页面".to_owned())]
+            } else {
+                Vec::new()
+            };
+            private(Html(super::shell::page(
                 &name,
-                &sidebar,
+                &super::shell::rails("/departments"),
+                &tabs,
+                &actions,
                 &format!(
                     "<h1>{}</h1>{notice}<div class=\"wh-interface\"><div class=\"wh-interface-body\">{modules}</div></div>{}{}{}",
                     escape_text(&name),
@@ -5428,9 +5441,7 @@ fn render_lookup_box(params: &Value, context: &RenderContext<'_>) -> String {
     }
     let disabled = if context.form_active { "" } else { " disabled" };
     let enter = if context.form_active {
-        format!(
-            " onkeydown=\"if (event.key === 'Enter') {{ event.preventDefault(); this.parentNode.querySelector('.wh-lookup-go').click(); }}\""
-        )
+        " onkeydown=\"if (event.key === 'Enter') { event.preventDefault(); this.parentNode.querySelector('.wh-lookup-go').click(); }\"".to_owned()
     } else {
         String::new()
     };
@@ -6023,8 +6034,13 @@ async fn external_states(
     states
 }
 
-/// 左栏：这个部门里这个人能打开的发布页，当前那一页高亮。
-async fn shell_sidebar(pool: &PgPool, token: &str, org: &str, current: &str) -> String {
+/// 底栏那排三级页：这个部门里这个人能打开的发布页，当前那一页高亮。
+async fn shell_tabs(
+    pool: &PgPool,
+    token: &str,
+    org: &str,
+    current: &str,
+) -> Vec<(String, String, bool)> {
     let sql = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT} SELECT COALESCE(jsonb_agg(jsonb_build_array(i.interface_id::text, i.name) ORDER BY i.name), '[]')::text {PUBLISHED_SCOPE} AND i.org_unit_id = $2::text::uuid"
     );
@@ -6037,8 +6053,7 @@ async fn shell_sidebar(pool: &PgPool, token: &str, org: &str, current: &str) -> 
         .flatten()
         .and_then(|body| serde_json::from_str::<Vec<(String, String)>>(&body).ok())
         .unwrap_or_default();
-    let items: Vec<(String, String, bool)> = rows
-        .into_iter()
+    rows.into_iter()
         .map(|(id, name)| {
             (
                 format!("/departments/{org}/{id}"),
@@ -6046,8 +6061,7 @@ async fn shell_sidebar(pool: &PgPool, token: &str, org: &str, current: &str) -> 
                 id.eq_ignore_ascii_case(current),
             )
         })
-        .collect();
-    super::shell::nav_list("部门页面", &items)
+        .collect()
 }
 
 /// 模块树里有没有会产出记录、或需要填空的模块。
