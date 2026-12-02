@@ -5,12 +5,16 @@ use std::{env, net::SocketAddr, process::ExitCode, time::Duration};
 
 #[path = "../server/apps.rs"]
 mod apps;
+#[path = "../server/board.rs"]
+mod board;
 #[path = "../server/collab.rs"]
 mod collab;
 #[path = "../server/export.rs"]
 mod export;
 #[path = "../server/external.rs"]
 mod external;
+#[path = "../server/info.rs"]
+mod info;
 #[path = "../server/pages.rs"]
 mod pages;
 #[path = "../server/progress.rs"]
@@ -154,6 +158,15 @@ fn router(pool: PgPool) -> Router {
             }),
         )
         .route(
+            "/static/oams-roster.css",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../../../app/oams/static/oams-roster.css"),
+                )
+            }),
+        )
+        .route(
             "/static/oams-shell.css",
             get(|| async {
                 (
@@ -162,6 +175,10 @@ fn router(pool: PgPool) -> Router {
                 )
             }),
         )
+        .route("/board", get(board::board))
+        .route("/roster", get(info::roster))
+        .route("/settings/help", get(info::help))
+        .route("/connect-guide", get(info::guide))
         .route("/progress", get(progress::center))
         .route("/progress/{org}", get(progress::detail))
         .route(

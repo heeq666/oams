@@ -12,6 +12,7 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
     [
         ("/departments", "部门页面"),
         ("/progress", "进度中心"),
+        ("/board", "工作看板"),
         ("/reviews", "页面审核"),
         ("/apps", "连接 AI"),
         ("/collab", "协作室"),
@@ -86,7 +87,7 @@ fn statusbar(
         );
     }
     format!(
-        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"></div></div>"
+        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><a class=\"statusbar-roster\" href=\"/roster\"><span class=\"label\">花名册</span></a><a class=\"statusbar-roster\" href=\"/settings/help\"><span class=\"label\">使用文档</span></a></div></div>"
     )
 }
 
@@ -99,7 +100,7 @@ pub fn page(
     content: &str,
 ) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css\"></head><body>{}<main class=\"page-body\">{content}</main>{}{}<script>(function(){{var b=document.getElementById('start-btn'),p=document.getElementById('start-panel');if(!b||!p)return;b.addEventListener('click',function(e){{e.stopPropagation();var open=p.hidden;p.hidden=!open;b.setAttribute('aria-expanded',open?'true':'false');}});document.addEventListener('click',function(){{p.hidden=true;b.setAttribute('aria-expanded','false');}});}})();</script></body></html>",
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css\"></head><body>{}<main class=\"page-body\">{content}</main>{}{}<script>(function(){{var b=document.getElementById('start-btn'),p=document.getElementById('start-panel');if(!b||!p)return;b.addEventListener('click',function(e){{e.stopPropagation();var open=p.hidden;p.hidden=!open;b.setAttribute('aria-expanded',open?'true':'false');}});document.addEventListener('click',function(){{p.hidden=true;b.setAttribute('aria-expanded','false');}});}})();</script></body></html>",
         escape_text(title),
         topbar(),
         start_panel(rails),
