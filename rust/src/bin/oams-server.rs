@@ -67,6 +67,14 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
+        .route(
+            "/",
+            get(|| async { axum::response::Redirect::to("/departments") }),
+        )
+        .route(
+            "/favicon.ico",
+            get(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
         .route("/departments", get(pages::directory))
         .route("/pages/{org_code}/{slug}", get(pages::by_slug))
         .route("/v1/pages", get(pages::api_department_pages))
