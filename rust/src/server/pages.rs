@@ -1991,10 +1991,10 @@ pub(super) async fn published(
             FROM oams.interfaces current_page
             CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(current_page.descriptor->'metrics') = 'array'
                 THEN current_page.descriptor->'metrics' ELSE '[]'::jsonb END) WITH ORDINALITY AS bindings(binding, ordinal)
-            CROSS JOIN LATERAL (SELECT item AS field FROM jsonb_array_elements(
+            LEFT JOIN LATERAL (SELECT item AS field FROM jsonb_array_elements(
                 CASE WHEN jsonb_typeof(current_page.descriptor->'fields') = 'array'
                      THEN current_page.descriptor->'fields' ELSE '[]'::jsonb END) AS fields(item)
-                WHERE item->>'key' = binding->>'from_field' LIMIT 1) mapped
+                WHERE item->>'key' = binding->>'from_field' LIMIT 1) mapped ON true
             LEFT JOIN LATERAL (
                 SELECT CASE binding->>'agg'
                     WHEN 'count_distinct' THEN count(DISTINCT raw)::numeric
@@ -2009,6 +2009,7 @@ pub(super) async fn published(
                             WHEN 'title' THEN e.title WHEN 'status' THEN e.status
                             WHEN 'blocked_reason' THEN e.blocked_reason WHEN 'progress_value' THEN e.progress_value::text
                             WHEN 'note' THEN e.note WHEN 'evidence' THEN e.evidence
+                            WHEN 'amount' THEN e.extra->>'amount'
                         END, e.extra->>(field->>'map_to')) AS raw
                         FROM oams.interface_entries e JOIN oams.interfaces version ON version.interface_id = e.interface_id
                         WHERE binding->>'agg' <> 'count' AND version.org_unit_id = current_page.org_unit_id
@@ -2020,7 +2021,6 @@ pub(super) async fn published(
             WHERE current_page.interface_id = $3::text::uuid AND current_page.org_unit_id = $2::text::uuid
               AND binding->>'mode' = 'emit' AND binding->>'agg' IN ('count', 'count_distinct', 'sum', 'avg')
               AND jsonb_typeof(binding->'metric_key') = 'string' AND btrim(binding->>'metric_key') <> ''
-              AND field->>'map_to' IN ('title', 'status', 'blocked_reason', 'progress_value', 'note', 'evidence', 'amount')
         ), '[]'::jsonb)::text ELSE '[]' END FROM published p CROSS JOIN record_stats totals");
     type PublishedPage = (
         String,
@@ -2272,16 +2272,20 @@ fn render_metrics(metrics: &[PageMetric]) -> String {
         return String::new();
     }
     let mut html = String::from("<section><h2>页面指标</h2><dl>");
-    for PageMetric(_, label, unit, value) in metrics {
+    for PageMetric(metric_key, label, unit, value) in metrics {
         let suffix = if unit.is_empty() || value.is_none() {
             String::new()
         } else {
             format!(" {}", escape_text(unit))
         };
-        let value = value.as_deref().unwrap_or("—");
+        let value = match value.as_deref() {
+            Some(raw) => format_metric_value(metric_key, raw),
+            None => "—".to_owned(),
+        };
         html.push_str(&format!(
-            "<dt>{}</dt><dd>{value}{suffix}</dd>",
-            escape_text(label)
+            "<dt>{}</dt><dd>{}</dd>",
+            escape_text(label),
+            escape_text(&format!("{value}{suffix}"))
         ));
     }
     html.push_str("</dl></section>");
@@ -2776,10 +2780,14 @@ fn render_metric_module(kind: &str, params: &Value, context: &RenderContext<'_>)
                 escape_text(unit)
             )
         };
+        let shown = match value.as_deref() {
+            Some(raw) => format_metric_value(key, raw),
+            None => "—".to_owned(),
+        };
         Some(format!(
             "<span class=\"wh-metric-label\">{}</span><span class=\"wh-metric-line\"><span class=\"wh-metric-value\">{}</span>{unit}</span>",
             escape_text(label),
-            escape_text(value.as_deref().unwrap_or("—"))
+            escape_text(&shown)
         ))
     };
     if kind == "metric_card" {
@@ -4159,9 +4167,15 @@ async fn load_records(
         .map(
             |(entry_id, reporter_by, reporter, reported_at, title, word, values)| {
                 let parsed = serde_json::from_str::<Value>(&values).unwrap_or(Value::Null);
+                let status_key = fields
+                    .iter()
+                    .find(|field| field["map_to"].as_str() == Some("status"))
+                    .and_then(|field| field["key"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
                 let cells = record_cells(&parsed, &shown_keys, &labels, &by_key, choices)
                     .into_iter()
-                    .filter(|(_, _, text)| !text.is_empty())
+                    .filter(|(key, _, text)| !text.is_empty() && *key != status_key)
                     .collect();
                 let buttons = actions
                     .iter()
@@ -6507,6 +6521,39 @@ fn civil_days(text: &str) -> Option<i64> {
     Some(era * 146097 + doe - 719468)
 }
 
+/// 指标值按 Python 的 `format_metric` 念：整数带千分位，`.roi` 两位小数，
+/// `.gmv` 记成万元；单位由调用方另画（卡片里的单位是单独一个元素）。
+fn format_metric_value(key: &str, raw: &str) -> String {
+    let Ok(number) = raw.trim().replace(',', "").parse::<f64>() else {
+        return raw.to_owned();
+    };
+    if !number.is_finite() {
+        return raw.to_owned();
+    }
+    let round2 = |value: f64| {
+        if value >= 0.0 {
+            (value * 100.0 + 0.5).floor() / 100.0
+        } else {
+            (value * 100.0 - 0.5).ceil() / 100.0
+        }
+    };
+    if key.ends_with(".roi") {
+        return format!("{:.2}", round2(number));
+    }
+    if key.ends_with(".gmv") {
+        return format!(
+            "¥{} 万",
+            group_thousands(&format!("{:.2}", number / 10000.0))
+        );
+    }
+    let rounded = if number >= 0.0 {
+        (number + 0.5).floor()
+    } else {
+        (number - 0.5).ceil()
+    };
+    group_thousands(&format!("{rounded:.0}"))
+}
+
 /// 指标数字的写法：整数不带小数，非整数两位，比例带 %，元过万写成「万」。
 fn format_number(raw: &str, unit: &str) -> String {
     let Ok(number) = raw.trim().replace(',', "").parse::<f64>() else {
@@ -7065,6 +7112,24 @@ mod tests {
             Some(&false)
         );
         assert!(results.contains_key("https://example.com/"));
+    }
+
+    #[test]
+    fn metric_values_read_like_the_python_formatter() {
+        assert_eq!(
+            super::format_metric_value("dept.FIN.count", "2000"),
+            "2,000"
+        );
+        assert_eq!(
+            super::format_metric_value("dept.FIN.money", "1234.5"),
+            "1,235"
+        );
+        assert_eq!(super::format_metric_value("dept.FIN.roi", "5.1751"), "5.18");
+        assert_eq!(
+            super::format_metric_value("dept.FIN.gmv", "17458700"),
+            "¥1,745.87 万"
+        );
+        assert_eq!(super::format_metric_value("dept.FIN.money", "abc"), "abc");
     }
 
     #[test]
