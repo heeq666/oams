@@ -46,6 +46,18 @@ $env:PYTHONUTF8 = '1'
 
 脚本使用临时数据目录和回环端口，不使用现有 PostgreSQL 实例。正式服务账户、试用站备份副本及跨 PostgreSQL 大版本恢复仍需单独演练。
 
+## 部署演练（2026-12-02）
+
+用试用站的**备份副本**做了三件事，线上库、线上服务配置和反向代理一处未改。
+
+1. **备份副本**：在试用站主机上以建库属主导出 `oams_win_test`（`pg_dump -Fc`，0.2 MB，472 条目录项），同时复制附件目录。源库当时是 4 个部门、4 位成员、48 条授权、0 个页面、附件为空。
+2. **低权限服务账户**：新建本地账户 `oams-svc`（非管理员、密码不过期），只给 `D:\oams\app` 读执行、`D:\oams\data` 修改、启动脚本只读；用 NSSM 注册 Windows 服务 `OAMSRustDeploy`（开机自启、崩溃自动重启、日志轮转），服务账户就是 `oams-svc`。
+3. **副本上跑通**：在新 PostgreSQL 16 集群（端口 55474）恢复备份，Rust 发布版（7.9 MB）以运行时角色连上，验证了 `/health/ready`、登录页、会话进入 `/departments`、发布页渲染、提交一条记录并留下审计。随后用同一份备份恢复到 PostgreSQL **17.6**（端口 55475），同样跑通登录、读页、写记录，验证完即撤掉 PG17 实例与第二个服务。
+
+服务账户与副本库现在仍在：`OAMSRustDeploy` 监听 `127.0.0.1:19090`，副本库任务 `OAMS-DeployDrill-Postgres` 监听 55474，备份在 `D:\oams-backup-drill\<时间戳>`。回退只需停掉这个服务，Python 的 `OAMS-Test-27aa070-Web` 与 `OAMS-Test-27aa070-Postgres` 从未改动。
+
+**正式切换仍未做**，原因不是部署不通，而是功能未齐：审批预览里的数据模块、协作侧栏与通讯录、现有网页外壳还由 Python 提供；反向代理到 18947 的端口映射、TLS 与账户中心回调也要一并安排。切换应在一次变更窗口里完成，并保留上面的回退路径。
+
 ## Verified run (2026-10-09)
 
 This runbook was executed end to end for the first time on 2026-10-09. `status: preparation only` above is now stale; the database half of this document is proven. What is still unproven is listed at the end of this section.
