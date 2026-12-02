@@ -183,7 +183,7 @@ fn router(pool: PgPool) -> Router {
             get(|| async {
                 (
                     [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../../../app/oams/static/oams-shell.css"),
+                    include_str!("../../static/oams-shell.css"),
                 )
             }),
         )

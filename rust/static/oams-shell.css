@@ -1,0 +1,273 @@
+/* OAMS 外壳样式（Rust 版）。
+   只保留这一套标记需要的部分：顶栏、底栏（开始面板 + 三级页签 + 动作区）、
+   内容区与通用表单/表格。模块、协作室、花名册各有自己的样式表。 */
+
+:root {
+  --bg: #fafafa;
+  --card: #ffffff;
+  --ink: #0a0a0a;
+  --muted: #737373;
+  --line: #e5e5e5;
+  --subtle: #f5f5f5;
+  --accent: #171717;
+  --on-accent: #fafafa;
+  --accent-hover: #404040;
+  --done: #16a34a;
+  --blocked: #dc2626;
+  --decision: #d97706;
+  --info: #2563eb;
+  --statusbar-h: 48px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  padding-bottom: calc(var(--statusbar-h) + 16px);
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.55 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+
+a { color: var(--ink); }
+a:hover { color: var(--accent-hover); }
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---- 顶栏：一级栏目 ---------------------------------------------------- */
+header.topbar {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 12px 24px;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+header.topbar .brand {
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--on-accent);
+  text-decoration: none;
+}
+header.topbar nav {
+  display: flex;
+  gap: 16px;
+  flex: 1;
+}
+header.topbar a {
+  color: var(--on-accent);
+  text-decoration: none;
+  opacity: .85;
+}
+header.topbar a:hover { opacity: 1; }
+header.topbar .who { margin: 0; }
+header.topbar .who button {
+  background: transparent;
+  color: var(--on-accent);
+  border: 1px solid rgba(255, 255, 255, .45);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font: inherit;
+  cursor: pointer;
+}
+header.topbar .who button:hover { border-color: var(--on-accent); }
+
+/* ---- 内容区 ------------------------------------------------------------ */
+main.page-body {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px 24px 48px;
+}
+main.page-body h1 { font-size: 22px; margin: 0 0 6px; }
+main.page-body h2 { font-size: 17px; margin: 20px 0 10px; }
+main.page-body .sub { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
+main.page-body .pagehead { margin-bottom: 12px; }
+main.page-body .card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  margin: 0 0 16px;
+}
+main.page-body .inline { display: inline; }
+main.page-body .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+/* ---- 表单控件：页面里直接用 input/select/textarea ---------------------- */
+main.page-body label { display: block; margin: 10px 0; font-size: 14px; }
+main.page-body input,
+main.page-body select,
+main.page-body textarea {
+  display: block;
+  margin-top: 4px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  min-width: 240px;
+  max-width: 100%;
+}
+main.page-body textarea { width: 100%; min-height: 88px; }
+main.page-body button {
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 0;
+  border-radius: 999px;
+  padding: 8px 16px;
+  font: inherit;
+  cursor: pointer;
+}
+main.page-body button:hover { background: var(--accent-hover); }
+
+/* 表格：外框与行线；窄屏靠 data-label 回显字段名（模块表格同一口径）。 */
+main.page-body table.wh-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+main.page-body table.wh-table th,
+main.page-body table.wh-table td {
+  text-align: left;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+main.page-body table.wh-table th { background: var(--subtle); font-weight: 600; font-size: 13px; }
+main.page-body table.wh-table tr:last-child td { border-bottom: 0; }
+
+/* ---- 底栏：开始面板、三级页签、动作区 ---------------------------------- */
+.start-panel {
+  position: fixed;
+  left: 12px;
+  bottom: calc(var(--statusbar-h) + 8px);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 180px;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .16);
+}
+.start-panel[hidden] { display: none; }
+.start-item {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 8px;
+  text-decoration: none;
+  color: var(--ink);
+  font-size: 14px;
+}
+.start-item:hover { background: var(--subtle); }
+.start-item.on { background: var(--accent); color: var(--on-accent); }
+
+.statusbar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 30;
+  height: var(--statusbar-h);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+}
+.start-btn {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+.start-btn:hover { background: var(--subtle); }
+.start-btn svg { width: 18px; height: 18px; }
+
+.statusbar-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+}
+.statusbar-tabs::-webkit-scrollbar { display: none; }
+.statusbar-tab {
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 999px;
+  text-decoration: none;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.statusbar-tab:hover { background: var(--subtle); color: var(--ink); }
+.statusbar-tab.on { background: var(--accent); color: var(--on-accent); }
+
+.statusbar-sep {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  background: var(--line);
+}
+.statusbar-actions { display: flex; align-items: center; gap: 6px; }
+.statusbar-action {
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  text-decoration: none;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.statusbar-action:hover { background: var(--subtle); }
+.statusbar-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.statusbar-roster {
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  text-decoration: none;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.statusbar-roster:hover { background: var(--subtle); color: var(--ink); }
+
+/* 老页面（审核、进度、连接 AI、登录）取出的内容里用到的两三个类。 */
+.card + .card { margin-top: 16px; }
+.meta { color: var(--muted); font-size: 13px; }
+
+@media (max-width: 760px) {
+  header.topbar { flex-wrap: wrap; gap: 12px; padding: 10px 16px; }
+  header.topbar nav { order: 3; width: 100%; }
+  main.page-body { padding: 16px 16px 40px; }
+  main.page-body input,
+  main.page-body select,
+  main.page-body textarea { min-width: 0; width: 100%; }
+  .statusbar-tab { max-width: 140px; }
+}
