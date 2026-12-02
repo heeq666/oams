@@ -9,6 +9,8 @@ mod apps;
 mod collab;
 #[path = "../server/export.rs"]
 mod export;
+#[path = "../server/external.rs"]
+mod external;
 #[path = "../server/pages.rs"]
 mod pages;
 #[path = "../server/progress.rs"]
@@ -136,6 +138,18 @@ fn router(pool: PgPool) -> Router {
                 (
                     [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
                     include_str!("../../../app/oams/static/oams-collab.css"),
+                )
+            }),
+        )
+        .route(
+            "/static/vendor/htmx.min.js",
+            get(|| async {
+                (
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/javascript; charset=utf-8",
+                    )],
+                    include_str!("../../../app/oams/static/vendor/htmx.min.js"),
                 )
             }),
         )

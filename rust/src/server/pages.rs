@@ -2066,6 +2066,22 @@ pub(super) async fn published(
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
             let values = load_page_values(&pool, &page, &descriptor).await;
+            let lookup_result = match params.get("lookup") {
+                Some(query) => load_lookup(&pool, &page, &descriptor, query).await,
+                None => String::new(),
+            };
+            // 查件框的局部刷新：只把结果那一块交回去，整页不动。
+            if headers
+                .get("hx-request")
+                .and_then(|value| value.to_str().ok())
+                == Some("true")
+            {
+                return private(Html(if lookup_result.is_empty() {
+                    "<p class=\"wh-empty\">输入单号后在这里看结果。</p>".to_owned()
+                } else {
+                    lookup_result
+                }));
+            }
             let prefill =
                 |key: &str| escape_text(values.get(key).map(String::as_str).unwrap_or(""));
             let extra_inputs = has_extra_inputs(&descriptor);
@@ -2151,10 +2167,7 @@ pub(super) async fn published(
                 .unwrap_or(false);
             let notices = load_notices(&pool, &page, &descriptor, &member, show_mine).await;
             let activities = load_activities(&pool, &page).await;
-            let lookup_result = match params.get("lookup") {
-                Some(query) => load_lookup(&pool, &page, &descriptor, query).await,
-                None => String::new(),
-            };
+            let external = external_states(&pool, &page, &descriptor, &params).await;
             let host = headers
                 .get("host")
                 .and_then(|value| value.to_str().ok())
@@ -2188,6 +2201,7 @@ pub(super) async fn published(
                 lookup_result,
                 activities,
                 embeds,
+                external,
             };
             let modules = render_modules(
                 descriptor["modules"].as_array().map_or(&[], Vec::as_slice),
@@ -2509,6 +2523,7 @@ struct RenderContext<'a> {
     lookup_result: String,
     activities: Vec<(String, String, String)>,
     embeds: HashMap<String, bool>,
+    external: HashMap<String, Value>,
 }
 
 type StatusGroup = (Option<String>, Option<String>, u64);
@@ -2701,7 +2716,7 @@ fn render_modules(
             "image_block" => render_image_block(params, context),
             "evidence_gallery" => render_evidence_gallery(params, context),
             "lookup_box" => render_lookup_box(params, context),
-            "external_lookup" => render_external_lookup(params),
+            "external_lookup" => render_external_lookup(node, context),
             "activity_feed" => render_activity_feed(params, context),
             "blocker_list" => render_blocker_list(params, context),
             "metric_input" => render_metric_input(params, context),
@@ -5412,11 +5427,23 @@ fn render_lookup_box(params: &Value, context: &RenderContext<'_>) -> String {
         ));
     }
     let disabled = if context.form_active { "" } else { " disabled" };
+    let enter = if context.form_active {
+        format!(
+            " onkeydown=\"if (event.key === 'Enter') {{ event.preventDefault(); this.parentNode.querySelector('.wh-lookup-go').click(); }}\""
+        )
+    } else {
+        String::new()
+    };
+    let go = if context.form_active {
+        format!(
+            " hx-get=\"?\" hx-target=\"#{uid}-result\" hx-swap=\"innerHTML\" hx-include=\"#{uid}-input\" hx-trigger=\"click\" onclick=\"if (!document.getElementById('{uid}-input').value.trim()) event.stopImmediatePropagation();\""
+        )
+    } else {
+        String::new()
+    };
+    let label = escape_text(label);
     html.push_str(&format!(
-        "<form class=\"wh-lookup-form\" method=\"get\" action=\"{}\"><label class=\"wh-field-label\" for=\"{uid}-input\">{}</label><div class=\"wh-lookup-line\"><input class=\"wh-input\" id=\"{uid}-input\" name=\"lookup\" type=\"search\" placeholder=\"输入{}\" autocomplete=\"off\"{disabled}><button class=\"wh-lookup-go\" type=\"submit\"{disabled}>查询</button></div></form><div class=\"wh-lookup-result\" id=\"{uid}-result\" aria-live=\"polite\">{}</div></section>",
-        escape_text(context.path),
-        escape_text(label),
-        escape_text(label),
+        "<div class=\"wh-lookup-form\"><label class=\"wh-field-label\" for=\"{uid}-input\">{label}</label><div class=\"wh-lookup-line\"><input class=\"wh-input\" id=\"{uid}-input\" name=\"lookup\" type=\"search\" placeholder=\"输入{label}\" autocomplete=\"off\"{enter}{disabled}><button class=\"wh-lookup-go\" type=\"button\"{go}{disabled}>查询</button></div><div class=\"wh-lookup-result\" id=\"{uid}-result\" aria-live=\"polite\">{}</div></div></section>",
         if context.lookup_result.is_empty() {
             "<p class=\"wh-empty\">输入单号后在这里看结果。</p>".to_owned()
         } else {
@@ -5426,9 +5453,81 @@ fn render_lookup_box(params: &Value, context: &RenderContext<'_>) -> String {
     html
 }
 
-/// 外部查询：Rust 侧还没有登记来源，按「未开放」画，与 Python 同一条判据。
-fn render_external_lookup(_params: &Value) -> String {
-    "<section class=\"wh-m wh-display wh-lookup-box\" data-type=\"external_lookup\"><p class=\"wh-empty\">当前页面未开放查询。</p></section>".to_owned()
+/// 外部查询：按登记来源的状态画表单或结果，未登记就按「未开放」。
+fn render_external_lookup(node: &Value, context: &RenderContext<'_>) -> String {
+    let params = &node["params"];
+    let key = node["key"].as_str().unwrap_or_default().to_owned();
+    let state = context
+        .external
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| json!({"state": "disabled"}));
+    let status = state["state"].as_str().unwrap_or("disabled");
+    let label = params["label"]
+        .as_str()
+        .filter(|label| !label.is_empty())
+        .unwrap_or("关键词");
+    let mut html = String::from(
+        "<section class=\"wh-m wh-display wh-lookup-box\" data-type=\"external_lookup\">",
+    );
+    if matches!(
+        status,
+        "idle" | "ready" | "empty" | "invalid" | "unavailable"
+    ) {
+        let query = escape_text(state["query"].as_str().unwrap_or_default());
+        let tab = if context.tab.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<input type=\"hidden\" name=\"tab\" value=\"{}\">",
+                escape_text(context.tab)
+            )
+        };
+        html.push_str(&format!(
+            "<form method=\"get\" class=\"wh-lookup-form\"><input type=\"hidden\" name=\"source_block\" value=\"{key}\">{tab}<label class=\"wh-field-label\">{}</label><div class=\"wh-lookup-line\"><input class=\"wh-input\" type=\"search\" name=\"source_q\" required maxlength=\"100\" value=\"{query}\"><button class=\"wh-lookup-go\" type=\"submit\">查询</button></div></form>",
+            escape_text(label)
+        ));
+    }
+    match status {
+        "ready" => {
+            for row in state["rows"].as_array().into_iter().flatten() {
+                let title = escape_text(row["title"].as_str().unwrap_or_default());
+                let code = row["code"].as_str().unwrap_or_default();
+                html.push_str(&format!(
+                    "<article class=\"wh-lookup-hit\"><h3 class=\"wh-module-title\">{title}</h3>"
+                ));
+                if !code.is_empty() && code != row["title"].as_str().unwrap_or_default() {
+                    html.push_str(&format!("<p class=\"wh-meta\">{}</p>", escape_text(code)));
+                }
+                for section in row["sections"].as_array().into_iter().flatten() {
+                    html.push_str(&format!(
+                        "<section><h4 class=\"wh-module-title\">{}</h4><dl class=\"wh-lookup-fields\">",
+                        escape_text(section["label"].as_str().unwrap_or_default())
+                    ));
+                    for field in section["fields"].as_array().into_iter().flatten() {
+                        let kind = field["kind"].as_str().unwrap_or("text");
+                        let shown = match field["value"].as_str() {
+                            Some(value) => escape_text(value),
+                            None if kind == "number" => "暂无数据".to_owned(),
+                            None => "—".to_owned(),
+                        };
+                        html.push_str(&format!(
+                            "<div class=\"wh-lookup-line\"><dt>{}</dt><dd>{shown}</dd></div>",
+                            escape_text(field["label"].as_str().unwrap_or_default())
+                        ));
+                    }
+                    html.push_str("</dl></section>");
+                }
+                html.push_str("</article>");
+            }
+        }
+        "empty" => html.push_str("<p class=\"wh-empty\">未找到匹配结果。</p>"),
+        "invalid" => html.push_str("<p class=\"wh-empty\">请输入不超过 100 字的关键词。</p>"),
+        "unavailable" => html.push_str("<p class=\"wh-empty\">暂时无法查询，请稍后重试。</p>"),
+        _ => html.push_str("<p class=\"wh-empty\">当前页面未开放查询。</p>"),
+    }
+    html.push_str("</section>");
+    html
 }
 
 fn render_activity_feed(params: &Value, context: &RenderContext<'_>) -> String {
@@ -5850,6 +5949,80 @@ fn render_evidence_gallery(params: &Value, context: &RenderContext<'_>) -> Strin
     html
 }
 
+/// 外部查询每个块的状态：来源是否登记、这张页在不在白名单、这次选了哪一块。
+async fn external_states(
+    pool: &PgPool,
+    page: &str,
+    descriptor: &Value,
+    params: &HashMap<String, String>,
+) -> HashMap<String, Value> {
+    let mut nodes: Vec<&Value> = Vec::new();
+    let mut pending: Vec<&Value> = descriptor["modules"]
+        .as_array()
+        .map(|items| items.iter().collect())
+        .unwrap_or_default();
+    while let Some(node) = pending.pop() {
+        if node["type"].as_str() == Some("external_lookup") {
+            nodes.push(node);
+        }
+        if let Some(children) = node["children"].as_array() {
+            pending.extend(children.iter());
+        }
+    }
+    if nodes.is_empty() {
+        return HashMap::new();
+    }
+    let address: Option<(String, String)> = sqlx::query_as(
+        "SELECT o.org_code, i.slug FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id) WHERE i.interface_id = $1::text::uuid",
+    )
+    .bind(page)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let address = address.map(|(code, slug)| format!("{code}/{slug}"));
+    let registry = super::external::load();
+    let selected = params.get("source_block").map(String::as_str);
+    let query = params.get("source_q").map(String::as_str).unwrap_or("");
+    let mut states = HashMap::new();
+    for node in nodes {
+        let key = node["key"].as_str().unwrap_or_default().to_owned();
+        let settings = &node["params"];
+        let Some(source) = settings["source"]
+            .as_str()
+            .and_then(|name| registry.get(name))
+        else {
+            states.insert(key, json!({"state": "disabled"}));
+            continue;
+        };
+        let sections: Vec<String> = settings["sections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|section| source.sections.contains_key(*section))
+            .map(str::to_owned)
+            .collect();
+        let listed = address
+            .as_deref()
+            .is_some_and(|address| source.pages.iter().any(|page| page == address));
+        if !listed
+            || sections.is_empty()
+            || sections.len() != settings["sections"].as_array().map(Vec::len).unwrap_or(0)
+        {
+            states.insert(key, json!({"state": "disabled"}));
+            continue;
+        }
+        if selected == Some(key.as_str()) {
+            let state = super::external::search(source, query, &sections).await;
+            states.insert(key, state);
+        } else {
+            states.insert(key, json!({"state": "idle", "query": ""}));
+        }
+    }
+    states
+}
+
 /// 左栏：这个部门里这个人能打开的发布页，当前那一页高亮。
 async fn shell_sidebar(pool: &PgPool, token: &str, org: &str, current: &str) -> String {
     let sql = format!(
@@ -6003,7 +6176,8 @@ async fn load_lookup(pool: &PgPool, page_id: &str, descriptor: &Value, query: &s
         Some(target @ ("title" | "blocked_reason" | "note" | "evidence")) => format!("e.{target}"),
         Some("status") => "e.status".to_owned(),
         Some("progress_value") => "e.progress_value::text".to_owned(),
-        _ => "e.extra->>$2".to_owned(),
+        // 没有标准列的字段存在 extra 里：键走参数，值跟查询词比。
+        _ => "e.extra->>$4".to_owned(),
     };
     let sql = format!(
         "SELECT e.entry_id::text, e.interface_id::text,
@@ -6022,10 +6196,12 @@ async fn load_lookup(pool: &PgPool, page_id: &str, descriptor: &Value, query: &s
     )
     .replace("PAGE_SCOPE", PAGE_SCOPE);
     let fields_json = serde_json::to_string(&fields).unwrap_or_else(|_| "[]".to_owned());
+    let field_key = key["key"].as_str().unwrap_or_default().to_owned();
     let rows: Vec<(String, String, String)> = sqlx::query_as(&sql)
         .bind(page_id)
         .bind(&text)
         .bind(&fields_json)
+        .bind(&field_key)
         .fetch_all(pool)
         .await
         .unwrap_or_default();

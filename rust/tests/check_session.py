@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import http.client
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 import re
 import secrets
@@ -31,12 +32,69 @@ import psycopg
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def request(address, method, path, *, form=None, cookie=None, fetch_site=None, bearer=None, payload=None, image=None, accept=None):
+class MockMcp:
+    """本地模拟一个 streamable HTTP 的 MCP 来源，只回答初始化与一次工具调用。"""
+
+    def __init__(self):
+        body = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                method = payload.get("method")
+                if method == "initialize":
+                    self.reply({
+                        "jsonrpc": "2.0", "id": payload.get("id"),
+                        "result": {"protocolVersion": "2025-06-18", "capabilities": {},
+                                   "serverInfo": {"name": "mock", "version": "1"}},
+                    })
+                elif method == "notifications/initialized":
+                    self.send_response(204)
+                    self.end_headers()
+                elif method == "tools/call":
+                    arguments = payload.get("params", {}).get("arguments", {})
+                    query = arguments.get("q", "")
+                    items = ([{"title": "命中A", "code": "A1", "sales": 1280}]
+                             if query == "abc" else [])
+                    self.reply({
+                        "jsonrpc": "2.0", "id": payload.get("id"),
+                        "result": {"structuredContent": {"items": items},
+                                   "content": [{"type": "text",
+                                                "text": json.dumps({"items": items})}]},
+                    })
+                else:
+                    self.reply({"jsonrpc": "2.0", "id": payload.get("id"),
+                                "error": {"code": -32601, "message": "no such method"}})
+
+            def reply(self, body):
+                data = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/mcp"
+
+    def close(self):
+        self.server.shutdown()
+
+
+def request(address, method, path, *, form=None, cookie=None, fetch_site=None, bearer=None, payload=None, image=None, accept=None, hx=False):
     connection = http.client.HTTPConnection(address, timeout=5)
     try:
         headers = {"Cookie": cookie} if cookie else {}
         if accept:
             headers["Accept"] = accept
+        if hx:
+            headers["HX-Request"] = "true"
         if bearer is not None:
             headers["Authorization"] = f"Bearer {bearer}"
         if fetch_site is not None:
@@ -457,7 +515,7 @@ def verify(db, address, member, uploads):
                 {"key": "lookup", "type": "lookup_box", "params": {
                     "key_field": "order_no", "label": "单号"}},
                 {"key": "ext", "type": "external_lookup", "params": {
-                    "source": "demo", "label": "关键词"}},
+                    "source": "demo", "label": "关键词", "sections": ["main"]}},
                 {"key": "feed", "type": "activity_feed", "params": {"limit": 5}},
                 {"key": "blockers", "type": "blocker_list", "params": {"title": "阻塞"}},
                 {"key": "metric", "type": "metric_input", "params": {
@@ -506,7 +564,7 @@ def verify(db, address, member, uploads):
     assert 'name="items.0.name"' in blocks_html and 'value="螺丝"' in blocks_html
     assert 'name="amount@0"' in blocks_html and 'value="1500"' in blocks_html
     assert "立项" in blocks_html and "wh-dot-done" in blocks_html
-    assert "当前页面未开放查询。" in blocks_html
+    assert 'name="source_q"' in blocks_html
     assert "还没有动态。" in blocks_html
     assert 'name="blocked_reason"' in blocks_html and 'name="needs_decision"' in blocks_html
     assert 'name="metric_value"' in blocks_html
@@ -516,11 +574,21 @@ def verify(db, address, member, uploads):
     assert 'class="wh-embed-frame" src="https://example.com/embed"' in blocks_html
     assert "外部系统" in blocks_html and "嵌入地址要以 https:// 开头" in blocks_html
     assert "还没有排行数据。" in blocks_html
+    hit = request(address, "GET", blocks_path + "?source_block=ext&source_q=abc", cookie=cookie)[2].decode()
+    assert "命中A" in hit and "1280" in hit and "销售额" in hit
+    long_q = "x" * 101
+    invalid = request(address, "GET", blocks_path + "?source_block=ext&source_q=" + long_q,
+                      cookie=cookie)[2].decode()
+    assert "请输入不超过 100 字的关键词。" in invalid
     assert '<span class="wh-metric-value">1</span>' in blocks_html
     hit_html = request(address, "GET", blocks_path + "?lookup=A-100", cookie=cookie)[2].decode()
     assert "A-100" in hit_html and "1500" in hit_html
     miss_html = request(address, "GET", blocks_path + "?lookup=Z-999", cookie=cookie)[2].decode()
     assert "本页没有该单号。此查询仅限当前页面。" in miss_html
+    status, _, fragment = request(address, "GET", blocks_path + "?lookup=A-100", cookie=cookie, hx=True)
+    fragment = fragment.decode()
+    assert status == 200 and "A-100" in fragment and "class=\"topbar\"" not in fragment, (status, fragment[:300])
+    assert fragment.startswith("<div class=\"wh-lookup-hit\"")
     # 换成第二版：同一个页面重新发布后，指标与状态分布要把上一版的记录一起算。
     db.execute("UPDATE oams.interfaces SET status = 'archived' WHERE interface_id = %s", (blocks_page,))
     blocks_v2 = db.execute(
@@ -1971,9 +2039,22 @@ def main(pg_bin, server_path, legacy_schema=None):
             port_socket.bind(("127.0.0.1", 0))
             port = port_socket.getsockname()[1]
         db_url = f"postgresql://postgres@127.0.0.1:{port}/postgres"
+        mock = MockMcp()
         env = os.environ | {"OAMS_DATABASE_URL": db_url, "OAMS_RUNTIME_DATABASE_URL": "",
                             "OAMS_RUST_BIND": "127.0.0.1:0", "OAMS_DEV_AUTOLOGIN": "",
-                            "OAMS_UPLOAD_DIR": str(uploads)}
+                            "OAMS_UPLOAD_DIR": str(uploads),
+                            "OAMS_EXTERNAL_SOURCES": json.dumps({
+                                "demo": {
+                                    "endpoint": mock.url,
+                                    "tool": "lookup",
+                                    "pages": ["DEMO/blocks-example"],
+                                    "title_key": "title",
+                                    "identifier_key": "code",
+                                    "sections": {"main": {
+                                        "label": "指标",
+                                        "columns": [{"key": "sales", "label": "销售额"}]}},
+                                }
+                            })}
         cli = [sys.executable, "-m", "oams.cli"]
         pg_options = f"-h 127.0.0.1 -p {port}"
         if os.name != "nt":
