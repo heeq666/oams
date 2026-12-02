@@ -179,6 +179,60 @@ fn router(pool: PgPool) -> Router {
             }),
         )
         .route(
+            "/static/brand/logo.png",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "image/png")],
+                    include_bytes!("../../../app/oams/static/brand/logo.png").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/static/brand/logo-login.png",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "image/png")],
+                    include_bytes!("../../../app/oams/static/brand/logo-login.png").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/static/wh-popover.js",
+            get(|| async {
+                (
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/javascript; charset=utf-8",
+                    )],
+                    include_str!("../../../app/oams/static/wh-popover.js"),
+                )
+            }),
+        )
+        .route(
+            "/static/wh-select.js",
+            get(|| async {
+                (
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/javascript; charset=utf-8",
+                    )],
+                    include_str!("../../../app/oams/static/wh-select.js"),
+                )
+            }),
+        )
+        .route(
+            "/static/oams-table.js",
+            get(|| async {
+                (
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/javascript; charset=utf-8",
+                    )],
+                    include_str!("../../../app/oams/static/oams-table.js"),
+                )
+            }),
+        )
+        .route(
             "/static/oams-shell.css",
             get(|| async {
                 (

@@ -1,11 +1,17 @@
-//! 网页外壳：顶栏（一级栏目）、底栏的开始面板（二级）、三级页签与动作区。
+//! 网页外壳：顶栏（浮动胶囊）、底栏开始面板与三级页签、账号菜单。
 //!
-//! 结构照搬 Python 的 base.html：顶栏只放一级栏目；「开始」面板里放当前一级下面的
-//! 二级项；底栏那排是当前二级项底下固定的三级页面，由调用方按权限算好传进来。
+//! 结构与 Python 的 base.html 一致：顶栏只放一级栏目，开始面板里是当前栏目下的
+//! 二级项，底栏那排是当前二级项底下固定的三级页面；浮层交给 wh-popover.js。
 
 use super::pages::escape_text;
 
-pub const NAV_SECTIONS: [(&str, &str); 2] = [("/departments", "部门应用"), ("/collab", "协作室")];
+/// 顶栏一级栏目 `(href, 文本, 归属前缀)`。
+const NAV_SECTIONS: [(&str, &str, &str); 4] = [
+    ("/departments", "部门页面", "/departments"),
+    ("/progress", "进度", "/progress"),
+    ("/reviews", "审核", "/reviews"),
+    ("/settings", "设置", "/settings"),
+];
 
 /// 当前一级栏目下的二级导航。
 pub fn rails(current: &str) -> Vec<(String, String, bool)> {
@@ -16,9 +22,9 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         ("/reviews", "页面审核"),
         ("/apps", "连接 AI"),
         ("/collab", "协作室"),
-        ("/admin/work-items", "工作项"),
         ("/admin/members", "成员"),
         ("/admin/positions", "岗位"),
+        ("/admin/work-items", "工作项"),
         ("/admin/grants", "成员与权限"),
         ("/admin/audit", "审计"),
         ("/settings", "设置"),
@@ -29,13 +35,21 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
     .collect()
 }
 
-fn topbar() -> String {
+fn topbar(current: &str) -> String {
     let mut links = String::new();
-    for (href, label) in NAV_SECTIONS {
-        links.push_str(&format!("<a href=\"{href}\">{label}</a>"));
+    for (href, label, prefix) in NAV_SECTIONS.iter() {
+        let on = if *prefix == "/settings" {
+            current.starts_with("/settings")
+                || current.starts_with("/admin")
+                || current.starts_with("/setup")
+        } else {
+            current.starts_with(*prefix)
+        };
+        let class = if on { " class=\"on\"" } else { "" };
+        links.push_str(&format!("<a href=\"{href}\"{class}>{label}</a>"));
     }
     format!(
-        "<header class=\"topbar\"><a class=\"brand\" href=\"/departments\">OAMS</a><nav>{links}</nav><div class=\"who\"><form method=\"post\" action=\"/logout\" class=\"inline\"><button class=\"statusbar-action\" type=\"submit\">退出</button></form></div></header>"
+        "<header class=\"topbar\" id=\"topbar\"><span class=\"bar-glass\" aria-hidden=\"true\"></span><a class=\"brand\" href=\"/departments\" aria-label=\"OAMS 首页\"><img src=\"/static/brand/logo.png\" alt=\"\" height=\"30\"><span class=\"wordmark\">OAMS</span></a><nav class=\"bar-nav\" aria-label=\"主导航\">{links}</nav><div class=\"who\"><span class=\"who-role\"></span><span class=\"account\"><button type=\"button\" class=\"avatar\" id=\"account\" data-wh-popover aria-controls=\"account-menu\" aria-expanded=\"false\" aria-haspopup=\"menu\" aria-label=\"账号菜单\" title=\"账号菜单\">O</button></span></div></header>"
     )
 }
 
@@ -60,10 +74,9 @@ fn statusbar(
     tabs: &[(String, String, bool)],
     actions: &[(String, String)],
 ) -> String {
-    let has_rails = rails.iter().any(|(_, _, _)| true);
     let start = format!(
         "<button type=\"button\" class=\"start-btn\" id=\"start-btn\" aria-controls=\"start-panel\" aria-expanded=\"false\" aria-haspopup=\"true\" aria-label=\"开始\" title=\"开始\"{}><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"4\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.6\"></rect><rect x=\"13\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.6\"></rect><rect x=\"4\" y=\"13\" width=\"7\" height=\"7\" rx=\"1.6\"></rect><rect x=\"13\" y=\"13\" width=\"7\" height=\"7\" rx=\"1.6\"></rect></svg></button>",
-        if has_rails { "" } else { " hidden" }
+        if rails.is_empty() { " hidden" } else { "" }
     );
     let mut tab_links = String::new();
     for (href, label, on) in tabs {
@@ -98,7 +111,13 @@ fn statusbar(
     )
 }
 
-/// 一整页：顶栏 + 开始面板 + 内容 + 底栏。
+fn account_menu() -> String {
+    "<div class=\"wh-popover account-menu\" id=\"account-menu\" role=\"menu\" aria-label=\"账号\" hidden><a class=\"menu-item\" role=\"menuitem\" href=\"/apps\">连接 AI</a><a class=\"menu-item\" role=\"menuitem\" href=\"/settings/help\">使用文档</a><form method=\"post\" action=\"/logout\" class=\"inline\"><button type=\"submit\" class=\"menu-item\" role=\"menuitem\">退出登录</button></form></div>".to_owned()
+}
+
+const SHELL_SCRIPT: &str = "<script>(function(){var b=document.getElementById('start-btn'),p=document.getElementById('start-panel');if(b&&p){b.addEventListener('click',function(e){e.stopPropagation();var open=p.hidden;p.hidden=!open;b.setAttribute('aria-expanded',open?'true':'false');});document.addEventListener('click',function(){p.hidden=true;b.setAttribute('aria-expanded','false');});}var bar=document.getElementById('topbar'),sentinel=document.querySelector('.bar-sentinel');if(bar&&sentinel&&('IntersectionObserver' in window)){var main=document.querySelector('.app-frame > main');var scroller=main&&main.scrollHeight>main.clientHeight+1?main:null;new IntersectionObserver(function(entries){for(var i=0;i<entries.length;i++){bar.classList.toggle('is-scrolled',!entries[i].isIntersecting);}},{root:scroller,threshold:0}).observe(sentinel);}})();</script>";
+
+/// 一整页：顶栏 + 内容 + 开始面板 + 底栏 + 账号菜单。
 pub fn page(
     title: &str,
     rails: &[(String, String, bool)],
@@ -106,12 +125,19 @@ pub fn page(
     actions: &[(String, String)],
     content: &str,
 ) -> String {
+    let current = rails
+        .iter()
+        .find(|(_, _, on)| *on)
+        .map(|(href, _, _)| href.as_str())
+        .unwrap_or("");
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js?v=3\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=3\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=3\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=3\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=3\"></head><body>{}<main class=\"page-body\">{content}</main>{}{}<script>(function(){{var b=document.getElementById('start-btn'),p=document.getElementById('start-panel');if(!b||!p)return;b.addEventListener('click',function(e){{e.stopPropagation();var open=p.hidden;p.hidden=!open;b.setAttribute('aria-expanded',open?'true':'false');}});document.addEventListener('click',function(){{p.hidden=true;b.setAttribute('aria-expanded','false');}});}})();</script></body></html>",
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js?v=4\" defer></script><script src=\"/static/wh-popover.js?v=4\" defer></script><script src=\"/static/wh-select.js?v=4\" defer></script><script src=\"/static/oams-table.js?v=4\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=4\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=4\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=4\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=4\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}</body></html>",
         escape_text(title),
-        topbar(),
+        topbar(current),
         start_panel(rails),
-        statusbar(rails, tabs, actions)
+        statusbar(rails, tabs, actions),
+        account_menu(),
+        SHELL_SCRIPT
     )
 }
 
