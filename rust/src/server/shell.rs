@@ -7,9 +7,9 @@ use super::pages::escape_text;
 
 /// 顶栏一级栏目 `(href, 文本, 归属前缀)`。
 const NAV_SECTIONS: [(&str, &str, &str); 4] = [
-    ("/departments", "部门页面", "/departments"),
-    ("/progress", "进度", "/progress"),
-    ("/reviews", "审核", "/reviews"),
+    ("/progress", "主页", "/progress"),
+    ("/board", "汇报中心", "/board"),
+    ("/reviews", "页面管理", "/reviews"),
     ("/settings", "设置", "/settings"),
 ];
 
@@ -59,31 +59,48 @@ fn rail_icon(key: &str) -> &'static str {
 }
 
 /// 当前一级栏目下的二级导航。
+///
+/// 与 Python `_shell_rail` 同一份口径：左栏只放「点开这一栏就能直接看到的那几屏」，
+/// 别的栏目一项都不出。以前这里把全站十三项塞给每一页，点开「开始」像拿到一张
+/// 站点地图，不是当前栏目的侧栏（见 docs/design/app-shell.md）。
 pub fn rails(current: &str) -> Vec<(String, String, bool)> {
-    [
-        ("/departments", "部门页面", "files"),
-        ("/progress", "进度中心", "gauge"),
-        ("/board", "工作看板", "clipboard-list"),
-        ("/reviews", "页面审核", "clipboard-check"),
-        ("/apps", "连接 AI", "monitor"),
-        ("/collab", "协作室", "megaphone"),
-        ("/admin/members", "成员", "users"),
-        ("/admin/positions", "岗位", "briefcase"),
-        ("/admin/work-items", "工作项", "list-checks"),
-        ("/admin/grants", "成员与权限", "shield-check"),
-        ("/admin/audit", "审计", "history"),
-        ("/settings", "设置", "sliders-horizontal"),
-        ("/activities", "活动", "megaphone"),
-    ]
-    .iter()
-    .map(|(href, label, icon)| {
-        (
-            format!("{href}|{icon}"),
-            label.to_string(),
-            *href == current,
-        )
-    })
-    .collect()
+    let head = current.trim_matches('/').split('/').next().unwrap_or("");
+    let items: &[(&str, &str, &str)] = match head {
+        "departments" | "progress" | "reports" => &[
+            ("/progress", "公司总览", "gauge"),
+            ("/departments", "部门页面", "files"),
+        ],
+        "board" | "interfaces" => &[
+            ("/board", "汇报汇总", "clipboard-list"),
+            ("/departments", "部门页面", "files"),
+        ],
+        "reviews" => &[("/reviews", "页面审核", "clipboard-check")],
+        "activities" => &[("/activities", "活动", "megaphone")],
+        "collab" => &[("/collab", "协作室", "megaphone")],
+        "settings" | "admin" | "setup" | "apps" => &[
+            ("/settings", "设置", "sliders-horizontal"),
+            ("/admin/members", "成员", "users"),
+            ("/admin/positions", "岗位", "briefcase"),
+            ("/admin/work-items", "工作项", "list-checks"),
+            ("/admin/grants", "成员与权限", "shield-check"),
+            ("/admin/audit", "审计", "history"),
+            ("/apps", "连接 AI", "monitor"),
+            ("/settings/help", "使用文档", "files"),
+        ],
+        _ => &[],
+    };
+    items
+        .iter()
+        .map(|(href, label, icon)| {
+            // /settings 只认自己：/settings/help 是另一项，不能被父项抢走高亮。
+            let on = if *href == "/settings" {
+                current == "/settings" || current == "/setup"
+            } else {
+                current == *href || current.starts_with(&format!("{href}/"))
+            };
+            (format!("{href}|{icon}"), label.to_string(), on)
+        })
+        .collect()
 }
 
 fn topbar(current: &str) -> String {
@@ -93,6 +110,7 @@ fn topbar(current: &str) -> String {
             current.starts_with("/settings")
                 || current.starts_with("/admin")
                 || current.starts_with("/setup")
+                || current == "/apps"
         } else {
             current.starts_with(*prefix)
         };
@@ -111,10 +129,8 @@ fn start_panel(rails: &[(String, String, bool)]) -> String {
         let current = if *on { " aria-current=\"page\"" } else { "" };
         let (path, icon) = href.split_once('|').unwrap_or((href.as_str(), "files"));
         items.push_str(&format!(
-            "<a class=\"{class}\" href=\"{}\"{current} aria-label=\"{}\" title=\"{}\"><svg class=\"rail-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\">{}</svg><span class=\"start-label\">{}</span></a>",
+            "<a class=\"{class}\" href=\"{}\"{current}><svg class=\"rail-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\">{}</svg><span class=\"start-label\">{}</span></a>",
             escape_text(path),
-            escape_text(label),
-            escape_text(label),
             rail_icon(icon),
             escape_text(label)
         ));
@@ -125,6 +141,7 @@ fn start_panel(rails: &[(String, String, bool)]) -> String {
 }
 
 fn statusbar(
+    current: &str,
     rails: &[(String, String, bool)],
     tabs: &[(String, String, bool)],
     actions: &[(String, String)],
@@ -161,8 +178,19 @@ fn statusbar(
             "<span class=\"statusbar-sep\" aria-hidden=\"true\"></span><div class=\"statusbar-actions\">{links}</div>"
         );
     }
+    // 底栏右侧只有花名册一颗（「使用文档」在账号菜单里，不占底栏）。
+    let roster_on = if current.starts_with("/roster") {
+        " on"
+    } else {
+        ""
+    };
+    let roster_current = if current.starts_with("/roster") {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
     format!(
-        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><a class=\"statusbar-roster\" href=\"/roster\"><span class=\"label\">花名册</span></a><a class=\"statusbar-roster\" href=\"/settings/help\"><span class=\"label\">使用文档</span></a></div></div>"
+        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><a class=\"statusbar-roster{roster_on}\" id=\"roster-entry\" href=\"/roster\" title=\"花名册\" aria-label=\"花名册\"{roster_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg><span class=\"label\">花名册</span></a></div></div>"
     )
 }
 
@@ -170,7 +198,166 @@ fn account_menu() -> String {
     "<div class=\"wh-popover account-menu\" id=\"account-menu\" role=\"menu\" aria-label=\"账号\" hidden><a class=\"menu-item\" role=\"menuitem\" href=\"/apps\">连接 AI</a><a class=\"menu-item\" role=\"menuitem\" href=\"/settings/help\">使用文档</a><form method=\"post\" action=\"/logout\" class=\"inline\"><button type=\"submit\" class=\"menu-item\" role=\"menuitem\">退出登录</button></form></div>".to_owned()
 }
 
-const SHELL_SCRIPT: &str = "<script>(function(){var b=document.getElementById('start-btn'),p=document.getElementById('start-panel');if(b&&p){var close=function(){if(p.hidden)return;p.classList.remove('is-open');p.classList.add('is-closing');b.setAttribute('aria-expanded','false');window.setTimeout(function(){if(!p.classList.contains('is-open')){p.hidden=true;p.classList.remove('is-closing');}},170);};b.addEventListener('click',function(e){e.stopPropagation();if(p.hidden){p.hidden=false;p.classList.remove('is-closing');window.requestAnimationFrame(function(){p.classList.add('is-open');});b.setAttribute('aria-expanded','true');}else{close();}});document.addEventListener('mousedown',function(e){if(!p.hidden&&!p.contains(e.target)&&e.target!==b){close();}});document.addEventListener('keydown',function(e){if(e.key==='Escape'){close();}});}var bar=document.getElementById('topbar'),sentinel=document.querySelector('.bar-sentinel');if(bar&&sentinel&&('IntersectionObserver' in window)){var main=document.querySelector('.app-frame > main');var scroller=main&&main.scrollHeight>main.clientHeight+1?main:null;new IntersectionObserver(function(entries){for(var i=0;i<entries.length;i++){bar.classList.toggle('is-scrolled',!entries[i].isIntersecting);}},{root:scroller,threshold:0}).observe(sentinel);}})();</script>";
+/// 外壳脚本：开始面板的开合与悬停胶囊（与 Python `base.html` 末尾那两段同源）。
+///
+/// 规矩：默认展开；开合只由「开始」按钮决定，点别处、按 Esc、换页都不收起；
+/// 开合状态记在 sessionStorage；面板收起时胶囊立刻消失。
+const SHELL_SCRIPT: &str = r#"<script>
+(function () {
+  var OPEN_KEY = 'oams.start.open';
+  var bar = document.getElementById('statusbar');
+  var panel = document.getElementById('start-panel');
+  var btn = document.getElementById('start-btn');
+  if (!bar || !panel || !btn) return;
+  function read(key, fallback) {
+    try { var raw = sessionStorage.getItem(key); return raw === null ? fallback : JSON.parse(raw); }
+    catch (e) { return fallback; }
+  }
+  function write(key, value) { try { sessionStorage.setItem(key, JSON.stringify(value)); } catch (e) {} }
+  function itemList() { return Array.prototype.slice.call(panel.querySelectorAll('.start-item')); }
+  var closeTimer = null;
+  function finishClose() {
+    if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+    panel.classList.remove('is-open', 'is-closing');
+    panel.hidden = true;
+  }
+  function open(focusFirst) {
+    if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+    panel.hidden = false;
+    panel.classList.remove('is-closing');
+    void panel.offsetWidth;
+    panel.classList.add('is-open');
+    btn.setAttribute('aria-expanded', 'true');
+    if (focusFirst) { var list = itemList(); if (list.length) list[0].focus(); }
+  }
+  function close() {
+    if (panel.hidden && !panel.classList.contains('is-open')) return;
+    panel.classList.remove('is-open');
+    panel.classList.add('is-closing');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.focus();
+    panel.dispatchEvent(new Event('oams-close'));
+    write(OPEN_KEY, false);
+    if (closeTimer) clearTimeout(closeTimer);
+    closeTimer = setTimeout(finishClose, 200);
+  }
+  panel.addEventListener('transitionend', function (event) {
+    if (event.target !== panel || event.propertyName !== 'opacity') return;
+    if (panel.classList.contains('is-closing')) finishClose();
+  });
+  if (read(OPEN_KEY, true) && itemList().length) open(false);
+  btn.addEventListener('click', function () {
+    if (panel.classList.contains('is-open')) close();
+    else { open(true); write(OPEN_KEY, true); }
+  });
+  btn.addEventListener('keydown', function (event) {
+    if (event.key === 'ArrowUp' && !panel.classList.contains('is-open')) {
+      event.preventDefault();
+      open(true);
+      write(OPEN_KEY, true);
+    }
+  });
+
+  // 顶栏滚动后收成窄胶囊。
+  var top = document.getElementById('topbar');
+  var sentinel = document.querySelector('.bar-sentinel');
+  if (top && sentinel && ('IntersectionObserver' in window)) {
+    var main = document.querySelector('.app-frame > main');
+    var scroller = main && main.scrollHeight > main.clientHeight + 1 ? main : null;
+    new IntersectionObserver(function (entries) {
+      for (var i = 0; i < entries.length; i++) top.classList.toggle('is-scrolled', !entries[i].isIntersecting);
+    }, { root: scroller, threshold: 0 }).observe(sentinel);
+  }
+
+  // 共享胶囊：整条栏只有一个提示节点，跟着指针/焦点竖向滑动。
+  var items = itemList();
+  if (!items.length) return;
+  var H = 30, PAD = 12, LEAVE = 75, MOVE = 430;
+  var labels = items.map(function (item) {
+    var named = item.querySelector('.start-label');
+    return ((named ? named.textContent : item.textContent) || '').trim();
+  });
+  var tip = document.createElement('div');
+  tip.className = 'rail-tip';
+  tip.setAttribute('role', 'tooltip');
+  tip.setAttribute('aria-hidden', 'true');
+  var track = document.createElement('div');
+  track.className = 'rail-tip-track';
+  tip.appendChild(track);
+  document.body.appendChild(tip);
+  var ruler = document.createElement('div');
+  ruler.className = 'rail-tip-row';
+  ruler.style.position = 'absolute';
+  ruler.style.left = '-9999px';
+  ruler.style.top = '0';
+  ruler.style.visibility = 'hidden';
+  document.body.appendChild(ruler);
+  function textWidth(index) { ruler.textContent = labels[index]; return ruler.offsetWidth; }
+  var named = document.createElement('span');
+  named.id = 'rail-tip-name';
+  named.className = 'rail-sr';
+  panel.appendChild(named);
+  var rows = labels.map(function () {
+    var row = document.createElement('div');
+    row.className = 'rail-tip-row';
+    track.appendChild(row);
+    return row;
+  });
+  var drawn = -1, leaveTimer = 0, tidyTimer = 0;
+  function show(index) {
+    if (panel.hidden) return;
+    clearTimeout(leaveTimer);
+    clearTimeout(tidyTimer);
+    var boxes = items.map(function (item) { return item.getBoundingClientRect(); });
+    var here = boxes[index];
+    var width = textWidth(index) + PAD * 2;
+    rows.forEach(function (row, i) { row.textContent = (i === index || i === drawn) ? labels[i] : ''; });
+    var x = here.right + 7;
+    var y = here.top + here.height / 2 - H / 2;
+    boxes.forEach(function (one, i) {
+      rows[i].style.left = PAD + 'px';
+      rows[i].style.top = (one.top + one.height / 2 - H / 2) + 'px';
+    });
+    track.style.transform = 'translate3d(0,' + (-y) + 'px,0)';
+    tip.style.width = width + 'px';
+    tip.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+    tip.classList.add('on');
+    tip.setAttribute('aria-hidden', 'false');
+    named.textContent = labels[index];
+    if (drawn >= 0 && drawn !== index) items[drawn].removeAttribute('aria-describedby');
+    items[index].setAttribute('aria-describedby', 'rail-tip-name');
+    drawn = index;
+    tidyTimer = setTimeout(function () {
+      rows.forEach(function (row, i) { if (i !== drawn) row.textContent = ''; });
+    }, MOVE);
+  }
+  function dismiss() {
+    clearTimeout(leaveTimer);
+    if (drawn < 0) return;
+    items[drawn].removeAttribute('aria-describedby');
+    tip.classList.remove('on');
+    tip.setAttribute('aria-hidden', 'true');
+    drawn = -1;
+  }
+  function leave() {
+    if (panel.contains(document.activeElement)) return;
+    clearTimeout(leaveTimer);
+    leaveTimer = setTimeout(dismiss, LEAVE);
+  }
+  items.forEach(function (item, i) {
+    item.addEventListener('pointerenter', function () { show(i); });
+    item.addEventListener('pointerleave', leave);
+    item.addEventListener('focus', function () { show(i); });
+    item.addEventListener('blur', leave);
+  });
+  panel.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') dismiss();
+  });
+  panel.addEventListener('scroll', dismiss, { passive: true });
+  panel.addEventListener('oams-close', dismiss);
+  window.addEventListener('resize', function () { if (drawn >= 0) show(drawn); });
+})();
+</script>"#;
 
 /// 登录页：不带顶栏与底栏，居中的一张卡（与 Python 的 login.html 同一套标记）。
 pub fn auth_page(content: &str) -> String {
@@ -192,12 +379,24 @@ pub fn page(
         .find(|(_, _, on)| *on)
         .map(|(href, _, _)| href.split('|').next().unwrap_or(href.as_str()))
         .unwrap_or("");
+    page_at(current, title, rails, tabs, actions, content)
+}
+
+/// 同上，但高亮用调用方给的真实路径（左栏一项都不出的页面也能标出自己在哪儿）。
+pub fn page_at(
+    current: &str,
+    title: &str,
+    rails: &[(String, String, bool)],
+    tabs: &[(String, String, bool)],
+    actions: &[(String, String)],
+    content: &str,
+) -> String {
     format!(
         "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=5\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}</body></html>",
         escape_text(title),
         topbar(current),
         start_panel(rails),
-        statusbar(rails, tabs, actions),
+        statusbar(current, rails, tabs, actions),
         account_menu(),
         SHELL_SCRIPT
     )

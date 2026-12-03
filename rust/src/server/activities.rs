@@ -570,7 +570,7 @@ pub(super) async fn vote(
     .bind(&activity_id)
     .bind(&me)
     .bind(value)
-    .bind(&item)
+    .bind(item)
     .execute(&mut *tx)
     .await;
     let ok = match &result {

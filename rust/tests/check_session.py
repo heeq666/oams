@@ -193,7 +193,16 @@ def verify(db, address, member, uploads):
     ).fetchall()
     assert len(entry) == 1 and entry[0][1:] == ("样品确认", "done", "示例依据", member, {"status": "完成"})
     status, _, page_html = request(address, "GET", page_path, cookie=cookie)
-    assert status == 200 and "<td>样品确认</td><td>完成</td><td>示例依据</td>" in page_html.decode()
+    shell_html = page_html.decode()
+    assert status == 200 and "<td>样品确认</td><td>完成</td><td>示例依据</td>" in shell_html
+    # 外壳契约（docs/design/app-shell.md）：开始面板默认展开、悬停胶囊在、条目只放当前栏目；
+    # 底栏右侧只有花名册，「使用文档」不占底栏。
+    assert "oams.start.open" in shell_html and "rail-tip" in shell_html
+    assert "<span class=\"label\">花名册</span>" in shell_html
+    assert "<span class=\"label\">使用文档</span>" not in shell_html
+    shell_panel = shell_html.split('class="start-panel"', 1)[1].split("</nav>", 1)[0]
+    assert "/departments" in shell_panel and "/admin/audit" not in shell_panel
+    assert "/progress" in shell_panel and "/reviews" not in shell_panel
     submit_app = db.execute("INSERT INTO oams.connected_apps(name) VALUES ('填报示例') RETURNING app_id").fetchone()[0]
     submit_token, _ = issue(provider=f"connected-app:{submit_app}")
     db.execute("INSERT INTO oams.app_authorizations(app_id,member_id,scopes,valid_until,approved_by) VALUES (%s,%s,ARRAY['entries:write','entries:read:dept'],now()+interval '1 hour',%s)", (submit_app,member,member))

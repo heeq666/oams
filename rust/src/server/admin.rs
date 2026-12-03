@@ -1070,7 +1070,7 @@ pub(super) async fn settings(State(pool): State<PgPool>, headers: HeaderMap) -> 
     content.push_str("</div></section>");
     private(Html(super::shell::page(
         "设置",
-        &super::shell::rails(""),
+        &super::shell::rails("/settings"),
         &[],
         &[],
         &content,

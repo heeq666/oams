@@ -97,7 +97,8 @@ pub(super) async fn roster(State(pool): State<PgPool>, headers: HeaderMap) -> Re
     table.push_str(&format!(
         "<script>(function(){{document.getElementById('roster-total').textContent='{total}';var q=document.getElementById('roster-q');var groups=Array.prototype.slice.call(document.querySelectorAll('[data-roster-group]'));var empty=document.getElementById('roster-empty');if(!q||!groups.length)return;function apply(){{var word=q.value.trim().toLowerCase();var shown=0;groups.forEach(function(group){{var hit=0;Array.prototype.forEach.call(group.querySelectorAll('[data-roster-row]'),function(row){{var match=!word||(row.getAttribute('data-search')||'').toLowerCase().indexOf(word)>=0;row.hidden=!match;if(match){{hit+=1;shown+=1;}}}});group.hidden=hit===0;}});empty.hidden=shown!==0;}}q.addEventListener('input',apply);}})();</script>"
     ));
-    private(Html(super::shell::page(
+    private(Html(super::shell::page_at(
+        "/roster",
         "花名册",
         &super::shell::rails(""),
         &[],
@@ -125,7 +126,7 @@ pub(super) async fn help(headers: HeaderMap) -> Response {
     }
     private(Html(super::shell::page(
         "使用文档",
-        &super::shell::rails(""),
+        &super::shell::rails("/settings/help"),
         &[],
         &[],
         HELP,
