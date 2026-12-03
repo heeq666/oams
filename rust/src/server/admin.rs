@@ -173,7 +173,7 @@ WHERE p.status = 'active' AND EXISTS (SELECT 1 FROM member)
     private(Html(super::shell::page(
         "工作项",
         &super::shell::rails("/admin/work-items"),
-        &[],
+        &super::shell::org_tabs("/admin/work-items"),
         &[],
         &content,
     )))
@@ -304,7 +304,7 @@ pub(super) async fn positions_list(State(pool): State<PgPool>, headers: HeaderMa
     private(Html(super::shell::page(
         "岗位",
         &super::shell::rails("/admin/positions"),
-        &[],
+        &super::shell::org_tabs("/admin/positions"),
         &[],
         &content,
     )))
@@ -435,7 +435,7 @@ pub(super) async fn grants_list(State(pool): State<PgPool>, headers: HeaderMap) 
     private(Html(super::shell::page(
         "成员与权限",
         &super::shell::rails("/admin/grants"),
-        &[],
+        &super::shell::org_tabs("/admin/grants"),
         &[],
         &content,
     )))
@@ -755,7 +755,7 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
     private(Html(super::shell::page(
         "成员",
         &super::shell::rails("/admin/members"),
-        &[],
+        &super::shell::org_tabs("/admin/members"),
         &[],
         &content,
     )))
@@ -935,7 +935,7 @@ async fn issue_token(
     private(Html(super::shell::page(
         "登录令牌",
         &super::shell::rails("/admin/members"),
-        &[],
+        &super::shell::org_tabs("/admin/members"),
         &[],
         &format!(
             "<h1>已签发应急登录令牌</h1><p class=\"sub\">这串令牌只显示这一次；8 小时后失效。日常登录请让成员用密码。</p><p><a href=\"{0}\">打开登录链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{0}</textarea><p><a href=\"/admin/members\">回到成员</a></p>",
@@ -1031,7 +1031,7 @@ pub(super) async fn invitations_create(
     private(Html(super::shell::page(
         "邀请成员",
         &super::shell::rails("/admin/members"),
-        &[],
+        &super::shell::org_tabs("/admin/members"),
         &[],
         &format!(
             "<h1>已生成邀请</h1><p class=\"sub\">把链接或邀请码发给对方，只能使用一次；{days} 天后过期。这串内容只显示这一次。</p><p><a href=\"{link}\">打开邀请链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{link}</textarea><p class=\"sub\">邀请码：<strong>{code}</strong></p><p><a class=\"page-link\" href=\"/admin/members\">回到成员</a></p>",
@@ -1126,7 +1126,7 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
     private(Html(super::shell::page(
         "组织",
         &super::shell::rails("/setup"),
-        &[],
+        &super::shell::org_tabs("/setup"),
         &[],
         &content,
     )))

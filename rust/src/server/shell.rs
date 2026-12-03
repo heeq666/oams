@@ -79,11 +79,9 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         "collab" => &[("/collab", "协作室", "megaphone")],
         "settings" | "admin" | "setup" | "apps" => &[
             ("/settings", "设置", "sliders-horizontal"),
+            // 成员、岗位、工作项、成员与权限、部门收成一个入口，具体页面在底栏三级页。
+            ("/admin/members", "组织与成员", "users"),
             ("/settings/identity", "登录与身份", "shield-check"),
-            ("/admin/members", "成员", "users"),
-            ("/admin/positions", "岗位", "briefcase"),
-            ("/admin/work-items", "工作项", "list-checks"),
-            ("/admin/grants", "成员与权限", "shield-check"),
             ("/admin/audit", "审计", "history"),
             ("/apps", "连接 AI", "monitor"),
             ("/settings/help", "使用文档", "files"),
@@ -94,14 +92,45 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         .iter()
         .map(|(href, label, icon)| {
             // /settings 只认自己：/settings/help 是另一项，不能被父项抢走高亮。
-            let on = if *href == "/settings" {
-                current == "/settings" || current == "/setup"
+            let on = if *label == "组织与成员" {
+                matches!(
+                    current,
+                    "/admin/members"
+                        | "/admin/positions"
+                        | "/admin/work-items"
+                        | "/admin/grants"
+                        | "/admin/assignments"
+                        | "/setup"
+                ) || current.starts_with("/admin/members/")
+            } else if *href == "/settings" {
+                current == "/settings"
             } else {
                 current == *href || current.starts_with(&format!("{href}/"))
             };
             (format!("{href}|{icon}"), label.to_string(), on)
         })
         .collect()
+}
+
+/// 组织管理下的三级页：底栏那一排。
+pub fn org_tabs(current: &str) -> Vec<(String, String, bool)> {
+    [
+        ("/admin/members", "成员"),
+        ("/admin/positions", "岗位"),
+        ("/admin/work-items", "工作项"),
+        ("/admin/grants", "成员与权限"),
+        ("/setup", "部门"),
+    ]
+    .iter()
+    .map(|(href, label)| {
+        (
+            (*href).to_owned(),
+            (*label).to_owned(),
+            current == *href
+                || (current.starts_with("/admin/members") && *href == "/admin/members"),
+        )
+    })
+    .collect()
 }
 
 fn topbar(current: &str) -> String {
