@@ -2251,6 +2251,10 @@ def verify_passwords(db, address, member):
                            form={"csrf": csrf, "member_id": member, "password": "Test-Pass-1234"})
     assert status == 200
 
+    status, _, issued = request(address, "POST", "/admin/members/token", cookie=cookie,
+                               form={"csrf": csrf, "member_id": member})
+    assert status == 200 and "已签发应急登录令牌".encode() in issued
+
     status, headers, _ = request(address, "POST", "/login",
                                  form={"employee_code": "ADMIN001", "password": "Test-Pass-1234"})
     assert status == 302, headers

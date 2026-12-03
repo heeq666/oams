@@ -194,7 +194,7 @@ CREATE TABLE oams.identity_providers (
 
 - 密码用 Argon2id 摘要存储（`argon2` 库），不存明文、不回显；至少 8 个字符。
 - 登录页默认是「工号 + 密码」；配置并启用 SSO 后多一个「用 XX 登录」；强制 SSO 后密码与令牌入口都收起，只留管理员的令牌应急入口。
-- 管理员仍可在「成员」页签发 8 小时令牌；这是应急与首次启用的通道，日常不用发。
+- 成员页有「签发应急登录令牌」卡片（8 小时、只显示一次）：只给还没设密码或密码登录出问题时用，日常不用发。
 - 同一工号 10 分钟内连续失败 5 次会暂时锁住密码登录；失败与成功都写审计（`session.password_failed` / `session.password_login`）。
 - 改密写 `member.password_changed`，管理员设置/重置写 `member.password_set`。
 

@@ -309,6 +309,10 @@ fn router(pool: PgPool) -> Router {
             axum::routing::post(admin::member_token),
         )
         .route(
+            "/admin/members/token",
+            axum::routing::post(admin::member_token_form),
+        )
+        .route(
             "/settings/apps/{app_id}/status",
             axum::routing::post(admin::app_status),
         )

@@ -1227,6 +1227,7 @@ main.page-body form.card:not(:has(.form-row)) {
   align-items: flex-end;
 }
 main.page-body form.card:not(:has(.form-row)) > h2 { flex-basis: 100%; margin: 0; }
+main.page-body form.card:not(:has(.form-row)) > .sub { flex-basis: 100%; margin: 0; }
 main.page-body form.card:not(:has(.form-row)) > label { margin: 0; }
 main.page-body .card form button[type="submit"] { margin-top: 0; }
 main.page-body .card > h2 { margin-top: 0; }

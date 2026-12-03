@@ -663,8 +663,12 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
             "<form method=\"post\" action=\"/admin/members/password\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>设置登录密码</h2><label>成员<select name=\"member_id\">{password_people}</select></label><label>密码<input name=\"password\" type=\"password\" minlength=\"8\" placeholder=\"留空则随机生成，只显示一次\"></label><button type=\"submit\">设置密码</button></form>",
             csrf(token, MEMBER_FORM)
         ));
+        content.push_str(&format!(
+            "<form method=\"post\" action=\"/admin/members/token\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>签发应急登录令牌</h2><p class=\"sub\">只给还没设密码、或密码登录出问题时用。令牌 8 小时有效、只显示一次；日常请用密码登录。</p><label>成员<select name=\"member_id\">{password_people}</select></label><button type=\"submit\">签发令牌</button></form>",
+            csrf(token, MEMBER_FORM)
+        ));
     }
-    content.push_str("<table class=\"wh-table\"><thead><tr><th>姓名</th><th>工号</th><th>岗位</th><th>部门</th><th>状态</th><th></th></tr></thead><tbody>");
+    content.push_str("<table class=\"wh-table\"><thead><tr><th>姓名</th><th>工号</th><th>岗位</th><th>部门</th><th>状态</th></tr></thead><tbody>");
     for (member_id, code, name, status, title, org) in &rows {
         let state = match status.as_str() {
             "active" => "在职",
@@ -673,17 +677,9 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
             "departed" => "离职",
             other => other,
         };
-        let action = if can_manage && status == "active" {
-            format!(
-                "<form method=\"post\" action=\"/admin/members/{}/token\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"wh-btn-sm\" type=\"submit\">签发登录令牌</button></form>",
-                escape_text(member_id),
-                csrf(token, MEMBER_FORM)
-            )
-        } else {
-            String::new()
-        };
+        let _ = member_id;
         content.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{state}</td><td>{action}</td></tr>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{state}</td></tr>",
             escape_text(name),
             escape_text(code.as_deref().unwrap_or("—")),
             escape_text(if title.is_empty() { "—" } else { title }),
@@ -806,16 +802,34 @@ pub(super) async fn member_token(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
-    let Some(token) = super::session::cookie(&headers) else {
+    issue_token(&pool, &headers, &body, Some(member_id)).await
+}
+
+pub(super) async fn member_token_form(
+    State(pool): State<PgPool>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    issue_token(&pool, &headers, &body, None).await
+}
+
+async fn issue_token(
+    pool: &PgPool,
+    headers: &HeaderMap,
+    body: &axum::body::Bytes,
+    provided: Option<String>,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(body).into_owned().collect();
+    let Some(token) = super::session::cookie(headers) else {
         return login_redirect("/admin/members");
     };
-    let Some(admin) = admin(&pool, token).await else {
+    let Some(admin) = admin(pool, token).await else {
         return login_redirect("/admin/members");
     };
     if !admin.can("workforce.members", "manage") {
         return denied("签发登录令牌需要 workforce.members/manage 权限。");
     }
+    let member_id = provided.unwrap_or_else(|| form_value(&pairs, "member_id").to_owned());
     if form_value(&pairs, "csrf") != csrf(token, MEMBER_FORM)
         || !super::pages::canonical_uuid(&member_id)
     {
@@ -835,7 +849,7 @@ pub(super) async fn member_token(
     )
     .bind(&member_id)
     .bind(super::session::digest(&issued))
-    .fetch_optional(&pool)
+    .fetch_optional(pool)
     .await
     .unwrap_or(None);
     let Some(session) = created else {
@@ -843,12 +857,12 @@ pub(super) async fn member_token(
     };
     let _ = sqlx::query(
         "INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, metadata)
-         VALUES ($1::text::uuid, 'session.issued', 'member', $2::text::uuid, '由组织管理页面签发了登录会话', $3::jsonb)",
+         VALUES ($1::text::uuid, 'session.issued', 'member', $2::text::uuid, '由组织管理页面签发了应急登录会话', $3::jsonb)",
     )
     .bind(&admin.member)
     .bind(&member_id)
     .bind(serde_json::json!({"session_id": session}).to_string())
-    .execute(&pool)
+    .execute(pool)
     .await;
     let base =
         std::env::var("OAMS_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18947".to_owned());
@@ -859,7 +873,7 @@ pub(super) async fn member_token(
         &[],
         &[],
         &format!(
-            "<h1>已签发登录令牌</h1><p class=\"sub\">这串令牌只显示这一次；8 小时后失效，成员可随时重新签发。</p><p><a href=\"{0}\">打开登录链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{0}</textarea><p><a href=\"/admin/members\">回到成员</a></p>",
+            "<h1>已签发应急登录令牌</h1><p class=\"sub\">这串令牌只显示这一次；8 小时后失效。日常登录请让成员用密码。</p><p><a href=\"{0}\">打开登录链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{0}</textarea><p><a href=\"/admin/members\">回到成员</a></p>",
             escape_text(&login)
         ),
     )))
