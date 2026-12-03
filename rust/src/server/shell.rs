@@ -421,6 +421,24 @@ const SHELL_SCRIPT: &str = r#"<script>
     }, { root: scroller, threshold: 0 }).observe(sentinel);
   }
 
+  // 协作室入口：右下角一颗圆按钮，带未读数。
+  var entry = document.getElementById('collab-entry');
+  var badge = document.getElementById('collab-entry-count');
+  if (entry && badge) {
+    var loadUnread = function () {
+      fetch('/collab/unread.json', { headers: { Accept: 'application/json' } })
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (data) {
+          if (!data) return;
+          badge.textContent = data.total > 0 ? String(data.total) : '';
+          badge.setAttribute('aria-label', data.total > 0 ? ('未读 ' + data.total + ' 条') : '');
+        })
+        .catch(function () {});
+    };
+    loadUnread();
+    window.setInterval(loadUnread, 30000);
+  }
+
   // 共享胶囊：整条栏只有一个提示节点，跟着指针/焦点竖向滑动。
   var items = itemList();
   if (!items.length) return;
@@ -563,11 +581,12 @@ pub fn page_at(
         .collect();
     let rails = &rails[..];
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=5\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=5\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps),
         start_panel(rails),
         statusbar(current, rails, tabs, actions),
+        "<a class=\"collab-entry\" id=\"collab-entry\" href=\"/collab\" title=\"协作室\" aria-label=\"协作室\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"></path></svg><span class=\"collab-entry-count\" id=\"collab-entry-count\"></span></a>",
         account_menu(),
         SHELL_SCRIPT
     )
