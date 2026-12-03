@@ -1,6 +1,6 @@
 # 身份提供商（SSO）接入设计
 
-状态：**Rust 已实现**（2026-12-03），Python 基准尚未实现。迁移脚本 `rust/migrations/0001_identity_providers.sql`。
+状态：**Rust 已实现**（2026-12-03，含本地密码登录），Python 基准尚未实现。迁移脚本 `rust/migrations/0001_identity_providers.sql`。
 相关：`docs/runbooks/account-center-integration.md`（对外要对方确认的清单）、
 `docs/architecture/member-grant-contract.md`（本地授权层）。
 
@@ -187,3 +187,17 @@ CREATE TABLE oams.identity_providers (
 6. 隔离演练：`rust/tests/check_session.py` 内置本地 mock IdP，覆盖第 8 节清单。
 
 未做：Python 基准的大屏实现；SAML；SCIM/组织同步；「待绑定」列表页（当前未知账号只拒绝并记审计）；真实客户 IdP 联调。
+
+## 11. 本地账号密码（未接 SSO 时的默认登录）
+
+不接 SSO 的组织不需要另外部署身份服务器：成员由管理员在「成员」页创建，管理员设置初始密码（可留空随机生成，只显示一次），成员在账号菜单「修改密码」里自改。
+
+- 密码用 Argon2id 摘要存储（`argon2` 库），不存明文、不回显；至少 8 个字符。
+- 登录页默认是「工号 + 密码」；配置并启用 SSO 后多一个「用 XX 登录」；强制 SSO 后密码与令牌入口都收起，只留管理员的令牌应急入口。
+- 管理员仍可在「成员」页签发 8 小时令牌；这是应急与首次启用的通道，日常不用发。
+- 同一工号 10 分钟内连续失败 5 次会暂时锁住密码登录；失败与成功都写审计（`session.password_failed` / `session.password_login`）。
+- 改密写 `member.password_changed`，管理员设置/重置写 `member.password_set`。
+
+**为什么不用 Keycloak / Casdoor / Authentik 取代本地密码**：那些是完整的身份服务器，要多一个进程、数据库和运维面；对"一个组织自用、成员由管理员维护"的场景过重。它们的价值在客户已经有统一身份或需要多应用单点登录时——那时直接部署它们，把 OIDC 参数填进本页即可。
+
+**已知限制**：登录 `state` 存在进程内存里，只支持单实例；多实例部署前要挪到数据库或 Redis。ID Token 目前只支持 RS256 与 HS256。

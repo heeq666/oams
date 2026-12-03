@@ -649,6 +649,20 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
             "<form method=\"post\" action=\"/admin/assignments\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>安排任职</h2><label>成员<select name=\"member_id\">{people}</select></label><label>岗位<select name=\"position_id\">{options}</select></label><label>原因<input name=\"reason\" value=\"组织管理页面安排\" maxlength=\"120\"></label><button type=\"submit\">安排</button></form>",
             csrf(token, MEMBER_FORM)
         ));
+        let mut password_people = String::new();
+        for (id, _, name, status, _, _) in &rows {
+            if status == "active" {
+                password_people.push_str(&format!(
+                    "<option value=\"{}\">{}</option>",
+                    escape_text(id),
+                    escape_text(name)
+                ));
+            }
+        }
+        content.push_str(&format!(
+            "<form method=\"post\" action=\"/admin/members/password\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>设置登录密码</h2><label>成员<select name=\"member_id\">{password_people}</select></label><label>密码<input name=\"password\" type=\"password\" minlength=\"8\" placeholder=\"留空则随机生成，只显示一次\"></label><button type=\"submit\">设置密码</button></form>",
+            csrf(token, MEMBER_FORM)
+        ));
     }
     content.push_str("<table class=\"wh-table\"><thead><tr><th>姓名</th><th>工号</th><th>岗位</th><th>部门</th><th>状态</th><th></th></tr></thead><tbody>");
     for (member_id, code, name, status, title, org) in &rows {

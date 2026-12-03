@@ -1,0 +1,312 @@
+//! 本地账号密码：没有接 SSO 时的默认登录方式。
+//!
+//! 只存 Argon2id 摘要；管理员在「成员」页设初始密码或重置，成员在「修改密码」页自改。
+//! 密码登录与统一登录映射到同一个成员，权限与数据范围完全一致。
+
+use super::pages::{csrf, escape_text};
+use super::session::private;
+use argon2::{
+    Argon2,
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
+};
+use axum::{
+    Router,
+    body::Bytes,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{Html, Redirect, Response},
+    routing::{get, post},
+};
+use rand::RngCore;
+use sqlx::PgPool;
+
+const SELF_FORM: &[u8] = b"oams:account-password:v1";
+const ADMIN_FORM: &[u8] = b"oams:member-form:v1";
+
+pub(super) fn routes() -> Router<PgPool> {
+    Router::new()
+        .route("/account/password", get(self_page).post(self_change))
+        .route("/admin/members/password", post(admin_set))
+}
+
+pub(super) fn hash(password: &str) -> Result<String, ()> {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|_| ())
+}
+
+pub(super) fn verify(password: &str, stored: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+pub(super) fn valid(password: &str) -> bool {
+    (8..=200).contains(&password.chars().count())
+}
+
+fn pairs(body: &Bytes) -> Vec<(String, String)> {
+    url::form_urlencoded::parse(body).into_owned().collect()
+}
+
+fn form_value<'a>(pairs: &'a [(String, String)], name: &str) -> &'a str {
+    pairs
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.trim())
+        .unwrap_or("")
+}
+
+fn login_redirect(next: &str) -> Response {
+    private(Redirect::to(&format!("/login?next={next}")))
+}
+
+fn page(title: &str, body: &str) -> Response {
+    private(Html(super::shell::page(
+        title,
+        &super::shell::rails(""),
+        &[],
+        &[],
+        body,
+    )))
+}
+
+async fn audit(pool: &PgPool, member: &str, event: &str, reason: &str) {
+    let _ = sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason)
+         VALUES ($1::text::uuid, $2, 'member', $1::text::uuid, $3)",
+    )
+    .bind(member)
+    .bind(event)
+    .bind(reason)
+    .execute(pool)
+    .await;
+}
+
+fn form_html(token: &str, has_password: bool, saved: bool, error: Option<&str>) -> String {
+    let notice = if saved {
+        "<p class=\"sub\" role=\"status\">密码已更新。</p>"
+    } else {
+        ""
+    };
+    let error = error
+        .map(|message| {
+            format!(
+                "<p class=\"auth-error\" role=\"alert\">{}</p>",
+                escape_text(message)
+            )
+        })
+        .unwrap_or_default();
+    let current = if has_password {
+        "<div class=\"field\"><label for=\"current\">当前密码</label><input id=\"current\" name=\"current\" type=\"password\" autocomplete=\"current-password\" required></div>"
+    } else {
+        ""
+    };
+    format!(
+        "<h1>修改密码</h1>{notice}{error}<form method=\"post\" action=\"/account/password\" class=\"card form-stack\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">{current}<div class=\"field\"><label for=\"new\">新密码</label><input id=\"new\" name=\"new\" type=\"password\" autocomplete=\"new-password\" required><p class=\"field-help\">至少 8 个字符。</p></div><div class=\"field\"><label for=\"confirm\">再输一次</label><input id=\"confirm\" name=\"confirm\" type=\"password\" autocomplete=\"new-password\" required></div><button type=\"submit\">保存新密码</button></form>",
+        csrf(token, SELF_FORM)
+    )
+}
+
+async fn self_page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = super::session::cookie(&headers) else {
+        return login_redirect("/account/password");
+    };
+    let Some((_, member, _)) = super::session::member_for_token(&pool, token).await else {
+        return login_redirect("/account/password");
+    };
+    let has: Option<bool> = sqlx::query_scalar(
+        "SELECT password_hash IS NOT NULL FROM oams.workforce_members WHERE member_id = $1::text::uuid",
+    )
+    .bind(&member)
+    .fetch_optional(&pool)
+    .await
+    .ok()
+    .flatten();
+    let token = token.to_owned();
+    page(
+        "修改密码",
+        &form_html(&token, has.unwrap_or(false), false, None),
+    )
+}
+
+async fn self_change(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) -> Response {
+    let Some(token) = super::session::cookie(&headers) else {
+        return login_redirect("/account/password");
+    };
+    let Some((_, member, _)) = super::session::member_for_token(&pool, token).await else {
+        return login_redirect("/account/password");
+    };
+    let data = pairs(&body);
+    let token = token.to_owned();
+    if form_value(&data, "csrf") != csrf(&token, SELF_FORM) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let stored: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT password_hash FROM oams.workforce_members WHERE member_id = $1::text::uuid",
+    )
+    .bind(&member)
+    .fetch_optional(&pool)
+    .await
+    .ok()
+    .flatten();
+    let stored = stored.flatten();
+    let current = form_value(&data, "current");
+    if let Some(hash) = stored.as_deref()
+        && !verify(current, hash)
+    {
+        return page(
+            "修改密码",
+            &form_html(&token, true, false, Some("当前密码不正确。")),
+        );
+    }
+    let new = form_value(&data, "new");
+    if !valid(new) {
+        return page(
+            "修改密码",
+            &form_html(
+                &token,
+                stored.is_some(),
+                false,
+                Some("新密码至少 8 个字符。"),
+            ),
+        );
+    }
+    if new != form_value(&data, "confirm") {
+        return page(
+            "修改密码",
+            &form_html(
+                &token,
+                stored.is_some(),
+                false,
+                Some("两次输入的新密码不一致。"),
+            ),
+        );
+    }
+    let Ok(hashed) = hash(new) else {
+        return private(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    if sqlx::query(
+        "UPDATE oams.workforce_members SET password_hash = $2, password_updated_at = now(), updated_at = now()
+         WHERE member_id = $1::text::uuid",
+    )
+    .bind(&member)
+    .bind(&hashed)
+    .execute(&pool)
+    .await
+    .is_err()
+    {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    audit(
+        &pool,
+        &member,
+        "member.password_changed",
+        "成员自己修改了登录密码",
+    )
+    .await;
+    page("修改密码", &form_html(&token, true, true, None))
+}
+
+fn random_password() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+    let mut bytes = [0u8; 12];
+    rand::rng().fill_bytes(&mut bytes);
+    bytes
+        .iter()
+        .map(|byte| ALPHABET[*byte as usize % ALPHABET.len()] as char)
+        .collect()
+}
+
+async fn admin_set(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) -> Response {
+    let Some(token) = super::session::cookie(&headers) else {
+        return login_redirect("/admin/members");
+    };
+    let Some(admin) = super::admin::admin(&pool, token).await else {
+        return login_redirect("/admin/members");
+    };
+    if !admin.company && !admin.can("workforce.members", "manage") {
+        return private((
+            StatusCode::FORBIDDEN,
+            Html(
+                "<main><h1>没有权限</h1><p>设置成员密码需要 workforce.members/manage。</p></main>"
+                    .to_owned(),
+            ),
+        ));
+    }
+    let data = pairs(&body);
+    if form_value(&data, "csrf") != csrf(token, ADMIN_FORM) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let member = form_value(&data, "member_id");
+    if !super::pages::canonical_uuid(member) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let provided = form_value(&data, "password");
+    let generated = provided.is_empty();
+    let password = if generated {
+        random_password()
+    } else {
+        provided.to_owned()
+    };
+    if !valid(&password) {
+        return private((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Html(super::shell::page(
+                "设置密码",
+                &super::shell::rails("/admin/members"),
+                &[],
+                &[],
+                "<h1>没有保存</h1><section class=\"card\"><p>密码至少 8 个字符。</p><p><a class=\"page-link\" href=\"/admin/members\">回到成员</a></p></section>",
+            )),
+        ));
+    }
+    let Ok(hashed) = hash(&password) else {
+        return private(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let updated = sqlx::query(
+        "UPDATE oams.workforce_members SET password_hash = $2, password_updated_at = now(), updated_at = now()
+         WHERE member_id = $1::text::uuid AND employment_status = 'active'",
+    )
+    .bind(member)
+    .bind(&hashed)
+    .execute(&pool)
+    .await
+    .map(|done| done.rows_affected())
+    .unwrap_or(0);
+    if updated != 1 {
+        return private(StatusCode::NOT_FOUND);
+    }
+    audit(
+        &pool,
+        &admin.member,
+        "member.password_set",
+        if generated {
+            "为成员随机生成了登录密码"
+        } else {
+            "为成员设置了登录密码"
+        },
+    )
+    .await;
+    let body = if generated {
+        format!(
+            "<h1>已设置登录密码</h1><section class=\"card\"><p class=\"sub\">这串密码只显示这一次，请通过安全渠道交给本人；对方登录后可在账号菜单里修改。</p><textarea readonly rows=\"2\" style=\"width:100%\">{}</textarea><p><a class=\"page-link\" href=\"/admin/members\">回到成员</a></p></section>",
+            escape_text(&password)
+        )
+    } else {
+        "<h1>已设置登录密码</h1><section class=\"card\"><p class=\"sub\">密码已保存，不会再次显示。</p><p><a class=\"page-link\" href=\"/admin/members\">回到成员</a></p></section>".to_owned()
+    };
+    private(Html(super::shell::page(
+        "设置密码",
+        &super::shell::rails("/admin/members"),
+        &[],
+        &[],
+        &body,
+    )))
+}

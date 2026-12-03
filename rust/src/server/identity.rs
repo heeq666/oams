@@ -8,7 +8,7 @@
 //! 设置页只写不回显。
 
 use super::pages::{csrf, escape_text};
-use super::session::{digest, private};
+use super::session::private;
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use axum::{
@@ -1238,7 +1238,13 @@ async fn callback(
     let display = claim_text(&claims, &row.claim_name).unwrap_or_else(|| subject.clone());
     match resolve_member(&pool, &row, &subject, employee.as_deref()).await {
         Ok(Resolved::Member(member)) => {
-            let token = match issue_session(&pool, &member, &row.provider_id).await {
+            let token = match super::session::issue_session(
+                &pool,
+                &member,
+                &format!("sso:{}", row.provider_id),
+            )
+            .await
+            {
                 Ok(token) => token,
                 Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
             };
@@ -1405,26 +1411,6 @@ async fn verify_id_token(
         return Err("ID Token 的 nonce 不匹配".to_owned());
     }
     Ok(decoded.claims)
-}
-
-async fn issue_session(pool: &PgPool, member: &str, provider: &str) -> Result<String, sqlx::Error> {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    let token = URL_SAFE_NO_PAD.encode(bytes);
-    let issue = sqlx::query_scalar::<_, String>(
-        "INSERT INTO oams.workforce_sessions
-            (member_id, token_digest, token_version, expires_at, auth_provider)
-         SELECT m.member_id, $2, m.token_version, now() + interval '8 hours', $3
-           FROM oams.workforce_members m
-          WHERE m.member_id = $1::text::uuid AND m.employment_status = 'active'
-          RETURNING session_id::text",
-    )
-    .bind(member)
-    .bind(digest(&token))
-    .bind(format!("sso:{provider}"))
-    .fetch_optional(pool)
-    .await?;
-    issue.ok_or(sqlx::Error::RowNotFound).map(|_| token)
 }
 
 // 供 session.rs 在强制登录时判断“这个人是不是公司管理员”。

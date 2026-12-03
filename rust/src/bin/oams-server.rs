@@ -23,6 +23,8 @@ mod identity;
 mod info;
 #[path = "../server/pages.rs"]
 mod pages;
+#[path = "../server/passwords.rs"]
+mod passwords;
 #[path = "../server/progress.rs"]
 mod progress;
 #[path = "../server/reviews.rs"]
@@ -68,6 +70,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         sqlx::raw_sql(include_str!("../../migrations/0001_identity_providers.sql"))
             .execute(&mut *conn)
             .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0002_local_passwords.sql"))
+            .execute(&mut *conn)
+            .await?;
         eprintln!("身份提供商迁移已应用");
         return Ok(());
     }
@@ -81,6 +86,7 @@ fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
         .merge(identity::routes())
+        .merge(passwords::routes())
         .route(
             "/",
             get(|| async { axum::response::Redirect::to("/departments") }),

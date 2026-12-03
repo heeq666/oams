@@ -5,10 +5,16 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
+use rand::RngCore;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{Executor, PgPool, Postgres};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
 pub(super) const COOKIE: &str = "oams_session";
 const SESSION_QUERY: &str = "
@@ -36,6 +42,8 @@ struct Login {
     token: Option<String>,
     next: Option<String>,
     bg: Option<String>,
+    employee_code: Option<String>,
+    password: Option<String>,
 }
 
 pub(super) fn login_destination(next: Option<&str>) -> &str {
@@ -88,17 +96,20 @@ fn safe_page_segment(value: &str) -> bool {
 }
 
 fn form(
-    invalid: bool,
+    error: Option<&str>,
     next: &str,
     sso: &[(String, String)],
     enforced: bool,
     break_glass: bool,
 ) -> Response {
-    let error = if invalid {
-        "<p class=\"auth-error\" role=\"alert\">令牌无效、已过期或已被吊销。</p>"
-    } else {
-        ""
-    };
+    let error = error
+        .map(|message| {
+            format!(
+                "<p class=\"auth-error\" role=\"alert\">{}</p>",
+                super::pages::escape_text(message)
+            )
+        })
+        .unwrap_or_default();
     let mut sso_buttons = String::new();
     if !sso.is_empty() {
         let encoded = url::form_urlencoded::Serializer::new(String::new())
@@ -114,16 +125,20 @@ fn form(
         }
         sso_buttons.push_str("<div class=\"auth-or\"><span>或</span></div>");
     }
-    let token_block = if enforced && !break_glass {
-        "<p class=\"auth-help\">已启用统一登录。管理员需要应急登录时，<a href=\"/login?bg=1\">使用令牌</a>。</p>".to_owned()
+    let (subtitle, fields) = if enforced && !break_glass {
+        (
+            "使用公司统一登录。",
+            "<p class=\"auth-help\">管理员需要应急登录时，<a href=\"/login?bg=1\">使用令牌</a>。</p>".to_owned(),
+        )
+    } else if break_glass {
+        (
+            "管理员应急登录。",
+            "<div class=\"field\"><label for=\"token\">会话令牌</label><input id=\"token\" name=\"token\" type=\"password\" autocomplete=\"off\" required placeholder=\"粘贴令牌，或直接打开管理员给的链接\"></div><button type=\"submit\">登录</button><p class=\"auth-help\" role=\"note\">应急登录仅限公司管理员，使用会记入审计。</p>".to_owned(),
+        )
     } else {
-        let notice = if enforced {
-            "<p class=\"auth-help\" role=\"note\">应急登录仅限公司管理员，使用会记入审计。</p>"
-        } else {
-            ""
-        };
-        format!(
-            "<div class=\"field\"><label for=\"token\">会话令牌</label><input id=\"token\" name=\"token\" type=\"password\" autocomplete=\"off\" required placeholder=\"粘贴令牌，或直接打开管理员给的链接\"></div><button type=\"submit\">登录</button>{notice}"
+        (
+            "使用工号与密码登录。",
+            "<div class=\"field\"><label for=\"employee_code\">工号</label><input id=\"employee_code\" name=\"employee_code\" autocomplete=\"username\" required></div><div class=\"field\"><label for=\"password\">密码</label><input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required></div><button type=\"submit\">登录</button><p class=\"auth-help\">还没有密码时，请联系所在部门的负责人或系统管理员。管理员也可以用<a href=\"/login?bg=1\">令牌登录</a>。</p>".to_owned(),
         )
     };
     let hidden_bg = if break_glass {
@@ -132,7 +147,7 @@ fn form(
         ""
     };
     private(Html(super::shell::auth_page(&format!(
-        "<div class=\"auth-wrap\"><div class=\"auth-col\"><a class=\"auth-brand\" href=\"/login\" aria-label=\"OAMS\"><img src=\"/static/brand/logo-login.png\" alt=\"OAMS\" width=\"77\" height=\"60\"></a><form method=\"post\" action=\"/login\" class=\"auth-card\"><h1>登录</h1><p class=\"sub\">使用公司账号，或管理员发放的会话令牌。</p><input type=\"hidden\" name=\"next\" value=\"{next}\">{hidden_bg}{error}{sso_buttons}{token_block}<p class=\"auth-help\">无令牌时，请联系所在部门的负责人或系统管理员获取登录链接。</p></form><p class=\"auth-foot\">OAMS · 内部系统，仅限公司网络访问</p></div></div>"
+        "<div class=\"auth-wrap\"><div class=\"auth-col\"><a class=\"auth-brand\" href=\"/login\" aria-label=\"OAMS\"><img src=\"/static/brand/logo-login.png\" alt=\"OAMS\" width=\"77\" height=\"60\"></a><form method=\"post\" action=\"/login\" class=\"auth-card\"><h1>登录</h1><p class=\"sub\">{subtitle}</p><input type=\"hidden\" name=\"next\" value=\"{next}\">{hidden_bg}{error}{sso_buttons}{fields}</form><p class=\"auth-foot\">OAMS · 内部系统，仅限公司网络访问</p></div></div>"
     ))))
 }
 
@@ -197,7 +212,7 @@ async fn login_page(State(pool): State<PgPool>, Query(input): Query<Login>) -> R
     match input.token.filter(|token| !token.is_empty()) {
         Some(token) => sign_in(&pool, &token, &next, false).await,
         None => form(
-            false,
+            None,
             &next,
             &sso,
             enforced,
@@ -208,7 +223,7 @@ async fn login_page(State(pool): State<PgPool>, Query(input): Query<Login>) -> R
 
 async fn login_form(State(pool): State<PgPool>, Form(input): Form<Login>) -> Response {
     let next = login_destination(input.next.as_deref()).to_owned();
-    let (_sso, enforced) = super::identity::login_options(&pool).await;
+    let (sso, enforced) = super::identity::login_options(&pool).await;
     let break_glass = input.bg.as_deref() == Some("1");
     if enforced && !break_glass {
         return (
@@ -219,19 +234,159 @@ async fn login_form(State(pool): State<PgPool>, Form(input): Form<Login>) -> Res
         )
             .into_response();
     }
-    sign_in(
-        &pool,
-        input.token.as_deref().unwrap_or_default(),
-        &next,
-        break_glass,
+    if let Some(token) = input.token.filter(|token| !token.is_empty()) {
+        return sign_in(&pool, &token, &next, break_glass).await;
+    }
+    let code = input.employee_code.unwrap_or_default();
+    let password = input.password.unwrap_or_default();
+    password_sign_in(&pool, &code, &password, &next, &sso, enforced, break_glass).await
+}
+
+fn window() -> &'static Mutex<HashMap<String, (Instant, u8)>> {
+    static RATE: OnceLock<Mutex<HashMap<String, (Instant, u8)>>> = OnceLock::new();
+    RATE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn rate_blocked(key: &str) -> bool {
+    let mut map = window().lock().unwrap_or_else(|poison| poison.into_inner());
+    let now = Instant::now();
+    map.retain(|_, (at, _)| now.duration_since(*at) < Duration::from_secs(600));
+    map.get(key).is_some_and(|(_, count)| *count >= 5)
+}
+
+fn rate_note(key: &str, ok: bool) {
+    let mut map = window().lock().unwrap_or_else(|poison| poison.into_inner());
+    if ok {
+        map.remove(key);
+        return;
+    }
+    let entry = map.entry(key.to_owned()).or_insert((Instant::now(), 0));
+    entry.1 = entry.1.saturating_add(1);
+}
+
+fn dummy_hash() -> &'static str {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    DUMMY.get_or_init(|| {
+        super::passwords::hash("oams-dummy-password").unwrap_or_else(|_| String::new())
+    })
+}
+
+async fn password_sign_in(
+    pool: &PgPool,
+    code: &str,
+    password: &str,
+    next: &str,
+    sso: &[(String, String)],
+    enforced: bool,
+    break_glass: bool,
+) -> Response {
+    let code = code.trim();
+    if code.is_empty() || password.is_empty() {
+        return form(Some("请输入工号和密码。"), next, sso, enforced, break_glass);
+    }
+    let key = format!("{}|{}", code.to_lowercase(), password.len());
+    if rate_blocked(&code.to_lowercase()) {
+        return form(
+            Some("尝试次数过多，请 10 分钟后再试，或联系管理员重置密码。"),
+            next,
+            sso,
+            enforced,
+            break_glass,
+        );
+    }
+    let found: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT member_id::text, password_hash FROM oams.workforce_members
+          WHERE employee_code = $1 AND employment_status = 'active'",
     )
+    .bind(code)
+    .fetch_optional(pool)
     .await
+    .ok()
+    .flatten();
+    let (member, stored) = match found {
+        Some((member, Some(hash))) => (Some(member), hash),
+        Some((member, None)) => (Some(member), dummy_hash().to_owned()),
+        None => (None, dummy_hash().to_owned()),
+    };
+    let ok = !stored.is_empty() && super::passwords::verify(password, &stored);
+    let _ = key;
+    rate_note(&code.to_lowercase(), ok);
+    if !ok {
+        if let Some(member) = &member {
+            let _ = sqlx::query(
+                "INSERT INTO oams.workforce_audit_events
+                    (actor_member_id, event_type, subject_type, subject_id, reason)
+                 VALUES (NULL, 'session.password_failed', 'member', $1::text::uuid, '密码登录失败')",
+            )
+            .bind(member)
+            .execute(pool)
+            .await;
+        }
+        return form(Some("工号或密码不正确。"), next, sso, enforced, break_glass);
+    }
+    let Some(member) = member else {
+        return form(Some("工号或密码不正确。"), next, sso, enforced, break_glass);
+    };
+    let token = match issue_session(pool, &member, "local-password").await {
+        Ok(token) => token,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let _ = sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason)
+         VALUES ($1::text::uuid, 'session.password_login', 'member', $1::text::uuid, '使用工号与密码登录')",
+    )
+    .bind(&member)
+    .execute(pool)
+    .await;
+    redirect(
+        next,
+        format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax"),
+    )
+}
+
+/// 用现有成员签发一条 8 小时会话；密码登录与统一登录共用。
+pub(super) async fn issue_session(
+    pool: &PgPool,
+    member: &str,
+    provider: &str,
+) -> Result<String, sqlx::Error> {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    let token = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, bytes);
+    let issue = sqlx::query_scalar::<_, String>(
+        "INSERT INTO oams.workforce_sessions
+            (member_id, token_digest, token_version, expires_at, auth_provider)
+         SELECT m.member_id, $2, m.token_version, now() + interval '8 hours', $3
+           FROM oams.workforce_members m
+          WHERE m.member_id = $1::text::uuid AND m.employment_status = 'active'
+          RETURNING session_id::text",
+    )
+    .bind(member)
+    .bind(digest(&token))
+    .bind(provider)
+    .fetch_optional(pool)
+    .await?;
+    issue.ok_or(sqlx::Error::RowNotFound).map(|_| token)
+}
+
+pub(super) async fn member_for_token(
+    pool: &PgPool,
+    token: &str,
+) -> Option<(String, String, String)> {
+    lookup(pool, token).await.ok().flatten()
 }
 
 async fn sign_in(pool: &PgPool, token: &str, next: &str, break_glass: bool) -> Response {
     let (sso, enforced) = super::identity::login_options(pool).await;
     if !valid_token(token) {
-        return form(true, next, &sso, enforced, break_glass);
+        return form(
+            Some("令牌无效、已过期或已被吊销。"),
+            next,
+            &sso,
+            enforced,
+            break_glass,
+        );
     }
     match lookup(pool, token).await {
         Ok(Some((_, member, _))) => {
@@ -255,7 +410,13 @@ async fn sign_in(pool: &PgPool, token: &str, next: &str, break_glass: bool) -> R
                 format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax"),
             )
         }
-        Ok(None) => form(true, next, &sso, enforced, break_glass),
+        Ok(None) => form(
+            Some("令牌无效、已过期或已被吊销。"),
+            next,
+            &sso,
+            enforced,
+            break_glass,
+        ),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
 }

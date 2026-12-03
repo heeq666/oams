@@ -306,7 +306,7 @@ def verify_identity(db, address, member):
                                cookie=cookie, form={"csrf": csrf})
         assert status == 303
         assert request(address, "GET", "/departments", cookie=sso_cookie)[1]["location"].startswith("/login")
-        assert b'name="token"' in request(address, "GET", "/login")[2]
+        assert b'name="password"' in request(address, "GET", "/login")[2]
         assert db.execute(
             "SELECT status, enforced FROM oams.identity_providers WHERE provider_id = %s",
             (provider_id,),
@@ -2233,6 +2233,58 @@ def rehearsal_directory():
             shutil.rmtree(directory)
 
 
+def verify_passwords(db, address, member):
+    """本地账号密码：管理员设置、密码登录、改密、失败限流与审计。"""
+    token = secrets.token_urlsafe(40)
+    db.execute(
+        """INSERT INTO oams.workforce_sessions
+           (member_id, token_digest, token_version, expires_at, auth_provider)
+           VALUES (%s, %s, 1, now() + interval '1 hour', 'administrator-issued')""",
+        (member, hashlib.sha256(token.encode()).digest()),
+    )
+    cookie = f"oams_session={token}"
+
+    status, _, members = request(address, "GET", "/admin/members", cookie=cookie)
+    assert status == 200 and "设置登录密码".encode() in members
+    csrf = _csrf_from(members)
+    status, _, _ = request(address, "POST", "/admin/members/password", cookie=cookie,
+                           form={"csrf": csrf, "member_id": member, "password": "Test-Pass-1234"})
+    assert status == 200
+
+    status, headers, _ = request(address, "POST", "/login",
+                                 form={"employee_code": "ADMIN001", "password": "Test-Pass-1234"})
+    assert status == 302, headers
+    pcookie = headers["set-cookie"].split(";", 1)[0]
+    assert request(address, "GET", "/departments", cookie=pcookie)[0] == 200
+    assert db.execute(
+        "SELECT count(*) FROM oams.workforce_audit_events WHERE event_type = 'session.password_login'"
+    ).fetchone()[0] >= 1
+
+    status, _, wrong = request(address, "POST", "/login",
+                               form={"employee_code": "ADMIN001", "password": "wrong-password"})
+    assert status == 200 and "工号或密码不正确".encode() in wrong
+
+    status, _, account = request(address, "GET", "/account/password", cookie=pcookie)
+    assert status == 200 and "当前密码".encode() in account
+    account_csrf = _csrf_from(account)
+    status, _, changed = request(address, "POST", "/account/password", cookie=pcookie,
+                                 form={"csrf": account_csrf, "current": "Test-Pass-1234",
+                                       "new": "New-Pass-5678", "confirm": "New-Pass-5678"})
+    assert status == 200 and "密码已更新".encode() in changed
+    assert request(address, "POST", "/login",
+                   form={"employee_code": "ADMIN001", "password": "Test-Pass-1234"})[0] == 200
+    assert request(address, "POST", "/login",
+                   form={"employee_code": "ADMIN001", "password": "New-Pass-5678"})[0] == 302
+
+    blocked = False
+    for _ in range(12):
+        status, _, body = request(address, "POST", "/login",
+                                  form={"employee_code": "ADMIN001", "password": "still-wrong"})
+        if "尝试次数过多".encode() in body:
+            blocked = True
+            break
+    assert blocked
+
 def main(pg_bin, server_path, legacy_schema=None):
     with rehearsal_directory() as directory:
         uploads = directory / "uploads"
@@ -2283,7 +2335,8 @@ def main(pg_bin, server_path, legacy_schema=None):
             run([*cli, "bootstrap-admin", "--employee-code", "ADMIN001", "--name", "示例管理员",
                  "--org-code", "DEMO", "--org-name", "示例组织"])
             with psycopg.connect(db_url, autocommit=True) as db:
-                db.execute((ROOT / "rust" / "migrations" / "0001_identity_providers.sql").read_text(encoding="utf-8"))
+                for migration in sorted((ROOT / "rust" / "migrations").glob("*.sql")):
+                    db.execute(migration.read_text(encoding="utf-8"))
             with psycopg.connect(db_url) as db:
                 original = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
                 if legacy_schema is None:
@@ -2336,6 +2389,7 @@ def main(pg_bin, server_path, legacy_schema=None):
                         member = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
                         rollback = verify(db, address, member, uploads)
                         verify_identity(db, address, member)
+                        verify_passwords(db, address, member)
                 except Exception as failure:  # noqa: BLE001 - 连不上时也要看到服务端说了什么
                     raise AssertionError(f"{failure}\n{server_stderr.read()}") from failure
                 finally:
