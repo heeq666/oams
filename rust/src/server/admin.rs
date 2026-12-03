@@ -1270,42 +1270,7 @@ pub(super) async fn app_status(
 }
 
 pub(super) async fn settings(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
-    let Some(token) = super::session::cookie(&headers) else {
-        return login_redirect("/settings");
-    };
-    let Some(admin) = admin(&pool, token).await else {
-        return login_redirect("/settings");
-    };
-    let mut content = String::from(
-        "<h1>设置</h1><section class=\"card\"><h2>入口</h2><div class=\"page-links\">",
-    );
-    if admin.company || admin.can("workforce.identity", "manage") {
-        content.push_str("<a class=\"page-link\" href=\"/settings/identity\">登录与身份</a>");
-    }
-    content.push_str("<a class=\"page-link\" href=\"/settings/help\">使用文档</a>");
-    content.push_str("<a class=\"page-link\" href=\"/apps\">连接 AI 与我的授权</a>");
-    if admin.can("workforce.org_units", "manage") {
-        content.push_str("<a class=\"page-link\" href=\"/setup\">组织（新建部门）</a>");
-    }
-    if admin.can("workforce.members", "manage") {
-        content.push_str("<a class=\"page-link\" href=\"/admin/members\">成员与登录令牌</a>");
-    }
-    if admin.can("workforce.work_items", "manage") || admin.company {
-        content.push_str("<a class=\"page-link\" href=\"/admin/work-items\">工作项</a>");
-        content.push_str("<a class=\"page-link\" href=\"/admin/positions\">岗位</a>");
-    }
-    if admin.can("workforce.grants", "manage") {
-        content.push_str("<a class=\"page-link\" href=\"/admin/grants\">成员与权限</a>");
-    }
-    if admin.can("workforce.audit", "read") || admin.company {
-        content.push_str("<a class=\"page-link\" href=\"/admin/audit\">审计</a>");
-    }
-    content.push_str("</div></section>");
-    private(Html(super::shell::page(
-        "设置",
-        &super::shell::rails("/settings"),
-        &[],
-        &[],
-        &content,
-    )))
+    // 「设置」是顶栏的一级栏目，本身不再是一张入口页：进来直接落在组织与成员。
+    let _ = (&pool, &headers);
+    private(Redirect::to("/admin/members"))
 }

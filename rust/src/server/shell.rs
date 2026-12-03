@@ -78,7 +78,6 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         "activities" => &[("/activities", "活动", "megaphone")],
         "collab" => &[("/collab", "协作室", "megaphone")],
         "settings" | "admin" | "setup" | "apps" => &[
-            ("/settings", "设置", "sliders-horizontal"),
             // 成员、岗位、工作项、成员与权限、部门收成一个入口，具体页面在底栏三级页。
             ("/admin/members", "组织与成员", "users"),
             ("/settings/identity", "登录与身份", "shield-check"),
