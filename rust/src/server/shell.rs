@@ -421,9 +421,11 @@ const SHELL_SCRIPT: &str = r#"<script>
     }, { root: scroller, threshold: 0 }).observe(sentinel);
   }
 
-  // 协作室入口：右下角一颗圆按钮，带未读数。
+  // 协作室入口：右下角圆按钮，点开是当前页上的抽屉，不整页跳转。
   var entry = document.getElementById('collab-entry');
   var badge = document.getElementById('collab-entry-count');
+  var host = document.getElementById('collab-host');
+  var frame = document.getElementById('collab-frame');
   if (entry && badge) {
     var loadUnread = function () {
       fetch('/collab/unread.json', { headers: { Accept: 'application/json' } })
@@ -437,6 +439,27 @@ const SHELL_SCRIPT: &str = r#"<script>
     };
     loadUnread();
     window.setInterval(loadUnread, 30000);
+  }
+  if (entry && host && frame) {
+    var openCollab = function () {
+      if (!frame.getAttribute('src') || frame.getAttribute('src') === 'about:blank') {
+        frame.setAttribute('src', frame.getAttribute('data-src'));
+      }
+      host.hidden = false;
+      entry.setAttribute('aria-expanded', 'true');
+    };
+    var closeCollab = function () {
+      host.hidden = true;
+      entry.setAttribute('aria-expanded', 'false');
+      entry.focus();
+    };
+    entry.addEventListener('click', openCollab);
+    host.addEventListener('click', function (event) {
+      if (event.target.closest('[data-collab-close]')) closeCollab();
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && !host.hidden) closeCollab();
+    });
   }
 
   // 共享胶囊：整条栏只有一个提示节点，跟着指针/焦点竖向滑动。
@@ -586,7 +609,7 @@ pub fn page_at(
         topbar(current, caps),
         start_panel(rails),
         statusbar(current, rails, tabs, actions),
-        "<a class=\"collab-entry\" id=\"collab-entry\" href=\"/collab?panel=1\" title=\"协作室\" aria-label=\"协作室\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"></path></svg><span class=\"collab-entry-count\" id=\"collab-entry-count\"></span></a>",
+        "<button type=\"button\" class=\"collab-entry\" id=\"collab-entry\" title=\"协作室\" aria-label=\"协作室\" aria-expanded=\"false\" aria-controls=\"collab-host\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"></path></svg><span class=\"collab-entry-count\" id=\"collab-entry-count\"></span></button><div class=\"collab-host\" id=\"collab-host\" hidden><div class=\"collab-backdrop\" data-collab-close></div><section class=\"collab-panel is-open\" role=\"dialog\" aria-label=\"协作室\"><button type=\"button\" class=\"collab-close\" data-collab-close aria-label=\"关闭\">×</button><iframe id=\"collab-frame\" title=\"协作室\" data-src=\"/collab?panel=1\"></iframe></section></div>",
         account_menu(),
         SHELL_SCRIPT
     )

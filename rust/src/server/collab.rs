@@ -325,6 +325,9 @@ pub(super) async fn browser_threads(
     let body = format!(
         "<div class=\"collab-body\">{sidebar}<div class=\"collab-main\">{html}</div></div>"
     );
+    if is_iframe(&headers) {
+        return private(Html(bare_page(&body)));
+    }
     private(Html(super::shell::page_caps(
         "协作室",
         &super::shell::rails("/collab"),
@@ -575,6 +578,7 @@ pub(super) async fn messages(
         MessageView::Batch,
         None,
         false,
+        false,
     )
     .await
 }
@@ -597,6 +601,7 @@ pub(super) async fn ai_messages(
         MessageView::Batch,
         None,
         false,
+        false,
     )
     .await
 }
@@ -618,6 +623,7 @@ pub(super) async fn api_messages(
         &ai_member_query(false),
         MessageView::Api,
         None,
+        false,
         false,
     )
     .await
@@ -643,6 +649,7 @@ pub(super) async fn browser_thread(
         MessageView::Browser,
         Some(&caps),
         panel,
+        is_iframe(&headers),
     )
     .await
 }
@@ -650,6 +657,19 @@ pub(super) async fn browser_thread(
 #[derive(Deserialize)]
 pub(super) struct PanelQuery {
     panel: Option<String>,
+}
+
+fn is_iframe(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-dest")
+        .and_then(|value| value.to_str().ok())
+        == Some("iframe")
+}
+
+fn bare_page(body: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=5\"><style>html,body{{margin:0;height:100%;background:var(--card)}}</style></head><body class=\"collab-embed\">{body}</body></html>"
+    )
 }
 
 fn wrap_panel(body: String, panel: bool) -> String {
@@ -677,6 +697,7 @@ async fn read_messages(
     view: MessageView,
     caps: Option<&super::shell::Caps>,
     panel: bool,
+    iframe: bool,
 ) -> Response {
     if !canonical_uuid(thread) {
         return private(StatusCode::NOT_FOUND);
@@ -752,7 +773,8 @@ async fn read_messages(
                             &messages,
                             &sidebar,
                             caps,
-                            cursor.panel.as_deref() == Some("1"),
+                            panel,
+                            iframe,
                         )
                     }
                     Ok(info) => private(Json(json!({"thread": info, "messages": messages}))),
@@ -774,6 +796,7 @@ fn render_thread(
     sidebar: &str,
     caps: Option<&super::shell::Caps>,
     panel: bool,
+    iframe: bool,
 ) -> Response {
     let all = super::shell::Caps::default();
     let caps = caps.unwrap_or(&all);
@@ -820,6 +843,9 @@ fn render_thread(
     let body = format!(
         "<div class=\"collab-body\">{sidebar}<div class=\"collab-main\">{html}</div></div>"
     );
+    if iframe {
+        return private(Html(bare_page(&body)));
+    }
     private(Html(super::shell::page_caps(
         heading,
         &super::shell::rails("/collab"),
