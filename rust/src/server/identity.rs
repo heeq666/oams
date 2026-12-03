@@ -328,9 +328,10 @@ fn action_form(token: &str, id: &str, action: &str, label: &str, show: bool) -> 
 }
 
 fn provider_form(token: &str, row: Option<&Provider>) -> String {
-    let field = |name: &str, label: &str, value: &str, kind: &str, help: &str| {
+    let field = |name: &str, label: &str, value: &str, kind: &str, help: &str, wide: bool| {
         format!(
-            "<div class=\"field\"><label for=\"{name}\">{label}</label><input id=\"{name}\" name=\"{name}\" type=\"{kind}\" value=\"{}\"{}>{help}</div>",
+            "<div class=\"field{}\"><label for=\"{name}\">{label}</label><input id=\"{name}\" name=\"{name}\" type=\"{kind}\" value=\"{}\"{}>{help}</div>",
+            if wide { " wide" } else { "" },
             escape_text(value),
             if kind == "password" {
                 " autocomplete=\"new-password\""
@@ -401,28 +402,28 @@ fn provider_form(token: &str, row: Option<&Provider>) -> String {
         .map(|p| format!("{}/auth/callback/{}", base_url(), p.provider_id))
         .unwrap_or_else(|| format!("{}/auth/callback/<保存后生成>", base_url()));
     format!(
-        "<form method=\"post\" action=\"{action}\" class=\"card form-stack\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">
-        {name}{issuer}{client}
-        <div class=\"field\"><label for=\"client_secret\">客户端密钥</label><input id=\"client_secret\" name=\"client_secret\" type=\"password\" autocomplete=\"new-password\" placeholder=\"{placeholder}\"><p class=\"field-help\">{secret_help}</p></div>
-        {scopes}{tenant}{subject}{employee}{cname}{cdept}{logout}
-        <div class=\"field\"><label for=\"link_policy\">绑定策略</label><select id=\"link_policy\" name=\"link_policy\">{link_options}</select></div>
-        <div class=\"field\"><label>回调地址</label><input value=\"{callback}\" readonly><p class=\"field-help\">把这一条填到身份提供商那边。</p></div>
+        "<form method=\"post\" action=\"{action}\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">
+        <div class=\"form-row\">{name}{issuer}{client}</div>
+        <div class=\"form-row\"><div class=\"field\"><label for=\"client_secret\">客户端密钥</label><input id=\"client_secret\" name=\"client_secret\" type=\"password\" autocomplete=\"new-password\" placeholder=\"{placeholder}\"><p class=\"field-help\">{secret_help}</p></div>{scopes}{tenant}</div>
+        <div class=\"form-row\">{subject}{employee}{cname}{cdept}</div>
+        <div class=\"form-row\">{logout}<div class=\"field\"><label for=\"link_policy\">绑定策略</label><select id=\"link_policy\" name=\"link_policy\">{link_options}</select></div></div>
+        <div class=\"form-row\"><div class=\"field wide\"><label>回调地址</label><input value=\"{callback}\" readonly><p class=\"field-help\">把这一条填到身份提供商那边。</p></div></div>
         <div class=\"wh-page-actions\"><button type=\"submit\">保存</button><a class=\"page-link\" href=\"/settings/identity\">返回</a></div>
         </form>",
         action = row
             .map(|p| format!("/settings/identity/{}", escape_text(&p.provider_id)))
             .unwrap_or_else(|| "/settings/identity".to_owned()),
         csrf = csrf(token, FORM),
-        name = field("name", "名称", name, "text", "显示在登录页，如「公司统一登录」。"),
-        issuer = field("issuer", "Issuer", issuer, "text", "必须与身份提供商的 iss 完全一致。"),
-        client = field("client_id", "Client ID", client_id, "text", ""),
-        scopes = field("scopes", "Scopes", scopes, "text", ""),
-        tenant = field("tenant_id", "租户标识", tenant, "text", "多租户身份提供商才需要，可留空。"),
-        subject = field("claim_subject", "主体字段", subject, "text", "稳定不变的主体标识，默认 sub。"),
-        employee = field("claim_employee", "工号字段", employee, "text", "用来匹配本地成员，默认 employee_number。"),
-        cname = field("claim_name", "姓名字段", cname, "text", ""),
-        cdept = field("claim_department", "部门字段", cdept, "text", "只作展示与匹配线索，不据此授权。"),
-        logout = field("logout_url", "登出地址", logout, "text", "可留空。"),
+        name = field("name", "名称", name, "text", "显示在登录页，如「公司统一登录」。", false),
+        issuer = field("issuer", "Issuer", issuer, "text", "必须与身份提供商的 iss 完全一致。", true),
+        client = field("client_id", "Client ID", client_id, "text", "", false),
+        scopes = field("scopes", "Scopes", scopes, "text", "", false),
+        tenant = field("tenant_id", "租户标识", tenant, "text", "多租户身份提供商才需要，可留空。", false),
+        subject = field("claim_subject", "主体字段", subject, "text", "稳定不变的主体标识，默认 sub。", false),
+        employee = field("claim_employee", "工号字段", employee, "text", "用来匹配本地成员，默认 employee_number。", false),
+        cname = field("claim_name", "姓名字段", cname, "text", "", false),
+        cdept = field("claim_department", "部门字段", cdept, "text", "只作展示与匹配线索，不据此授权。", false),
+        logout = field("logout_url", "登出地址", logout, "text", "可留空。", true),
         placeholder = secret_placeholder,
         secret_help = secret_help,
         callback = escape_text(&callback),

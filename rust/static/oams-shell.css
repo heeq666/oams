@@ -644,7 +644,8 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .auth-or::before, .auth-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
   .field-help { margin: 0; font-size: 12px; color: var(--muted); }
   .form-stack .field { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
-  .form-stack input, .form-stack select { width: 100%; }
+  .form-stack .field input, .form-stack .field select { width: 220px; max-width: 100%; }
+  .form-stack .field.wide input, .form-stack .field.wide select { width: 420px; }
   .auth-help { margin: 16px 0 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
   .auth-foot { margin: 20px 0 0; font-size: 12px; color: var(--muted); }
   /* review queue */
@@ -1208,9 +1209,24 @@ main.page-body .card label {
 main.page-body .card label input,
 main.page-body .card label select,
 main.page-body .card label textarea {
-  width: 100%;
+  width: 220px;
+  max-width: 100%;
   min-width: 0;
   color: var(--ink);
 }
-main.page-body .card form button[type="submit"] { margin-top: 4px; }
+/* 长字段（Issuer、回调地址）给宽一点，但不铺满整页。 */
+main.page-body .card .field.wide input,
+main.page-body .card .field.wide select { width: 420px; }
+main.page-body .card .field.wide textarea { width: 100%; }
+/* 管理页表单按现网的「一行多列」排：标签在上、控件自然宽度，放不下自动换行。
+   有 .form-row 的表单自己管排布，不套这一条。 */
+main.page-body form.card:not(:has(.form-row)) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  align-items: flex-end;
+}
+main.page-body form.card:not(:has(.form-row)) > h2 { flex-basis: 100%; margin: 0; }
+main.page-body form.card:not(:has(.form-row)) > label { margin: 0; }
+main.page-body .card form button[type="submit"] { margin-top: 0; }
 main.page-body .card > h2 { margin-top: 0; }

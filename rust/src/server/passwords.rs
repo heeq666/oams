@@ -109,7 +109,7 @@ fn form_html(token: &str, has_password: bool, saved: bool, error: Option<&str>) 
         ""
     };
     format!(
-        "<h1>修改密码</h1>{notice}{error}<form method=\"post\" action=\"/account/password\" class=\"card form-stack\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">{current}<div class=\"field\"><label for=\"new\">新密码</label><input id=\"new\" name=\"new\" type=\"password\" autocomplete=\"new-password\" required><p class=\"field-help\">至少 8 个字符。</p></div><div class=\"field\"><label for=\"confirm\">再输一次</label><input id=\"confirm\" name=\"confirm\" type=\"password\" autocomplete=\"new-password\" required></div><button type=\"submit\">保存新密码</button></form>",
+        "<h1>修改密码</h1>{notice}{error}<form method=\"post\" action=\"/account/password\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><div class=\"form-row\">{current}<div class=\"field\"><label for=\"new\">新密码</label><input id=\"new\" name=\"new\" type=\"password\" autocomplete=\"new-password\" required><p class=\"field-help\">至少 8 个字符。</p></div><div class=\"field\"><label for=\"confirm\">再输一次</label><input id=\"confirm\" name=\"confirm\" type=\"password\" autocomplete=\"new-password\" required></div></div><button type=\"submit\">保存新密码</button></form>",
         csrf(token, SELF_FORM)
     )
 }
