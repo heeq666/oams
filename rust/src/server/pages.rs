@@ -163,12 +163,14 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
         }
         content.push_str("</div>");
     }
-    private(Html(super::shell::page(
+    let caps = super::shell::caps(&pool, token).await;
+    private(Html(super::shell::page_caps(
         "部门页面",
         &super::shell::rails("/departments"),
         &[],
         &[],
         &content,
+        &caps,
     )))
 }
 
@@ -2265,7 +2267,8 @@ pub(super) async fn published(
             } else {
                 Vec::new()
             };
-            private(Html(super::shell::page(
+            let caps = super::shell::caps(&pool, token).await;
+            private(Html(super::shell::page_caps(
                 &name,
                 &super::shell::rails("/departments"),
                 &tabs,
@@ -2284,6 +2287,7 @@ pub(super) async fn published(
                         Some(tab.as_str())
                     )
                 ),
+                &caps,
             )))
         }
         Ok(None) => private(StatusCode::NOT_FOUND),

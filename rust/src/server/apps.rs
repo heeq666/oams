@@ -337,6 +337,7 @@ pub(super) async fn connect_page(
     let Some(token) = cookie(&headers) else {
         return redirect(format!("/login?next=/connect/{}", quoted(&code)));
     };
+    let caps = super::shell::caps(&pool, token).await;
     let code = code.trim().to_owned();
     let powers = match powers(&pool, token).await {
         Ok(powers) => powers,
@@ -403,7 +404,7 @@ pub(super) async fn connect_page(
         } else {
             StatusCode::NOT_FOUND
         },
-        Html(super::shell::upgrade(
+        Html(super::shell::upgrade_caps(
             &format!(
                 "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>连接应用</h1><p>应用：{}（{}）</p><p>申请范围：{}</p>{}<p>确认后只授予本账号当前可委托的权限，可随时断开。</p></main></html>",
                 escape_text(row.as_ref().map(|row| row.3.as_str()).unwrap_or("—")),
@@ -419,6 +420,7 @@ pub(super) async fn connect_page(
             ),
             "连接应用",
             "/apps",
+            &caps,
         )),
     ))
 }
@@ -840,6 +842,7 @@ pub(super) async fn apps_page(
     let Some(token) = cookie(&headers) else {
         return redirect("/login?next=/apps".to_owned());
     };
+    let caps = super::shell::caps(&pool, token).await;
     let sql = format!(
         "{HUMAN_MEMBER}
          SELECT a.authorization_id::text, app.name, a.scopes, a.approved_at::text,
@@ -896,7 +899,7 @@ pub(super) async fn apps_page(
         (None, true) => "<p role=\"alert\">请输入 AI 返回的六位数字连接码。</p>".to_owned(),
         (None, false) => String::new(),
     };
-    private(Html(super::shell::upgrade(
+    private(Html(super::shell::upgrade_caps(
         &format!(
             "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main>\
          <h1>连接 AI</h1>\
@@ -918,6 +921,7 @@ pub(super) async fn apps_page(
         ),
         "连接 AI",
         "/apps",
+        &caps,
     )))
 }
 

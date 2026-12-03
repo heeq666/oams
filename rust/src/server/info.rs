@@ -97,6 +97,7 @@ pub(super) async fn roster(State(pool): State<PgPool>, headers: HeaderMap) -> Re
     table.push_str(&format!(
         "<script>(function(){{document.getElementById('roster-total').textContent='{total}';var q=document.getElementById('roster-q');var groups=Array.prototype.slice.call(document.querySelectorAll('[data-roster-group]'));var empty=document.getElementById('roster-empty');if(!q||!groups.length)return;function apply(){{var word=q.value.trim().toLowerCase();var shown=0;groups.forEach(function(group){{var hit=0;Array.prototype.forEach.call(group.querySelectorAll('[data-roster-row]'),function(row){{var match=!word||(row.getAttribute('data-search')||'').toLowerCase().indexOf(word)>=0;row.hidden=!match;if(match){{hit+=1;shown+=1;}}}});group.hidden=hit===0;}});empty.hidden=shown!==0;}}q.addEventListener('input',apply);}})();</script>"
     ));
+    let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_at(
         "/roster",
         "花名册",
@@ -104,6 +105,7 @@ pub(super) async fn roster(State(pool): State<PgPool>, headers: HeaderMap) -> Re
         &[],
         &[],
         &table,
+        &caps,
     )))
 }
 
@@ -120,16 +122,18 @@ const HELP: &str = "<div class=\"pagehead\"><h1>使用文档</h1></div>\
 <p><a href=\"/connect-guide\">查看 AI 接入指南</a> · <a href=\"/apps\">打开连接 AI</a></p>\
 <p>授权后回到原对话，让 AI 完成连接；不再使用时，在「我的授权」断开。</p></section>";
 
-pub(super) async fn help(headers: HeaderMap) -> Response {
-    if super::session::cookie(&headers).is_none() {
+pub(super) async fn help(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = super::session::cookie(&headers) else {
         return private(Redirect::to("/login?next=/settings/help"));
-    }
-    private(Html(super::shell::page(
+    };
+    let caps = super::shell::caps(&pool, token).await;
+    private(Html(super::shell::page_caps(
         "使用文档",
         &super::shell::rails("/settings/help"),
         &[],
         &[],
         HELP,
+        &caps,
     )))
 }
 

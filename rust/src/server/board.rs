@@ -31,6 +31,7 @@ pub(super) async fn board(
     let Some(token) = super::session::cookie(&headers) else {
         return private(Redirect::to("/login?next=/board"));
     };
+    let caps = super::shell::caps(&pool, token).await;
     let orgs_sql = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}
 SELECT COALESCE(jsonb_agg(jsonb_build_array(o.org_unit_id::text, o.name) ORDER BY o.name), '[]')::text
@@ -52,12 +53,13 @@ WHERE o.status = 'active' AND o.unit_type <> 'company'
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
     if orgs.is_empty() {
-        return private(Html(super::shell::page(
+        return private(Html(super::shell::page_caps(
             "工作看板",
             &super::shell::rails("/board"),
             &[],
             &[],
             "<h1>工作看板</h1><p class=\"sub\">没有可查看的工作项，或当前账号没有查看权限。</p>",
+            &caps,
         )));
     }
     let selected = query
@@ -131,11 +133,12 @@ WHERE w.org_unit_id = $2::text::uuid
     let content = format!(
         "<h1>工作看板</h1><p class=\"sub\">按部门看工作项；点部门切换。</p>{switcher}<section class=\"wh-m wh-display wh-board\"><div class=\"wh-board-cols\">{columns}</div></section>"
     );
-    private(Html(super::shell::page(
+    private(Html(super::shell::page_caps(
         "工作看板",
         &super::shell::rails("/board"),
         &[],
         &[],
         &content,
+        &caps,
     )))
 }

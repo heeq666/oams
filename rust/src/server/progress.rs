@@ -69,6 +69,7 @@ pub(super) async fn center(
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/progress"));
     };
+    let caps = super::shell::caps(&pool, token).await;
     let days = query.stale_days.unwrap_or(7);
     if !(1..=365).contains(&days) {
         return private(StatusCode::UNPROCESSABLE_ENTITY);
@@ -105,7 +106,12 @@ pub(super) async fn center(
         );
     }
     html.push_str("</tbody></table></main></html>");
-    private(Html(super::shell::upgrade(&html, "进度", "/progress")))
+    private(Html(super::shell::upgrade_caps(
+        &html,
+        "进度",
+        "/progress",
+        &caps,
+    )))
 }
 
 fn append_row(html: &mut String, label: &str, org: Option<&str>, counts: [u64; 5]) {
@@ -131,6 +137,7 @@ pub(super) async fn detail(
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/progress"));
     };
+    let caps = super::shell::caps(&pool, token).await;
     if !canonical_uuid(&org) {
         return private(StatusCode::NOT_FOUND);
     }
@@ -170,5 +177,10 @@ pub(super) async fn detail(
         html.push_str("</tbody></table>");
     }
     html.push_str("</main></html>");
-    private(Html(super::shell::upgrade(&html, "进度", "/progress")))
+    private(Html(super::shell::upgrade_caps(
+        &html,
+        "进度",
+        "/progress",
+        &caps,
+    )))
 }

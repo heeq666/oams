@@ -3,7 +3,122 @@
 //! 结构与 Python 的 base.html 一致：顶栏只放一级栏目，开始面板里是当前栏目下的
 //! 二级项，底栏那排是当前二级项底下固定的三级页面；浮层交给 wh-popover.js。
 
-use super::pages::escape_text;
+use super::pages::{GRANT_CONTEXT, HUMAN_MEMBER, escape_text};
+use super::session::digest;
+use sqlx::PgPool;
+
+/// 当前会话能看到哪些栏目。导航用它过滤；权限本身仍由每个页面自己校验。
+#[derive(Clone, Default)]
+pub struct Caps {
+    pub reports: bool,
+    pub review: bool,
+    pub company: bool,
+    pub members: bool,
+    pub org: bool,
+    pub grants: bool,
+    pub identity: bool,
+    pub audit: bool,
+    pub work_items: bool,
+}
+
+impl Caps {
+    fn all() -> Self {
+        Self {
+            reports: true,
+            review: true,
+            company: true,
+            members: true,
+            org: true,
+            grants: true,
+            identity: true,
+            audit: true,
+            work_items: true,
+        }
+    }
+
+    pub fn from_grants(company: bool, granted: &[(String, String)]) -> Self {
+        let can = |resource: &str, action: &str| {
+            company
+                || granted
+                    .iter()
+                    .any(|(res, act)| res == resource && (act == action || act == "manage"))
+        };
+        Self {
+            reports: can("workforce.reports", "read"),
+            review: can("workforce.interfaces", "review"),
+            company,
+            members: can("workforce.members", "read") || can("workforce.members", "manage"),
+            org: can("workforce.org_units", "manage")
+                || can("workforce.positions", "read")
+                || can("workforce.positions", "manage"),
+            grants: can("workforce.grants", "manage"),
+            identity: can("workforce.identity", "manage"),
+            audit: can("workforce.audit", "read"),
+            work_items: can("workforce.work_items", "read"),
+        }
+    }
+
+    pub fn admin(&self) -> bool {
+        self.company || self.members || self.org || self.grants || self.identity || self.audit
+    }
+
+    fn allows(&self, label: &str) -> bool {
+        match label {
+            "公司总览" => self.reports,
+            "工作项管理" => self.work_items,
+            "成员与邀请" => self.members,
+            "组织架构" => self.org,
+            "权限" => self.grants,
+            "登录与身份" => self.identity,
+            "审计" => self.audit,
+            "连接 AI" => false,
+            _ => true,
+        }
+    }
+}
+
+/// 读取一次授权，算成导航开关。取不到会话时返回空能力（只剩公开页）。
+pub async fn caps(pool: &PgPool, token: &str) -> Caps {
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+SELECT jsonb_build_object(
+  'company', EXISTS (SELECT 1 FROM company_admin),
+  'grants', COALESCE((SELECT jsonb_agg(jsonb_build_array(resource, action))
+     FROM grants WHERE effect = 'allow'
+       AND NOT EXISTS (SELECT 1 FROM grants d WHERE d.effect = 'deny')), '[]')
+)::text"
+    );
+    let Ok(Some(body)) = sqlx::query_scalar::<_, String>(&sql)
+        .bind(digest(token))
+        .fetch_optional(pool)
+        .await
+    else {
+        return Caps::default();
+    };
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let company = value["company"].as_bool().unwrap_or(false);
+    let granted: Vec<(String, String)> =
+        serde_json::from_value(value["grants"].clone()).unwrap_or_default();
+    let can = |resource: &str, action: &str| {
+        company
+            || granted
+                .iter()
+                .any(|(res, act)| res == resource && (act == action || act == "manage"))
+    };
+    Caps {
+        reports: can("workforce.reports", "read"),
+        review: can("workforce.interfaces", "review"),
+        company,
+        members: can("workforce.members", "read") || can("workforce.members", "manage"),
+        org: can("workforce.org_units", "manage")
+            || can("workforce.positions", "read")
+            || can("workforce.positions", "manage"),
+        grants: can("workforce.grants", "manage"),
+        identity: can("workforce.identity", "manage"),
+        audit: can("workforce.audit", "read"),
+        work_items: can("workforce.work_items", "read"),
+    }
+}
 
 /// 顶栏一级栏目 `(href, 文本, 归属前缀)`。
 const NAV_SECTIONS: [(&str, &str, &str); 4] = [
@@ -131,9 +246,18 @@ pub fn org_tabs(current: &str) -> Vec<(String, String, bool)> {
         .collect()
 }
 
-fn topbar(current: &str) -> String {
+fn topbar(current: &str, caps: &Caps) -> String {
     let mut links = String::new();
     for (href, label, prefix) in NAV_SECTIONS.iter() {
+        let visible = match *href {
+            "/progress" | "/board" => caps.reports,
+            "/reviews" => caps.review,
+            "/settings" => caps.admin(),
+            _ => true,
+        };
+        if !visible {
+            continue;
+        }
         let on = if *prefix == "/settings" {
             current.starts_with("/settings")
                 || current.starts_with("/admin")
@@ -402,12 +526,24 @@ pub fn page(
     actions: &[(String, String)],
     content: &str,
 ) -> String {
+    page_caps(title, rails, tabs, actions, content, &Caps::all())
+}
+
+/// 与 `page` 相同，但按这个人的能力过滤导航。
+pub fn page_caps(
+    title: &str,
+    rails: &[(String, String, bool)],
+    tabs: &[(String, String, bool)],
+    actions: &[(String, String)],
+    content: &str,
+    caps: &Caps,
+) -> String {
     let current = rails
         .iter()
         .find(|(_, _, on)| *on)
         .map(|(href, _, _)| href.split('|').next().unwrap_or(href.as_str()))
         .unwrap_or("");
-    page_at(current, title, rails, tabs, actions, content)
+    page_at(current, title, rails, tabs, actions, content, caps)
 }
 
 /// 同上，但高亮用调用方给的真实路径（左栏一项都不出的页面也能标出自己在哪儿）。
@@ -418,11 +554,18 @@ pub fn page_at(
     tabs: &[(String, String, bool)],
     actions: &[(String, String)],
     content: &str,
+    caps: &Caps,
 ) -> String {
+    let rails: Vec<(String, String, bool)> = rails
+        .iter()
+        .filter(|(_, label, _)| caps.allows(label))
+        .cloned()
+        .collect();
+    let rails = &rails[..];
     format!(
         "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=5\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}</body></html>",
         escape_text(title),
-        topbar(current),
+        topbar(current, caps),
         start_panel(rails),
         statusbar(current, rails, tabs, actions),
         account_menu(),
@@ -431,10 +574,10 @@ pub fn page_at(
 }
 
 /// 旧页面自带整页 HTML：取 `<main>` 里面的内容，套同一套外壳。
-pub fn upgrade(html: &str, title: &str, current: &str) -> String {
+pub fn upgrade_caps(html: &str, title: &str, current: &str, caps: &Caps) -> String {
     let content = match (html.find("<main>"), html.rfind("</main>")) {
         (Some(start), Some(end)) if end > start => &html[start + 6..end],
         _ => html,
     };
-    page(title, &rails(current), &[], &[], content)
+    page_caps(title, &rails(current), &[], &[], content, caps)
 }

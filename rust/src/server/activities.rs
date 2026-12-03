@@ -98,6 +98,7 @@ pub(super) async fn list(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
     let Some(me) = member(&pool, token).await else {
         return login();
     };
+    let caps = super::shell::caps(&pool, token).await;
     let Ok(mut tx) = tx_for(&pool, &me).await else {
         return private(StatusCode::SERVICE_UNAVAILABLE);
     };
@@ -177,12 +178,13 @@ WHERE a.org_unit_id IN (SELECT org_unit_id FROM department_scope)
         content.push_str("<tr><td colspan=\"6\">还没有活动。</td></tr>");
     }
     content.push_str("</tbody></table>");
-    private(Html(super::shell::page(
+    private(Html(super::shell::page_caps(
         "活动",
         &super::shell::rails("/activities"),
         &[],
         &[],
         &content,
+        &caps,
     )))
 }
 
@@ -253,6 +255,7 @@ pub(super) async fn detail(
     let Some(me) = member(&pool, token).await else {
         return login();
     };
+    let caps = super::shell::caps(&pool, token).await;
     let Ok(mut tx) = tx_for(&pool, &me).await else {
         return private(StatusCode::SERVICE_UNAVAILABLE);
     };
@@ -480,12 +483,13 @@ SELECT a.title, a.status, o.name, a.options::text,
     if items.is_empty() {
         content.push_str("<p class=\"sub\">还没有选项，主持人加一项后开始。</p>");
     }
-    private(Html(super::shell::page(
+    private(Html(super::shell::page_caps(
         &title,
         &super::shell::rails("/activities"),
         &[],
         &[],
         &content,
+        &caps,
     )))
 }
 

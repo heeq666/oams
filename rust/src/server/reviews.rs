@@ -70,6 +70,7 @@ pub(super) async fn queue(State(pool): State<PgPool>, headers: HeaderMap) -> Res
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/reviews"));
     };
+    let caps = super::shell::caps(&pool, token).await;
     let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}{REVIEW_QUEUE}");
     let rows = match sqlx::query_as::<_, (bool, String)>(&query)
         .bind(digest(token))
@@ -113,7 +114,9 @@ pub(super) async fn queue(State(pool): State<PgPool>, headers: HeaderMap) -> Res
         html.push_str("</ul>");
     }
     html.push_str("</main></html>");
-    private(Html(super::shell::upgrade(&html, "审核", "/reviews")))
+    private(Html(super::shell::upgrade_caps(
+        &html, "审核", "/reviews", &caps,
+    )))
 }
 
 #[derive(Deserialize)]
@@ -130,6 +133,7 @@ pub(super) async fn preview(
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/reviews"));
     };
+    let caps = super::shell::caps(&pool, token).await;
     if !canonical_uuid(&page) {
         return private(StatusCode::NOT_FOUND);
     }
@@ -215,7 +219,9 @@ pub(super) async fn preview(
         ));
     }
     html.push_str("</main></html>");
-    private(Html(super::shell::upgrade(&html, "审核", "/reviews")))
+    private(Html(super::shell::upgrade_caps(
+        &html, "审核", "/reviews", &caps,
+    )))
 }
 
 const REJECT: &str = "

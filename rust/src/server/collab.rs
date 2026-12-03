@@ -279,6 +279,7 @@ pub(super) async fn browser_threads(State(pool): State<PgPool>, headers: HeaderM
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/collab"));
     };
+    let caps = super::shell::caps(&pool, token).await;
     let query =
         format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{COLLAB_GRANTS}{VISIBLE_THREADS}{THREAD_LIST}");
     let body = match sqlx::query_scalar::<_, String>(&query)
@@ -315,7 +316,7 @@ pub(super) async fn browser_threads(State(pool): State<PgPool>, headers: HeaderM
     if !has_rooms {
         html.push_str("<p class=\"collab-empty-hint\">暂无会话</p>");
     }
-    private(Html(super::shell::page(
+    private(Html(super::shell::page_caps(
         "协作室",
         &super::shell::rails("/collab"),
         &[],
@@ -323,6 +324,7 @@ pub(super) async fn browser_threads(State(pool): State<PgPool>, headers: HeaderM
         &format!(
             "<div class=\"collab-body\">{sidebar}<div class=\"collab-main\">{html}</div></div>"
         ),
+        &caps,
     )))
 }
 
@@ -560,6 +562,7 @@ pub(super) async fn messages(
         token,
         HUMAN_MEMBER,
         MessageView::Batch,
+        None,
     )
     .await
 }
@@ -580,6 +583,7 @@ pub(super) async fn ai_messages(
         token,
         &ai_member_query(false),
         MessageView::Batch,
+        None,
     )
     .await
 }
@@ -600,6 +604,7 @@ pub(super) async fn api_messages(
         token,
         &ai_member_query(false),
         MessageView::Api,
+        None,
     )
     .await
 }
@@ -613,6 +618,7 @@ pub(super) async fn browser_thread(
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/collab"));
     };
+    let caps = super::shell::caps(&pool, token).await;
     read_messages(
         &pool,
         ("", &thread),
@@ -620,6 +626,7 @@ pub(super) async fn browser_thread(
         token,
         HUMAN_MEMBER,
         MessageView::Browser,
+        Some(&caps),
     )
     .await
 }
@@ -637,6 +644,7 @@ async fn read_messages(
     token: &str,
     member_query: &str,
     view: MessageView,
+    caps: Option<&super::shell::Caps>,
 ) -> Response {
     if !canonical_uuid(thread) {
         return private(StatusCode::NOT_FOUND);
@@ -705,7 +713,7 @@ async fn read_messages(
                 match serde_json::from_str::<Value>(&header) {
                     Ok(info) if matches!(view, MessageView::Browser) => {
                         let sidebar = sidebar(pool, token).await;
-                        render_thread(thread, token, &info, &messages, &sidebar)
+                        render_thread(thread, token, &info, &messages, &sidebar, caps)
                     }
                     Ok(info) => private(Json(json!({"thread": info, "messages": messages}))),
                     Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
@@ -724,7 +732,10 @@ fn render_thread(
     info: &Value,
     messages: &[Value],
     sidebar: &str,
+    caps: Option<&super::shell::Caps>,
 ) -> Response {
+    let all = super::shell::Caps::default();
+    let caps = caps.unwrap_or(&all);
     use super::pages::escape_text;
     let title = escape_text(info["title"].as_str().unwrap_or("会话"));
     let mut html =
@@ -763,7 +774,7 @@ fn render_thread(
     let csrf = csrf(token, b"oams:collab-form:v1");
     html.push_str(&format!("<form method=\"post\" action=\"/collab/threads/{thread}\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>消息 <textarea name=\"body\" maxlength=\"4000\"></textarea></label><label>图片 <input type=\"file\" name=\"image\" accept=\"image/png,image/jpeg,image/webp\"></label><button type=\"submit\">发送</button></form>"));
     let heading = info["title"].as_str().unwrap_or("会话");
-    private(Html(super::shell::page(
+    private(Html(super::shell::page_caps(
         heading,
         &super::shell::rails("/collab"),
         &[],
@@ -771,6 +782,7 @@ fn render_thread(
         &format!(
             "<div class=\"collab-body\">{sidebar}<div class=\"collab-main\">{html}</div></div>"
         ),
+        caps,
     )))
 }
 

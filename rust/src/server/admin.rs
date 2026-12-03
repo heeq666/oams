@@ -170,12 +170,14 @@ WHERE p.status = 'active' AND EXISTS (SELECT 1 FROM member)
         content.push_str("<tr><td colspan=\"5\">还没有工作项。</td></tr>");
     }
     content.push_str("</tbody></table>");
-    private(Html(super::shell::page(
+    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    private(Html(super::shell::page_caps(
         "工作项",
         &super::shell::rails("/progress/work-items"),
         &[],
         &[],
         &content,
+        &caps,
     )))
 }
 
@@ -301,12 +303,14 @@ pub(super) async fn positions_list(State(pool): State<PgPool>, headers: HeaderMa
         ));
     }
     content.push_str("</tbody></table>");
-    private(Html(super::shell::page(
+    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    private(Html(super::shell::page_caps(
         "岗位",
         &super::shell::rails("/admin/positions"),
         &super::shell::org_tabs("/admin/positions"),
         &[],
         &content,
+        &caps,
     )))
 }
 
@@ -433,12 +437,14 @@ pub(super) async fn grants_list(State(pool): State<PgPool>, headers: HeaderMap) 
             content.push_str("</tbody></table></section>");
         }
     }
-    private(Html(super::shell::page(
+    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    private(Html(super::shell::page_caps(
         "权限",
         &super::shell::rails("/admin/grants"),
         &[],
         &[],
         &content,
+        &caps,
     )))
 }
 
@@ -581,12 +587,14 @@ pub(super) async fn audit_list(State(pool): State<PgPool>, headers: HeaderMap) -
         ));
     }
     content.push_str("</tbody></table>");
-    private(Html(super::shell::page(
+    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    private(Html(super::shell::page_caps(
         "审计",
         &super::shell::rails("/admin/audit"),
         &[],
         &[],
         &content,
+        &caps,
     )))
 }
 
@@ -690,12 +698,14 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
         ));
     }
     content.push_str("</tbody></table>");
-    private(Html(super::shell::page(
+    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    private(Html(super::shell::page_caps(
         "成员",
         &super::shell::rails("/admin/members"),
         &super::shell::member_tabs("/admin/members"),
         &[],
         &content,
+        &caps,
     )))
 }
 
@@ -771,12 +781,14 @@ pub(super) async fn invitations_page(State(pool): State<PgPool>, headers: Header
         }
         content.push_str("</tbody></table></section>");
     }
-    private(Html(super::shell::page(
+    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    private(Html(super::shell::page_caps(
         "邀请",
         &super::shell::rails("/admin/invitations"),
         &super::shell::member_tabs("/admin/invitations"),
         &[],
         &content,
+        &caps,
     )))
 }
 
@@ -951,7 +963,8 @@ async fn issue_token(
     let base =
         std::env::var("OAMS_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18947".to_owned());
     let login = format!("{}/login?token={issued}", base.trim_end_matches('/'));
-    private(Html(super::shell::page(
+    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    private(Html(super::shell::page_caps(
         "登录令牌",
         &super::shell::rails("/admin/members"),
         &super::shell::member_tabs("/admin/members"),
@@ -960,6 +973,7 @@ async fn issue_token(
             "<h1>已签发应急登录令牌</h1><p class=\"sub\">这串令牌只显示这一次；8 小时后失效。日常登录请让成员用密码。</p><p><a href=\"{0}\">打开登录链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{0}</textarea><p><a href=\"/admin/members\">回到成员</a></p>",
             escape_text(&login)
         ),
+        &caps,
     )))
 }
 
@@ -1047,7 +1061,8 @@ pub(super) async fn invitations_create(
     let base =
         std::env::var("OAMS_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18947".to_owned());
     let link = format!("{}/join/{code}", base.trim_end_matches('/'));
-    private(Html(super::shell::page(
+    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    private(Html(super::shell::page_caps(
         "邀请成员",
         &super::shell::rails("/admin/members"),
         &super::shell::member_tabs("/admin/members"),
@@ -1057,6 +1072,7 @@ pub(super) async fn invitations_create(
             link = escape_text(&link),
             code = escape_text(&code)
         ),
+        &caps,
     )))
 }
 
@@ -1142,12 +1158,14 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
         "<h1>组织</h1><p class=\"sub\">新建部门后，再到「成员」「岗位」里安排人。</p><form method=\"post\" action=\"/setup/org-units\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建部门</h2><label>部门编号<input name=\"org_code\" maxlength=\"40\" required></label><label>名称<input name=\"name\" maxlength=\"80\" required></label><label>上级<select name=\"parent_org_unit_id\"><option value=\"\">（无）</option>{options}</select></label><label>类型<select name=\"unit_type\"><option value=\"department\">部门</option><option value=\"team\">小组</option></select></label><button type=\"submit\">新建</button></form><table class=\"wh-table\"><thead><tr><th>编号</th><th>名称</th><th>类型</th></tr></thead><tbody>{rows}</tbody></table>",
         csrf(token, ORG_FORM)
     );
-    private(Html(super::shell::page(
+    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    private(Html(super::shell::page_caps(
         "组织",
         &super::shell::rails("/setup"),
         &super::shell::org_tabs("/setup"),
         &[],
         &content,
+        &caps,
     )))
 }
 

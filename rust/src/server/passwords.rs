@@ -66,13 +66,14 @@ fn login_redirect(next: &str) -> Response {
     private(Redirect::to(&format!("/login?next={next}")))
 }
 
-fn page(title: &str, body: &str) -> Response {
-    private(Html(super::shell::page(
+fn page(title: &str, body: &str, caps: &super::shell::Caps) -> Response {
+    private(Html(super::shell::page_caps(
         title,
         &super::shell::rails(""),
         &[],
         &[],
         body,
+        caps,
     )))
 }
 
@@ -121,6 +122,7 @@ async fn self_page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     let Some((_, member, _)) = super::session::member_for_token(&pool, token).await else {
         return login_redirect("/account/password");
     };
+    let caps = super::shell::caps(&pool, token).await;
     let has: Option<bool> = sqlx::query_scalar(
         "SELECT password_hash IS NOT NULL FROM oams.workforce_members WHERE member_id = $1::text::uuid",
     )
@@ -133,6 +135,7 @@ async fn self_page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     page(
         "修改密码",
         &form_html(&token, has.unwrap_or(false), false, None),
+        &caps,
     )
 }
 
@@ -143,6 +146,7 @@ async fn self_change(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
     let Some((_, member, _)) = super::session::member_for_token(&pool, token).await else {
         return login_redirect("/account/password");
     };
+    let caps = super::shell::caps(&pool, token).await;
     let data = pairs(&body);
     let token = token.to_owned();
     if form_value(&data, "csrf") != csrf(&token, SELF_FORM) {
@@ -164,6 +168,7 @@ async fn self_change(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
         return page(
             "修改密码",
             &form_html(&token, true, false, Some("当前密码不正确。")),
+            &caps,
         );
     }
     let new = form_value(&data, "new");
@@ -176,6 +181,7 @@ async fn self_change(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
                 false,
                 Some("新密码至少 8 个字符。"),
             ),
+            &caps,
         );
     }
     if new != form_value(&data, "confirm") {
@@ -187,6 +193,7 @@ async fn self_change(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
                 false,
                 Some("两次输入的新密码不一致。"),
             ),
+            &caps,
         );
     }
     let Ok(hashed) = hash(new) else {
@@ -211,7 +218,7 @@ async fn self_change(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
         "成员自己修改了登录密码",
     )
     .await;
-    page("修改密码", &form_html(&token, true, true, None))
+    page("修改密码", &form_html(&token, true, true, None), &caps)
 }
 
 fn random_password() -> String {
@@ -240,6 +247,7 @@ async fn admin_set(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) 
             ),
         ));
     }
+    let caps = super::shell::caps(&pool, token).await;
     let data = pairs(&body);
     if form_value(&data, "csrf") != csrf(token, ADMIN_FORM) {
         return private(StatusCode::FORBIDDEN);
@@ -258,12 +266,13 @@ async fn admin_set(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) 
     if !valid(&password) {
         return private((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Html(super::shell::page(
+            Html(super::shell::page_caps(
                 "设置密码",
                 &super::shell::rails("/admin/members"),
                 &[],
                 &[],
                 "<h1>没有保存</h1><section class=\"card\"><p>密码至少 8 个字符。</p><p><a class=\"page-link\" href=\"/admin/members\">回到成员</a></p></section>",
+                &caps,
             )),
         ));
     }
@@ -302,11 +311,12 @@ async fn admin_set(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) 
     } else {
         "<h1>已设置登录密码</h1><section class=\"card\"><p class=\"sub\">密码已保存，不会再次显示。</p><p><a class=\"page-link\" href=\"/admin/members\">回到成员</a></p></section>".to_owned()
     };
-    private(Html(super::shell::page(
+    private(Html(super::shell::page_caps(
         "设置密码",
         &super::shell::rails("/admin/members"),
         &[],
         &[],
         &body,
+        &caps,
     )))
 }
