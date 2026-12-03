@@ -82,10 +82,10 @@ fn form_value<'a>(pairs: &'a [(String, String)], name: &str) -> &'a str {
 
 pub(super) async fn work_items_list(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     let Some(token) = super::session::cookie(&headers) else {
-        return login_redirect("/admin/work-items");
+        return login_redirect("/progress/work-items");
     };
     let Some(admin) = admin(&pool, token).await else {
-        return login_redirect("/admin/work-items");
+        return login_redirect("/progress/work-items");
     };
     if !admin.can("workforce.work_items", "read") && !admin.company {
         return denied("查看工作项需要 workforce.work_items/read 权限。");
@@ -108,7 +108,7 @@ WHERE EXISTS (SELECT 1 FROM member)
             .await
         {
             Ok(Some(body)) => serde_json::from_str(&body).unwrap_or_default(),
-            _ => return login_redirect("/admin/work-items"),
+            _ => return login_redirect("/progress/work-items"),
         };
     let positions_sql = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}
@@ -172,8 +172,8 @@ WHERE p.status = 'active' AND EXISTS (SELECT 1 FROM member)
     content.push_str("</tbody></table>");
     private(Html(super::shell::page(
         "工作项",
-        &super::shell::rails("/admin/work-items"),
-        &super::shell::org_tabs("/admin/work-items"),
+        &super::shell::rails("/progress/work-items"),
+        &[],
         &[],
         &content,
     )))
@@ -186,10 +186,10 @@ pub(super) async fn work_items_create(
 ) -> Response {
     let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
     let Some(token) = super::session::cookie(&headers) else {
-        return login_redirect("/admin/work-items");
+        return login_redirect("/progress/work-items");
     };
     let Some(admin) = admin(&pool, token).await else {
-        return login_redirect("/admin/work-items");
+        return login_redirect("/progress/work-items");
     };
     if !admin.can("workforce.work_items", "manage") && !admin.company {
         return denied("新建工作项需要 workforce.work_items/manage 权限。");
@@ -374,8 +374,9 @@ pub(super) async fn grants_list(State(pool): State<PgPool>, headers: HeaderMap) 
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
-    let mut content =
-        String::from("<h1>成员与权限</h1><p class=\"sub\">权限按成员授予；收回后立刻生效。</p>");
+    let mut content = String::from(
+        "<h1>权限</h1><p class=\"sub\">这里只做授权：谁能管理哪些部门。成员目录与邀请在「成员与邀请」，岗位在「组织架构」。收回后立刻生效。</p>",
+    );
     let mut member_options = String::new();
     for (id, name) in &members {
         member_options.push_str(&format!(
@@ -433,9 +434,9 @@ pub(super) async fn grants_list(State(pool): State<PgPool>, headers: HeaderMap) 
         }
     }
     private(Html(super::shell::page(
-        "成员与权限",
+        "权限",
         &super::shell::rails("/admin/grants"),
-        &super::shell::org_tabs("/admin/grants"),
+        &[],
         &[],
         &content,
     )))
@@ -622,33 +623,9 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
-    let vacant: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT p.position_id::text, p.position_code, p.title
-           FROM oams.positions p
-          WHERE p.status = 'active'
-            AND NOT EXISTS (
-              SELECT 1 FROM oams.position_assignments a
-               WHERE a.position_id = p.position_id AND a.assignment_type = 'primary'
-                 AND a.status IN ('active', 'scheduled')
-                 AND a.starts_at <= now() AND (a.ends_at IS NULL OR now() < a.ends_at))
-          ORDER BY p.position_code",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap_or_default();
-    let invitations: Vec<(String, String, String, String, String)> = sqlx::query_as(
-        "SELECT i.invitation_id::text, p.title, o.name, COALESCE(i.note, ''),
-                to_char(i.expires_at AT TIME ZONE 'Asia/Shanghai', 'MM-DD HH24:MI')
-           FROM oams.member_invitations i
-           JOIN oams.positions p USING (position_id)
-           JOIN oams.org_units o ON o.org_unit_id = p.org_unit_id
-          WHERE i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()
-          ORDER BY i.created_at DESC",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap_or_default();
-    let mut content = String::from("<h1>成员</h1>");
+    let mut content = String::from(
+        "<div class=\"wh-page-head\"><h1>成员</h1><div class=\"wh-page-actions\"><a class=\"page-link\" href=\"/admin/invitations\">邀请成员</a></div></div>",
+    );
     if can_manage {
         content.push_str(&format!(
             "<form method=\"post\" action=\"/admin/members\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建成员</h2><label>工号<input name=\"employee_code\" maxlength=\"40\" required></label><label>姓名<input name=\"display_name\" maxlength=\"80\" required></label><label>状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"pending\">待启用</option><option value=\"suspended\">停用</option></select></label><button type=\"submit\">新建</button></form>",
@@ -693,45 +670,6 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
             "<form method=\"post\" action=\"/admin/members/token\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>签发应急登录令牌</h2><p class=\"sub\">只给还没设密码、或密码登录出问题时用。令牌 8 小时有效、只显示一次；日常请用密码登录。</p><label>成员<select name=\"member_id\">{password_people}</select></label><button type=\"submit\">签发令牌</button></form>",
             csrf(token, MEMBER_FORM)
         ));
-        let mut invite_positions = String::new();
-        for (id, code, title) in &vacant {
-            invite_positions.push_str(&format!(
-                "<option value=\"{}\">{code} · {}</option>",
-                escape_text(id),
-                escape_text(title)
-            ));
-        }
-        let invite_intro = if vacant.is_empty() {
-            "<p class=\"sub\">现在没有空缺岗位。岗位是一个座位，先到「岗位」页新建一个岗位，再回来邀请。</p>"
-        } else {
-            "<p class=\"sub\">生成一次性邀请链接，受邀人自己填工号、姓名和密码加入；部门和权限跟着岗位走。链接和邀请码只显示一次。</p>"
-        };
-        let invite_controls = if vacant.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "<label>岗位<select name=\"position_id\">{invite_positions}</select></label><label>有效期<select name=\"days\"><option value=\"1\">1 天</option><option value=\"7\" selected>7 天</option><option value=\"30\">30 天</option></select></label><label>备注<input name=\"note\" maxlength=\"120\" placeholder=\"例如：财务部新同事\"></label><button type=\"submit\">生成邀请</button>"
-            )
-        };
-        content.push_str(&format!(
-            "<form method=\"post\" action=\"/admin/invitations\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>邀请成员</h2>{invite_intro}{invite_controls}</form>",
-            csrf(token, MEMBER_FORM)
-        ));
-        if !invitations.is_empty() {
-            content.push_str("<section class=\"card\"><h2>有效邀请</h2><table class=\"wh-table\"><thead><tr><th>岗位</th><th>部门</th><th>备注</th><th>到期</th><th></th></tr></thead><tbody>");
-            for (id, title, org, note, expires) in &invitations {
-                content.push_str(&format!(
-                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><form method=\"post\" action=\"/admin/invitations/{}/revoke\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">撤销</button></form></td></tr>",
-                    escape_text(title),
-                    escape_text(org),
-                    escape_text(if note.is_empty() { "—" } else { note }),
-                    escape_text(expires),
-                    escape_text(id),
-                    csrf(token, MEMBER_FORM)
-                ));
-            }
-            content.push_str("</tbody></table></section>");
-        }
     }
     content.push_str("<table class=\"wh-table\"><thead><tr><th>姓名</th><th>工号</th><th>岗位</th><th>部门</th><th>状态</th></tr></thead><tbody>");
     for (member_id, code, name, status, title, org) in &rows {
@@ -755,7 +693,88 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
     private(Html(super::shell::page(
         "成员",
         &super::shell::rails("/admin/members"),
-        &super::shell::org_tabs("/admin/members"),
+        &super::shell::member_tabs("/admin/members"),
+        &[],
+        &content,
+    )))
+}
+
+pub(super) async fn invitations_page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = super::session::cookie(&headers) else {
+        return login_redirect("/admin/invitations");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/admin/invitations");
+    };
+    if !admin.can("workforce.members", "manage") && !admin.can("workforce.assignments", "manage") {
+        return denied(
+            "邀请成员需要 workforce.members/manage 或 workforce.assignments/manage 权限。",
+        );
+    }
+    let vacancies: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT p.position_id::text, p.position_code, p.title
+           FROM oams.positions p
+          WHERE p.status = 'active'
+            AND NOT EXISTS (
+              SELECT 1 FROM oams.position_assignments a
+               WHERE a.position_id = p.position_id AND a.assignment_type = 'primary'
+                 AND a.status IN ('active', 'scheduled')
+                 AND a.starts_at <= now() AND (a.ends_at IS NULL OR now() < a.ends_at))
+          ORDER BY p.position_code",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default();
+    let invitations: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT i.invitation_id::text, p.title, o.name, COALESCE(i.note, ''),
+                to_char(i.expires_at AT TIME ZONE 'Asia/Shanghai', 'MM-DD HH24:MI')
+           FROM oams.member_invitations i
+           JOIN oams.positions p USING (position_id)
+           JOIN oams.org_units o ON o.org_unit_id = p.org_unit_id
+          WHERE i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()
+          ORDER BY i.created_at DESC",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default();
+    let mut content = String::from("<h1>邀请</h1>");
+    let mut positions = String::new();
+    for (id, code, title) in &vacancies {
+        positions.push_str(&format!(
+            "<option value=\"{}\">{code} · {}</option>",
+            escape_text(id),
+            escape_text(title)
+        ));
+    }
+    if vacancies.is_empty() {
+        content.push_str("<section class=\"card\"><h2>邀请成员</h2><p class=\"sub\">现在没有空缺岗位。岗位是一个座位：先到「组织架构 → 岗位」新建一个岗位，再回来邀请。</p></section>");
+    } else {
+        content.push_str(&format!(
+            "<form method=\"post\" action=\"/admin/invitations\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>邀请成员</h2><p class=\"sub\">生成一次性邀请链接，受邀人自己填工号、姓名和密码加入；部门和权限跟着岗位走。链接和邀请码只显示一次。</p><label>岗位<select name=\"position_id\">{positions}</select></label><label>有效期<select name=\"days\"><option value=\"1\">1 天</option><option value=\"7\" selected>7 天</option><option value=\"30\">30 天</option></select></label><label>备注<input name=\"note\" maxlength=\"120\" placeholder=\"例如：财务部新同事\"></label><button type=\"submit\">生成邀请</button></form>",
+            csrf(token, MEMBER_FORM)
+        ));
+    }
+    if invitations.is_empty() {
+        content.push_str("<section class=\"card\"><h2>有效邀请</h2><p class=\"sub\">现在没有待使用的邀请。</p></section>");
+    } else {
+        content.push_str("<section class=\"card\"><h2>有效邀请</h2><table class=\"wh-table\"><thead><tr><th>岗位</th><th>部门</th><th>备注</th><th>到期</th><th></th></tr></thead><tbody>");
+        for (id, title, org, note, expires) in &invitations {
+            content.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><form method=\"post\" action=\"/admin/invitations/{}/revoke\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">撤销</button></form></td></tr>",
+                escape_text(title),
+                escape_text(org),
+                escape_text(if note.is_empty() { "—" } else { note }),
+                escape_text(expires),
+                escape_text(id),
+                csrf(token, MEMBER_FORM)
+            ));
+        }
+        content.push_str("</tbody></table></section>");
+    }
+    private(Html(super::shell::page(
+        "邀请",
+        &super::shell::rails("/admin/invitations"),
+        &super::shell::member_tabs("/admin/invitations"),
         &[],
         &content,
     )))
@@ -935,7 +954,7 @@ async fn issue_token(
     private(Html(super::shell::page(
         "登录令牌",
         &super::shell::rails("/admin/members"),
-        &super::shell::org_tabs("/admin/members"),
+        &super::shell::member_tabs("/admin/members"),
         &[],
         &format!(
             "<h1>已签发应急登录令牌</h1><p class=\"sub\">这串令牌只显示这一次；8 小时后失效。日常登录请让成员用密码。</p><p><a href=\"{0}\">打开登录链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{0}</textarea><p><a href=\"/admin/members\">回到成员</a></p>",
@@ -988,7 +1007,7 @@ pub(super) async fn invitations_create(
     if vacant != Some(true) {
         return private((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Html("<h1>没有生成邀请</h1><section class=\"card\"><p>这个岗位已经有在职的人，或者不存在。请先在「岗位」页新建一个空缺岗位。</p><p><a class=\"page-link\" href=\"/admin/members\">回到成员</a></p></section>".to_owned()),
+            Html("<h1>没有生成邀请</h1><section class=\"card\"><p>这个岗位已经有在职的人，或者不存在。请先在「岗位」页新建一个空缺岗位。</p><p><a class=\"page-link\" href=\"/admin/invitations\">回到邀请</a></p></section>".to_owned()),
         ));
     }
     use rand::RngCore;
@@ -1031,10 +1050,10 @@ pub(super) async fn invitations_create(
     private(Html(super::shell::page(
         "邀请成员",
         &super::shell::rails("/admin/members"),
-        &super::shell::org_tabs("/admin/members"),
+        &super::shell::member_tabs("/admin/members"),
         &[],
         &format!(
-            "<h1>已生成邀请</h1><p class=\"sub\">把链接或邀请码发给对方，只能使用一次；{days} 天后过期。这串内容只显示这一次。</p><p><a href=\"{link}\">打开邀请链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{link}</textarea><p class=\"sub\">邀请码：<strong>{code}</strong></p><p><a class=\"page-link\" href=\"/admin/members\">回到成员</a></p>",
+            "<h1>已生成邀请</h1><p class=\"sub\">把链接或邀请码发给对方，只能使用一次；{days} 天后过期。这串内容只显示这一次。</p><p><a href=\"{link}\">打开邀请链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{link}</textarea><p class=\"sub\">邀请码：<strong>{code}</strong></p><p><a class=\"page-link\" href=\"/admin/invitations\">回到邀请</a></p>",
             link = escape_text(&link),
             code = escape_text(&code)
         ),

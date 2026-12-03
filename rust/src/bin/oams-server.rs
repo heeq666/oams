@@ -310,7 +310,7 @@ fn router(pool: PgPool) -> Router {
         )
         .route(
             "/admin/invitations",
-            axum::routing::post(admin::invitations_create),
+            get(admin::invitations_page).post(admin::invitations_create),
         )
         .route(
             "/admin/invitations/{id}/revoke",
@@ -331,8 +331,12 @@ fn router(pool: PgPool) -> Router {
             axum::routing::post(admin::app_status),
         )
         .route(
-            "/admin/work-items",
+            "/progress/work-items",
             get(admin::work_items_list).post(admin::work_items_create),
+        )
+        .route(
+            "/admin/work-items",
+            get(|| async { axum::response::Redirect::to("/progress/work-items") }),
         )
         .route(
             "/admin/positions",

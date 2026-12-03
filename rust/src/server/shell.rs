@@ -69,6 +69,7 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         "departments" | "progress" | "reports" => &[
             ("/progress", "公司总览", "gauge"),
             ("/departments", "部门页面", "files"),
+            ("/progress/work-items", "工作项管理", "list-checks"),
         ],
         "board" | "interfaces" => &[
             ("/board", "汇报汇总", "clipboard-list"),
@@ -78,12 +79,13 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         "activities" => &[("/activities", "活动", "megaphone")],
         "collab" => &[("/collab", "协作室", "megaphone")],
         "settings" | "admin" | "setup" | "apps" => &[
-            // 成员、岗位、工作项、成员与权限、部门收成一个入口，具体页面在底栏三级页。
-            ("/admin/members", "组织与成员", "users"),
-            ("/settings/identity", "登录与身份", "shield-check"),
+            // 人、组织、权限分开：成员目录与邀请是一组，部门与岗位是一组。
+            ("/admin/members", "成员与邀请", "users"),
+            ("/setup", "组织架构", "briefcase"),
+            ("/admin/grants", "权限", "shield-check"),
+            ("/settings/identity", "登录与身份", "user-round"),
             ("/admin/audit", "审计", "history"),
             ("/apps", "连接 AI", "monitor"),
-            ("/settings/help", "使用文档", "files"),
         ],
         _ => &[],
     };
@@ -91,16 +93,18 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         .iter()
         .map(|(href, label, icon)| {
             // /settings 只认自己：/settings/help 是另一项，不能被父项抢走高亮。
-            let on = if *label == "组织与成员" {
-                matches!(
-                    current,
-                    "/admin/members"
-                        | "/admin/positions"
-                        | "/admin/work-items"
-                        | "/admin/grants"
-                        | "/admin/assignments"
-                        | "/setup"
-                ) || current.starts_with("/admin/members/")
+            let on = if *label == "成员与邀请" {
+                current.starts_with("/admin/members") || current.starts_with("/admin/invitations")
+            } else if *label == "组织架构" {
+                current == "/setup" || current.starts_with("/admin/positions")
+            } else if *label == "权限" {
+                current.starts_with("/admin/grants")
+            } else if *href == "/progress" {
+                current == "/progress"
+            } else if *href == "/departments" {
+                current.starts_with("/departments")
+            } else if *href == "/progress/work-items" {
+                current == "/progress/work-items"
             } else if *href == "/settings" {
                 current == "/settings"
             } else {
@@ -111,25 +115,20 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         .collect()
 }
 
-/// 组织管理下的三级页：底栏那一排。
+/// 成员与邀请下的三级页。
+pub fn member_tabs(current: &str) -> Vec<(String, String, bool)> {
+    [("/admin/members", "成员"), ("/admin/invitations", "邀请")]
+        .iter()
+        .map(|(href, label)| ((*href).to_owned(), (*label).to_owned(), current == *href))
+        .collect()
+}
+
+/// 组织架构下的三级页：部门与岗位是一件事的两个视图。
 pub fn org_tabs(current: &str) -> Vec<(String, String, bool)> {
-    [
-        ("/admin/members", "成员"),
-        ("/admin/positions", "岗位"),
-        ("/admin/work-items", "工作项"),
-        ("/admin/grants", "成员与权限"),
-        ("/setup", "部门"),
-    ]
-    .iter()
-    .map(|(href, label)| {
-        (
-            (*href).to_owned(),
-            (*label).to_owned(),
-            current == *href
-                || (current.starts_with("/admin/members") && *href == "/admin/members"),
-        )
-    })
-    .collect()
+    [("/setup", "部门"), ("/admin/positions", "岗位")]
+        .iter()
+        .map(|(href, label)| ((*href).to_owned(), (*label).to_owned(), current == *href))
+        .collect()
 }
 
 fn topbar(current: &str) -> String {
