@@ -187,8 +187,12 @@ pub(super) async fn unread_total(State(pool): State<PgPool>, headers: HeaderMap)
 }
 
 /// 左栏：会话清单 + 通讯录（同一个部门的在岗成员）。
-async fn sidebar(pool: &PgPool, token: &str, panel: bool) -> String {
-    use super::pages::escape_text;
+struct Pane {
+    threads: Vec<(String, String, u64)>,
+    contacts: Vec<(String, String)>,
+}
+
+async fn pane(pool: &PgPool, token: &str) -> Pane {
     let threads_sql =
         format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{COLLAB_GRANTS}{VISIBLE_THREADS}{THREAD_LIST}");
     let threads: Value = match sqlx::query_scalar::<_, String>(&threads_sql)
@@ -220,20 +224,37 @@ LIMIT 50"
         .flatten()
         .and_then(|body| serde_json::from_str(&body).ok())
         .unwrap_or_default();
-    let mut html = String::new();
-    html.push_str("<section class=\"shell-side-group\"><h2>会话</h2><div class=\"collab-list\">");
-    let mut any = false;
+    let mut rooms = Vec::new();
     for room in threads["threads"].as_array().into_iter().flatten() {
-        let Some(href) = room_href(room, panel) else {
+        let Some(href) = room_href(room) else {
             continue;
         };
-        any = true;
-        let title = escape_text(room["title"].as_str().unwrap_or("会话"));
-        let unread = room["unread"].as_u64().unwrap_or(0);
-        html.push_str(&format!(
-            "<a class=\"collab-row\" href=\"{href}\"><span class=\"collab-row-body\"><span class=\"collab-row-name\">{title}</span></span>"
+        rooms.push((
+            href,
+            room["title"].as_str().unwrap_or("会话").to_owned(),
+            room["unread"].as_u64().unwrap_or(0),
         ));
-        if unread != 0 {
+    }
+    Pane {
+        threads: rooms,
+        contacts,
+    }
+}
+
+fn thread_list_html(pane: &Pane, q: &str) -> String {
+    let needle = q.trim().to_lowercase();
+    let mut html = String::new();
+    let mut any = false;
+    for (href, title, unread) in &pane.threads {
+        if !needle.is_empty() && !title.to_lowercase().contains(&needle) {
+            continue;
+        }
+        any = true;
+        html.push_str(&format!(
+            "<a class=\"collab-row\" href=\"{href}\" hx-get=\"{href}\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\"><span class=\"collab-row-body\"><span class=\"collab-row-name\">{}</span></span>",
+            super::pages::escape_text(title)
+        ));
+        if *unread != 0 {
             html.push_str(&format!(
                 "<span class=\"collab-row-unread\">{unread}</span>"
             ));
@@ -241,29 +262,43 @@ LIMIT 50"
         html.push_str("</a>");
     }
     if !any {
-        html.push_str("<p class=\"collab-empty-hint\">暂无会话</p>");
-    }
-    html.push_str("</div></section>");
-    if !contacts.is_empty() {
-        html.push_str(
-            "<section class=\"shell-side-group\"><h2>通讯录</h2><ul class=\"collab-list\">",
-        );
-        for (member, name) in contacts {
-            html.push_str(&format!(
-                "<li><a class=\"collab-row\" href=\"/collab/start/dm/{}\"><span class=\"collab-row-body\"><span class=\"collab-row-name\">{}</span><span class=\"collab-row-last\">私聊</span></span></a></li>",
-                escape_text(&member),
-                escape_text(&name)
-            ));
-        }
-        html.push_str("</ul></section>");
+        html.push_str(if needle.is_empty() {
+            "<p class=\"collab-empty-hint\">当前没有可用的会话。</p>"
+        } else {
+            "<p class=\"collab-empty-hint\">没有匹配的会话。</p>"
+        });
     }
     html
 }
 
-fn room_href(room: &Value, panel: bool) -> Option<String> {
-    let suffix = if panel { "?panel=1" } else { "" };
+fn directory_html(pane: &Pane) -> String {
+    let mut html = String::new();
+    for (id, name) in &pane.contacts {
+        let href = format!("/collab/start/dm/{id}");
+        html.push_str(&format!(
+            "<a class=\"collab-row dm\" href=\"{href}\" hx-get=\"{href}\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\"><span class=\"collab-row-body\"><span class=\"collab-row-name\">{}</span><span class=\"collab-row-last\">私聊</span></span></a>",
+            super::pages::escape_text(name)
+        ));
+    }
+    if html.is_empty() {
+        html.push_str("<p class=\"collab-empty-hint\">还没有可以发起私聊的同事。</p>");
+    }
+    html
+}
+
+async fn sidebar(pool: &PgPool, token: &str, q: &str) -> String {
+    let pane = pane(pool, token).await;
+    format!(
+        "<aside class=\"collab-side\"><div class=\"collab-side-head\"><label class=\"collab-search\"><input type=\"search\" name=\"q\" value=\"{q0}\" placeholder=\"搜索会话\" aria-label=\"搜索会话\" autocomplete=\"off\" hx-get=\"/collab/side\" hx-trigger=\"input changed delay:200ms, search\" hx-include=\"#collab-view\" hx-target=\"#collab-thread-list\" hx-swap=\"innerHTML\"></label><button type=\"button\" class=\"collab-icon-btn\" data-collab-view-toggle aria-pressed=\"false\" aria-label=\"通讯录\" title=\"通讯录\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg></button></div><div id=\"collab-thread-list\" class=\"collab-list\">{threads}</div><div id=\"collab-directory\" class=\"collab-list\" hidden>{directory}</div><p class=\"collab-side-foot\">协作室</p></aside>",
+        q0 = super::pages::escape_text(q),
+        threads = thread_list_html(&pane, q),
+        directory = directory_html(&pane)
+    )
+}
+
+fn room_href(room: &Value) -> Option<String> {
     if let Some(id) = room["thread_id"].as_str().filter(|id| canonical_uuid(id)) {
-        return Some(format!("/collab/threads/{id}{suffix}"));
+        return Some(format!("/collab/threads/{id}"));
     }
     let (kind, key) = match room["kind"].as_str() {
         Some("manage") => ("manage", "org_unit_id"),
@@ -273,69 +308,75 @@ fn room_href(room: &Value, panel: bool) -> Option<String> {
     let id = room["target"][key]
         .as_str()
         .filter(|id| canonical_uuid(id))?;
-    Some(format!("/collab/start/{kind}/{id}{suffix}"))
+    Some(format!("/collab/start/{kind}/{id}"))
+}
+
+fn is_hx(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("hx-request")
+        .and_then(|value| value.to_str().ok())
+        == Some("true")
+}
+
+fn panel_shell(sidebar: &str) -> String {
+    panel_shell_with(
+        sidebar,
+        "<div class=\"collab-empty\"><h2>协作室</h2><p class=\"sub\">从左边选择一个会话，或切到通讯录找人私聊。</p></div>",
+    )
+}
+
+fn panel_shell_with(sidebar: &str, main: &str) -> String {
+    format!(
+        "<section class=\"collab-panel is-open\" role=\"dialog\" aria-label=\"协作室\" data-collab-view=\"threads\"><input type=\"hidden\" id=\"collab-view\" name=\"view\" value=\"threads\"><div class=\"collab-actions\"><button type=\"button\" class=\"collab-icon-btn\" data-collab-tall aria-label=\"展开到顶\" aria-pressed=\"false\" title=\"展开到顶\">↕</button><button type=\"button\" class=\"collab-icon-btn\" data-collab-close aria-label=\"收起协作室\" title=\"收起\">×</button></div><div class=\"collab-body\">{sidebar}<div id=\"collab-main\" class=\"collab-main\">{main}</div></div></section>"
+    )
 }
 
 pub(super) async fn browser_threads(
     State(pool): State<PgPool>,
-    Query(panel): Query<PanelQuery>,
+    Query(input): Query<PanelQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let panel = panel.panel.as_deref() == Some("1");
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/collab"));
     };
+    let q = input.q.unwrap_or_default();
+    let side = sidebar(&pool, token, &q).await;
+    let panel = panel_shell(&side);
+    if is_hx(&headers) {
+        return private(Html(panel));
+    }
     let caps = super::shell::caps(&pool, token).await;
-    let query =
-        format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{COLLAB_GRANTS}{VISIBLE_THREADS}{THREAD_LIST}");
-    let body = match sqlx::query_scalar::<_, String>(&query)
-        .bind(digest(token))
-        .fetch_optional(&pool)
-        .await
-    {
-        Ok(Some(body)) => body,
-        Ok(None) => return private(Redirect::to("/login?next=/collab")),
-        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
-    };
-    let Ok(list) = serde_json::from_str::<Value>(&body) else {
-        return private(StatusCode::INTERNAL_SERVER_ERROR);
-    };
-    let sidebar = sidebar(&pool, token, panel).await;
-    let mut html = String::from("<h1>协作室</h1><h2>会话</h2><ul class=\"collab-list\">");
-    let mut has_rooms = false;
-    for room in list["threads"].as_array().into_iter().flatten() {
-        let Some(path) = room_href(room, panel) else {
-            continue;
-        };
-        let title = super::pages::escape_text(room["title"].as_str().unwrap_or("会话"));
-        let unread = room["unread"].as_u64().unwrap_or(0);
-        has_rooms = true;
-        html.push_str(&format!("<li><a class=\"collab-row\" href=\"{path}\"><span class=\"collab-row-body\"><span class=\"collab-row-name\">{title}</span></span>"));
-        if unread != 0 {
-            html.push_str(&format!(
-                "<span class=\"collab-row-unread\">{unread}</span>"
-            ));
-        }
-        html.push_str("</a></li>");
-    }
-    html.push_str("</ul>");
-    if !has_rooms {
-        html.push_str("<p class=\"collab-empty-hint\">暂无会话</p>");
-    }
-    let body = format!(
-        "<div class=\"collab-body\">{sidebar}<div class=\"collab-main\">{html}</div></div>"
-    );
-    if is_iframe(&headers) {
-        return private(Html(bare_page(&body)));
-    }
     private(Html(super::shell::page_caps(
         "协作室",
         &super::shell::rails("/collab"),
         &[],
         &[],
-        &wrap_panel(body, panel),
+        &format!("<div class=\"collab-host\">{panel}</div>"),
         &caps,
     )))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SideQuery {
+    view: Option<String>,
+    q: Option<String>,
+}
+
+pub(super) async fn browser_side(
+    State(pool): State<PgPool>,
+    Query(input): Query<SideQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    let pane = pane(&pool, token).await;
+    let body = if input.view.as_deref() == Some("directory") {
+        directory_html(&pane)
+    } else {
+        thread_list_html(&pane, input.q.as_deref().unwrap_or(""))
+    };
+    private(Html(body))
 }
 
 fn group_target(kind: &str, id: String) -> Option<ThreadTarget> {
@@ -356,13 +397,55 @@ pub(super) async fn browser_start(
     headers: HeaderMap,
 ) -> Response {
     let panel = panel.panel.as_deref() == Some("1");
-    let suffix = if panel { "?panel=1" } else { "" };
+    let hx = is_hx(&headers);
+    let suffix = if hx {
+        "?hx=1"
+    } else if panel {
+        "?panel=1"
+    } else {
+        ""
+    };
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/collab"));
     };
     let Some(target) = group_target(&kind, id) else {
         return private(StatusCode::NOT_FOUND);
     };
+    if let ThreadTarget::Dm {
+        peer_member_id: member,
+    } = &target
+    {
+        let name: Option<String> = sqlx::query_scalar(
+            "SELECT display_name FROM oams.workforce_members WHERE member_id = $1::text::uuid",
+        )
+        .bind(member)
+        .fetch_optional(&pool)
+        .await
+        .ok()
+        .flatten();
+        let Some(name) = name else {
+            return private(StatusCode::NOT_FOUND);
+        };
+        let csrf = csrf(token, b"oams:collab-form:v1");
+        let title = super::pages::escape_text(&name);
+        let form = format!(
+            "<h2>{title}</h2><p class=\"sub\">私聊</p><form method=\"post\" action=\"/collab/start/dm/{member}\" hx-post=\"/collab/start/dm/{member}?hx=1\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>消息 <textarea name=\"body\" maxlength=\"4000\" required></textarea></label><button type=\"submit\">发送</button></form>"
+        );
+        if hx {
+            return private(Html(form));
+        }
+        return private(Html(super::shell::page_caps(
+            &name,
+            &super::shell::rails("/collab"),
+            &[],
+            &[],
+            &format!(
+                "<div class=\"collab-host\">{}</div>",
+                panel_shell_with("", &form)
+            ),
+            &super::shell::caps(&pool, token).await,
+        )));
+    }
     let (key, id) = match &target {
         ThreadTarget::Manage { org_unit_id } => ("org_unit_id", org_unit_id),
         ThreadTarget::Fill { interface_id } => ("interface_id", interface_id),
@@ -386,8 +469,23 @@ pub(super) async fn browser_start(
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
     let csrf = csrf(token, b"oams:collab-form:v1");
-    private(Html(format!(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{title} · OAMS</title><main><a href=\"/collab\">协作室</a><h1>{title}</h1><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>消息 <textarea name=\"body\" maxlength=\"4000\" required></textarea></label><button>发送</button></form></main></html>"
+    let action = format!("/collab/start/{kind}/{id}");
+    let form = format!(
+        "<h2>{title}</h2><form method=\"post\" action=\"{action}\" hx-post=\"{action}?hx=1\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>消息 <textarea name=\"body\" maxlength=\"4000\" required></textarea></label><button type=\"submit\" class=\"collab-send\">发送</button></form>"
+    );
+    if hx {
+        return private(Html(form));
+    }
+    private(Html(super::shell::page_caps(
+        &title,
+        &super::shell::rails("/collab"),
+        &[],
+        &[],
+        &format!(
+            "<div class=\"collab-host\">{}</div>",
+            panel_shell_with("", &form)
+        ),
+        &super::shell::caps(&pool, token).await,
     )))
 }
 
@@ -431,7 +529,10 @@ pub(super) async fn browser_first_message(
             .as_str()
             .filter(|id| canonical_uuid(id))
         {
-            Some(id) => private(Redirect::to(&format!("/collab/threads/{id}"))),
+            Some(id) => {
+                let suffix = if is_hx(&headers) { "?hx=1" } else { "" };
+                private(Redirect::to(&format!("/collab/threads/{id}{suffix}")))
+            }
             None => private(StatusCode::INTERNAL_SERVER_ERROR),
         },
         Ok(Err(status)) => private(status),
@@ -558,6 +659,7 @@ pub(super) struct Cursor {
     limit: Option<i64>,
     wait_seconds: Option<u64>,
     panel: Option<String>,
+    hx: Option<String>,
 }
 
 pub(super) async fn messages(
@@ -640,6 +742,7 @@ pub(super) async fn browser_thread(
     };
     let caps = super::shell::caps(&pool, token).await;
     let panel = cursor.panel.as_deref() == Some("1");
+    let fragment = is_hx(&headers) || cursor.hx.as_deref() == Some("1");
     read_messages(
         &pool,
         ("", &thread),
@@ -649,7 +752,7 @@ pub(super) async fn browser_thread(
         MessageView::Browser,
         Some(&caps),
         panel,
-        is_iframe(&headers),
+        fragment,
     )
     .await
 }
@@ -657,28 +760,7 @@ pub(super) async fn browser_thread(
 #[derive(Deserialize)]
 pub(super) struct PanelQuery {
     panel: Option<String>,
-}
-
-fn is_iframe(headers: &axum::http::HeaderMap) -> bool {
-    headers
-        .get("sec-fetch-dest")
-        .and_then(|value| value.to_str().ok())
-        == Some("iframe")
-}
-
-fn bare_page(body: &str) -> String {
-    format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=5\"><style>html,body{{margin:0;height:100%;background:var(--card)}}</style></head><body class=\"collab-embed\">{body}</body></html>"
-    )
-}
-
-fn wrap_panel(body: String, panel: bool) -> String {
-    if !panel {
-        return body;
-    }
-    format!(
-        "<div class=\"collab-backdrop\" onclick=\"location.href='/departments'\"></div><section class=\"collab-panel is-open\" role=\"dialog\" aria-label=\"协作室\"><a class=\"collab-close\" href=\"/departments\" aria-label=\"关闭\">×</a>{body}</section>"
-    )
+    q: Option<String>,
 }
 
 enum MessageView {
@@ -765,16 +847,9 @@ async fn read_messages(
             return if let Some(header) = header {
                 match serde_json::from_str::<Value>(&header) {
                     Ok(info) if matches!(view, MessageView::Browser) => {
-                        let sidebar = sidebar(pool, token, panel).await;
+                        let sidebar = sidebar(pool, token, "").await;
                         render_thread(
-                            thread,
-                            token,
-                            &info,
-                            &messages,
-                            &sidebar,
-                            caps,
-                            panel,
-                            iframe,
+                            thread, token, &info, &messages, &sidebar, caps, panel, iframe,
                         )
                     }
                     Ok(info) => private(Json(json!({"thread": info, "messages": messages}))),
@@ -803,55 +878,57 @@ fn render_thread(
     use super::pages::escape_text;
     let panel_q = if panel { "?panel=1" } else { "" };
     let title = escape_text(info["title"].as_str().unwrap_or("会话"));
-    let mut html = format!(
-        "<h1>{title}</h1><p class=\"collab-back\"><a href=\"/collab{panel_q}\">全部会话</a></p>"
-    );
+    let mut msgs = String::new();
     if let Some(seq) = messages
         .first()
         .and_then(|message| message["seq"].as_i64())
         .filter(|seq| *seq > 1)
     {
-        html.push_str(&format!("<a href=\"?before_seq={seq}\">更早的消息</a>"));
+        msgs.push_str(&format!("<a href=\"?before_seq={seq}\">更早的消息</a>"));
     }
     if messages.is_empty() {
-        html.push_str("<p>暂无消息</p>");
+        msgs.push_str("<p class=\"collab-empty-hint\">还没有消息，发第一条吧。</p>");
     }
     for message in messages {
         let author = escape_text(message["author_name"].as_str().unwrap_or("系统"));
         let text = escape_text(message["body"].as_str().unwrap_or_default()).replace('\n', "<br>");
-        html.push_str(&format!("<article><strong>{author}</strong>"));
+        msgs.push_str(&format!(
+            "<article class=\"collab-msg\"><strong class=\"collab-msg-name\">{author}</strong>"
+        ));
         if message["author_kind"] == "agent" {
             let model = escape_text(message["agent_model"].as_str().unwrap_or_default());
-            html.push_str(&format!(" · AI 代发 {model}"));
+            msgs.push_str(&format!(" · AI 代发 {model}"));
         }
-        html.push_str(&format!("<p>{text}</p>"));
+        msgs.push_str(&format!("<p class=\"collab-msg-text\">{text}</p>"));
         for attachment in message["attachments"].as_array().into_iter().flatten() {
             if let Some(id) = attachment["file_id"]
                 .as_str()
                 .filter(|id| canonical_uuid(id))
             {
-                html.push_str(&format!(
+                msgs.push_str(&format!(
                     "<p><a href=\"/collab/images/{id}\">查看图片</a></p>"
                 ));
             }
         }
-        html.push_str("</article>");
+        msgs.push_str("</article>");
     }
     let csrf = csrf(token, b"oams:collab-form:v1");
-    html.push_str(&format!("<form method=\"post\" action=\"/collab/threads/{thread}{panel_q}\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>消息 <textarea name=\"body\" maxlength=\"4000\"></textarea></label><label>图片 <input type=\"file\" name=\"image\" accept=\"image/png,image/jpeg,image/webp\"></label><button type=\"submit\">发送</button></form>"));
-    let heading = info["title"].as_str().unwrap_or("会话");
-    let body = format!(
-        "<div class=\"collab-body\">{sidebar}<div class=\"collab-main\">{html}</div></div>"
+    let mut composer = String::new();
+    composer.push_str(&format!("<form class=\"collab-composer\" method=\"post\" action=\"/collab/threads/{thread}{panel_q}\" hx-post=\"/collab/threads/{thread}{panel_q}\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>消息 <textarea name=\"body\" maxlength=\"4000\"></textarea></label><label>图片 <input type=\"file\" name=\"image\" accept=\"image/png,image/jpeg,image/webp\"></label><button type=\"submit\" class=\"collab-send\">发送</button></form>"));
+    let html = format!(
+        "<div class=\"collab-thread\" data-thread-id=\"{thread}\"><header class=\"collab-thread-head\"><div class=\"collab-thread-titles\"><div class=\"collab-thread-name\">{title}</div></div></header><div class=\"collab-msgs\" id=\"collab-msgs\">{msgs}</div>{composer}</div>"
     );
+    let heading = info["title"].as_str().unwrap_or("会话");
     if iframe {
-        return private(Html(bare_page(&body)));
+        return private(Html(html));
     }
+    let panel = panel_shell_with(sidebar, &html);
     private(Html(super::shell::page_caps(
         heading,
         &super::shell::rails("/collab"),
         &[],
         &[],
-        &wrap_panel(body, panel),
+        &format!("<div class=\"collab-host\">{panel}</div>"),
         caps,
     )))
 }
@@ -1066,12 +1143,17 @@ pub(super) async fn browser_send(
     let panel = uri
         .query()
         .is_some_and(|query| query.split('&').any(|pair| pair == "panel=1"));
+    let hx = is_hx(request.headers());
     let response = send_browser_message(&pool, "", &thread, request).await;
     if response.status().is_success() {
-        private(Redirect::to(&format!(
-            "/collab/threads/{thread}{}",
-            if panel { "?panel=1" } else { "" }
-        )))
+        let suffix = if hx {
+            "?hx=1"
+        } else if panel {
+            "?panel=1"
+        } else {
+            ""
+        };
+        private(Redirect::to(&format!("/collab/threads/{thread}{suffix}")))
     } else {
         response
     }

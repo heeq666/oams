@@ -379,6 +379,7 @@ fn router(pool: PgPool) -> Router {
         .route("/reviews/{page}/preview", get(reviews::preview))
         .route("/v1/collab/threads", get(collab::api_threads))
         .route("/collab", get(collab::browser_threads))
+        .route("/collab/side", get(collab::browser_side))
         .route("/collab/unread.json", get(collab::unread_total))
         .route(
             "/collab/start/{kind}/{id}",

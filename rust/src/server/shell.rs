@@ -421,11 +421,10 @@ const SHELL_SCRIPT: &str = r#"<script>
     }, { root: scroller, threshold: 0 }).observe(sentinel);
   }
 
-  // 协作室入口：右下角圆按钮，点开是当前页上的抽屉，不整页跳转。
+  // 协作室：入口按钮把面板拉进 #collab-host，再滑上来（照搬 Python 的载体逻辑）。
   var entry = document.getElementById('collab-entry');
   var badge = document.getElementById('collab-entry-count');
   var host = document.getElementById('collab-host');
-  var frame = document.getElementById('collab-frame');
   if (entry && badge) {
     var loadUnread = function () {
       fetch('/collab/unread.json', { headers: { Accept: 'application/json' } })
@@ -440,25 +439,87 @@ const SHELL_SCRIPT: &str = r#"<script>
     loadUnread();
     window.setInterval(loadUnread, 30000);
   }
-  if (entry && host && frame) {
-    var openCollab = function () {
-      if (!frame.getAttribute('src') || frame.getAttribute('src') === 'about:blank') {
-        frame.setAttribute('src', frame.getAttribute('data-src'));
+  if (entry && host) {
+    var wantOpen = false;
+    function panel() { return host.querySelector('.collab-panel'); }
+    function reveal() { if (wantOpen) document.body.classList.add('collab-open'); }
+    function markOpen(openState) {
+      entry.setAttribute('aria-expanded', openState ? 'true' : 'false');
+      entry.classList.toggle('is-hidden', openState);
+    }
+    function openCollab() {
+      wantOpen = true;
+      markOpen(true);
+      if (!host.dataset.loaded) {
+        host.dataset.loaded = '1';
+        if (window.htmx) {
+          window.htmx.ajax('GET', '/collab', { target: host, swap: 'innerHTML' }).then(function () {
+            requestAnimationFrame(reveal);
+            setTimeout(reveal, 80);
+          });
+        }
+      } else {
+        reveal();
       }
-      host.hidden = false;
-      entry.setAttribute('aria-expanded', 'true');
-    };
-    var closeCollab = function () {
-      host.hidden = true;
-      entry.setAttribute('aria-expanded', 'false');
-      entry.focus();
-    };
-    entry.addEventListener('click', openCollab);
+    }
+    function closeCollab(refocus) {
+      wantOpen = false;
+      document.body.classList.remove('collab-open');
+      markOpen(false);
+      if (refocus) entry.focus();
+    }
+    function setView(p, view) {
+      var directory = view === 'directory';
+      p.dataset.collabView = directory ? 'directory' : 'threads';
+      var toggle = p.querySelector('[data-collab-view-toggle]');
+      if (toggle) {
+        toggle.setAttribute('aria-pressed', directory ? 'true' : 'false');
+        toggle.setAttribute('aria-label', directory ? '返回会话' : '通讯录');
+        toggle.setAttribute('title', directory ? '返回会话' : '通讯录');
+      }
+      var field = p.querySelector('#collab-view');
+      if (field) field.value = p.dataset.collabView;
+      var threads = p.querySelector('#collab-thread-list');
+      var people = p.querySelector('#collab-directory');
+      if (threads) threads.hidden = directory;
+      if (people) people.hidden = !directory;
+      var input = p.querySelector('.collab-search input');
+      if (input) {
+        input.setAttribute('placeholder', directory ? '搜同事' : '搜索会话');
+        input.setAttribute('aria-label', directory ? '搜同事' : '搜索会话');
+        input.setAttribute('hx-target', directory ? '#collab-directory' : '#collab-thread-list');
+        if (window.htmx) window.htmx.process(input);
+      }
+    }
+    entry.addEventListener('click', function () {
+      if (wantOpen) closeCollab(true); else openCollab();
+    });
     host.addEventListener('click', function (event) {
-      if (event.target.closest('[data-collab-close]')) closeCollab();
+      var p = panel();
+      if (!p) return;
+      if (event.target.closest('[data-collab-close]')) { closeCollab(true); return; }
+      var tall = event.target.closest('[data-collab-tall]');
+      if (tall) {
+        var isTall = p.classList.toggle('is-tall');
+        tall.setAttribute('aria-pressed', isTall ? 'true' : 'false');
+        tall.setAttribute('aria-label', isTall ? '还原高度' : '展开到顶');
+        tall.setAttribute('title', isTall ? '还原高度' : '展开到顶');
+        return;
+      }
+      if (event.target.closest('[data-collab-view-toggle]')) {
+        setView(p, p.dataset.collabView === 'directory' ? 'threads' : 'directory');
+        return;
+      }
+      if (event.target.closest('[data-collab-back]')) { p.classList.remove('is-thread'); return; }
+      if (event.target.closest('.collab-row')) { p.classList.add('is-thread'); }
     });
     document.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape' && !host.hidden) closeCollab();
+      if (event.key === 'Escape' && wantOpen) closeCollab(true);
+    });
+    document.addEventListener('mousedown', function (event) {
+      if (!wantOpen) return;
+      if (host.contains(event.target) || entry.contains(event.target)) return;
+      closeCollab(false);
     });
   }
 
@@ -609,7 +670,7 @@ pub fn page_at(
         topbar(current, caps),
         start_panel(rails),
         statusbar(current, rails, tabs, actions),
-        "<button type=\"button\" class=\"collab-entry\" id=\"collab-entry\" title=\"协作室\" aria-label=\"协作室\" aria-expanded=\"false\" aria-controls=\"collab-host\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"></path></svg><span class=\"collab-entry-count\" id=\"collab-entry-count\"></span></button><div class=\"collab-host\" id=\"collab-host\" hidden><div class=\"collab-backdrop\" data-collab-close></div><section class=\"collab-panel is-open\" role=\"dialog\" aria-label=\"协作室\"><button type=\"button\" class=\"collab-close\" data-collab-close aria-label=\"关闭\">×</button><iframe id=\"collab-frame\" title=\"协作室\" data-src=\"/collab?panel=1\"></iframe></section></div>",
+        "<button type=\"button\" class=\"collab-entry\" id=\"collab-entry\" title=\"协作室\" aria-label=\"协作室\" aria-haspopup=\"dialog\" aria-expanded=\"false\" aria-controls=\"collab-host\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"></path></svg><span class=\"collab-entry-count\" id=\"collab-entry-count\"></span></button><div class=\"collab-host\" id=\"collab-host\" aria-live=\"polite\"></div>",
         account_menu(),
         SHELL_SCRIPT
     )
