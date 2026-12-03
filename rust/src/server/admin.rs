@@ -19,21 +19,21 @@ const ORG_FORM: &[u8] = b"oams:org-form:v1";
 const APP_FORM: &[u8] = b"oams:apps-form:v1";
 
 /// 当前会话的成员与它有的权限（allow 减去 deny，按资源+动作）。
-struct Admin {
-    member: String,
-    granted: Vec<(String, String)>,
-    company: bool,
+pub(super) struct Admin {
+    pub(super) member: String,
+    pub(super) granted: Vec<(String, String)>,
+    pub(super) company: bool,
 }
 
 impl Admin {
-    fn can(&self, resource: &str, action: &str) -> bool {
+    pub(super) fn can(&self, resource: &str, action: &str) -> bool {
         self.granted
             .iter()
             .any(|(res, act)| res == resource && (act == action || act == "manage"))
     }
 }
 
-async fn admin(pool: &PgPool, token: &str) -> Option<Admin> {
+pub(super) async fn admin(pool: &PgPool, token: &str) -> Option<Admin> {
     let sql = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}
 SELECT jsonb_build_object(
@@ -1049,6 +1049,9 @@ pub(super) async fn settings(State(pool): State<PgPool>, headers: HeaderMap) -> 
     let mut content = String::from(
         "<h1>设置</h1><section class=\"card\"><h2>入口</h2><div class=\"page-links\">",
     );
+    if admin.company || admin.can("workforce.identity", "manage") {
+        content.push_str("<a class=\"page-link\" href=\"/settings/identity\">登录与身份</a>");
+    }
     content.push_str("<a class=\"page-link\" href=\"/settings/help\">使用文档</a>");
     content.push_str("<a class=\"page-link\" href=\"/apps\">连接 AI 与我的授权</a>");
     if admin.can("workforce.org_units", "manage") {

@@ -17,6 +17,8 @@ mod collab;
 mod export;
 #[path = "../server/external.rs"]
 mod external;
+#[path = "../server/identity.rs"]
+mod identity;
 #[path = "../server/info.rs"]
 mod info;
 #[path = "../server/pages.rs"]
@@ -58,6 +60,17 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if !address.ip().is_loopback() {
         return Err("Rust 试验服务只支持本机监听".into());
     }
+    if env::args().nth(1).as_deref() == Some("migrate") {
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|_| "连不上数据库，无法执行迁移")?;
+        sqlx::raw_sql(include_str!("../../migrations/0001_identity_providers.sql"))
+            .execute(&mut *conn)
+            .await?;
+        eprintln!("身份提供商迁移已应用");
+        return Ok(());
+    }
     let listener = tokio::net::TcpListener::bind(address).await?;
     eprintln!("OAMS Rust 正在监听 {}", listener.local_addr()?);
     axum::serve(listener, router(pool)).await?;
@@ -67,6 +80,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
+        .merge(identity::routes())
         .route(
             "/",
             get(|| async { axum::response::Redirect::to("/departments") }),

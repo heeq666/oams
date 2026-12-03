@@ -1,6 +1,6 @@
 # 身份提供商（SSO）接入设计
 
-状态：设计稿，**尚未实现**。实现时先补迁移与测试，再动登录页。
+状态：**Rust 已实现**（2026-12-03），Python 基准尚未实现。迁移脚本 `rust/migrations/0001_identity_providers.sql`。
 相关：`docs/runbooks/account-center-integration.md`（对外要对方确认的清单）、
 `docs/architecture/member-grant-contract.md`（本地授权层）。
 
@@ -106,7 +106,7 @@ CREATE TABLE oams.identity_providers (
 ### 4.3 启用流程
 
 1. 保存为草稿（允许参数不全）。
-2. 点「测试连接」：服务端发起一次授权码 + PKCE 流程，校验 `state`、`nonce`、签名、`iss`、`aud`，把拿到的 claim 回显在结果页（脱敏），**不写会话**。
+2. 点「测试连接」：服务端拉取发现文档与 JWKS，核对 `issuer`、签名公钥是否可用，把结果写在列表页（最近测试）。完整登录要再用测试账号走一次授权码流程。
 3. 测试通过且必填项齐全，才允许「启用」。
 4. 启用时二次确认，要求输入提供商名称；同时决定是否勾选「强制 SSO」。
 5. 启用写审计；强制 SSO 后，登录页只剩「用公司账号登录」和折叠的应急入口。
@@ -175,11 +175,15 @@ CREATE TABLE oams.identity_providers (
 - SCIM / HR 组织同步（单独设计，先手工管理成员与岗位）。
 - 多提供商同时强制；v1 允许配多个，但同时只有一个 enforced。
 
-## 10. 实施顺序
+## 10. 实施进度
 
-1. 迁移：`identity_providers` 表 + 索引；`member_external_identities` 补 `(provider, tenant_id, subject_id)` 唯一约束。
-2. 设置页（列表/编辑/测试/启用/停用）与权限 `workforce.identity`。
-3. OIDC 授权码 + PKCE 登录与回调，会话写入。
-4. 绑定策略、待绑定列表、审计事件。
-5. 登录页开关、强制 SSO、应急入口。
-6. Python 与 Rust 同步实现；两份都用同一份 mock IdP 跑第 8 节清单，再在试用站配一个测试租户演练。
+已完成（Rust）：
+
+1. 迁移：`identity_providers` 表 + 索引；`member_external_identities` 的 `(provider, tenant_id, subject_id)` 唯一约束。执行方式：`oams-server migrate`（或直接跑 `rust/migrations/0001_identity_providers.sql`）。
+2. 设置页（列表 / 编辑 / 测试 / 启用 / 停用 / 强制）与权限 `workforce.identity`。
+3. OIDC 授权码 + PKCE 登录与回调，ID Token 支持 RS256（JWKS）与 HS256；会话写入 `auth_provider='sso:<id>'`。
+4. 首次登录按唯一工号自动绑定已存在成员；未知主体拒绝；绑定与失败都写审计。
+5. 登录页统一入口、强制 SSO、管理员应急登录；停用提供商即吊销其签发的会话。
+6. 隔离演练：`rust/tests/check_session.py` 内置本地 mock IdP，覆盖第 8 节清单。
+
+未做：Python 基准的大屏实现；SAML；SCIM/组织同步；「待绑定」列表页（当前未知账号只拒绝并记审计）；真实客户 IdP 联调。

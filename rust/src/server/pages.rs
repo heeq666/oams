@@ -6196,6 +6196,17 @@ pub(super) fn describe_event(event_type: &str) -> &'static str {
         "app.status.disabled" => "停用了应用",
         "app.status.enabled" => "启用了应用",
         "session.issued" => "签发了登录会话",
+        "session.break_glass" => "使用了应急登录",
+        "session.sso_login" => "通过统一登录进入",
+        "session.sso_login_failed" => "统一登录失败",
+        "session.sso_unmatched" => "未绑定的统一登录尝试",
+        "identity_provider.created" => "新建了身份提供商",
+        "identity_provider.updated" => "修改了身份提供商",
+        "identity_provider.tested" => "测试了身份提供商",
+        "identity_provider.activated" => "启用了身份提供商",
+        "identity_provider.disabled" => "停用了身份提供商",
+        "identity_provider.enforced" => "调整了强制登录",
+        "member.identity_linked" => "绑定了外部身份",
         _ => "完成了一次操作",
     }
 }

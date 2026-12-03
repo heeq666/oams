@@ -635,6 +635,16 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .auth-card input { width: 100%; height: 44px; }
   .auth-card button { width: 100%; height: 44px; font-size: 14px; }
   .auth-error { margin: 0 0 12px; font-size: 12px; color: var(--blocked); }
+  /* 统一登录：入口按钮与「或」分隔线 */
+  .auth-sso { display: block; height: 44px; line-height: 44px; margin-bottom: 12px; text-align: center;
+              border-radius: var(--r-control); background: var(--accent); color: var(--on-accent);
+              text-decoration: none; font-size: 14px; }
+  .auth-sso:hover { filter: brightness(.96); }
+  .auth-or { display: flex; align-items: center; gap: 12px; margin: 16px 0; color: var(--muted); font-size: 12px; }
+  .auth-or::before, .auth-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .field-help { margin: 0; font-size: 12px; color: var(--muted); }
+  .form-stack .field { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+  .form-stack input, .form-stack select { width: 100%; }
   .auth-help { margin: 16px 0 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
   .auth-foot { margin: 20px 0 0; font-size: 12px; color: var(--muted); }
   /* review queue */

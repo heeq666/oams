@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import unquote, urlencode
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 import psycopg
 
@@ -119,6 +119,201 @@ def request(address, method, path, *, form=None, cookie=None, fetch_site=None, b
     finally:
         connection.close()
 
+
+
+# ---- 本地 mock 身份提供商（OIDC） -----------------------------------------
+# 固定测试 RSA 密钥（只用于演练，不用于任何真实环境）。
+N = 0xc7e4e50b6c74147d09d43b9a7aa753f39cfa61ab1baa8062fa73e3914ef064ce2189e79b7a30c3a940f7b6a2e030ca778a3f01344547d610c0b79fa48f610761e2ea59737ffe70da3c22a8dfd507aad16f82ae331704c87159ba06fc85c57027b6b595e97331fa2bbc41e34606e4a9dcbdaa6d59ec1024a35821bb01cc58668d7269c33937f8c5b260f42f95d2a639d60209e5821c3e7f63a842a8e03483f8d8348af290bd3d73d46bc01c73340a7247705cd4e409b249537ec2f73cd944a65a7b04e9c887dece16d4f2c5025c84bcfb4159adb53ad39c61d403c31d8cec580a25184bf5ff6cee2b6b9df90e596bbf16ba24000343a652219549906fcd50c0ab
+E = 65537
+D = 0x1b33c881a5f82403a20f4a2f2b0ad34f5f28e99aa5f0ad790ab9339a46224bad8b7ddf5156af052966c86f07ba37998debf7c7fbab83eb9b2b06b2086c6499631644aaf89f4dea60a0775d00dcd626c64a84ff9cbf40ace054040f485511f9c1c5c8ef462e217a78722d8b36afe075472f5e5e7432be3da626ebac2dc1f7b3b8c513d5636a19c0415df4429e08088cfe128b093c28317e1e03388e26a736598c0d6d2a2930f84d036849ca92c1832746eee9d47be51ebf41d0fb41467382e243ff0cd94661e41ea9bfc683b5c310bd144e5472cb475bc88eeed2ae8efc99027f5af51573d07b05bb3b5509481dc031490f13245cced858d5c36007e664271061
+
+TEST_RSA_N = N
+TEST_RSA_E = E
+TEST_RSA_D = D
+_DIGEST_INFO_SHA256 = bytes.fromhex("3031300d060960864801650304020105000420")
+
+
+def _b64u(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _rsa_sign(message: bytes) -> str:
+    digest = hashlib.sha256(message).digest()
+    size = (TEST_RSA_N.bit_length() + 7) // 8
+    padding = b"\xff" * (size - 3 - len(_DIGEST_INFO_SHA256) - len(digest))
+    em = b"\x00\x01" + padding + b"\x00" + _DIGEST_INFO_SHA256 + digest
+    signature = pow(int.from_bytes(em, "big"), TEST_RSA_D, TEST_RSA_N).to_bytes(size, "big")
+    return _b64u(signature)
+
+
+def _jwt(claims: dict) -> str:
+    head = _b64u(json.dumps({"alg": "RS256", "typ": "JWT", "kid": "test-key"}, separators=(",", ":")).encode())
+    body = _b64u(json.dumps(claims, separators=(",", ":")).encode())
+    return f"{head}.{body}.{_rsa_sign(f'{head}.{body}'.encode())}"
+
+
+class MockIdp:
+    """最小 OIDC：发现文档、JWKS、令牌端点。授权页由测试直接登记 code。"""
+
+    def __init__(self):
+        outer = self
+        self.codes: dict[str, tuple[str, str, str, str]] = {}
+        self.client_id = "oams-test-client"
+        self.client_secret = "test-client-secret"
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, payload, status=200):
+                body = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                if self.path.startswith("/.well-known/openid-configuration"):
+                    issuer = outer.url
+                    self.reply({
+                        "issuer": issuer,
+                        "authorization_endpoint": issuer + "/authorize",
+                        "token_endpoint": issuer + "/token",
+                        "jwks_uri": issuer + "/jwks",
+                    })
+                    return
+                if self.path == "/jwks":
+                    size = (TEST_RSA_N.bit_length() + 7) // 8
+                    self.reply({"keys": [{
+                        "kty": "RSA", "kid": "test-key", "alg": "RS256", "use": "sig",
+                        "n": _b64u(TEST_RSA_N.to_bytes(size, "big")),
+                        "e": _b64u(TEST_RSA_E.to_bytes(3, "big")),
+                    }]})
+                    return
+                self.reply({"error": "not_found"}, 404)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                form = parse_qs(self.rfile.read(length).decode())
+                if self.path != "/token":
+                    self.reply({"error": "not_found"}, 404)
+                    return
+                code = form.get("code", [""])[0]
+                secret = form.get("client_secret", [""])[0]
+                if secret != outer.client_secret or code not in outer.codes:
+                    self.reply({"error": "invalid_grant"}, 400)
+                    return
+                nonce, subject, employee, name = outer.codes.pop(code)
+                claims = {
+                    "iss": outer.url, "aud": outer.client_id,
+                    "exp": int(time.time()) + 300, "iat": int(time.time()),
+                    "nonce": nonce, "sub": subject,
+                    "employee_number": employee, "name": name,
+                }
+                self.reply({"access_token": "test-access-token", "token_type": "Bearer",
+                            "id_token": _jwt(claims)})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def _csrf_from(html: bytes) -> str:
+    match = re.search(rb'name="csrf" value="([^"]+)"', html)
+    assert match, html[:500]
+    return match.group(1).decode()
+
+
+def verify_identity(db, address, member):
+    """SSO 验收：设置页、测试连接、启用、登录、未绑定、强制与应急、停用。"""
+    mock = MockIdp()
+    try:
+        token = secrets.token_urlsafe(40)
+        db.execute(
+            """INSERT INTO oams.workforce_sessions
+               (member_id, token_digest, token_version, expires_at, auth_provider)
+               VALUES (%s, %s, 1, now() + interval '1 hour', 'administrator-issued')""",
+            (member, hashlib.sha256(token.encode()).digest()),
+        )
+        cookie = f"oams_session={token}"
+        status, _, page = request(address, "GET", "/settings/identity", cookie=cookie)
+        assert status == 200 and "新建身份提供商".encode() in page
+        status, _, new_page = request(address, "GET", "/settings/identity/new", cookie=cookie)
+        assert status == 200 and "回调地址".encode() in new_page
+
+        form = {
+            "csrf": _csrf_from(new_page), "name": "测试统一登录", "issuer": mock.url,
+            "client_id": mock.client_id, "client_secret": mock.client_secret,
+            "scopes": "openid profile", "tenant_id": "", "claim_subject": "sub",
+            "claim_employee": "employee_number", "claim_name": "name",
+            "claim_department": "", "link_policy": "existing_member", "logout_url": "",
+        }
+        status, headers, _ = request(address, "POST", "/settings/identity", cookie=cookie, form=form)
+        assert status == 303, (status, headers)
+        provider_id = headers["location"].rsplit("/", 1)[1]
+        status, _, edit = request(address, "GET", f"/settings/identity/{provider_id}", cookie=cookie)
+        assert status == 200 and "已保存".encode() in edit and mock.client_secret.encode() not in edit
+        csrf = _csrf_from(edit)
+
+        status, _, tested = request(address, "POST", f"/settings/identity/{provider_id}/test",
+                                    cookie=cookie, form={"csrf": csrf})
+        assert status == 200 and "都取到了".encode() in tested, tested[:500]
+        status, headers, _ = request(address, "POST", f"/settings/identity/{provider_id}/activate",
+                                     cookie=cookie, form={"csrf": csrf})
+        assert status == 303, headers
+
+        status, _, login = request(address, "GET", "/login")
+        assert status == 200 and "测试统一登录".encode() in login
+
+        status, headers, _ = request(address, "GET", f"/auth/login/{provider_id}?next=/departments")
+        assert status in (302, 303), headers
+        query = parse_qs(urlparse(headers["location"]).query)
+        nonce, state = query["nonce"][0], query["state"][0]
+        mock.codes["code-1"] = (nonce, "subject-1", "ADMIN001", "示例管理员")
+        status, headers, _ = request(address, "GET",
+                                     f"/auth/callback/{provider_id}?code=code-1&state={state}")
+        assert status == 302 and headers["location"] == "/departments", headers
+        sso_cookie = headers["set-cookie"].split(";", 1)[0]
+        assert request(address, "GET", "/departments", cookie=sso_cookie)[0] == 200
+        # state 只能使用一次
+        assert request(address, "GET", f"/auth/callback/{provider_id}?code=code-1&state={state}")[0] >= 400
+
+        # 未知工号不建会话
+        status, headers, _ = request(address, "GET", f"/auth/login/{provider_id}")
+        nonce = parse_qs(urlparse(headers["location"]).query)["nonce"][0]
+        state = parse_qs(urlparse(headers["location"]).query)["state"][0]
+        mock.codes["code-2"] = (nonce, "subject-2", "NOT-EXIST", "陌生人")
+        status, headers, _ = request(address, "GET",
+                                     f"/auth/callback/{provider_id}?code=code-2&state={state}")
+        assert status == 403 and "set-cookie" not in headers, (status, headers)
+
+        # 强制统一登录：令牌登录要挡下，应急入口放行并写审计
+        csrf = _csrf_from(request(address, "GET", "/settings/identity", cookie=cookie)[2])
+        status, _, _ = request(address, "POST", f"/settings/identity/{provider_id}/enforce",
+                               cookie=cookie, form={"csrf": csrf})
+        assert status == 303
+        assert request(address, "POST", "/login", form={"token": token})[0] == 403
+        assert request(address, "GET", "/login?bg=1")[2].count(b'name="token"') == 1
+        status, headers, _ = request(address, "POST", "/login", form={"token": token, "bg": "1"})
+        assert status == 302, headers
+        assert db.execute(
+            "SELECT count(*) FROM oams.workforce_audit_events WHERE event_type = 'session.break_glass'"
+        ).fetchone()[0] == 1
+
+        # 停用：SSO 会话立刻失效，令牌登录恢复
+        status, _, _ = request(address, "POST", f"/settings/identity/{provider_id}/disable",
+                               cookie=cookie, form={"csrf": csrf})
+        assert status == 303
+        assert request(address, "GET", "/departments", cookie=sso_cookie)[1]["location"].startswith("/login")
+        assert b'name="token"' in request(address, "GET", "/login")[2]
+        assert db.execute(
+            "SELECT status, enforced FROM oams.identity_providers WHERE provider_id = %s",
+            (provider_id,),
+        ).fetchone() == ("disabled", False)
+    finally:
+        mock.server.shutdown()
+        mock.server.server_close()
 
 def verify(db, address, member, uploads):
     def issue(*, expires="1 hour", revoked=False, version=1, provider="administrator-issued", for_member=member):
@@ -2052,6 +2247,8 @@ def main(pg_bin, server_path, legacy_schema=None):
         env = os.environ | {"OAMS_DATABASE_URL": db_url, "OAMS_RUNTIME_DATABASE_URL": "",
                             "OAMS_RUST_BIND": "127.0.0.1:0", "OAMS_DEV_AUTOLOGIN": "",
                             "OAMS_UPLOAD_DIR": str(uploads),
+                            "OAMS_SECRET_KEY": "rehearsal-secret-key",
+                            "OAMS_BASE_URL": "http://127.0.0.1:19999",
                             "OAMS_EXTERNAL_SOURCES": json.dumps({
                                 "demo": {
                                     "endpoint": mock.url,
@@ -2085,6 +2282,8 @@ def main(pg_bin, server_path, legacy_schema=None):
                     assert db.execute("SELECT to_regclass('oams.collab_message_files')").fetchone() == (None,)
             run([*cli, "bootstrap-admin", "--employee-code", "ADMIN001", "--name", "示例管理员",
                  "--org-code", "DEMO", "--org-name", "示例组织"])
+            with psycopg.connect(db_url, autocommit=True) as db:
+                db.execute((ROOT / "rust" / "migrations" / "0001_identity_providers.sql").read_text(encoding="utf-8"))
             with psycopg.connect(db_url) as db:
                 original = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
                 if legacy_schema is None:
@@ -2136,6 +2335,7 @@ def main(pg_bin, server_path, legacy_schema=None):
                     with psycopg.connect(db_url, autocommit=True) as db:
                         member = db.execute("SELECT member_id FROM oams.workforce_members WHERE employee_code = 'ADMIN001'").fetchone()[0]
                         rollback = verify(db, address, member, uploads)
+                        verify_identity(db, address, member)
                 except Exception as failure:  # noqa: BLE001 - 连不上时也要看到服务端说了什么
                     raise AssertionError(f"{failure}\n{server_stderr.read()}") from failure
                 finally:

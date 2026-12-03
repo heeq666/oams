@@ -79,6 +79,7 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         "collab" => &[("/collab", "协作室", "megaphone")],
         "settings" | "admin" | "setup" | "apps" => &[
             ("/settings", "设置", "sliders-horizontal"),
+            ("/settings/identity", "登录与身份", "shield-check"),
             ("/admin/members", "成员", "users"),
             ("/admin/positions", "岗位", "briefcase"),
             ("/admin/work-items", "工作项", "list-checks"),
