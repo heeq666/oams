@@ -21,6 +21,8 @@ mod external;
 mod identity;
 #[path = "../server/info.rs"]
 mod info;
+#[path = "../server/join.rs"]
+mod join;
 #[path = "../server/pages.rs"]
 mod pages;
 #[path = "../server/passwords.rs"]
@@ -73,6 +75,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         sqlx::raw_sql(include_str!("../../migrations/0002_local_passwords.sql"))
             .execute(&mut *conn)
             .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0003_member_invitations.sql"))
+            .execute(&mut *conn)
+            .await?;
         eprintln!("身份提供商迁移已应用");
         return Ok(());
     }
@@ -87,6 +92,7 @@ fn router(pool: PgPool) -> Router {
         .merge(session::routes())
         .merge(identity::routes())
         .merge(passwords::routes())
+        .merge(join::routes())
         .route(
             "/",
             get(|| async { axum::response::Redirect::to("/departments") }),
@@ -301,6 +307,14 @@ fn router(pool: PgPool) -> Router {
         .route(
             "/activities/{activity_id}/items/{item_id}/delete",
             axum::routing::post(activities::item_delete),
+        )
+        .route(
+            "/admin/invitations",
+            axum::routing::post(admin::invitations_create),
+        )
+        .route(
+            "/admin/invitations/{id}/revoke",
+            axum::routing::post(admin::invitation_revoke),
         )
         .route("/setup", get(admin::setup_page))
         .route("/setup/org-units", axum::routing::post(admin::org_create))

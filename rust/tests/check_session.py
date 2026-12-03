@@ -2289,6 +2289,75 @@ def verify_passwords(db, address, member):
             break
     assert blocked
 
+def verify_invite(db, address, member):
+    """团队邀请：生成链接、受邀注册、一次性、撤销与审计。"""
+    token = secrets.token_urlsafe(40)
+    db.execute(
+        """INSERT INTO oams.workforce_sessions
+           (member_id, token_digest, token_version, expires_at, auth_provider)
+           VALUES (%s, %s, 1, now() + interval '1 hour', 'administrator-issued')""",
+        (member, hashlib.sha256(token.encode()).digest()),
+    )
+    cookie = f"oams_session={token}"
+    status, _, members_page = request(address, "GET", "/admin/members", cookie=cookie)
+    assert status == 200 and "邀请成员".encode() in members_page
+    csrf = _csrf_from(members_page)
+    position = db.execute(
+        """INSERT INTO oams.positions (position_code, title, org_unit_id)
+           SELECT 'INV_SEAT', '邀请测试岗位', org_unit_id FROM oams.org_units WHERE org_code = 'DEMO'
+           RETURNING position_id"""
+    ).fetchone()[0]
+    status, _, created = request(address, "POST", "/admin/invitations", cookie=cookie,
+                                 form={"csrf": csrf, "position_id": str(position), "days": "7",
+                                       "note": "演练邀请"})
+    assert status == 200 and "邀请码".encode() in created
+    match = re.search(rb"/join/([A-Za-z0-9]+)", created)
+    assert match, created[:500]
+    code = match.group(1).decode()
+
+    status, _, join_page = request(address, "GET", f"/join/{code}")
+    assert status == 200 and "加入".encode() in join_page
+    join_csrf = _csrf_from(join_page)
+    form = {"csrf": join_csrf, "employee_code": "INV001", "display_name": "受邀成员",
+            "password": "Invite-Pass-123", "confirm": "Invite-Pass-123"}
+    status, headers, _ = request(address, "POST", f"/join/{code}", form=form)
+    assert status == 302 and headers.get("location") == "/departments", (status, headers)
+    joined = headers["set-cookie"].split(";", 1)[0]
+    assert request(address, "GET", "/departments", cookie=joined)[0] == 200
+    row = db.execute(
+        """SELECT m.member_id, m.employment_status, (m.password_hash IS NOT NULL),
+                  a.position_id, i.used_by = m.member_id
+             FROM oams.workforce_members m
+             JOIN oams.position_assignments a ON a.member_id = m.member_id
+             JOIN oams.member_invitations i ON i.used_by = m.member_id
+            WHERE m.employee_code = 'INV001'"""
+    ).fetchone()
+    assert row is not None and row[1] == "active" and row[2] is True and row[3] == position and row[4] is True
+    assert db.execute(
+        "SELECT count(*) FROM oams.workforce_audit_events WHERE event_type = 'member.joined_via_invite'"
+    ).fetchone()[0] == 1
+    # 同一个邀请不能再用
+    assert request(address, "GET", f"/join/{code}")[0] == 410
+    assert request(address, "POST", f"/join/{code}", form=form)[0] == 410
+
+    # 撤销后立即失效（换一个空缺岗位，因为上一个座位已经有人了）
+    seat2 = db.execute(
+        """INSERT INTO oams.positions (position_code, title, org_unit_id)
+           SELECT 'INV_SEAT2', '邀请测试岗位二', org_unit_id FROM oams.org_units WHERE org_code = 'DEMO'
+           RETURNING position_id"""
+    ).fetchone()[0]
+    status, _, again = request(address, "POST", "/admin/invitations", cookie=cookie,
+                               form={"csrf": csrf, "position_id": str(seat2), "days": "7",
+                                     "note": "待撤销"})
+    code2 = re.search(rb"/join/([A-Za-z0-9]+)", again).group(1).decode()
+    invitation = db.execute(
+        "SELECT invitation_id FROM oams.member_invitations ORDER BY created_at DESC LIMIT 1"
+    ).fetchone()[0]
+    status, _, _ = request(address, "POST", f"/admin/invitations/{invitation}/revoke",
+                           cookie=cookie, form={"csrf": csrf})
+    assert status == 303
+    assert request(address, "GET", f"/join/{code2}")[0] == 410
+
 def main(pg_bin, server_path, legacy_schema=None):
     with rehearsal_directory() as directory:
         uploads = directory / "uploads"
@@ -2394,6 +2463,7 @@ def main(pg_bin, server_path, legacy_schema=None):
                         rollback = verify(db, address, member, uploads)
                         verify_identity(db, address, member)
                         verify_passwords(db, address, member)
+                        verify_invite(db, address, member)
                 except Exception as failure:  # noqa: BLE001 - 连不上时也要看到服务端说了什么
                     raise AssertionError(f"{failure}\n{server_stderr.read()}") from failure
                 finally:
