@@ -73,6 +73,10 @@ const VISIBLE_THREADS: &str = "
                        ORDER BY seq DESC LIMIT 1) last ON true
  )";
 
+const GROUP_ICON: &str = "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"></path><path d=\"M16 3.128a4 4 0 0 1 0 7.744\"></path><path d=\"M22 21v-2a4 4 0 0 0-3-3.87\"></path><circle cx=\"9\" cy=\"7\" r=\"4\"></circle></svg>";
+const PERSON_ICON: &str = "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2\"></path><circle cx=\"12\" cy=\"7\" r=\"4\"></circle></svg>";
+const AGENT_ICON: &str = "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 8V4H8\"></path><rect width=\"16\" height=\"12\" x=\"4\" y=\"8\" rx=\"2\"></rect><path d=\"M2 14h2\"></path><path d=\"M20 14h2\"></path><path d=\"M15 13v2\"></path><path d=\"M9 13v2\"></path></svg>";
+
 const THREAD_LIST: &str = "
 SELECT jsonb_build_object('threads', COALESCE((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.last_at DESC NULLS LAST, s.kind, s.title, s.target)
                                               FROM summaries s), '[]'::jsonb))::text FROM member";
@@ -251,8 +255,9 @@ fn thread_list_html(pane: &Pane, q: &str) -> String {
         }
         any = true;
         html.push_str(&format!(
-            "<a class=\"collab-row\" href=\"{href}\" hx-get=\"{href}\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\"><span class=\"collab-row-body\"><span class=\"collab-row-name\">{}</span></span>",
-            super::pages::escape_text(title)
+            "<a class=\"collab-row\" href=\"{href}\" hx-get=\"{href}\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\"><span class=\"collab-avatar\" aria-hidden=\"true\">{avatar}</span><span class=\"collab-row-body\"><span class=\"collab-row-name\">{}</span></span>",
+            super::pages::escape_text(title),
+            avatar = GROUP_ICON
         ));
         if *unread != 0 {
             html.push_str(&format!(
@@ -276,8 +281,9 @@ fn directory_html(pane: &Pane) -> String {
     for (id, name) in &pane.contacts {
         let href = format!("/collab/start/dm/{id}");
         html.push_str(&format!(
-            "<a class=\"collab-row dm\" href=\"{href}\" hx-get=\"{href}\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\"><span class=\"collab-row-body\"><span class=\"collab-row-name\">{}</span><span class=\"collab-row-last\">私聊</span></span></a>",
-            super::pages::escape_text(name)
+            "<a class=\"collab-row dm\" href=\"{href}\" hx-get=\"{href}\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\"><span class=\"collab-avatar\" aria-hidden=\"true\">{avatar}</span><span class=\"collab-row-body\"><span class=\"collab-row-name\">{}</span><span class=\"collab-row-last\">私聊</span></span></a>",
+            super::pages::escape_text(name),
+            avatar = PERSON_ICON
         ));
     }
     if html.is_empty() {
@@ -289,7 +295,7 @@ fn directory_html(pane: &Pane) -> String {
 async fn sidebar(pool: &PgPool, token: &str, q: &str) -> String {
     let pane = pane(pool, token).await;
     format!(
-        "<aside class=\"collab-side\"><div class=\"collab-side-head\"><label class=\"collab-search\"><input type=\"search\" name=\"q\" value=\"{q0}\" placeholder=\"搜索会话\" aria-label=\"搜索会话\" autocomplete=\"off\" hx-get=\"/collab/side\" hx-trigger=\"input changed delay:200ms, search\" hx-include=\"#collab-view\" hx-target=\"#collab-thread-list\" hx-swap=\"innerHTML\"></label><button type=\"button\" class=\"collab-icon-btn\" data-collab-view-toggle aria-pressed=\"false\" aria-label=\"通讯录\" title=\"通讯录\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg></button></div><div id=\"collab-thread-list\" class=\"collab-list\">{threads}</div><div id=\"collab-directory\" class=\"collab-list\" hidden>{directory}</div><p class=\"collab-side-foot\">协作室</p></aside>",
+        "<aside class=\"collab-side\"><div class=\"collab-side-head\"><label class=\"collab-search\"><span class=\"collab-search-icon\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m21 21-4.34-4.34\"></path><circle cx=\"11\" cy=\"11\" r=\"8\"></circle></svg></span><input type=\"search\" name=\"q\" value=\"{q0}\" placeholder=\"搜索会话\" aria-label=\"搜索会话\" autocomplete=\"off\" hx-get=\"/collab/side\" hx-trigger=\"input changed delay:200ms, search\" hx-include=\"#collab-view\" hx-target=\"#collab-thread-list\" hx-swap=\"innerHTML\"></label><button type=\"button\" class=\"collab-icon-btn\" data-collab-view-toggle aria-pressed=\"false\" aria-label=\"通讯录\" title=\"通讯录\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg></button></div><div id=\"collab-thread-list\" class=\"collab-list\">{threads}</div><div id=\"collab-directory\" class=\"collab-list\" hidden>{directory}</div><p class=\"collab-side-foot\">协作室</p></aside>",
         q0 = super::pages::escape_text(q),
         threads = thread_list_html(&pane, q),
         directory = directory_html(&pane)
@@ -327,7 +333,7 @@ fn panel_shell(sidebar: &str) -> String {
 
 fn panel_shell_with(sidebar: &str, main: &str) -> String {
     format!(
-        "<section class=\"collab-panel is-open\" role=\"dialog\" aria-label=\"协作室\" data-collab-view=\"threads\"><input type=\"hidden\" id=\"collab-view\" name=\"view\" value=\"threads\"><div class=\"collab-actions\"><button type=\"button\" class=\"collab-icon-btn\" data-collab-tall aria-label=\"展开到顶\" aria-pressed=\"false\" title=\"展开到顶\">↕</button><button type=\"button\" class=\"collab-icon-btn\" data-collab-close aria-label=\"收起协作室\" title=\"收起\">×</button></div><div class=\"collab-body\">{sidebar}<div id=\"collab-main\" class=\"collab-main\">{main}</div></div></section>"
+        "<section class=\"collab-panel is-open\" role=\"dialog\" aria-label=\"协作室\" data-collab-view=\"threads\"><input type=\"hidden\" id=\"collab-view\" name=\"view\" value=\"threads\"><div class=\"collab-actions\"><button type=\"button\" class=\"collab-icon-btn\" data-collab-tall aria-label=\"展开到顶\" aria-pressed=\"false\" title=\"展开到顶\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m7 15 5 5 5-5\"></path><path d=\"m7 9 5-5 5 5\"></path></svg></button><button type=\"button\" class=\"collab-icon-btn\" data-collab-close aria-label=\"收起协作室\" title=\"收起\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m6 9 6 6 6-6\"></path></svg></button></div><div class=\"collab-body\">{sidebar}<div id=\"collab-main\" class=\"collab-main\">{main}</div></div></section>"
     )
 }
 
@@ -892,12 +898,22 @@ fn render_thread(
     for message in messages {
         let author = escape_text(message["author_name"].as_str().unwrap_or("系统"));
         let text = escape_text(message["body"].as_str().unwrap_or_default()).replace('\n', "<br>");
+        let avatar_kind = if message["author_kind"] == "agent" {
+            AGENT_ICON
+        } else {
+            PERSON_ICON
+        };
+        let time = message["created_at"]
+            .as_str()
+            .unwrap_or("")
+            .get(11..16)
+            .unwrap_or("");
         msgs.push_str(&format!(
-            "<article class=\"collab-msg\"><strong class=\"collab-msg-name\">{author}</strong>"
+            "<article class=\"collab-msg\"><span class=\"collab-avatar sm\" aria-hidden=\"true\">{avatar_kind}</span><div class=\"collab-msg-body\"><div class=\"collab-msg-meta\"><span class=\"collab-msg-name\">{author}</span><span class=\"collab-msg-time\">{time}</span></div>"
         ));
         if message["author_kind"] == "agent" {
             let model = escape_text(message["agent_model"].as_str().unwrap_or_default());
-            msgs.push_str(&format!(" · AI 代发 {model}"));
+            msgs.push_str(&format!("<span class=\"collab-model\">{model}</span>"));
         }
         msgs.push_str(&format!("<p class=\"collab-msg-text\">{text}</p>"));
         for attachment in message["attachments"].as_array().into_iter().flatten() {
@@ -910,13 +926,22 @@ fn render_thread(
                 ));
             }
         }
-        msgs.push_str("</article>");
+        msgs.push_str("</div></article>");
     }
     let csrf = csrf(token, b"oams:collab-form:v1");
     let mut composer = String::new();
-    composer.push_str(&format!("<form class=\"collab-composer\" method=\"post\" action=\"/collab/threads/{thread}{panel_q}\" hx-post=\"/collab/threads/{thread}{panel_q}\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>消息 <textarea name=\"body\" maxlength=\"4000\"></textarea></label><label>图片 <input type=\"file\" name=\"image\" accept=\"image/png,image/jpeg,image/webp\"></label><button type=\"submit\" class=\"collab-send\">发送</button></form>"));
+    composer.push_str(&format!("<form class=\"collab-composer\" method=\"post\" action=\"/collab/threads/{thread}{panel_q}\" hx-post=\"/collab/threads/{thread}{panel_q}\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"collab-composer-box\"><textarea name=\"body\" rows=\"1\" maxlength=\"4000\" required placeholder=\"说点什么\" aria-label=\"发言\"></textarea><button type=\"submit\" class=\"collab-send\" aria-label=\"发送\" title=\"发送\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m5 12 7-7 7 7\"></path><path d=\"M12 19V5\"></path></svg></button></div><div class=\"collab-composer-image\"><label class=\"collab-image-pick\" title=\"添加图片\"><input type=\"file\" name=\"image\" accept=\"image/png,image/jpeg,image/webp\"><span>图片</span></label></div></form>"));
+    let kind_label = escape_text(info["kind_label"].as_str().unwrap_or("会话"));
+    let subtitle = if info["kind"].as_str() == Some("dm") {
+        String::new()
+    } else {
+        format!(
+            "部门成员 {} 人 · 公司管理员可见",
+            info["member_count"].as_i64().unwrap_or(0)
+        )
+    };
     let html = format!(
-        "<div class=\"collab-thread\" data-thread-id=\"{thread}\"><header class=\"collab-thread-head\"><div class=\"collab-thread-titles\"><div class=\"collab-thread-name\">{title}</div></div></header><div class=\"collab-msgs\" id=\"collab-msgs\">{msgs}</div>{composer}</div>"
+        "<div class=\"collab-thread\" data-thread-id=\"{thread}\"><header class=\"collab-thread-head\"><button type=\"button\" class=\"collab-icon-btn collab-back\" data-collab-back aria-label=\"返回会话列表\" title=\"返回\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m15 18-6-6 6-6\"></path></svg></button><div class=\"collab-thread-titles\"><div class=\"collab-thread-name\">{title} <span class=\"collab-kind\">{kind_label}</span></div><p class=\"collab-thread-sub\">{subtitle}</p></div></header><div class=\"collab-msgs\" id=\"collab-msgs\">{msgs}</div>{composer}</div>"
     );
     let heading = info["title"].as_str().unwrap_or("会话");
     if iframe {
