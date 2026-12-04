@@ -873,22 +873,29 @@ pub(super) async fn apps_page(
                 "<p class=\"meta\">未授权任何权限项</p>".to_owned()
             } else {
                 format!(
-                    "<p>{}</p>",
+                    "<p class=\"row\" style=\"gap:8px;flex-wrap:wrap\">{}</p>",
                     scopes
                         .iter()
-                        .map(|scope| format!("<span>{}</span>", escape_text(label(scope))))
+                        .map(|scope| {
+                            format!(
+                                "<span class=\"pill neutral\">{}</span>",
+                                escape_text(label(scope))
+                            )
+                        })
                         .collect::<Vec<_>>()
                         .join("")
                 )
             };
             format!(
-                "<section><h3>{}</h3><p>授权于 {} · 有效期至 {}{}</p>{}<form method=\"post\" action=\"/apps/{}/revoke\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><button class=\"wh-btn\" type=\"submit\">断开连接</button></form></section>",
+                "<section class=\"card span-12\"><div class=\"row1\"><div><strong>{}</strong>\
+                 <p class=\"meta\">授权于 {} · 有效期至 {}{}</p></div>\
+                 <form method=\"post\" action=\"/apps/{}/revoke\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><button class=\"ghost\" type=\"submit\">断开连接</button></form></div>{}</section>",
                 escape_text(app_name),
                 escape_text(approved),
                 escape_text(valid),
                 if issued.is_none() { " · 等待 AI 完成连接".to_owned() } else { String::new() },
-                pills,
-                id
+                id,
+                pills
             )
         })
         .collect::<Vec<_>>()
@@ -947,19 +954,29 @@ pub(super) async fn apps_page(
     private(Html(super::shell::upgrade_caps(
         &format!(
             "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main>\
-         <h1>连接 AI</h1>\
-         <section><h2>1. 给 AI 发一条新消息</h2><p>复制下方指令，在 AI 中新开对话，粘贴并发送。</p>\
-         <textarea readonly rows=\"7\">{}</textarea></section>\
-         <section><h2>2. 输入 AI 返回的连接码</h2>\
+         <div class=\"pagehead\"><div><h1>连接 AI</h1>\
+         <p class=\"sub\">把 AI 接到这个账号；它只能代表你做你允许它做的事，随时可以断开。</p></div>\
+         <a class=\"btn ghost\" href=\"/settings/help#ai\">接入指南</a></div>{notice}\
+         <div class=\"grid-12\">\
+         <section class=\"card span-6\"><h2>1. 给 AI 发一条新消息</h2>\
+         <p class=\"sub\">复制下方指令，在 AI 中新开对话，粘贴并发送。</p>\
+         <p><button type=\"button\" class=\"btn\" id=\"copy-ai-prompt\">复制给 AI 的指令</button>\
+         <span class=\"meta\" id=\"copy-ai-status\" role=\"status\"></span></p>\
+         <textarea id=\"ai-prompt\" readonly rows=\"7\" style=\"width:100%\" aria-label=\"给 AI 的连接指令\">{}</textarea></section>\
+         <section class=\"card span-6\"><h2>2. 输入 AI 返回的连接码</h2>\
+         <p class=\"sub\">AI 会给你六位数字；填进来核对授权范围。</p>\
          <form method=\"post\" action=\"/apps/connect\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">\
-         <label>连接码<input name=\"code\" inputmode=\"numeric\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" required></label>\
-         <button class=\"wh-btn\" type=\"submit\">核对授权</button></form>{notice}</section>\
-         <h2>我的授权（{} 项）</h2>{}{}</main></html>",
+         <div class=\"field\"><label for=\"connect-code\">连接码</label>\
+         <input id=\"connect-code\" name=\"code\" inputmode=\"numeric\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" autocomplete=\"off\" required></div>\
+         <p><button class=\"btn ghost\" type=\"submit\">核对授权</button></p></form></section></div>\
+         <div class=\"pagehead\"><h2>我的授权</h2><span class=\"pill neutral\">{} 项</span></div>\
+         <div class=\"grid-12\">{}</div>{}\
+         <script>(function(){{var b=document.getElementById('copy-ai-prompt'),t=document.getElementById('ai-prompt'),s=document.getElementById('copy-ai-status');if(!b||!t)return;b.addEventListener('click',function(){{t.select();if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText(t.value).then(function(){{s.textContent='已复制';}},function(){{s.textContent='复制失败，请手动选择';}});}}else{{s.textContent='请手动选择并复制';}}}});}})();</script></main></html>",
             escape_text(&prompt),
             rows.len(),
             if cards.is_empty() {
-                "<p class=\"meta\">当前没有应用代表成员执行操作。</p>".to_owned()
+                "<section class=\"card span-12\"><p class=\"meta\">当前没有应用代表成员执行操作。外部应用发起连接并经成员授权后，将显示在此处。</p></section>".to_owned()
             } else {
                 cards
             },

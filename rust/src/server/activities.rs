@@ -133,8 +133,9 @@ WHERE a.org_unit_id IN (SELECT org_unit_id FROM department_scope)
     .fetch_all(&mut *tx)
     .await
     .unwrap_or_default();
-    let mut content = String::from(
-        "<h1>活动</h1><p class=\"sub\">一屏一项，点一个档就投出去；主持人可以加项、开始和结束。</p>",
+    let mut content = format!(
+        "<div class=\"pagehead\"><div><h1>活动</h1><p class=\"sub\">一屏一项，点一个档就投出去；主持人可以加项、开始和结束。</p></div><span class=\"pill neutral\">共 {} 场</span></div>",
+        rows.len()
     );
     if !orgs.is_empty() {
         let mut options = String::new();
@@ -150,7 +151,11 @@ WHERE a.org_unit_id IN (SELECT org_unit_id FROM department_scope)
             csrf(token, ACTIVITY_FORM)
         ));
     }
-    content.push_str("<table class=\"wh-table\"><thead><tr><th>活动</th><th>部门</th><th>状态</th><th>项</th><th>票</th><th></th></tr></thead><tbody>");
+    if rows.is_empty() {
+        content.push_str("<div class=\"card\"><p class=\"empty\">还没有活动。</p></div>");
+    } else {
+        content.push_str("<table class=\"wh-table\"><thead><tr><th>活动</th><th>部门</th><th>状态</th><th>项</th><th>票</th><th></th></tr></thead><tbody>");
+    }
     for (id, title, status, org, items, votes, host) in &rows {
         let state = match status.as_str() {
             "live" => "进行中",
@@ -174,10 +179,9 @@ WHERE a.org_unit_id IN (SELECT org_unit_id FROM department_scope)
             escape_text(org)
         ));
     }
-    if rows.is_empty() {
-        content.push_str("<tr><td colspan=\"6\">还没有活动。</td></tr>");
+    if !rows.is_empty() {
+        content.push_str("</tbody></table>");
     }
-    content.push_str("</tbody></table>");
     private(Html(super::shell::page_caps(
         "活动",
         &super::shell::rails("/activities"),

@@ -188,7 +188,8 @@ WHERE p.status = 'active' AND EXISTS (SELECT 1 FROM member)
         content.push_str("<tr><td colspan=\"5\">还没有工作项。</td></tr>");
     }
     content.push_str("</tbody></table>");
-    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
+    let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_caps(
         "工作项",
         &super::shell::rails("/progress/work-items"),
@@ -295,7 +296,9 @@ pub(super) async fn positions_list(State(pool): State<PgPool>, headers: HeaderMa
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
-    let mut content = String::from("<h1>岗位</h1>");
+    let mut content = String::from(
+        "<h1>岗位</h1><p class=\"sub\">岗位是工作项和权限的挂靠点。权限跟着岗位走，不跟着人走。</p>",
+    );
     if admin.can("workforce.positions", "manage") {
         let mut options = String::new();
         for (id, code, name) in &orgs {
@@ -313,15 +316,26 @@ pub(super) async fn positions_list(State(pool): State<PgPool>, headers: HeaderMa
     }
     content.push_str("<table class=\"wh-table\"><thead><tr><th>岗位编号</th><th>名称</th><th>部门</th><th>状态</th><th>在岗</th></tr></thead><tbody>");
     for (_, code, title, status, org, holders) in &rows {
+        let state = match status.as_str() {
+            "active" => "启用中",
+            "inactive" => "已停用",
+            other => other,
+        };
+        let holder = if *holders == 0 {
+            "<span class=\"badge vacant\">空缺</span>".to_owned()
+        } else {
+            holders.to_string()
+        };
         content.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{status}</td><td>{holders}</td></tr>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{state}</td><td>{holder}</td></tr>",
             escape_text(code),
             escape_text(title),
             escape_text(org)
         ));
     }
     content.push_str("</tbody></table>");
-    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
+    let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_caps(
         "岗位",
         &super::shell::rails("/admin/positions"),
@@ -455,7 +469,8 @@ pub(super) async fn grants_list(State(pool): State<PgPool>, headers: HeaderMap) 
             content.push_str("</tbody></table></section>");
         }
     }
-    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
+    let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_caps(
         "权限",
         &super::shell::rails("/admin/grants"),
@@ -605,7 +620,8 @@ pub(super) async fn audit_list(State(pool): State<PgPool>, headers: HeaderMap) -
         ));
     }
     content.push_str("</tbody></table>");
-    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
+    let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_caps(
         "审计",
         &super::shell::rails("/admin/audit"),
@@ -649,9 +665,11 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
-    let mut content = String::from(
-        "<div class=\"wh-page-head\"><h1>成员</h1><div class=\"wh-page-actions\"><a class=\"page-link\" href=\"/admin/invitations\">邀请成员</a></div></div>",
-    );
+    let mut content = String::from("<div class=\"wh-page-head\"><h1>成员</h1>");
+    if can_manage {
+        content.push_str("<div class=\"wh-page-actions\"><a class=\"page-link\" href=\"/admin/invitations\">邀请成员</a></div>");
+    }
+    content.push_str("</div>");
     if can_manage {
         content.push_str(&format!(
             "<form method=\"post\" action=\"/admin/members\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建成员</h2><label>账号<input name=\"username\" maxlength=\"40\" autocomplete=\"off\" required></label><label>姓名<input name=\"display_name\" maxlength=\"80\" required></label><label>状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"pending\">待启用</option><option value=\"suspended\">停用</option></select></label><button type=\"submit\">新建</button></form>",
@@ -716,7 +734,8 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
         ));
     }
     content.push_str("</tbody></table>");
-    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
+    let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_caps(
         "成员",
         &super::shell::rails("/admin/members"),
@@ -799,7 +818,8 @@ pub(super) async fn invitations_page(State(pool): State<PgPool>, headers: Header
         }
         content.push_str("</tbody></table></section>");
     }
-    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
+    let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_caps(
         "邀请",
         &super::shell::rails("/admin/invitations"),
@@ -981,7 +1001,8 @@ async fn issue_token(
     let base =
         std::env::var("OAMS_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18947".to_owned());
     let login = format!("{}/login?token={issued}", base.trim_end_matches('/'));
-    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
+    let caps = super::shell::caps(pool, token).await;
     private(Html(super::shell::page_caps(
         "登录令牌",
         &super::shell::rails("/admin/members"),
@@ -1079,7 +1100,8 @@ pub(super) async fn invitations_create(
     let base =
         std::env::var("OAMS_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18947".to_owned());
     let link = format!("{}/join/{code}", base.trim_end_matches('/'));
-    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
+    let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_caps(
         "邀请成员",
         &super::shell::rails("/admin/members"),
@@ -1177,7 +1199,8 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
         "<h1>组织</h1><p class=\"sub\">新建部门后，再到「成员」「岗位」里安排人。</p><form method=\"post\" action=\"/setup/org-units\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建部门</h2><label>部门编号<input name=\"org_code\" maxlength=\"40\" required></label><label>名称<input name=\"name\" maxlength=\"80\" required></label><label>上级<select name=\"parent_org_unit_id\"><option value=\"\">（无）</option>{options}</select></label><label>类型<select name=\"unit_type\"><option value=\"department\">部门</option><option value=\"team\">小组</option></select></label><button type=\"submit\">新建</button></form><table class=\"wh-table\"><thead><tr><th>编号</th><th>名称</th><th>类型</th><th>图标</th></tr></thead><tbody>{rows}</tbody></table>",
         csrf(token, ORG_FORM)
     );
-    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
+    let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_caps(
         "组织",
         &super::shell::rails("/setup"),
@@ -1231,7 +1254,8 @@ pub(super) async fn org_icon_page(
         "<div class=\"pagehead\"><div><h1>换图标 · {}</h1><p class=\"sub\">图标显示在「部门页面」的分组上，也用于区分各部门。</p></div><a class=\"btn\" href=\"/setup\">返回组织</a></div><div class=\"card\"><div class=\"icon-groups\">{cells}</div></div>",
         escape_text(&name)
     );
-    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
+    let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_caps(
         "换图标",
         &super::shell::rails("/setup"),

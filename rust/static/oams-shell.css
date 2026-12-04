@@ -1236,6 +1236,19 @@ main.page-body form.card:not(:has(.form-row)) > label { margin: 0; }
 main.page-body .card form button[type="submit"] { margin-top: 0; }
 main.page-body .card > h2 { margin-top: 0; }
 
+/* .field 的控件是 label 的兄弟（不是包在 label 里），上面那条 label input 的宽度
+   管不到它；不补这一条，身份提供商这类表单的输入框会退回浏览器默认宽度，
+   同一个 form-row 里的标签和控件就会错位。 */
+main.page-body .card .field > label { margin: 0; }
+main.page-body .card .field > input,
+main.page-body .card .field > select { width: 220px; max-width: 100%; min-width: 0; }
+main.page-body .card .field.wide > input,
+main.page-body .card .field.wide > select { width: 420px; }
+main.page-body .card .field > textarea { width: 100%; max-width: 680px; }
+/* 说明文字挂在控件下面，字段高度会不一样；同一行按顶部对齐，标签才不会错层。
+   按钮仍按 flex-end 贴着控件底边。 */
+.form-row > .field { align-self: flex-start; }
+
 /* 看板卡片上的最近汇报与阻塞说明：一行一句，不给整卡加边框。 */
 .wh-board-card-note { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.45; }
 .wh-board-card-time { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }

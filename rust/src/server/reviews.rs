@@ -105,7 +105,7 @@ pub(super) async fn queue(State(pool): State<PgPool>, headers: HeaderMap) -> Res
 </style><main><h1>待审核</h1><p class=\"sub\">先看缩略图和改动摘要，再打开整页做决定。</p>",
     );
     if rows.is_empty() {
-        html.push_str("<p class=\"empty\">暂无待审核页面</p>");
+        html.push_str("<div class=\"card\"><p class=\"empty\">暂无待审核页面。</p></div>");
     } else {
         html.push_str("<div class=\"review-grid\">");
         for (id, name, department, stage, actionable, version, definition, reference) in rows {
@@ -202,7 +202,7 @@ FROM powers"
         "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>最近决定 · OAMS</title><main><h1>最近决定</h1><p class=\"sub\">最近十次审核的结果、理由和签字人。</p>",
     );
     if rows.is_empty() {
-        html.push_str("<p class=\"empty\">还没有审核记录。</p>");
+        html.push_str("<div class=\"card\"><p class=\"empty\">还没有审核记录。</p></div>");
     } else {
         html.push_str("<table class=\"wh-table\"><thead><tr><th>页面</th><th>部门</th><th>结果</th><th>理由</th><th>审核人</th><th>时间</th></tr></thead><tbody>");
         for (name, department, status, note, code, reviewer, at) in rows {

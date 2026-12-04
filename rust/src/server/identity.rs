@@ -305,12 +305,14 @@ async fn list(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
         content.push_str("</tbody></table></section>");
     }
     content.push_str("<section class=\"card\"><h2>说明</h2><p class=\"sub\">强制使用统一登录后，登录页只保留「用公司账号登录」和管理员的应急登录。停用提供商会立即吊销它签发的会话。客户端密钥只写不回显。</p></section>");
-    private(Html(super::shell::page(
+    let caps = super::shell::caps(&pool, &token).await;
+    private(Html(super::shell::page_caps(
         "登录与身份",
         &super::shell::rails("/settings/identity"),
         &[],
         &[],
         &content,
+        &caps,
     )))
 }
 
@@ -435,7 +437,8 @@ async fn new_form(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
         Ok(value) => value,
         Err(response) => return response,
     };
-    private(Html(super::shell::page(
+    let caps = super::shell::caps(&pool, &token).await;
+    private(Html(super::shell::page_caps(
         "新建身份提供商",
         &super::shell::rails("/settings/identity"),
         &[],
@@ -444,6 +447,7 @@ async fn new_form(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
             "<h1>新建身份提供商</h1><p class=\"sub\">保存后先点「测试连接」，通过才能启用。客户端密钥只写不回显。</p>{}",
             provider_form(&token, None)
         ),
+        &caps,
     )))
 }
 
@@ -459,7 +463,8 @@ async fn edit_form(
     let Some(row) = provider(&pool, &id).await else {
         return private(StatusCode::NOT_FOUND);
     };
-    private(Html(super::shell::page(
+    let caps = super::shell::caps(&pool, &token).await;
+    private(Html(super::shell::page_caps(
         "编辑身份提供商",
         &super::shell::rails("/settings/identity"),
         &[],
@@ -470,6 +475,7 @@ async fn edit_form(
             status_label(&row.status),
             provider_form(&token, Some(&row))
         ),
+        &caps,
     )))
 }
 
@@ -781,7 +787,8 @@ async fn test_connection(
         }
         Err(error) => error,
     };
-    private(Html(super::shell::page(
+    let caps = super::shell::caps(&pool, &token).await;
+    private(Html(super::shell::page_caps(
         "测试连接",
         &super::shell::rails("/settings/identity"),
         &[],
@@ -791,6 +798,7 @@ async fn test_connection(
             escape_text(&message),
             escape_text(&id)
         ),
+        &caps,
     )))
 }
 

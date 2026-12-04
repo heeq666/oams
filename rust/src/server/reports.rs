@@ -125,7 +125,9 @@ FROM allowed a"
         .unwrap_or_default();
 
     let mut content = String::from(
-        "<h1>部门进度汇报</h1><p class=\"sub\">选择负责的事项，填写进展与依据；提交后进度中心立刻更新。</p>",
+        "<div class=\"pagehead\"><div><h1>部门进度汇报</h1>\
+         <p class=\"sub\">选择负责的事项，填写进展与依据；提交后可在进度中心查看。</p></div>\
+         <a class=\"btn ghost\" href=\"/progress\">查看进度中心 →</a></div>",
     );
     if query.saved.as_deref() == Some("1") {
         content.push_str("<div class=\"flash\">汇报已保存，进度中心已更新。</div>");
@@ -137,7 +139,7 @@ FROM allowed a"
     }
     if departments.is_empty() {
         content.push_str(
-            "<p class=\"empty\">当前没有可汇报的工作项。请先由管理员建立工作项并分配岗位。</p>",
+            "<div class=\"card\"><p class=\"empty\">当前没有可汇报的工作项。请先由管理员建立工作项并分配岗位。</p></div>",
         );
     } else {
         let mut tabs = String::from("<nav class=\"orgnav\" aria-label=\"选择汇报部门\">");

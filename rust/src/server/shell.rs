@@ -24,46 +24,6 @@ pub struct Caps {
 }
 
 impl Caps {
-    fn all() -> Self {
-        Self {
-            reports: true,
-            review: true,
-            company: true,
-            members: true,
-            org: true,
-            grants: true,
-            identity: true,
-            audit: true,
-            work_items: true,
-            display_name: String::new(),
-            position_title: String::new(),
-        }
-    }
-
-    pub fn from_grants(company: bool, granted: &[(String, String)]) -> Self {
-        let can = |resource: &str, action: &str| {
-            company
-                || granted
-                    .iter()
-                    .any(|(res, act)| res == resource && (act == action || act == "manage"))
-        };
-        Self {
-            reports: can("workforce.reports", "read"),
-            review: can("workforce.interfaces", "review"),
-            company,
-            members: can("workforce.members", "read") || can("workforce.members", "manage"),
-            org: can("workforce.org_units", "manage")
-                || can("workforce.positions", "read")
-                || can("workforce.positions", "manage"),
-            grants: can("workforce.grants", "manage"),
-            identity: can("workforce.identity", "manage"),
-            audit: can("workforce.audit", "read"),
-            work_items: can("workforce.work_items", "read"),
-            display_name: String::new(),
-            position_title: String::new(),
-        }
-    }
-
     pub fn admin(&self) -> bool {
         self.company || self.members || self.org || self.grants || self.identity || self.audit
     }
@@ -512,7 +472,9 @@ const SHELL_SCRIPT: &str = r#"<script>
   }
   if (entry && host) {
     var wantOpen = false;
-    function panel() { return host.querySelector('.collab-panel'); }
+    // 不能叫 panel：上面已经用 var panel 存了开始面板的节点，函数声明会被提升，
+    // 把 DOM 节点覆盖成函数，随后 panel.querySelectorAll 就报错，开始面板再也打不开。
+    function collabPanel() { return host.querySelector('.collab-panel'); }
     function reveal() { if (wantOpen) document.body.classList.add('collab-open'); }
     function markOpen(openState) {
       entry.setAttribute('aria-expanded', openState ? 'true' : 'false');
@@ -567,7 +529,7 @@ const SHELL_SCRIPT: &str = r#"<script>
       if (wantOpen) closeCollab(true); else openCollab();
     });
     host.addEventListener('click', function (event) {
-      var p = panel();
+      var p = collabPanel();
       if (!p) return;
       if (event.target.closest('[data-collab-close]')) { closeCollab(true); return; }
       var tall = event.target.closest('[data-collab-tall]');
@@ -688,22 +650,11 @@ const SHELL_SCRIPT: &str = r#"<script>
 /// 登录页：不带顶栏与底栏，居中的一张卡（与 Python 的 login.html 同一套标记）。
 pub fn auth_page(content: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>登录 · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=5\"></head><body class=\"auth\">{content}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>登录 · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=6\"></head><body class=\"auth\">{content}</body></html>"
     )
 }
 
-/// 一整页：顶栏 + 内容 + 开始面板 + 底栏 + 账号菜单。
-pub fn page(
-    title: &str,
-    rails: &[(String, String, bool)],
-    tabs: &[(String, String, bool)],
-    actions: &[(String, String)],
-    content: &str,
-) -> String {
-    page_caps(title, rails, tabs, actions, content, &Caps::all())
-}
-
-/// 与 `page` 相同，但按这个人的能力过滤导航。
+/// 一整页：顶栏 + 内容 + 开始面板 + 底栏 + 账号菜单；导航按这个人的能力过滤。
 pub fn page_caps(
     title: &str,
     rails: &[(String, String, bool)],
@@ -737,7 +688,7 @@ pub fn page_at(
         .collect();
     let rails = &rails[..];
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=5\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=6\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps),
         start_panel(rails),
