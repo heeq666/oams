@@ -628,7 +628,7 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
     }
     let can_manage = admin.can("workforce.members", "manage");
     let rows: Vec<(String, Option<String>, String, String, String, String)> = sqlx::query_as(
-        "SELECT m.member_id::text, m.employee_code, m.display_name, m.employment_status,
+        "SELECT m.member_id::text, COALESCE(m.username, m.employee_code), m.display_name, m.employment_status,
                 COALESCE(p.title, ''), COALESCE(o.name, '')
          FROM oams.workforce_members m
          LEFT JOIN LATERAL (
@@ -654,7 +654,7 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
     );
     if can_manage {
         content.push_str(&format!(
-            "<form method=\"post\" action=\"/admin/members\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建成员</h2><label>工号<input name=\"employee_code\" maxlength=\"40\" required></label><label>姓名<input name=\"display_name\" maxlength=\"80\" required></label><label>状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"pending\">待启用</option><option value=\"suspended\">停用</option></select></label><button type=\"submit\">新建</button></form>",
+            "<form method=\"post\" action=\"/admin/members\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建成员</h2><label>账号<input name=\"username\" maxlength=\"40\" autocomplete=\"off\" required></label><label>姓名<input name=\"display_name\" maxlength=\"80\" required></label><label>状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"pending\">待启用</option><option value=\"suspended\">停用</option></select></label><button type=\"submit\">新建</button></form>",
             csrf(token, MEMBER_FORM)
         ));
         let mut options = String::new();
@@ -697,7 +697,7 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
             csrf(token, MEMBER_FORM)
         ));
     }
-    content.push_str("<table class=\"wh-table\"><thead><tr><th>姓名</th><th>工号</th><th>岗位</th><th>部门</th><th>状态</th></tr></thead><tbody>");
+    content.push_str("<table class=\"wh-table\"><thead><tr><th>姓名</th><th>账号</th><th>岗位</th><th>部门</th><th>状态</th></tr></thead><tbody>");
     for (member_id, code, name, status, title, org) in &rows {
         let state = match status.as_str() {
             "active" => "在职",
@@ -778,7 +778,7 @@ pub(super) async fn invitations_page(State(pool): State<PgPool>, headers: Header
         content.push_str("<section class=\"card\"><h2>邀请成员</h2><p class=\"sub\">现在没有空缺岗位。岗位是一个座位：先到「组织架构 → 岗位」新建一个岗位，再回来邀请。</p></section>");
     } else {
         content.push_str(&format!(
-            "<form method=\"post\" action=\"/admin/invitations\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>邀请成员</h2><p class=\"sub\">生成一次性邀请链接，受邀人自己填工号、姓名和密码加入；部门和权限跟着岗位走。链接和邀请码只显示一次。</p><label>岗位<select name=\"position_id\">{positions}</select></label><label>有效期<select name=\"days\"><option value=\"1\">1 天</option><option value=\"7\" selected>7 天</option><option value=\"30\">30 天</option></select></label><label>备注<input name=\"note\" maxlength=\"120\" placeholder=\"例如：财务部新同事\"></label><button type=\"submit\">生成邀请</button></form>",
+            "<form method=\"post\" action=\"/admin/invitations\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>邀请成员</h2><p class=\"sub\">生成一次性邀请链接，受邀人自己填账号、姓名和密码加入；部门和权限跟着岗位走。链接和邀请码只显示一次。</p><label>岗位<select name=\"position_id\">{positions}</select></label><label>有效期<select name=\"days\"><option value=\"1\">1 天</option><option value=\"7\" selected>7 天</option><option value=\"30\">30 天</option></select></label><label>备注<input name=\"note\" maxlength=\"120\" placeholder=\"例如：财务部新同事\"></label><button type=\"submit\">生成邀请</button></form>",
             csrf(token, MEMBER_FORM)
         ));
     }
@@ -838,10 +838,10 @@ pub(super) async fn members_create(
         _ => "active",
     };
     let created: Option<String> = sqlx::query_scalar(
-        "INSERT INTO oams.workforce_members (employee_code, display_name, employment_status)
+        "INSERT INTO oams.workforce_members (username, display_name, employment_status)
          VALUES (NULLIF($1, ''), $2, $3) RETURNING member_id::text",
     )
-    .bind(form_value(&pairs, "employee_code"))
+    .bind(form_value(&pairs, "username"))
     .bind(name)
     .bind(status)
     .fetch_optional(&pool)

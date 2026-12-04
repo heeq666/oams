@@ -1,4 +1,4 @@
-//! 团队邀请：受邀人自己填工号、姓名和密码加入团队。
+//! 团队邀请：受邀人自己填账号、姓名和密码加入团队。
 //!
 //! 管理员按岗位生成一次性邀请码；邀请绑定岗位（部门与权限跟着岗位走），
 //! 不在这里单独发权限。邀请只用一次，过期或被撤销后拒绝。
@@ -98,7 +98,7 @@ fn form_page(
         })
         .unwrap_or_default();
     page(&format!(
-        "<div class=\"auth-wrap\"><div class=\"auth-col\"><a class=\"auth-brand\" href=\"/login\" aria-label=\"OAMS\"><img src=\"/static/brand/logo-login.png\" alt=\"OAMS\" width=\"77\" height=\"60\"></a><form method=\"post\" action=\"/join/{code_path}\" class=\"auth-card\"><h1>加入 {org}</h1><p class=\"sub\">岗位：{position} · 邀请有效期到 {expires}</p><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">{error}<div class=\"field\"><label for=\"employee_code\">工号</label><input id=\"employee_code\" name=\"employee_code\" value=\"{code}\" maxlength=\"40\" required></div><div class=\"field\"><label for=\"display_name\">姓名</label><input id=\"display_name\" name=\"display_name\" value=\"{name}\" maxlength=\"80\" required></div><div class=\"field\"><label for=\"password\">设置密码</label><input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"new-password\" required><p class=\"field-help\">至少 8 个字符。</p></div><div class=\"field\"><label for=\"confirm\">再输一次</label><input id=\"confirm\" name=\"confirm\" type=\"password\" autocomplete=\"new-password\" required></div><button type=\"submit\">加入并登录</button></form><p class=\"auth-foot\">OAMS · 内部系统，仅限公司网络访问</p></div></div>",
+        "<div class=\"auth-wrap\"><div class=\"auth-col\"><a class=\"auth-brand\" href=\"/login\" aria-label=\"OAMS\"><img src=\"/static/brand/logo-login.png\" alt=\"OAMS\" width=\"77\" height=\"60\"></a><form method=\"post\" action=\"/join/{code_path}\" class=\"auth-card\"><h1>加入 {org}</h1><p class=\"sub\">岗位：{position} · 邀请有效期到 {expires}</p><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">{error}<div class=\"field\"><label for=\"username\">账号</label><input id=\"username\" name=\"username\" value=\"{code}\" maxlength=\"40\" autocomplete=\"username\" required><p class=\"field-help\">登录时使用，字母、数字或下划线。</p></div><div class=\"field\"><label for=\"display_name\">姓名</label><input id=\"display_name\" name=\"display_name\" value=\"{name}\" maxlength=\"80\" required></div><div class=\"field\"><label for=\"password\">设置密码</label><input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"new-password\" required><p class=\"field-help\">至少 8 个字符。</p></div><div class=\"field\"><label for=\"confirm\">再输一次</label><input id=\"confirm\" name=\"confirm\" type=\"password\" autocomplete=\"new-password\" required></div><button type=\"submit\">加入并登录</button></form><p class=\"auth-foot\">OAMS · 内部系统，仅限公司网络访问</p></div></div>",
         code_path = escape_text(raw_code),
         org = escape_text(&invite.org_name),
         position = escape_text(&invite.position_title),
@@ -149,7 +149,7 @@ async fn submit(State(pool): State<PgPool>, Path(code): Path<String>, body: Byte
         )
             .into_response();
     };
-    let employee = value("employee_code");
+    let employee = value("username");
     let name = value("display_name");
     let password = value("password");
     if value("csrf") != form_csrf(&digest) {
@@ -160,7 +160,7 @@ async fn submit(State(pool): State<PgPool>, Path(code): Path<String>, body: Byte
             .into_response();
     }
     let error = if employee.is_empty() {
-        Some("请填写工号。")
+        Some("请填写账号。")
     } else if name.is_empty() {
         Some("请填写姓名。")
     } else if !super::passwords::valid(&password) {
@@ -207,7 +207,7 @@ async fn submit(State(pool): State<PgPool>, Path(code): Path<String>, body: Byte
             .into_response();
     }
     let exists: Option<bool> = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM oams.workforce_members WHERE employee_code = $1)",
+        "SELECT EXISTS (SELECT 1 FROM oams.workforce_members WHERE lower(username) = lower($1))",
     )
     .bind(&employee)
     .fetch_optional(&mut *tx)
@@ -221,7 +221,7 @@ async fn submit(State(pool): State<PgPool>, Path(code): Path<String>, body: Byte
             form_page(
                 &digest,
                 &invite,
-                Some("这个工号已经存在，请联系管理员。"),
+                Some("这个账号已经存在，请联系管理员。"),
                 &employee,
                 &name,
                 &code,
@@ -231,7 +231,7 @@ async fn submit(State(pool): State<PgPool>, Path(code): Path<String>, body: Byte
     }
     let created: Option<String> = sqlx::query_scalar(
         "INSERT INTO oams.workforce_members
-            (employee_code, display_name, employment_status, joined_at, password_hash, password_updated_at)
+            (username, display_name, employment_status, joined_at, password_hash, password_updated_at)
          VALUES ($1, $2, 'active', current_date, $3, now())
          RETURNING member_id::text",
     )

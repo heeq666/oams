@@ -31,7 +31,7 @@ pub(super) async fn roster(State(pool): State<PgPool>, headers: HeaderMap) -> Re
     };
     let sql = format!(
         "{HUMAN_MEMBER} SELECT COALESCE(jsonb_agg(jsonb_build_array(
-            m.member_id::text, m.employee_code, m.display_name, m.employment_status,
+            m.member_id::text, COALESCE(m.username, m.employee_code), m.display_name, m.employment_status,
             COALESCE(pa.title, ''), COALESCE(pa.org_name, ''))
             ORDER BY (m.employment_status <> 'active'), pa.org_code NULLS LAST, m.display_name),
             '[]')::text {ROSTER_FROM}"
@@ -67,7 +67,7 @@ pub(super) async fn roster(State(pool): State<PgPool>, headers: HeaderMap) -> Re
         ));
     }
     let mut table = String::from(
-        "<h1>花名册</h1><p class=\"sub\">全公司在册 <span id=\"roster-total\"></span> 人，按部门排。要找人先看部门，再顺着名字往下看。</p><div class=\"roster-search\"><input type=\"search\" id=\"roster-q\" class=\"roster-q\" autocomplete=\"off\" placeholder=\"搜姓名、工号、部门、岗位\" aria-label=\"在花名册里搜\"></div><table class=\"roster-table\"><colgroup><col class=\"roster-col-name\"><col class=\"roster-col-code\"><col class=\"roster-col-title\"><col class=\"roster-col-state\"></colgroup><thead><tr><th>姓名</th><th>工号</th><th>岗位</th><th>状态</th></tr></thead>",
+        "<h1>花名册</h1><p class=\"sub\">全公司在册 <span id=\"roster-total\"></span> 人，按部门排。要找人先看部门，再顺着名字往下看。</p><div class=\"roster-search\"><input type=\"search\" id=\"roster-q\" class=\"roster-q\" autocomplete=\"off\" placeholder=\"搜姓名、账号、部门、岗位\" aria-label=\"在花名册里搜\"></div><table class=\"roster-table\"><colgroup><col class=\"roster-col-name\"><col class=\"roster-col-code\"><col class=\"roster-col-title\"><col class=\"roster-col-state\"></colgroup><thead><tr><th>姓名</th><th>账号</th><th>岗位</th><th>状态</th></tr></thead>",
     );
     let mut total = 0usize;
     for (org, people) in groups {

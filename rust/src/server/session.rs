@@ -42,7 +42,8 @@ struct Login {
     token: Option<String>,
     next: Option<String>,
     bg: Option<String>,
-    employee_code: Option<String>,
+    #[serde(alias = "employee_code")]
+    username: Option<String>,
     password: Option<String>,
 }
 
@@ -137,8 +138,8 @@ fn form(
         )
     } else {
         (
-            "使用工号与密码登录。",
-            "<div class=\"field\"><label for=\"employee_code\">工号</label><input id=\"employee_code\" name=\"employee_code\" autocomplete=\"username\" required></div><div class=\"field\"><label for=\"password\">密码</label><input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required></div><button type=\"submit\">登录</button><p class=\"auth-help\">还没有密码时，请联系所在部门的负责人或系统管理员。管理员也可以用<a href=\"/login?bg=1\">令牌登录</a>。</p>".to_owned(),
+            "使用账号与密码登录。",
+            "<div class=\"field\"><label for=\"username\">账号</label><input id=\"username\" name=\"username\" autocomplete=\"username\" required></div><div class=\"field\"><label for=\"password\">密码</label><input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required></div><button type=\"submit\">登录</button><p class=\"auth-help\">还没有密码时，请联系所在部门的负责人或系统管理员。管理员也可以用<a href=\"/login?bg=1\">令牌登录</a>。</p>".to_owned(),
         )
     };
     let hidden_bg = if break_glass {
@@ -237,7 +238,7 @@ async fn login_form(State(pool): State<PgPool>, Form(input): Form<Login>) -> Res
     if let Some(token) = input.token.filter(|token| !token.is_empty()) {
         return sign_in(&pool, &token, &next, break_glass).await;
     }
-    let code = input.employee_code.unwrap_or_default();
+    let code = input.username.unwrap_or_default();
     let password = input.password.unwrap_or_default();
     password_sign_in(&pool, &code, &password, &next, &sso, enforced, break_glass).await
 }
@@ -282,7 +283,7 @@ async fn password_sign_in(
 ) -> Response {
     let code = code.trim();
     if code.is_empty() || password.is_empty() {
-        return form(Some("请输入工号和密码。"), next, sso, enforced, break_glass);
+        return form(Some("请输入账号和密码。"), next, sso, enforced, break_glass);
     }
     let key = format!("{}|{}", code.to_lowercase(), password.len());
     if rate_blocked(&code.to_lowercase()) {
@@ -296,7 +297,7 @@ async fn password_sign_in(
     }
     let found: Option<(String, Option<String>)> = sqlx::query_as(
         "SELECT member_id::text, password_hash FROM oams.workforce_members
-          WHERE employee_code = $1 AND employment_status = 'active'",
+          WHERE lower(username) = lower($1) AND employment_status = 'active'",
     )
     .bind(code)
     .fetch_optional(pool)
@@ -322,10 +323,10 @@ async fn password_sign_in(
             .execute(pool)
             .await;
         }
-        return form(Some("工号或密码不正确。"), next, sso, enforced, break_glass);
+        return form(Some("账号或密码不正确。"), next, sso, enforced, break_glass);
     }
     let Some(member) = member else {
-        return form(Some("工号或密码不正确。"), next, sso, enforced, break_glass);
+        return form(Some("账号或密码不正确。"), next, sso, enforced, break_glass);
     };
     let token = match issue_session(pool, &member, "local-password").await {
         Ok(token) => token,
@@ -334,7 +335,7 @@ async fn password_sign_in(
     let _ = sqlx::query(
         "INSERT INTO oams.workforce_audit_events
             (actor_member_id, event_type, subject_type, subject_id, reason)
-         VALUES ($1::text::uuid, 'session.password_login', 'member', $1::text::uuid, '使用工号与密码登录')",
+         VALUES ($1::text::uuid, 'session.password_login', 'member', $1::text::uuid, '使用账号与密码登录')",
     )
     .bind(&member)
     .execute(pool)

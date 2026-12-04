@@ -420,7 +420,7 @@ fn provider_form(token: &str, row: Option<&Provider>) -> String {
         scopes = field("scopes", "Scopes", scopes, "text", "", false),
         tenant = field("tenant_id", "租户标识", tenant, "text", "多租户身份提供商才需要，可留空。", false),
         subject = field("claim_subject", "主体字段", subject, "text", "稳定不变的主体标识，默认 sub。", false),
-        employee = field("claim_employee", "工号字段", employee, "text", "用来匹配本地成员，默认 employee_number。", false),
+        employee = field("claim_employee", "账号字段", employee, "text", "用来匹配本地成员的账号（兼容旧工号），默认 employee_number。", false),
         cname = field("claim_name", "姓名字段", cname, "text", "", false),
         cdept = field("claim_department", "部门字段", cdept, "text", "只作展示与匹配线索，不据此授权。", false),
         logout = field("logout_url", "登出地址", logout, "text", "可留空。", true),
@@ -1318,14 +1318,14 @@ async fn resolve_member(
             Resolved::Unlinked
         });
     }
-    // 首次登录：用唯一工号匹配已存在的成员，并建立绑定。不自动建成员。
+    // 首次登录：用唯一账号（兼容旧工号）匹配已存在的成员，并建立绑定。不自动建成员。
     if let Some(code) = employee
         && !code.trim().is_empty()
         && row.link_policy == "existing_member"
     {
         let candidate: Option<(String, String)> = sqlx::query_as(
             "SELECT member_id::text, employment_status FROM oams.workforce_members
-              WHERE employee_code = $1 LIMIT 1",
+              WHERE lower(username) = lower($1) OR employee_code = $1 LIMIT 1",
         )
         .bind(code.trim())
         .fetch_optional(pool)
@@ -1350,7 +1350,7 @@ async fn resolve_member(
                 Some(&member),
                 "member.identity_linked",
                 &row.provider_id,
-                "首次登录按工号绑定了外部身份",
+                "首次登录按账号绑定了外部身份",
                 json!({"subject": subject, "employee": code}),
             )
             .await;
