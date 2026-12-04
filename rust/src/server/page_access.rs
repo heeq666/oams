@@ -187,21 +187,22 @@ pub(super) async fn dialog(
     let (page_id, name, owner, org_name, code) = page;
     let sql = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}{POWERS}
-SELECT COALESCE((SELECT jsonb_agg(jsonb_build_array(org_unit_id::text, name, unit_type, can_read, can_write, can_base, owner)
-   ORDER BY (unit_type = 'company') DESC, org_code)
-FROM (
-  SELECT u.org_unit_id, u.name, u.unit_type::text AS unit_type, u.org_code,
-         (u.org_unit_id = $2::text::uuid) AS owner,
-         COALESCE(a.can_read, u.org_unit_id = $2::text::uuid) AS can_read,
-         COALESCE(a.can_write, u.org_unit_id = $2::text::uuid) AS can_write,
-         COALESCE(a.can_base, u.org_unit_id = $2::text::uuid) AS can_base
-  FROM oams.org_units u
-  LEFT JOIN oams.interface_access a
-    ON a.owner_org_unit_id = $2::text::uuid AND a.slug = $3 AND a.org_unit_id = u.org_unit_id
-  WHERE u.status = 'active'
-) units), '[]'::jsonb)::text
-FROM powers p,
-  (SELECT COALESCE((SELECT jsonb_agg(org_unit_id::text) FROM department_scope), '[]'::jsonb) AS scoped) s"
+SELECT
+  (SELECT COALESCE((SELECT jsonb_agg(jsonb_build_array(org_unit_id::text, name, unit_type, can_read, can_write, can_base, owner)
+     ORDER BY (unit_type = 'company') DESC, org_code)
+  FROM (
+    SELECT u.org_unit_id, u.name, u.unit_type::text AS unit_type, u.org_code,
+           (u.org_unit_id = $2::text::uuid) AS owner,
+           COALESCE(a.can_read, u.org_unit_id = $2::text::uuid) AS can_read,
+           COALESCE(a.can_write, u.org_unit_id = $2::text::uuid) AS can_write,
+           COALESCE(a.can_base, u.org_unit_id = $2::text::uuid) AS can_base
+    FROM oams.org_units u
+    LEFT JOIN oams.interface_access a
+      ON a.owner_org_unit_id = $2::text::uuid AND a.slug = $3 AND a.org_unit_id = u.org_unit_id
+    WHERE u.status = 'active'
+  ) units), '[]'::jsonb)::text),
+  COALESCE((SELECT jsonb_agg(org_unit_id::text) FROM department_scope), '[]'::jsonb)::text
+FROM powers"
     );
     let (units_json, scoped_json) = match sqlx::query_as::<_, (String, String)>(&sql)
         .bind(digest(token))
