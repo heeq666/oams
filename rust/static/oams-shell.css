@@ -644,7 +644,6 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .auth-or::before, .auth-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
   .field-help { margin: 0; font-size: 12px; color: var(--muted); }
   /* 协作室抽屉：从底部升起，铺在内容之上；点遮罩或关闭按钮回部门页。 */
-  .collab-panel.is-open { transform: translateY(0); }
   .collab-backdrop { position: fixed; inset: 0; z-index: 64; background: rgba(15, 23, 42, .18);
                      backdrop-filter: blur(1px); }
   .collab-panel .collab-close { position: absolute; top: 10px; right: 12px; z-index: 3;

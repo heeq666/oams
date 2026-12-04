@@ -59,26 +59,31 @@
    左边缘落在 127 与 Main 对齐；超宽屏封顶 1313 后仍然贴右边。 */
 .collab-panel {
   position: fixed;
-  right: 0;
-  bottom: 0;
+  /* 右下角与圆按钮同位：按钮 right 24 / bottom 底栏+24，弹层用同一组值。 */
+  right: 24px;
+  bottom: calc(var(--statusbar-h, 45px) + 24px);
   z-index: 65;
   display: flex;
   flex-direction: column;
-  width: min(1313px, calc(100vw - 64px));
-  height: min(560px, calc(100vh - 96px));
+  width: min(1313px, calc(100vw - 48px));
+  height: min(560px, calc(100vh - var(--statusbar-h, 45px) - 48px));
   background: var(--card);
   border: 1px solid var(--line);
-  border-bottom: 0;
-  border-radius: var(--r-card) var(--r-card) 0 0;
+  /* 按钮是 48 的圆，圆角 24；弹层四角取同一档，右下角与按钮看起来是一体的。 */
+  border-radius: 24px;
   box-shadow: 0 24px 48px -6px rgba(15, 23, 42, .12);
-  transform: translateY(100%);
-  transition: transform .18s ease, height .18s ease;
+  /* 从按钮所在的右下角长出来：位移加一点缩小，原点锁在右下。 */
+  transform-origin: bottom right;
+  transform: translateY(calc(100% + 24px)) scale(.97);
+  opacity: 0;
+  transition: transform .22s cubic-bezier(.2, .8, .2, 1),
+              opacity .18s ease, height .18s ease;
   overflow: hidden;
 }
 /* 开合状态挂在 body 上，不挂在 #collab-host 上：host 是 htmx 的替换目标，
    swap 期间 htmx 会自己改它的 className（htmx-settling），把 is-open 一起抹掉。 */
-body.collab-open .collab-panel { transform: translateY(0); }
-.collab-panel.is-tall { height: calc(100vh - 96px); }
+body.collab-open .collab-panel { transform: none; opacity: 1; }
+.collab-panel.is-tall { height: calc(100vh - var(--statusbar-h, 45px) - 48px); }
 
 /* --- 右上角两枚图标：到顶 + 收起 --- */
 /* 浮在面板右上角，不挂在任何一栏的头部里。理由是出口得处处都在：
