@@ -223,6 +223,369 @@ async fn change_member_status(
     Ok(value)
 }
 
+async fn api_guard(
+    pool: &PgPool,
+    headers: &HeaderMap,
+    resource: &str,
+    action: &str,
+) -> Result<Admin, Box<Response>> {
+    let unauthorized = |detail: &str| {
+        private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail": detail})),
+        ))
+    };
+    let Some(token) = bearer(headers) else {
+        return Err(Box::new(unauthorized("Bearer session required")));
+    };
+    let Some(admin) = admin(pool, token).await else {
+        return Err(Box::new(unauthorized("Invalid or expired session")));
+    };
+    if !admin.company && !admin.can(resource, action) {
+        return Err(Box::new(private((
+            StatusCode::FORBIDDEN,
+            Json(json!({"detail": "缺少所需权限"})),
+        ))));
+    }
+    Ok(admin)
+}
+
+/// `GET /v1/members`：按部门范围返回成员。公司级读者能看到还没排岗位的人，
+/// 部门级读者只看到本部门岗位上的人。
+pub(super) async fn api_members(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let error =
+        |status: StatusCode, detail: &str| private((status, Json(json!({"detail": detail}))));
+    let Some(token) = bearer(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail": "Bearer session required"})),
+        ));
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return error(StatusCode::UNAUTHORIZED, "Invalid or expired session");
+    };
+    if !admin.company && !admin.can("workforce.members", "read") {
+        return error(StatusCode::FORBIDDEN, "缺少成员读取权限");
+    }
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'member_id', m.member_id,
+             'username', COALESCE(m.username, m.employee_code),
+             'employee_code', m.employee_code,
+             'display_name', m.display_name,
+             'employment_status', m.employment_status,
+             'joined_at', m.joined_at,
+             'departed_at', m.departed_at)
+           ORDER BY m.display_name), '[]')::text
+           FROM oams.workforce_members m
+          WHERE EXISTS (SELECT 1 FROM company_admin)
+             OR EXISTS (
+                 SELECT 1 FROM oams.position_assignments a
+                 JOIN oams.positions p USING (position_id)
+                 WHERE a.member_id = m.member_id
+                   AND a.status IN ('active', 'scheduled')
+                   AND a.starts_at <= now() AND (a.ends_at IS NULL OR now() < a.ends_at)
+                   AND p.org_unit_id IN (SELECT org_unit_id FROM department_scope))"
+    );
+    match sqlx::query_scalar::<_, String>(&sql)
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(raw)) => match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => private(Json(value)),
+            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        Ok(None) => error(StatusCode::UNAUTHORIZED, "Invalid or expired session"),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct AuditQuery {
+    limit: Option<i64>,
+}
+
+/// `GET /v1/audit-events`：公司级读者看全部，部门级读者只看本部门成员产生的记录。
+pub(super) async fn api_audit_events(
+    State(pool): State<PgPool>,
+    Query(query): Query<AuditQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let error =
+        |status: StatusCode, detail: &str| private((status, Json(json!({"detail": detail}))));
+    let Some(token) = bearer(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail": "Bearer session required"})),
+        ));
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return error(StatusCode::UNAUTHORIZED, "Invalid or expired session");
+    };
+    if !admin.company && !admin.can("workforce.audit", "read") {
+        return error(StatusCode::FORBIDDEN, "缺少审计读取权限");
+    }
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'event_id', e.event_id,
+             'actor_member_id', e.actor_member_id,
+             'event_type', e.event_type,
+             'subject_type', e.subject_type,
+             'subject_id', e.subject_id,
+             'occurred_at', e.occurred_at,
+             'reason', e.reason,
+             'before_state', e.before_state,
+             'after_state', e.after_state,
+             'metadata', e.metadata)
+           ORDER BY e.occurred_at DESC), '[]')::text
+           FROM (SELECT * FROM oams.workforce_audit_events
+                  ORDER BY occurred_at DESC LIMIT $2) e
+          WHERE EXISTS (SELECT 1 FROM company_admin)
+             OR EXISTS (
+                 SELECT 1 FROM oams.position_assignments a
+                 JOIN oams.positions p USING (position_id)
+                 WHERE a.member_id = e.actor_member_id
+                   AND a.starts_at <= e.occurred_at
+                   AND (a.ends_at IS NULL OR e.occurred_at < a.ends_at)
+                   AND p.org_unit_id IN (SELECT org_unit_id FROM department_scope))"
+    );
+    match sqlx::query_scalar::<_, String>(&sql)
+        .bind(digest(token))
+        .bind(limit)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(raw)) => match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => private(Json(value)),
+            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        Ok(None) => error(StatusCode::UNAUTHORIZED, "Invalid or expired session"),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+/// `GET /v1/positions`
+pub(super) async fn api_positions(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    if let Err(response) = api_guard(&pool, &headers, "workforce.positions", "read").await {
+        return *response;
+    }
+    let token = bearer(&headers).unwrap_or_default();
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'position_id', p.position_id, 'position_code', p.position_code, 'title', p.title,
+             'org_unit_id', p.org_unit_id, 'org_code', o.org_code, 'status', p.status)
+           ORDER BY o.org_code, p.position_code), '[]')::text
+           FROM oams.positions p JOIN oams.org_units o USING (org_unit_id)
+          WHERE EXISTS (SELECT 1 FROM company_admin)
+             OR p.org_unit_id IN (SELECT org_unit_id FROM department_scope)"
+    );
+    api_json_array(&pool, token, &sql).await
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct AssignmentQuery {
+    member_id: Option<String>,
+    position_id: Option<String>,
+}
+
+/// `GET /v1/assignments`
+pub(super) async fn api_assignments(
+    State(pool): State<PgPool>,
+    Query(query): Query<AssignmentQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let error =
+        |status: StatusCode, detail: &str| private((status, Json(json!({"detail": detail}))));
+    for id in [&query.member_id, &query.position_id].into_iter().flatten() {
+        if !canonical_uuid(id) {
+            return error(StatusCode::UNPROCESSABLE_ENTITY, "成员或岗位编号无效");
+        }
+    }
+    if let Err(response) = api_guard(&pool, &headers, "workforce.assignments", "read").await {
+        return *response;
+    }
+    let token = bearer(&headers).unwrap_or_default();
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'assignment_id', a.assignment_id, 'member_id', a.member_id,
+             'display_name', m.display_name, 'position_id', a.position_id,
+             'position_code', p.position_code, 'title', p.title,
+             'assignment_type', a.assignment_type, 'status', a.status,
+             'starts_at', a.starts_at, 'ends_at', a.ends_at, 'reason', a.reason,
+             'approved_by', a.approved_by, 'approved_at', a.approved_at)
+           ORDER BY a.starts_at DESC), '[]')::text
+           FROM oams.position_assignments a
+           JOIN oams.workforce_members m USING (member_id)
+           JOIN oams.positions p USING (position_id)
+          WHERE (EXISTS (SELECT 1 FROM company_admin)
+                 OR p.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+            AND ($2::text IS NULL OR a.member_id = $2::text::uuid)
+            AND ($3::text IS NULL OR a.position_id = $3::text::uuid)"
+    );
+    match sqlx::query_scalar::<_, String>(&sql)
+        .bind(digest(token))
+        .bind(query.member_id)
+        .bind(query.position_id)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(raw)) => match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => private(Json(value)),
+            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        _ => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct GrantQuery {
+    subject_type: Option<String>,
+    subject_id: Option<String>,
+}
+
+/// `GET /v1/grants`
+pub(super) async fn api_grants(
+    State(pool): State<PgPool>,
+    Query(query): Query<GrantQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let error =
+        |status: StatusCode, detail: &str| private((status, Json(json!({"detail": detail}))));
+    if let Some(kind) = query.subject_type.as_deref()
+        && kind != "member"
+        && kind != "position"
+    {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "subject_type 只能是 member 或 position",
+        );
+    }
+    if let Some(id) = query.subject_id.as_deref()
+        && !canonical_uuid(id)
+    {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "主体编号无效");
+    }
+    if let Err(response) = api_guard(&pool, &headers, "workforce.grants", "read").await {
+        return *response;
+    }
+    let token = bearer(&headers).unwrap_or_default();
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'grant_id', g.grant_id, 'subject_type', g.subject_type,
+             'position_id', g.position_id, 'member_id', g.member_id,
+             'resource', g.resource, 'action', g.action, 'scope_type', g.scope_type,
+             'scope_org_unit_id', g.scope_org_unit_id, 'scope_definition', g.scope_definition,
+             'effect', g.effect, 'valid_from', g.valid_from, 'valid_until', g.valid_until,
+             'revoked_at', g.revoked_at, 'reason', g.reason,
+             'approved_by', g.approved_by, 'approved_at', g.approved_at)
+           ORDER BY g.created_at DESC), '[]')::text
+           FROM oams.permission_grants g
+          WHERE (EXISTS (SELECT 1 FROM company_admin)
+                 OR (g.scope_type = 'org_unit'
+                     AND g.scope_org_unit_id IN (SELECT org_unit_id FROM department_scope)))
+            AND ($2::text IS NULL OR g.subject_type = $2::text)
+            AND ($3::text IS NULL OR (CASE WHEN g.subject_type = 'member'
+                                           THEN g.member_id ELSE g.position_id END) = $3::text::uuid)"
+    );
+    match sqlx::query_scalar::<_, String>(&sql)
+        .bind(digest(token))
+        .bind(query.subject_type)
+        .bind(query.subject_id)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(raw)) => match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => private(Json(value)),
+            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        _ => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+/// `GET /v1/org-units`
+pub(super) async fn api_org_units(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    if let Err(response) = api_guard(&pool, &headers, "workforce.org_units", "read").await {
+        return *response;
+    }
+    let token = bearer(&headers).unwrap_or_default();
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'org_unit_id', o.org_unit_id, 'parent_org_unit_id', o.parent_org_unit_id,
+             'org_code', o.org_code, 'name', o.name, 'unit_type', o.unit_type, 'status', o.status)
+           ORDER BY o.org_code), '[]')::text
+           FROM oams.org_units o
+          WHERE EXISTS (SELECT 1 FROM company_admin)
+             OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope)"
+    );
+    api_json_array(&pool, token, &sql).await
+}
+
+/// `GET /v1/apps`：公司管理员看应用清单。
+pub(super) async fn api_apps(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let admin = match api_guard(&pool, &headers, "workforce.grants", "manage").await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    if !admin.company {
+        return private((
+            StatusCode::FORBIDDEN,
+            Json(json!({"detail": "只有公司管理员能查看应用清单"})),
+        ));
+    }
+    let token = bearer(&headers).unwrap_or_default();
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT jsonb_build_object('apps', COALESCE(jsonb_agg(jsonb_build_object(
+             'app_id', p.app_id, 'name', p.name, 'status', p.status,
+             'created_at', p.created_at,
+             'authorized_members', (SELECT count(*) FROM oams.app_authorizations a
+                 WHERE a.app_id = p.app_id AND a.revoked_at IS NULL AND a.valid_until > now()),
+             'last_token_issued_at', (SELECT max(a.last_token_issued_at)
+                 FROM oams.app_authorizations a WHERE a.app_id = p.app_id),
+             'owner_name', m.display_name)
+           ORDER BY p.created_at DESC), '[]'::jsonb),
+           'total', count(*))::text
+           FROM oams.connected_apps p
+           LEFT JOIN oams.workforce_members m ON m.member_id = p.owner_member_id"
+    );
+    match sqlx::query_scalar::<_, String>(&sql)
+        .bind(digest(token))
+        .fetch_one(&pool)
+        .await
+    {
+        Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => private(Json(value)),
+            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+async fn api_json_array(pool: &PgPool, token: &str, sql: &str) -> Response {
+    match sqlx::query_scalar::<_, String>(sql)
+        .bind(digest(token))
+        .fetch_optional(pool)
+        .await
+    {
+        Ok(Some(raw)) => match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => private(Json(value)),
+            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        _ => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
 /// `PATCH /v1/members/{id}/status`：给运维/账号中心用的 JSON 接口。
 pub(super) async fn api_member_status(
     State(pool): State<PgPool>,

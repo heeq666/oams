@@ -1,4 +1,4 @@
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use axum::{Json, Router, extract::State, http::StatusCode, response::Redirect, routing::get};
 use serde_json::{Value, json};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use std::{env, net::SocketAddr, process::ExitCode, time::Duration};
@@ -109,10 +109,79 @@ fn router(pool: PgPool) -> Router {
             get(|| async { axum::http::StatusCode::NO_CONTENT }),
         )
         .route("/departments", get(pages::directory))
+        // 旧入口兼容：书签和外链不断，能映射的都送到新路由。
+        .route("/settings/apps", get(|| async { Redirect::to("/apps") }))
+        .route("/interfaces", get(|| async { Redirect::to("/reviews") }))
+        .route(
+            "/interfaces/board",
+            get(|| async { Redirect::to("/board") }),
+        )
+        .route(
+            "/interfaces/{interface_id}",
+            get(
+                |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    Redirect::to(&format!("/reviews/{id}/preview"))
+                },
+            ),
+        )
+        .route(
+            "/setup/interfaces",
+            get(|| async { Redirect::to("/departments") }),
+        )
+        .route(
+            "/setup/pilot",
+            get(|| async { Redirect::to("/admin/members") }),
+        )
+        .route(
+            "/setup/positions",
+            get(|| async { Redirect::to("/admin/positions") }),
+        )
+        .route("/board/body", get(|| async { Redirect::to("/board") }))
+        .route("/collab/open", get(|| async { Redirect::to("/collab") }))
+        .route("/collab/threads", get(|| async { Redirect::to("/collab") }))
+        .route(
+            "/images/{file}",
+            get(
+                |axum::extract::Path(file): axum::extract::Path<String>| async move {
+                    Redirect::to(&format!("/files/{file}"))
+                },
+            ),
+        )
+        .route(
+            "/departments/{org}",
+            get(
+                |axum::extract::Path(_): axum::extract::Path<String>| async {
+                    Redirect::to("/departments")
+                },
+            ),
+        )
+        .route(
+            "/activities/{activity_id}",
+            get(
+                |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    Redirect::to(&format!("/activities/{id}/view"))
+                },
+            ),
+        )
+        .route(
+            "/activities/{activity_id}/host",
+            get(
+                |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    Redirect::to(&format!("/activities/{id}/view"))
+                },
+            ),
+        )
         .route("/pages/{org_code}/{slug}", get(pages::by_slug))
         .route("/v1/pages", get(pages::api_department_pages))
         .route("/v1/me", get(pages::api_me))
         .route("/v1/work-items", get(work_items::list))
+        .route("/v1/members", get(admin::api_members))
+        .route("/v1/audit-events", get(admin::api_audit_events))
+        .route("/v1/positions", get(admin::api_positions))
+        .route("/v1/assignments", get(admin::api_assignments))
+        .route("/v1/grants", get(admin::api_grants))
+        .route("/v1/org-units", get(admin::api_org_units))
+        .route("/v1/apps", get(admin::api_apps))
         .route(
             "/v1/members/{member_id}/status",
             axum::routing::patch(admin::api_member_status),
