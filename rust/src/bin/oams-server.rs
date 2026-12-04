@@ -118,6 +118,10 @@ fn router(pool: PgPool) -> Router {
             axum::routing::patch(admin::api_member_status),
         )
         .route(
+            "/v1/assignments/{assignment_id}/end",
+            axum::routing::post(admin::api_end_assignment),
+        )
+        .route(
             "/v1/work-items/{id}/reports",
             get(work_items::reports).post(work_items::submit_report),
         )
@@ -372,6 +376,10 @@ fn router(pool: PgPool) -> Router {
         .route(
             "/admin/members/status",
             axum::routing::post(admin::member_status_form),
+        )
+        .route(
+            "/admin/members/assignment/end",
+            axum::routing::post(admin::end_assignment_form),
         )
         .route(
             "/admin/assignments",

@@ -6476,6 +6476,7 @@ pub(super) fn describe_event(event_type: &str) -> &'static str {
         "member.created" => "新建了成员",
         "member.status_changed" => "改了成员状态",
         "assignment.created" => "安排了任职",
+        "assignment.ended" => "结束了任职",
         "grant.created" => "授予了权限",
         "grant.revoked" => "收回了权限",
         "org_unit.created" => "新建了部门",

@@ -316,6 +316,169 @@ pub(super) async fn member_status_form(
     }
 }
 
+#[derive(Deserialize, Default)]
+pub(super) struct EndAssignmentQuery {
+    reason: Option<String>,
+}
+
+/// 结束任职：在职的立即结束，尚未开始的直接取消。两种都升 token_version 并
+/// 吊销会话，避免换岗后旧会话还带着原岗位的权限继续用。
+async fn end_assignment(
+    pool: &PgPool,
+    actor: &str,
+    assignment_id: &str,
+    reason: &str,
+) -> Result<Value, StatusCode> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let prior = sqlx::query_as::<_, (String, String, String, bool)>(
+        "SELECT assignment_id::text, member_id::text, status, starts_at >= now()
+           FROM oams.position_assignments
+          WHERE assignment_id = $1::text::uuid FOR UPDATE",
+    )
+    .bind(assignment_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let Some((_, member_id, status, future)) = prior else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    if status != "active" && status != "scheduled" {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let updated = sqlx::query_as::<_, (String, String, String, Option<String>)>(
+        "UPDATE oams.position_assignments
+            SET status = CASE WHEN $2 THEN 'cancelled' ELSE 'ended' END,
+                ends_at = CASE WHEN $2 THEN ends_at
+                               ELSE LEAST(COALESCE(ends_at, now()), now()) END,
+                ended_at = CASE WHEN $2 THEN NULL ELSE now() END,
+                ended_by = $3::text::uuid
+          WHERE assignment_id = $1::text::uuid
+          RETURNING assignment_id::text, member_id::text, status,
+                    to_char(ends_at, 'YYYY-MM-DD HH24:MI')",
+    )
+    .bind(assignment_id)
+    .bind(future)
+    .bind(actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    sqlx::query(
+        "UPDATE oams.workforce_members SET token_version = token_version + 1, updated_at = now()
+          WHERE member_id = $1::text::uuid",
+    )
+    .bind(&member_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    sqlx::query(
+        "UPDATE oams.workforce_sessions SET revoked_at = now()
+          WHERE member_id = $1::text::uuid AND revoked_at IS NULL",
+    )
+    .bind(&member_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let value = json!({
+        "assignment_id": updated.0,
+        "member_id": updated.1,
+        "status": updated.2,
+        "ends_at": updated.3,
+        "cancelled_future": future,
+    });
+    sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+         VALUES ($1::text::uuid, 'assignment.ended', 'assignment', $2::text::uuid, $3, $4::jsonb)",
+    )
+    .bind(actor)
+    .bind(assignment_id)
+    .bind(reason)
+    .bind(value.to_string())
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(value)
+}
+
+/// `POST /v1/assignments/{id}/end?reason=...`：给运维/账号中心用的 JSON 接口。
+pub(super) async fn api_end_assignment(
+    State(pool): State<PgPool>,
+    Path(assignment_id): Path<String>,
+    Query(query): Query<EndAssignmentQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let unauthorized =
+        |detail: &str| private((StatusCode::UNAUTHORIZED, Json(json!({"detail": detail}))));
+    let error =
+        |status: StatusCode, detail: &str| private((status, Json(json!({"detail": detail}))));
+    let Some(token) = bearer(&headers) else {
+        return unauthorized("Bearer session required");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return unauthorized("Invalid or expired session");
+    };
+    if !admin.company && !admin.can("workforce.assignments", "manage") {
+        return error(StatusCode::FORBIDDEN, "缺少任职管理权限");
+    }
+    if !canonical_uuid(&assignment_id) {
+        return error(StatusCode::NOT_FOUND, "任职不存在");
+    }
+    let reason = query.reason.unwrap_or_default();
+    let reason = reason.trim();
+    if reason.is_empty() || reason.chars().count() > 1000 {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "reason 必填，最多 1000 字",
+        );
+    }
+    match end_assignment(&pool, &admin.member, &assignment_id, reason).await {
+        Ok(value) => private(Json(value)),
+        Err(StatusCode::NOT_FOUND) => error(StatusCode::NOT_FOUND, "任职不存在或已结束"),
+        Err(status) => private(status),
+    }
+}
+
+pub(super) async fn end_assignment_form(
+    State(pool): State<PgPool>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some(token) = super::session::cookie(&headers) else {
+        return login_redirect("/admin/members");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/admin/members");
+    };
+    if !admin.company && !admin.can("workforce.assignments", "manage") {
+        return denied("结束任职需要 workforce.assignments/manage 权限。");
+    }
+    if form_value(&pairs, "csrf") != csrf(token, MEMBER_FORM) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let assignment_id = form_value(&pairs, "assignment_id");
+    let reason = form_value(&pairs, "reason");
+    if !canonical_uuid(assignment_id) {
+        return private(Redirect::to("/admin/members?assignment_error=invalid"));
+    }
+    if reason.is_empty() || reason.chars().count() > 1000 {
+        return private(Redirect::to("/admin/members?assignment_error=reason"));
+    }
+    match end_assignment(&pool, &admin.member, assignment_id, reason).await {
+        Ok(_) => private(Redirect::to("/admin/members?assignment_saved=1")),
+        Err(StatusCode::NOT_FOUND) => {
+            private(Redirect::to("/admin/members?assignment_error=notfound"))
+        }
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
 pub(super) async fn work_items_list(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     let Some(token) = super::session::cookie(&headers) else {
         return login_redirect("/progress/work-items");
@@ -854,6 +1017,8 @@ pub(super) async fn audit_list(State(pool): State<PgPool>, headers: HeaderMap) -
 pub(super) struct MemberListView {
     status_saved: Option<String>,
     status_error: Option<String>,
+    assignment_saved: Option<String>,
+    assignment_error: Option<String>,
 }
 
 pub(super) async fn members_list(
@@ -909,11 +1074,35 @@ pub(super) async fn members_list(
         };
         content.push_str(&format!("<div class=\"flash error\">{message}</div>"));
     }
+    if view.assignment_saved.is_some() {
+        content.push_str("<div class=\"flash\">任职已结束或取消，座位已释放，旧会话已失效。</div>");
+    }
+    if let Some(kind) = view.assignment_error.as_deref() {
+        let message = match kind {
+            "reason" => "请填写结束任职的原因。",
+            "notfound" => "任职不存在或已经结束。",
+            _ => "任职编号无效。",
+        };
+        content.push_str(&format!("<div class=\"flash error\">{message}</div>"));
+    }
     if can_manage {
         content.push_str(&format!(
             "<form method=\"post\" action=\"/admin/members\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建成员</h2><label>账号<input name=\"username\" maxlength=\"40\" autocomplete=\"off\" required></label><label>姓名<input name=\"display_name\" maxlength=\"80\" required></label><label>状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"pending\">待启用</option><option value=\"suspended\">停用</option></select></label><button type=\"submit\">新建</button></form>",
             csrf(token, MEMBER_FORM)
         ));
+        let assignments: Vec<(String, String, String, String, String)> = sqlx::query_as(
+            "SELECT a.assignment_id::text, m.display_name, p.title, o.name,
+                    to_char(a.starts_at, 'YYYY-MM-DD')
+               FROM oams.position_assignments a
+               JOIN oams.workforce_members m USING (member_id)
+               JOIN oams.positions p USING (position_id)
+               JOIN oams.org_units o USING (org_unit_id)
+              WHERE a.status IN ('active', 'scheduled')
+              ORDER BY m.display_name, a.starts_at",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default();
         let mut options = String::new();
         for (id, code, title) in &positions {
             options.push_str(&format!(
@@ -972,6 +1161,25 @@ pub(super) async fn members_list(
             "<form method=\"post\" action=\"/admin/members/status\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>成员状态</h2><p class=\"sub\">停用会立即吊销该成员的登录会话，保留岗位与授权；离职还会结束任职并收回授权。两种情况都会让旧 Cookie 当场失效。</p><label>成员<select name=\"member_id\">{status_people}</select></label><label>新状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"suspended\">停用</option><option value=\"departed\">离职</option></select></label><label>原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：离职交接完成\"></label><button type=\"submit\">更新状态</button></form>",
             csrf(token, MEMBER_FORM)
         ));
+        let mut assignment_options = String::new();
+        for (id, name, title, org, starts) in &assignments {
+            assignment_options.push_str(&format!(
+                "<option value=\"{}\">{} · {} · {}（{} 起）</option>",
+                escape_text(id),
+                escape_text(name),
+                escape_text(title),
+                escape_text(org),
+                escape_text(starts)
+            ));
+        }
+        if assignments.is_empty() {
+            content.push_str("<section class=\"card\"><h2>结束任职</h2><p class=\"sub\">当前没有在职或待生效的任职。</p></section>");
+        } else {
+            content.push_str(&format!(
+                "<form method=\"post\" action=\"/admin/members/assignment/end\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>结束任职</h2><p class=\"sub\">结束在职任职会释放岗位座位，并让该成员旧会话失效；尚未开始的任职会直接取消。历史任职记录保留。</p><label>任职<select name=\"assignment_id\">{assignment_options}</select></label><label>原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：调岗到财务部\"></label><button type=\"submit\">结束任职</button></form>",
+                csrf(token, MEMBER_FORM)
+            ));
+        }
     }
     content.push_str("<table class=\"wh-table\"><thead><tr><th>姓名</th><th>账号</th><th>岗位</th><th>部门</th><th>状态</th></tr></thead><tbody>");
     for (member_id, code, name, status, title, org) in &rows {
