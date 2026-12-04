@@ -94,7 +94,7 @@ pub(super) async fn center(
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let mut html = String::from(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>进度中心 · OAMS</title><main><h1>进度中心</h1><table><thead><tr><th scope=\"col\">范围</th><th scope=\"col\">未完成</th><th scope=\"col\">阻塞</th><th scope=\"col\">待决策</th><th scope=\"col\">未汇报</th><th scope=\"col\">逾期未更新</th></tr></thead><tbody>",
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>进度中心 · OAMS</title><main><h1>进度中心</h1><p class=\"sub\">部门汇报汇聚在这里。先看风险，再进入部门看每项工作的进度和依据。</p><p><a class=\"btn\" href=\"/reports\">去汇报进度 →</a></p><table><thead><tr><th scope=\"col\">范围</th><th scope=\"col\">未完成</th><th scope=\"col\">阻塞</th><th scope=\"col\">待决策</th><th scope=\"col\">未汇报</th><th scope=\"col\">逾期未更新</th></tr></thead><tbody>",
     );
     append_row(&mut html, "全公司", None, totals);
     for (org, name, open, blocked, decision, never, overdue) in departments {

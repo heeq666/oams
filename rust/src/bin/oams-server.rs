@@ -23,12 +23,16 @@ mod identity;
 mod info;
 #[path = "../server/join.rs"]
 mod join;
+#[path = "../server/page_access.rs"]
+mod page_access;
 #[path = "../server/pages.rs"]
 mod pages;
 #[path = "../server/passwords.rs"]
 mod passwords;
 #[path = "../server/progress.rs"]
 mod progress;
+#[path = "../server/reports.rs"]
+mod reports;
 #[path = "../server/reviews.rs"]
 mod reviews;
 #[path = "../server/session.rs"]
@@ -366,6 +370,8 @@ fn router(pool: PgPool) -> Router {
         .route("/connect-guide", get(info::guide))
         .route("/progress", get(progress::center))
         .route("/progress/{org}", get(progress::detail))
+        .route("/reports", get(reports::page))
+        .route("/reports/{item}", axum::routing::post(reports::submit))
         .route(
             "/departments/{org}/pages/{slug}/export",
             get(export::download),
@@ -376,6 +382,12 @@ fn router(pool: PgPool) -> Router {
         )
         .route("/departments/{org}/{page}/draft", get(reviews::draft_page))
         .route("/reviews", get(reviews::queue))
+        .route("/reviews/decided", get(reviews::decided))
+        .route("/reviews/settings", get(page_access::list))
+        .route(
+            "/reviews/settings/{org}/{slug}/access",
+            get(page_access::dialog).post(page_access::save),
+        )
         .route("/reviews/{page}/preview", get(reviews::preview))
         .route("/v1/collab/threads", get(collab::api_threads))
         .route("/collab", get(collab::browser_threads))

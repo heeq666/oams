@@ -19,6 +19,8 @@ pub struct Caps {
     pub identity: bool,
     pub audit: bool,
     pub work_items: bool,
+    pub display_name: String,
+    pub position_title: String,
 }
 
 impl Caps {
@@ -33,6 +35,8 @@ impl Caps {
             identity: true,
             audit: true,
             work_items: true,
+            display_name: String::new(),
+            position_title: String::new(),
         }
     }
 
@@ -55,6 +59,8 @@ impl Caps {
             identity: can("workforce.identity", "manage"),
             audit: can("workforce.audit", "read"),
             work_items: can("workforce.work_items", "read"),
+            display_name: String::new(),
+            position_title: String::new(),
         }
     }
 
@@ -64,8 +70,11 @@ impl Caps {
 
     fn allows(&self, label: &str) -> bool {
         match label {
-            "公司总览" => self.reports,
+            "公司总览" => self.work_items,
             "工作项管理" => self.work_items,
+            "部门页面" => self.reports,
+            "汇报汇总" => self.work_items,
+            "待审核" | "页面设置" | "最近决定" | "页面审核" => self.review,
             "成员与邀请" => self.members,
             "组织架构" => self.org,
             "权限" => self.grants,
@@ -83,10 +92,19 @@ pub async fn caps(pool: &PgPool, token: &str) -> Caps {
         "{HUMAN_MEMBER}{GRANT_CONTEXT}
 SELECT jsonb_build_object(
   'company', EXISTS (SELECT 1 FROM company_admin),
+  'name', wm.display_name,
+  'role', COALESCE((
+      SELECT p.title FROM oams.position_assignments a
+      JOIN oams.positions p USING (position_id)
+      WHERE a.member_id = m.member_id AND a.status IN ('active', 'scheduled')
+        AND a.starts_at <= now() AND (a.ends_at IS NULL OR now() < a.ends_at)
+      ORDER BY (a.status = 'active') DESC, a.starts_at DESC LIMIT 1
+  ), wm.display_name),
   'grants', COALESCE((SELECT jsonb_agg(jsonb_build_array(resource, action))
      FROM grants WHERE effect = 'allow'
        AND NOT EXISTS (SELECT 1 FROM grants d WHERE d.effect = 'deny')), '[]')
-)::text"
+)::text
+FROM member m JOIN oams.workforce_members wm USING (member_id)"
     );
     let Ok(Some(body)) = sqlx::query_scalar::<_, String>(&sql)
         .bind(digest(token))
@@ -117,6 +135,8 @@ SELECT jsonb_build_object(
         identity: can("workforce.identity", "manage"),
         audit: can("workforce.audit", "read"),
         work_items: can("workforce.work_items", "read"),
+        display_name: value["name"].as_str().unwrap_or("").to_owned(),
+        position_title: value["role"].as_str().unwrap_or("").to_owned(),
     }
 }
 
@@ -190,7 +210,11 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
             ("/board", "汇报汇总", "clipboard-list"),
             ("/departments", "部门页面", "files"),
         ],
-        "reviews" => &[("/reviews", "页面审核", "clipboard-check")],
+        "reviews" => &[
+            ("/reviews", "待审核", "clipboard-check"),
+            ("/reviews/settings", "页面设置", "sliders-horizontal"),
+            ("/reviews/decided", "最近决定", "history"),
+        ],
         "activities" => &[("/activities", "活动", "megaphone")],
         "collab" => &[("/collab", "协作室", "megaphone")],
         "settings" | "admin" | "setup" | "apps" => &[
@@ -216,6 +240,12 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
                 current.starts_with("/admin/grants")
             } else if *href == "/progress" {
                 current == "/progress"
+            } else if *href == "/reviews" {
+                current == "/reviews"
+            } else if *href == "/reviews/settings" {
+                current.starts_with("/reviews/settings")
+            } else if *href == "/reviews/decided" {
+                current.starts_with("/reviews/decided")
             } else if *href == "/departments" {
                 current.starts_with("/departments")
             } else if *href == "/progress/work-items" {
@@ -247,10 +277,20 @@ pub fn org_tabs(current: &str) -> Vec<(String, String, bool)> {
 }
 
 fn topbar(current: &str, caps: &Caps) -> String {
+    let home = if caps.work_items {
+        "/progress"
+    } else if caps.review {
+        "/reviews"
+    } else if caps.admin() {
+        "/settings"
+    } else {
+        "/departments"
+    };
     let mut links = String::new();
     for (href, label, prefix) in NAV_SECTIONS.iter() {
+        // 主页与汇报中心都读工作项：没有工作项查看权的人进去只会看到空页面。
         let visible = match *href {
-            "/progress" | "/board" => caps.reports,
+            "/progress" | "/board" => caps.work_items,
             "/reviews" => caps.review,
             "/settings" => caps.admin(),
             _ => true,
@@ -263,14 +303,30 @@ fn topbar(current: &str, caps: &Caps) -> String {
                 || current.starts_with("/admin")
                 || current.starts_with("/setup")
                 || current == "/apps"
+        } else if *prefix == "/progress" {
+            current.starts_with("/progress") || current.starts_with("/reports")
         } else {
             current.starts_with(*prefix)
         };
         let class = if on { " class=\"on\"" } else { "" };
-        links.push_str(&format!("<a href=\"{href}\"{class}>{label}</a>"));
+        let icon = if *href == "/progress" {
+            "<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 10.5 12 3l9 7.5\"/><path d=\"M5.5 9.5V20h13V9.5\"/></svg>"
+        } else {
+            ""
+        };
+        links.push_str(&format!("<a href=\"{href}\"{class}>{icon}{label}</a>"));
     }
+    let role = escape_text(&caps.position_title);
+    let initial = caps
+        .display_name
+        .chars()
+        .next()
+        .map(|ch| ch.to_string())
+        .filter(|ch| !ch.trim().is_empty())
+        .unwrap_or_else(|| "O".to_owned());
     format!(
-        "<header class=\"topbar\" id=\"topbar\"><span class=\"bar-glass\" aria-hidden=\"true\"></span><a class=\"brand\" href=\"/departments\" aria-label=\"OAMS 首页\"><img src=\"/static/brand/logo.png\" alt=\"\" height=\"30\"><span class=\"wordmark\">OAMS</span></a><nav class=\"bar-nav\" aria-label=\"主导航\">{links}</nav><div class=\"who\"><span class=\"who-role\"></span><span class=\"account\"><button type=\"button\" class=\"avatar\" id=\"account\" data-wh-popover aria-controls=\"account-menu\" aria-expanded=\"false\" aria-haspopup=\"menu\" aria-label=\"账号菜单\" title=\"账号菜单\">O</button></span></div></header>"
+        "<header class=\"topbar\" id=\"topbar\"><span class=\"bar-glass\" aria-hidden=\"true\"></span><a class=\"brand\" href=\"{home}\" aria-label=\"OAMS 首页\"><img src=\"/static/brand/logo.png\" alt=\"\" height=\"30\"><span class=\"wordmark\">OAMS</span></a><nav class=\"bar-nav\" aria-label=\"主导航\">{links}</nav><div class=\"who\"><span class=\"who-role\">{role}</span><span class=\"account\"><button type=\"button\" class=\"avatar\" id=\"account\" data-wh-popover aria-controls=\"account-menu\" aria-expanded=\"false\" aria-haspopup=\"menu\" aria-label=\"账号菜单\" title=\"账号菜单\">{}</button></span></div></header>",
+        escape_text(&initial)
     )
 }
 
@@ -346,8 +402,19 @@ fn statusbar(
     )
 }
 
-fn account_menu() -> String {
-    "<div class=\"wh-popover account-menu\" id=\"account-menu\" role=\"menu\" aria-label=\"账号\" hidden><a class=\"menu-item\" role=\"menuitem\" href=\"/account/password\">修改密码</a><a class=\"menu-item\" role=\"menuitem\" href=\"/apps\">连接 AI</a><a class=\"menu-item\" role=\"menuitem\" href=\"/settings/help\">使用文档</a><form method=\"post\" action=\"/logout\" class=\"inline\"><button type=\"submit\" class=\"menu-item\" role=\"menuitem\">退出登录</button></form></div>".to_owned()
+fn account_menu(caps: &Caps) -> String {
+    let head = if caps.display_name.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<div class=\"menu-head\"><div class=\"menu-name\">{}</div><div class=\"menu-role\">{}</div></div>",
+            escape_text(&caps.display_name),
+            escape_text(&caps.position_title)
+        )
+    };
+    format!(
+        "<div class=\"wh-popover account-menu\" id=\"account-menu\" role=\"menu\" aria-label=\"账号\" hidden>{head}<a class=\"menu-item\" role=\"menuitem\" href=\"/account/password\">修改密码</a><a class=\"menu-item\" role=\"menuitem\" href=\"/apps\">连接 AI</a><a class=\"menu-item\" role=\"menuitem\" href=\"/settings/help\">使用文档</a><form method=\"post\" action=\"/logout\" class=\"inline\"><button type=\"submit\" class=\"menu-item\" role=\"menuitem\">退出登录</button></form></div>"
+    )
 }
 
 /// 外壳脚本：开始面板的开合与悬停胶囊（与 Python `base.html` 末尾那两段同源）。
@@ -671,7 +738,7 @@ pub fn page_at(
         start_panel(rails),
         statusbar(current, rails, tabs, actions),
         "<button type=\"button\" class=\"collab-entry\" id=\"collab-entry\" title=\"协作室\" aria-label=\"协作室\" aria-haspopup=\"dialog\" aria-expanded=\"false\" aria-controls=\"collab-host\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"></path></svg><span class=\"collab-entry-count\" id=\"collab-entry-count\"></span></button><div class=\"collab-host\" id=\"collab-host\" aria-live=\"polite\"></div>",
-        account_menu(),
+        account_menu(caps),
         SHELL_SCRIPT
     )
 }

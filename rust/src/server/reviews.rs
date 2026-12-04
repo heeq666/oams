@@ -119,6 +119,83 @@ pub(super) async fn queue(State(pool): State<PgPool>, headers: HeaderMap) -> Res
     )))
 }
 
+pub(super) async fn decided(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login?next=/reviews/decided"));
+    };
+    let caps = super::shell::caps(&pool, token).await;
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}
+SELECT COALESCE((SELECT jsonb_agg(jsonb_build_array(
+    name, department, status, COALESCE(note, ''), COALESCE(code, ''), COALESCE(reviewer, ''), at)
+  ORDER BY reviewed_at DESC)
+FROM (
+  SELECT i.name, o.name AS department, i.status, i.review_note AS note,
+         i.review_code AS code, m.display_name AS reviewer, i.reviewed_at,
+         to_char(i.reviewed_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI') AS at
+  FROM oams.interfaces i
+  JOIN oams.org_units o USING (org_unit_id)
+  LEFT JOIN oams.workforce_members m ON m.member_id = i.reviewed_by
+  CROSS JOIN powers p
+  WHERE i.reviewed_at IS NOT NULL
+    AND (p.admin OR p.company
+         OR (p.department AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))
+  ORDER BY i.reviewed_at DESC
+  LIMIT 10
+) recent), '[]'::jsonb)::text
+FROM powers"
+    );
+    let rows = match sqlx::query_scalar::<_, String>(&sql)
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(rows)) => rows,
+        Ok(None) => return private(Redirect::to("/login?next=/reviews/decided")),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    type DecidedRow = (String, String, String, String, String, String, String);
+    let rows: Vec<DecidedRow> = serde_json::from_str(&rows).unwrap_or_default();
+    let mut html = String::from(
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>最近决定 · OAMS</title><main><h1>最近决定</h1><p class=\"sub\">最近十次审核的结果、理由和签字人。</p>",
+    );
+    if rows.is_empty() {
+        html.push_str("<p class=\"empty\">还没有审核记录。</p>");
+    } else {
+        html.push_str("<table class=\"wh-table\"><thead><tr><th>页面</th><th>部门</th><th>结果</th><th>理由</th><th>审核人</th><th>时间</th></tr></thead><tbody>");
+        for (name, department, status, note, code, reviewer, at) in rows {
+            let (result, class) = match status.as_str() {
+                "active" => ("通过", "badge"),
+                "rejected" => ("退回", "badge blocked"),
+                _ => (status.as_str(), "badge"),
+            };
+            let reason = if note.is_empty() {
+                code
+            } else if code.is_empty() {
+                note
+            } else {
+                format!("{note}（{code}）")
+            };
+            html.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td><span class=\"{class}\">{result}</span></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                super::pages::escape_text(&name),
+                super::pages::escape_text(&department),
+                super::pages::escape_text(&reason),
+                super::pages::escape_text(&reviewer),
+                super::pages::escape_text(&at)
+            ));
+        }
+        html.push_str("</tbody></table>");
+    }
+    html.push_str("</main></html>");
+    private(Html(super::shell::upgrade_caps(
+        &html,
+        "最近决定",
+        "/reviews/decided",
+        &caps,
+    )))
+}
+
 #[derive(Deserialize)]
 pub(super) struct PreviewView {
     tab: Option<String>,
