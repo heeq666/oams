@@ -18,12 +18,6 @@ pub(super) struct BoardQuery {
     stale_days: Option<i64>,
 }
 
-const STATUS_ORDER: [(&str, &str); 3] = [
-    ("planned", "未开始"),
-    ("in_progress", "进行中"),
-    ("blocked", "阻塞"),
-];
-
 const LAYERS: [(&str, &str); 5] = [
     ("all", "全部"),
     ("blocked", "阻塞"),
@@ -204,98 +198,180 @@ ORDER BY CASE w.status WHEN 'blocked' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 EN
         )
         .collect();
 
-    let mut switcher = String::from(
-        "<form method=\"get\" class=\"wh-inline\"><input type=\"hidden\" name=\"layer\" value=\"",
-    );
-    switcher.push_str(&escape_text(&layer));
-    switcher.push_str("\"><input type=\"hidden\" name=\"stage\" value=\"");
-    switcher.push_str(&escape_text(&stage));
-    switcher.push_str("\"><label>部门 <select name=\"org\" onchange=\"this.form.submit()\">");
+    let finished: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM oams.work_items
+         WHERE org_unit_id=$1::text::uuid AND status IN ('done','cancelled')",
+    )
+    .bind(&selected)
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(0);
+
+    let mut orgnav = String::from("<nav class=\"orgnav\" aria-label=\"选择部门\">");
     for (id, name) in &orgs {
-        let chosen = if *id == selected { " selected" } else { "" };
-        switcher.push_str(&format!(
-            "<option value=\"{}\"{chosen}>{}</option>",
-            escape_text(id),
+        let on = if *id == selected { " on" } else { "" };
+        let current = if *id == selected {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        orgnav.push_str(&format!(
+            "<a class=\"{on}\" href=\"{}\"{current}>{}</a>",
+            board_link(id, &layer, &stage, stale_days),
             escape_text(name)
         ));
     }
-    switcher.push_str("</select></label><noscript><button>切换</button></noscript></form>");
+    orgnav.push_str("</nav>");
 
+    let blocked = cards.iter().filter(|card| card.status == "blocked").count();
+    let decisions = cards.iter().filter(|card| card.needs_decision).count();
+    let never = cards.iter().filter(|card| !card.reported()).count();
+    let overdue = cards.iter().filter(|card| card.overdue).count();
+    let vacant = cards.iter().filter(|card| card.holder_count == 0).count();
+    let agent = cards
+        .iter()
+        .filter(|card| card.channel.as_deref() == Some("agent"))
+        .count();
+    let human = cards.iter().filter(|card| card.reported()).count() - agent;
+    let total_reported = agent + human;
     let summary = format!(
-        "<div class=\"grid\"><div class=\"metric\"><div class=\"n\">{}</div><div class=\"k\">未完成</div></div>\
-         <div class=\"metric\"><div class=\"n\">{}</div><div class=\"k\">阻塞</div></div>\
-         <div class=\"metric\"><div class=\"n\">{}</div><div class=\"k\">待决策</div></div>\
-         <div class=\"metric\"><div class=\"n\">{}</div><div class=\"k\">未汇报</div></div>\
-         <div class=\"metric\"><div class=\"n\">{}</div><div class=\"k\">逾期未更新</div></div></div>",
+        "<div class=\"span-8 grid metrics\" aria-label=\"部门数字\">\
+         <div class=\"metric\"><div class=\"n\">{}</div><div class=\"k\">未完成工作项</div></div>\
+         <div class=\"metric{}\"><div class=\"n\">{blocked}</div><div class=\"k\">阻塞</div></div>\
+         <div class=\"metric{}\"><div class=\"n\">{decisions}</div><div class=\"k\">待决策</div></div>\
+         <div class=\"metric{}\"><div class=\"n\">{never}</div><div class=\"k\">未汇报</div></div>\
+         <div class=\"metric\"><div class=\"n\">{overdue}</div><div class=\"k\">超过 {stale_days} 天未更新</div></div>\
+         <div class=\"metric{}\"><div class=\"n\">{vacant}</div><div class=\"k\">岗位空缺</div></div></div>",
         cards.len(),
-        cards.iter().filter(|card| card.status == "blocked").count(),
-        cards.iter().filter(|card| card.needs_decision).count(),
-        cards.iter().filter(|card| !card.reported()).count(),
-        cards.iter().filter(|card| card.overdue).count()
+        if blocked > 0 { " alert" } else { "" },
+        if decisions > 0 { " warn" } else { "" },
+        if never > 0 { " warn" } else { "" },
+        if vacant > 0 { " alert" } else { "" }
+    );
+    let split = if total_reported > 0 {
+        format!(
+            "<div class=\"split\"><span class=\"agent\" style=\"width: {}%\"></span><span class=\"human\" style=\"width: {}%\"></span></div>",
+            (agent * 100) as f64 / total_reported as f64,
+            (human * 100) as f64 / total_reported as f64
+        )
+    } else {
+        String::new()
+    };
+    let legend = format!(
+        "<div class=\"legend\"><span><span class=\"dot\" style=\"background:var(--agent)\"></span>AI 代笔 {agent}</span><span><span class=\"dot\" style=\"background:var(--muted)\"></span>人工 {human}</span></div>"
+    );
+    let scorecard = format!(
+        "<div class=\"channel-scorecard span-4\"><div class=\"head\"><span class=\"k\">最新申报渠道（当前状态）</span><span class=\"n\">{agent} / {total_reported} AI 代笔</span></div>{split}{legend}</div>"
     );
 
-    let mut layer_tabs = String::from("<nav class=\"tabs\" aria-label=\"筛选层级\">");
+    let hint = match layer.as_str() {
+        "blocked" => "状态为阻塞，必须写明卡在哪",
+        "decision" => "已被标记需要管理层拍板",
+        "agent" => "最新一条进度由 AI 代笔提交",
+        "silent" => "从没报过，或超过阈值没更新",
+        _ => "该部门下所有未完成工作项",
+    };
+    let mut layer_tabs = String::from("<div class=\"span-12\"><div class=\"tabs layers\">");
     for (id, label) in LAYERS {
         let count = cards
             .iter()
             .filter(|card| card.matches_layer(id) && (stage.is_empty() || card.status == stage))
             .count();
         let on = if layer == id { " on" } else { "" };
-        let href = board_link(&selected, id, &stage, stale_days);
+        let current = if layer == id {
+            " aria-current=\"true\""
+        } else {
+            ""
+        };
         layer_tabs.push_str(&format!(
-            "<a class=\"{on}\" href=\"{href}\">{}<span class=\"cnt\">{count}</span></a>",
+            "<a class=\"{on}\" href=\"{}\"{current}>{}<span class=\"cnt\">{count}</span></a>",
+            board_link(&selected, id, &stage, stale_days),
             escape_text(label)
         ));
     }
-    layer_tabs.push_str("</nav>");
+    layer_tabs.push_str(&format!(
+        "</div><p class=\"sub\" style=\"margin:0\">当前图层：{} — {hint}</p></div>",
+        escape_text(
+            LAYERS
+                .iter()
+                .find(|(id, _)| *id == layer)
+                .map(|(_, label)| *label)
+                .unwrap_or("全部")
+        )
+    ));
 
-    let mut flow = String::from("<section class=\"flowstrip\" aria-label=\"阶段\">");
-    for (id, label) in [
+    let mut flow =
+        String::from("<div class=\"span-12\"><div class=\"flowstrip\" aria-label=\"阶段\">");
+    for (index, (id, label)) in [
         ("planned", "未开始"),
         ("in_progress", "进行中"),
         ("blocked", "阻塞"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if id == "blocked" {
+            flow.push_str("<span class=\"fork\" aria-hidden=\"true\">↳</span>");
+        }
         let count = cards
             .iter()
             .filter(|card| card.status == id && card.matches_layer(&layer))
             .count();
         let on = if stage == id { " on" } else { "" };
+        let current = if stage == id {
+            " aria-current=\"true\""
+        } else {
+            ""
+        };
         let href = if stage == id {
             board_link(&selected, &layer, "", stale_days)
         } else {
             board_link(&selected, &layer, id, stale_days)
         };
         flow.push_str(&format!(
-            "<a class=\"stage{on}\" href=\"{href}\">{}<span class=\"cnt\">{count}</span></a>",
+            "<a class=\"stage {id}{on}\" href=\"{href}\"{current}>{}<span class=\"cnt\">{count}</span></a>",
             escape_text(label)
         ));
+        if index < 2 {
+            flow.push_str("<span class=\"arrow\" aria-hidden=\"true\">▸</span>");
+        }
     }
     flow.push_str(&format!(
-        "<a class=\"clear\" href=\"{}\">清除筛选</a></section>",
-        board_link(&selected, "all", "", stale_days)
+        "<span class=\"stage done terminal{}\" title=\"部门累计，明细见工作项列表\">已完成<span class=\"cnt\">{finished}</span></span>",
+        if finished == 0 { " zero" } else { "" }
     ));
+    if !stage.is_empty() {
+        flow.push_str(&format!(
+            "<a class=\"clear\" href=\"{}\">清除阶段筛选 ×</a>",
+            board_link(&selected, &layer, "", stale_days)
+        ));
+    }
+    flow.push_str("</div></div>");
 
     let visible: Vec<&Card> = cards
         .iter()
         .filter(|card| card.matches_layer(&layer) && (stage.is_empty() || card.status == stage))
         .collect();
-    let mut columns = String::new();
-    for (status, label) in STATUS_ORDER {
-        let mut rendered = String::new();
-        let mut count = 0;
-        for card in visible.iter().filter(|card| card.status == status) {
-            count += 1;
-            rendered.push_str(&render_card(card));
-        }
-        if rendered.is_empty() {
-            rendered.push_str("<p class=\"wh-board-empty\">没有</p>");
-        }
-        columns.push_str(&format!(
-            "<section class=\"wh-board-col\" data-state=\"{status}\"><header class=\"wh-board-col-head\"><span class=\"wh-board-col-name\">{label}</span><span class=\"wh-board-col-count\">{count}</span></header><div class=\"wh-board-cards\">{rendered}</div></section>"
-        ));
+    let mut items = String::new();
+    for card in &visible {
+        items.push_str(&render_list_item(card));
     }
+    if visible.is_empty() {
+        items.push_str("<li><p class=\"empty\">这一层现在是空的。</p></li>");
+    }
+    let list = format!(
+        "<div class=\"span-12\"><h2>{} · {} 项</h2><ul class=\"items\">{items}</ul></div>",
+        escape_text(
+            LAYERS
+                .iter()
+                .find(|(id, _)| *id == layer)
+                .map(|(_, label)| *label)
+                .unwrap_or("全部")
+        ),
+        visible.len()
+    );
     let content = format!(
-        "<h1>工作看板</h1><p class=\"sub\">按部门看未完成事项；先看风险，再按层级和阶段收窄。数据每 {stale_days} 天未更新记为逾期。</p>{switcher}{summary}{layer_tabs}{flow}<section class=\"wh-m wh-display wh-board\"><div class=\"wh-board-cols\">{columns}</div></section>"
+        "<div class=\"pagehead\"><div><h1>工作看板</h1><p class=\"sub\">按部门看未完成事项；先看风险，再按层级和阶段收窄。数据每 {stale_days} 天未更新记为逾期。</p></div></div>{orgnav}<div class=\"grid-12\">{summary}{scorecard}{layer_tabs}{flow}{list}</div>"
     );
     private(Html(super::shell::page_caps(
         "工作看板",
@@ -316,80 +392,90 @@ fn board_link(org: &str, layer: &str, stage: &str, stale_days: i64) -> String {
     )
 }
 
-fn render_card(card: &Card) -> String {
-    let mut html = format!(
-        "<a class=\"wh-board-card\" href=\"/reports\"><span class=\"wh-board-card-title\">{}</span>",
-        escape_text(&card.title)
-    );
+fn render_list_item(card: &Card) -> String {
+    let status_label = match card.status.as_str() {
+        "planned" => "未开始",
+        "in_progress" => "进行中",
+        "blocked" => "阻塞",
+        _ => card.status.as_str(),
+    };
     let kind = match card.kind.as_str() {
         "project" => "项目",
         "adhoc" => "临时",
         _ => "日常",
     };
+    let mut html = format!(
+        "<li class=\"{}\"><div class=\"row1\"><span class=\"title\">{}</span><span class=\"badge{}\">{status_label}</span>",
+        escape_text(&card.status),
+        escape_text(&card.title),
+        if card.status == "blocked" {
+            " blocked"
+        } else {
+            ""
+        }
+    );
+    if card.needs_decision {
+        html.push_str("<span class=\"badge decision\">待决策</span>");
+    }
     html.push_str(&format!(
-        "<span class=\"wh-board-card-fields\"><span class=\"wh-board-card-field\"><span class=\"wh-board-card-key\">类型</span><span class=\"wh-board-card-value\">{kind}</span></span><span class=\"wh-board-card-field\"><span class=\"wh-board-card-key\">岗位</span><span class=\"wh-board-card-value\">{}{}</span></span>",
+        "<span class=\"pos\">{} · {kind}{}{}</span></div>",
         escape_text(&card.position),
         if card.holder_count == 0 {
-            "<em class=\"vac\"> · 空缺</em>"
+            "<em class=\"vac\">岗位空缺</em>"
+        } else {
+            ""
+        },
+        if card.overdue {
+            "<em class=\"vac\">逾期未更新</em>"
         } else {
             ""
         }
     ));
-    if card.needs_decision {
-        html.push_str(
-            "<span class=\"wh-board-card-field\"><span class=\"wh-board-card-key\">标记</span><span class=\"wh-board-card-value\">待决策</span></span>",
-        );
-    }
-    html.push_str("</span>");
-    if card.overdue {
-        html.push_str("<span class=\"badge decision\">逾期未更新</span>");
-    }
     if let Some(reason) = card
         .blocked_reason
         .as_deref()
         .filter(|value| !value.is_empty())
     {
         html.push_str(&format!(
-            "<span class=\"wh-board-card-note\">卡在：{}</span>",
+            "<div class=\"meta\">卡在：{}</div>",
             escape_text(reason)
         ));
     }
-    match (&card.reported_at, &card.channel) {
-        (Some(at), channel) => {
-            let who = if channel.as_deref() == Some("agent") {
-                "AI 代笔"
+    if let Some(at) = card.reported_at.as_deref() {
+        let who = if card.channel.as_deref() == Some("agent") {
+            "AI 代笔"
+        } else {
+            "人工"
+        };
+        html.push_str(&format!(
+            "<div class=\"meta\"><span class=\"badge {}\">{who}</span>",
+            if card.channel.as_deref() == Some("agent") {
+                "agent"
             } else {
-                "本人"
-            };
+                "human"
+            }
+        ));
+        if let Some(progress) = card.progress {
+            html.push_str(&format!(" <span>进度 {progress}%</span>"));
+        }
+        html.push_str(&format!(" <span>更新于 {}</span></div>", escape_text(at)));
+        if let Some(note) = card.note.as_deref().filter(|value| !value.is_empty()) {
+            html.push_str(&format!("<div class=\"note\">{}</div>", escape_text(note)));
+        }
+        if let Some(evidence) = card.evidence.as_deref().filter(|value| !value.is_empty()) {
             html.push_str(&format!(
-                "<span class=\"wh-board-card-time\">{who} · {}{}</span>",
-                escape_text(at),
-                card.progress
-                    .map(|value| format!(" · {value}%"))
-                    .unwrap_or_default()
+                "<div class=\"evidence\">依据：{}</div>",
+                escape_text(evidence)
             ));
-            if let Some(note) = card.note.as_deref().filter(|value| !value.is_empty()) {
-                html.push_str(&format!(
-                    "<span class=\"wh-board-card-note\">{}</span>",
-                    escape_text(note)
-                ));
-            }
-            if let Some(evidence) = card.evidence.as_deref().filter(|value| !value.is_empty()) {
-                html.push_str(&format!(
-                    "<span class=\"wh-board-card-note\">依据：{}</span>",
-                    escape_text(evidence)
-                ));
-            }
-            if let Some(progress) = card.progress {
-                html.push_str(&format!(
-                    "<span class=\"bar\"><span style=\"width: {progress}%\"></span></span>"
-                ));
-            }
         }
-        (None, _) => {
-            html.push_str("<span class=\"wh-board-card-time\">还没有进度汇报</span>");
+        if let Some(progress) = card.progress {
+            html.push_str(&format!(
+                "<div class=\"bar\"><span style=\"width: {progress}%\"></span></div>"
+            ));
         }
+    } else {
+        html.push_str("<div class=\"meta\"><span class=\"badge\">未汇报</span></div>");
     }
-    html.push_str("</a>");
+    html.push_str("</li>");
     html
 }
