@@ -1,4 +1,4 @@
-use super::session::{cookie, digest, private};
+use super::session::{bearer, cookie, digest, private};
 use axum::{
     Form, Json,
     body::Bytes,
@@ -1185,6 +1185,495 @@ pub(super) async fn entry_transition(
 }
 
 #[derive(Deserialize)]
+pub(super) struct RetractInput {
+    csrf: String,
+    #[serde(default)]
+    reason: String,
+}
+
+/// 撤回一条已存记录：标成已撤回、退出汇总，记录本身留着，审计写清谁为什么撤。
+/// 只允许本部门管理员；共享进来能填的人也不能撤别人的数。
+pub(super) async fn entry_retract(
+    State(pool): State<PgPool>,
+    Path((org, page, entry)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Form(input): Form<RetractInput>,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if !(canonical_uuid(&org) && canonical_uuid(&page) && canonical_uuid(&entry)) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    if !bool::from(subtle::ConstantTimeEq::ct_eq(
+        csrf(token, ENTRY_ACTION_PURPOSE).as_bytes(),
+        input.csrf.as_bytes(),
+    )) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT},
+         target AS (
+             SELECT e.entry_id, e.title, e.status_entry, i.org_unit_id
+               FROM oams.interface_entries e
+               JOIN oams.interfaces i ON i.interface_id = e.interface_id
+              WHERE e.entry_id = $3::text::uuid AND i.interface_id = $2::text::uuid
+                AND i.org_unit_id = $4::text::uuid
+         )
+         SELECT m.member_id::text, t.title, t.status_entry,
+                (EXISTS (SELECT 1 FROM company_admin)
+                 OR (EXISTS (SELECT 1 FROM grants WHERE action = 'manage' AND resource IN
+                        ('workforce.members', 'workforce.positions', 'workforce.interfaces',
+                         'workforce.assignments', 'workforce.org_units', 'workforce.grants')
+                        GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
+                     AND t.org_unit_id IN (SELECT org_unit_id FROM department_scope)))
+           FROM target t CROSS JOIN member m"
+    );
+    let row = match sqlx::query_as::<_, (String, String, String, bool)>(&sql)
+        .bind(digest(token))
+        .bind(&page)
+        .bind(&entry)
+        .bind(&org)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return private(StatusCode::NOT_FOUND),
+        Err(error) => {
+            eprintln!("Rust retract lookup failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let (member, title, status_entry, admin) = row;
+    if !admin {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let base = format!("/departments/{org}/{page}");
+    if status_entry != "active" {
+        return private(Redirect::to(&format!("{base}?saved=retracted")));
+    }
+    let reason = input.reason.trim();
+    let reason = if reason.is_empty() {
+        format!("撤回了「{title}」这条记录")
+    } else {
+        reason.to_owned()
+    };
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let updated = sqlx::query(
+        "UPDATE oams.interface_entries
+            SET status_entry = 'retracted', retracted_by = $2::text::uuid, retracted_at = now()
+          WHERE entry_id = $1::text::uuid AND status_entry = 'active'",
+    )
+    .bind(&entry)
+    .bind(&member)
+    .execute(&mut *tx)
+    .await;
+    if updated.map(|done| done.rows_affected()).unwrap_or(0) != 1 {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let after = json!({"status_entry": "retracted", "retracted_by": member, "reason": reason});
+    if sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+         VALUES ($1::text::uuid, 'interface_entry.retracted', 'interface_entry', $2::text::uuid, $3, $4::jsonb)",
+    )
+    .bind(&member)
+    .bind(&entry)
+    .bind(&reason)
+    .bind(after.to_string())
+    .execute(&mut *tx)
+    .await
+    .is_err()
+        || tx.commit().await.is_err()
+    {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    private(Redirect::to(&format!("{base}?saved=retracted")))
+}
+
+#[derive(Deserialize)]
+pub(super) struct EditEntryInput {
+    revision: i32,
+    reason: String,
+    values: serde_json::Map<String, Value>,
+}
+
+/// `PATCH /v1/interfaces/{id}/entries/{entry}`：只改描述符 `entry_edit.fields`
+/// 声明的字段，带 revision 乐观锁和修改原因；标题、依据、进度、状态等标准列
+/// 走各自类型校验，其余字段落 `extra`。
+pub(super) async fn api_edit_entry(
+    State(pool): State<PgPool>,
+    Path((interface_id, entry_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<EditEntryInput>,
+) -> Response {
+    let error =
+        |status: StatusCode, detail: &str| private((status, Json(json!({"detail": detail}))));
+    let Some(token) = bearer(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail": "Bearer session required"})),
+        ));
+    };
+    if !(canonical_uuid(&interface_id) && canonical_uuid(&entry_id)) {
+        return error(StatusCode::NOT_FOUND, "entry not found");
+    }
+    let member_sql = format!(
+        "{API_MEMBER}
+         SELECT m.member_id::text, COALESCE(m.app_id::text, '') FROM member m"
+    );
+    let member = match sqlx::query_as::<_, (String, String)>(&member_sql)
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return error(StatusCode::UNAUTHORIZED, "Invalid or expired session"),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    if !member.1.is_empty() {
+        let app_allowed = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM oams.app_authorizations g
+               WHERE g.app_id = $1::text::uuid AND g.member_id = $2::text::uuid
+                 AND g.revoked_at IS NULL AND g.valid_until > now()
+                 AND 'entries:write' = ANY(g.scopes))",
+        )
+        .bind(&member.1)
+        .bind(&member.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(false);
+        if !app_allowed {
+            return error(StatusCode::FORBIDDEN, "该接入方未获授权「修改记录」");
+        }
+    }
+    let reason = input.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 1000 {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "reason 必填，最多 1000 字",
+        );
+    }
+    let sql = format!(
+        "{API_MEMBER}{GRANT_CONTEXT}
+         SELECT i.descriptor::text, e.revision, e.status_entry, e.title, e.note, e.evidence,
+                e.blocked_reason, e.needs_decision, e.progress_value, e.extra::text,
+                (EXISTS (SELECT 1 FROM company_admin) OR e.reported_by = $3::text::uuid
+                 OR (EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action = 'read'
+                             GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
+                     AND EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action = 'submit'
+                                 GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
+                     AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope))) AS allowed
+           FROM oams.interfaces i JOIN oams.interface_entries e USING (interface_id)
+           CROSS JOIN member m
+          WHERE i.interface_id = $2::text::uuid AND e.entry_id = $4::text::uuid
+            AND i.status = 'active' AND e.status_entry = 'active'
+          FOR UPDATE OF e"
+    );
+    let row = match sqlx::query_as::<
+        _,
+        (
+            String,
+            i32,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<bool>,
+            Option<i32>,
+            Option<String>,
+            bool,
+        ),
+    >(&sql)
+    .bind(digest(token))
+    .bind(&interface_id)
+    .bind(&member.0)
+    .bind(&entry_id)
+    .fetch_optional(&pool)
+    .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "entry not found"),
+        Err(error) => {
+            eprintln!("Rust entry edit lookup failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let (
+        descriptor_raw,
+        revision,
+        status_entry,
+        title,
+        note,
+        evidence,
+        blocked_reason,
+        needs_decision,
+        progress_value,
+        extra_raw,
+        allowed,
+    ) = row;
+    if status_entry != "active" {
+        return error(StatusCode::NOT_FOUND, "entry not found");
+    }
+    if !allowed {
+        return error(StatusCode::FORBIDDEN, "你没有修改这条记录的权限");
+    }
+    if revision != input.revision {
+        return error(StatusCode::CONFLICT, "记录已被其他人修改，请刷新后重试");
+    }
+    let descriptor: Value = serde_json::from_str(&descriptor_raw).unwrap_or(Value::Null);
+    let edit_keys: HashSet<String> = descriptor["entry_edit"]["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    if edit_keys.is_empty() {
+        return error(StatusCode::FORBIDDEN, "此页面未开放记录修改");
+    }
+    if input.values.is_empty() {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "没有需要保存的修改");
+    }
+    for key in input.values.keys() {
+        if !edit_keys.contains(key) {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &format!("不能修改未声明的字段：{key}"),
+            );
+        }
+    }
+    let fields: Vec<&Value> = descriptor["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|field| {
+            field["key"]
+                .as_str()
+                .is_some_and(|key| edit_keys.contains(key))
+        })
+        .collect();
+    let mut extra: serde_json::Map<String, Value> = extra_raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    let mut standard: Vec<(String, String, String)> = Vec::new(); // column, cast, value
+    let mut before = serde_json::Map::new();
+    let mut after = serde_json::Map::new();
+    let mut extra_changed = false;
+    for field in fields {
+        let Some(key) = field["key"].as_str() else {
+            continue;
+        };
+        if !input.values.contains_key(key) {
+            continue;
+        }
+        let raw = &input.values[key];
+        let map_to = field["map_to"].as_str().unwrap_or("");
+        if matches!(
+            map_to,
+            "title" | "note" | "evidence" | "blocked_reason" | "needs_decision" | "progress_value"
+        ) {
+            let (old, new) = match map_to {
+                "title" | "evidence" => {
+                    let text = raw.as_str().unwrap_or_default().trim();
+                    if text.is_empty() {
+                        return error(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            if map_to == "title" {
+                                "标题不能为空"
+                            } else {
+                                "依据不能为空"
+                            },
+                        );
+                    }
+                    (
+                        if map_to == "title" {
+                            json!(title)
+                        } else {
+                            json!(evidence)
+                        },
+                        json!(text),
+                    )
+                }
+                "note" | "blocked_reason" => {
+                    let text = raw.as_str().unwrap_or_default().trim();
+                    let value = if text.is_empty() {
+                        Value::Null
+                    } else {
+                        json!(text)
+                    };
+                    if map_to == "blocked_reason" && value.is_null() && status_entry == "blocked" {
+                        return error(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "记录处于阻塞状态，修改原因不能为空",
+                        );
+                    }
+                    (
+                        if map_to == "note" {
+                            json!(note)
+                        } else {
+                            json!(blocked_reason)
+                        },
+                        value,
+                    )
+                }
+                "needs_decision" => {
+                    let value = match raw {
+                        Value::Bool(value) => *value,
+                        Value::String(text) if text.eq_ignore_ascii_case("true") => true,
+                        Value::String(text) if text.eq_ignore_ascii_case("false") => false,
+                        _ => {
+                            return error(
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                "需要拍板要写 true 或 false",
+                            );
+                        }
+                    };
+                    (json!(needs_decision), json!(value))
+                }
+                _ => {
+                    let value = raw.as_i64().unwrap_or(-1);
+                    if !(0..=100).contains(&value) {
+                        return error(StatusCode::UNPROCESSABLE_ENTITY, "进度要在 0 到 100 之间");
+                    }
+                    (json!(progress_value), json!(value))
+                }
+            };
+            if old == new {
+                continue;
+            }
+            let cast = match map_to {
+                "needs_decision" => "::boolean",
+                "progress_value" => "::smallint",
+                _ => "::text",
+            };
+            let stored = match &new {
+                Value::Null => String::new(),
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            standard.push((map_to.to_owned(), cast.to_owned(), stored));
+            before.insert(key.to_owned(), old);
+            after.insert(key.to_owned(), new);
+        } else {
+            let old = extra.get(key).cloned().unwrap_or(Value::Null);
+            let new = match raw {
+                Value::Null => Value::Null,
+                Value::String(text) => json!(text.trim()),
+                other @ (Value::Object(_) | Value::Array(_)) => other.clone(),
+                other => json!(other.to_string()),
+            };
+            if old == new {
+                continue;
+            }
+            if new.is_null() {
+                extra.remove(key);
+            } else {
+                extra.insert(key.to_owned(), new.clone());
+            }
+            extra_changed = true;
+            before.insert(key.to_owned(), old);
+            after.insert(key.to_owned(), new);
+        }
+    }
+    if standard.is_empty() && !extra_changed {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "没有需要保存的修改");
+    }
+    let mut sets = Vec::new();
+    let mut binds: Vec<String> = Vec::new();
+    for (column, cast, value) in &standard {
+        let index = binds.len() + 1;
+        sets.push(format!("{column} = ${index}{cast}"));
+        binds.push(value.clone());
+    }
+    if extra_changed {
+        let index = binds.len() + 1;
+        sets.push(format!("extra = ${index}::jsonb"));
+        binds.push(Value::Object(extra).to_string());
+    }
+    sets.push("revision = revision + 1".to_owned());
+    let entry_index = binds.len() + 1;
+    let interface_index = binds.len() + 2;
+    let revision_index = binds.len() + 3;
+    let update_sql = format!(
+        "UPDATE oams.interface_entries SET {}
+          WHERE entry_id = ${entry_index}::text::uuid
+            AND interface_id = ${interface_index}::text::uuid
+            AND revision = ${revision_index}
+            AND status_entry = 'active'
+          RETURNING revision, title, status, blocked_reason, needs_decision, progress_value, note, evidence, extra::text",
+        sets.join(", ")
+    );
+    let mut query = sqlx::query_as::<
+        _,
+        (
+            i32,
+            String,
+            String,
+            Option<String>,
+            Option<bool>,
+            Option<i32>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
+    >(&update_sql);
+    for value in &binds {
+        query = query.bind(value);
+    }
+    let updated = query
+        .bind(&entry_id)
+        .bind(&interface_id)
+        .bind(input.revision)
+        .fetch_optional(&pool)
+        .await;
+    let updated = match updated {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return error(StatusCode::CONFLICT, "记录已被其他人修改，请刷新后重试");
+        }
+        Err(error) => {
+            eprintln!("Rust entry edit write failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let after_state =
+        json!({"revision": updated.0, "changed_fields": after.keys().cloned().collect::<Vec<_>>()});
+    let _ = sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+         VALUES ($1::text::uuid, 'interface_entry.edited', 'interface_entry', $2::text::uuid, $3, $4::jsonb)",
+    )
+    .bind(&member.0)
+    .bind(&entry_id)
+    .bind(reason)
+    .bind(after_state.to_string())
+    .execute(&pool)
+    .await;
+    private(Json(json!({
+        "entry_id": entry_id,
+        "revision": updated.0,
+        "title": updated.1,
+        "status": updated.2,
+        "blocked_reason": updated.3,
+        "needs_decision": updated.4,
+        "progress_value": updated.5,
+        "note": updated.6,
+        "evidence": updated.7,
+        "extra": updated.8.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).unwrap_or_else(|| json!({})),
+        "changed_fields": after.keys().cloned().collect::<Vec<_>>(),
+        "before": before,
+        "after": after,
+    })))
+}
+
+#[derive(Deserialize)]
 pub(super) struct FileInput {
     filename: Option<String>,
     content_base64: Option<String>,
@@ -2309,6 +2798,23 @@ pub(super) async fn published(
             let Ok(metrics) = serde_json::from_str::<Vec<PageMetric>>(&metrics) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
+            let can_retract_sql = format!(
+                "{HUMAN_MEMBER}{GRANT_CONTEXT}
+                 SELECT (EXISTS (SELECT 1 FROM company_admin)
+                   OR (EXISTS (SELECT 1 FROM grants WHERE action = 'manage' AND resource IN
+                          ('workforce.members', 'workforce.positions', 'workforce.interfaces',
+                           'workforce.assignments', 'workforce.org_units', 'workforce.grants')
+                          GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
+                       AND $2::text::uuid IN (SELECT org_unit_id FROM department_scope)))"
+            );
+            let can_retract = sqlx::query_scalar::<_, bool>(&can_retract_sql)
+                .bind(digest(token))
+                .bind(&org)
+                .fetch_optional(&pool)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(false);
             let Ok(descriptor) = serde_json::from_str::<Value>(&descriptor) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
@@ -2389,6 +2895,7 @@ pub(super) async fn published(
                     params: &params,
                     list_params: &list_params,
                     token,
+                    can_retract,
                 },
                 &choices,
             )
@@ -2483,6 +2990,8 @@ pub(super) async fn published(
                 "<p role=\"status\">没有选择文件</p>"
             } else if saved == "1" {
                 "<p role=\"status\">已保存 1 条记录</p>"
+            } else if saved == "retracted" {
+                "<p role=\"status\">这条记录已撤回：它不再计入部门数字，记录本身还留着，审计里能查到谁在什么时候撤的。</p>"
             } else if archived == "1" {
                 "<p role=\"status\">已打开当前发布版本</p>"
             } else {
@@ -2511,7 +3020,8 @@ pub(super) async fn published(
                         token,
                         &org,
                         &page,
-                        Some(tab.as_str())
+                        Some(tab.as_str()),
+                        can_retract,
                     )
                 ),
                 &caps,
@@ -2614,6 +3124,7 @@ fn render_recent_records(
     org: &str,
     page: &str,
     tab: Option<&str>,
+    can_retract: bool,
 ) -> String {
     if records.is_empty() {
         return "<section><h2>最近记录</h2><p>暂无正式记录</p></section>".into();
@@ -2661,6 +3172,12 @@ fn render_recent_records(
             buttons.push_str(&format!(
                 "<form method=\"post\" action=\"{href}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"action\" value=\"{key}\"><button class=\"wh-btn-sm\" type=\"submit\">{}</button></form>",
                 escape_text(&label)
+            ));
+        }
+        if can_retract {
+            buttons.push_str(&format!(
+                "<form method=\"post\" action=\"/departments/{org}/{page}/entries/{}/retract\" class=\"wh-inline\" onsubmit=\"return confirm('撤回后这条记录会退出部门汇总，但记录本身和审计会保留。确定撤回？')\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input name=\"reason\" maxlength=\"120\" placeholder=\"撤回原因（可留空）\" aria-label=\"撤回原因\"><button class=\"wh-btn-sm\" type=\"submit\">撤回这条</button></form>",
+                record.entry_id.as_deref().unwrap_or("")
             ));
         }
         html.push_str(&if buttons.is_empty() {
@@ -3985,6 +4502,7 @@ struct RecordData {
     sort: String,
     show_mine: bool,
     search: bool,
+    can_retract: bool,
 }
 
 fn record_size(params: &Value) -> u64 {
@@ -4225,6 +4743,7 @@ struct ListRequest<'a> {
     params: &'a HashMap<String, String>,
     list_params: &'a Value,
     token: &'a str,
+    can_retract: bool,
 }
 
 #[allow(clippy::manual_div_ceil)]
@@ -4526,6 +5045,7 @@ async fn load_records(
         sort,
         show_mine,
         search,
+        can_retract: request.can_retract,
     })
 }
 
@@ -6477,6 +6997,7 @@ pub(super) fn describe_event(event_type: &str) -> &'static str {
         "member.status_changed" => "改了成员状态",
         "assignment.created" => "安排了任职",
         "assignment.ended" => "结束了任职",
+        "work_item_report.retracted" => "撤回了进展汇报",
         "grant.created" => "授予了权限",
         "grant.revoked" => "收回了权限",
         "org_unit.created" => "新建了部门",
@@ -7072,7 +7593,7 @@ fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext
                 .collect::<Vec<_>>()
                 .join("");
             let action_base = format!("/departments/{}/{}", context.org, context.page);
-            let buttons = row
+            let mut buttons = row
                 .actions
                 .iter()
                 .map(|(key, label)| {
@@ -7088,6 +7609,12 @@ fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext
                 })
                 .collect::<Vec<_>>()
                 .join("");
+            if data.can_retract {
+                buttons.push_str(&format!(
+                    "<form method=\"post\" action=\"{}/entries/{}/retract\" class=\"wh-inline\" onsubmit=\"return confirm('撤回后这条记录会退出部门汇总，但记录本身和审计会保留。确定撤回？')\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input name=\"reason\" maxlength=\"120\" placeholder=\"撤回原因（可留空）\" aria-label=\"撤回原因\"><button class=\"wh-btn-sm\" type=\"submit\">撤回这条</button></form>",
+                    action_base, row.entry_id, data.csrf
+                ));
+            }
             format!(
                 "<li class=\"wh-record-item{}\"><a class=\"wh-record-row\" href=\"{}\"><span class=\"wh-record-main\"><span class=\"wh-record-title\">{}</span><span class=\"wh-record-fields\">{}</span></span><span class=\"wh-record-side\"><span class=\"wh-badge\">{}</span><span class=\"wh-record-meta\"><span>{}</span><span>{}</span></span></span></a><span class=\"wh-record-acts\">{}</span></li>",
                 if row.mine { " is-mine" } else { "" },

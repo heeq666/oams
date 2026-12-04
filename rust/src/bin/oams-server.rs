@@ -125,6 +125,10 @@ fn router(pool: PgPool) -> Router {
             "/v1/work-items/{id}/reports",
             get(work_items::reports).post(work_items::submit_report),
         )
+        .route(
+            "/v1/reports/{report_id}/retract",
+            axum::routing::post(work_items::retract_report),
+        )
         .route("/v1/interfaces/{id}", get(pages::api_definition))
         .route(
             "/v1/interfaces",
@@ -146,6 +150,10 @@ fn router(pool: PgPool) -> Router {
         .route(
             "/v1/interfaces/{id}/entries",
             axum::routing::post(pages::api_create_entry),
+        )
+        .route(
+            "/v1/interfaces/{id}/entries/{entry}",
+            axum::routing::patch(pages::api_edit_entry),
         )
         .route(
             "/api/apps/codes",
@@ -174,6 +182,10 @@ fn router(pool: PgPool) -> Router {
         .route(
             "/departments/{org}/{page}/entries/{entry}/transition",
             axum::routing::post(pages::entry_transition),
+        )
+        .route(
+            "/departments/{org}/{page}/entries/{entry}/retract",
+            axum::routing::post(pages::entry_retract),
         )
         .route(
             "/v1/interfaces/{id}/entries/{entry}/files",

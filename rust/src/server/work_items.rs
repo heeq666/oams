@@ -229,6 +229,125 @@ fn report_response(result: Result<Option<(i32, Option<String>)>, sqlx::Error>) -
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct RetractReportInput {
+    reason: String,
+}
+
+/// `POST /v1/reports/{id}/retract`：成员撤回自己提交的进展（包括自己 AI 代笔的）。
+/// 标成已撤回，不删记录；撤回后不再进入汇总与看板。
+pub(super) async fn retract_report(
+    State(pool): State<PgPool>,
+    Path(report_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<RetractReportInput>,
+) -> Response {
+    let error =
+        |status: StatusCode, detail: &str| private((status, Json(json!({"detail": detail}))));
+    let Some(token) = bearer(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail": "Bearer session required"})),
+        ));
+    };
+    if !canonical_uuid(&report_id) {
+        return error(StatusCode::NOT_FOUND, "report not found");
+    }
+    let reason = input.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 1000 {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "reason 必填，最多 1000 字",
+        );
+    }
+    let member_sql = format!(
+        "{API_MEMBER}
+         SELECT m.member_id::text,
+                (m.app_id IS NULL OR EXISTS (
+                    SELECT 1 FROM oams.app_authorizations g
+                     WHERE g.app_id = m.app_id AND g.member_id = m.member_id
+                       AND g.revoked_at IS NULL AND g.valid_until > now()
+                       AND 'reports:submit' = ANY(g.scopes)))
+           FROM member m"
+    );
+    let member = match sqlx::query_as::<_, (String, bool)>(&member_sql)
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return error(StatusCode::UNAUTHORIZED, "Invalid or expired session"),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    if !member.1 {
+        return error(StatusCode::FORBIDDEN, "该接入方未获授权「提交进展」");
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let prior = sqlx::query_as::<_, (String, String)>(
+        "SELECT status, reported_by_member_id::text FROM oams.work_item_reports
+          WHERE report_id = $1::text::uuid FOR UPDATE",
+    )
+    .bind(&report_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let (status, owner) = match prior {
+        Ok(Some(row)) => row,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "report not found"),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    if status == "retracted" {
+        return error(StatusCode::CONFLICT, "report already retracted");
+    }
+    if owner != member.0 {
+        return error(
+            StatusCode::FORBIDDEN,
+            "members can only retract their own reports",
+        );
+    }
+    let updated = sqlx::query_as::<_, (String, String, String, Option<String>)>(
+        "UPDATE oams.work_item_reports
+            SET status = 'retracted', retracted_by_member_id = $2::text::uuid, retracted_at = now()
+          WHERE report_id = $1::text::uuid
+          RETURNING report_id::text, work_item_id::text, status,
+                    to_char(retracted_at, 'YYYY-MM-DD HH24:MI')",
+    )
+    .bind(&report_id)
+    .bind(&member.0)
+    .fetch_one(&mut *tx)
+    .await;
+    let updated = match updated {
+        Ok(row) => row,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let after = json!({
+        "report_id": updated.0,
+        "work_item_id": updated.1,
+        "status": updated.2,
+        "retracted_at": updated.3,
+    });
+    if sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+         VALUES ($1::text::uuid, 'work_item_report.retracted', 'work_item_report', $2::text::uuid, $3, $4::jsonb)",
+    )
+    .bind(&member.0)
+    .bind(&report_id)
+    .bind(reason)
+    .bind(after.to_string())
+    .execute(&mut *tx)
+    .await
+    .is_err()
+        || tx.commit().await.is_err()
+    {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    private(Json(after))
+}
+
 pub(super) async fn list(
     State(pool): State<PgPool>,
     Query(filters): Query<Filters>,

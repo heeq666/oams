@@ -280,8 +280,10 @@ async fn admin_set(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) 
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let updated = sqlx::query(
-        "UPDATE oams.workforce_members SET password_hash = $2, password_updated_at = now(), updated_at = now()
-         WHERE member_id = $1::text::uuid AND employment_status = 'active'",
+        "UPDATE oams.workforce_members
+            SET password_hash = $2, password_updated_at = now(), updated_at = now(),
+                token_version = token_version + 1
+          WHERE member_id = $1::text::uuid AND employment_status = 'active'",
     )
     .bind(member)
     .bind(&hashed)
@@ -292,6 +294,14 @@ async fn admin_set(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) 
     if updated != 1 {
         return private(StatusCode::NOT_FOUND);
     }
+    // 管理员重置密码等于收回旧凭证：现有会话立即作废，成员必须用新密码重登。
+    let _ = sqlx::query(
+        "UPDATE oams.workforce_sessions SET revoked_at = now()
+          WHERE member_id = $1::text::uuid AND revoked_at IS NULL",
+    )
+    .bind(member)
+    .execute(&pool)
+    .await;
     audit(
         &pool,
         &admin.member,

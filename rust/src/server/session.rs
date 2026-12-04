@@ -34,6 +34,7 @@ pub(super) fn routes() -> Router<PgPool> {
         .route("/login", get(login_page).post(login_form))
         .route("/session", get(current_session))
         .route("/logout", post(logout))
+        .route("/v1/sessions/current/revoke", post(revoke_current_session))
         .layer(DefaultBodyLimit::max(8192))
 }
 
@@ -465,6 +466,21 @@ async fn logout(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
         "/login",
         format!("{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"),
     )
+}
+
+/// `POST /v1/sessions/current/revoke`：只撤当前这条票，和网页退出登录同一件事。
+async fn revoke_current_session(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail": "Bearer session required"})),
+        ));
+    };
+    if revoke(&pool, token).await.is_err() {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    private(StatusCode::NO_CONTENT)
 }
 
 async fn revoke(pool: &PgPool, token: &str) -> Result<(), sqlx::Error> {
