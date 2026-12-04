@@ -27,12 +27,16 @@
   color: var(--on-accent);
   cursor: pointer;
   box-shadow: 0 24px 48px -6px rgba(15, 23, 42, .10);
-  transition: opacity .12s ease;
+  transition: opacity .18s ease, transform .18s ease, background-color .16s ease,
+              box-shadow .18s ease;
 }
+.collab-entry:not(.is-hidden):hover { transform: translateY(-2px) scale(1.04);
+  box-shadow: 0 28px 54px -6px rgba(15, 23, 42, .16); }
+.collab-entry:not(.is-hidden):active { transform: scale(.94); }
 .collab-entry:hover { background: var(--accent-hover); }
 /* 面板升起时把按钮藏起来：1440 下弹层右边只留 63，768 下更是整宽盖住。
    留着它既点不到，也会和面板的圆角打架。关面板靠面板自己的 ✕ 或 Esc。 */
-.collab-entry.is-hidden { opacity: 0; pointer-events: none; }
+.collab-entry.is-hidden { opacity: 0; pointer-events: none; transform: scale(.86); }
 .collab-entry:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .collab-entry svg { width: 20px; height: 20px; display: block; }
 .collab-entry-count {
@@ -74,11 +78,13 @@
   box-shadow: 0 24px 48px -6px rgba(15, 23, 42, .12);
   /* 从按钮所在的右下角长出来：位移加一点缩小，原点锁在右下。 */
   transform-origin: bottom right;
-  transform: translateY(calc(100% + 24px)) scale(.97);
+  transform: translateY(calc(100% + 24px)) scale(.94);
   opacity: 0;
-  transition: transform .22s cubic-bezier(.2, .8, .2, 1),
-              opacity .18s ease, height .18s ease;
+  transition: transform .34s cubic-bezier(.22, 1, .36, 1),
+              opacity .24s ease,
+              height .28s cubic-bezier(.22, 1, .36, 1);
   overflow: hidden;
+  will-change: transform, opacity, height;
 }
 /* 开合状态挂在 body 上，不挂在 #collab-host 上：host 是 htmx 的替换目标，
    swap 期间 htmx 会自己改它的 className（htmx-settling），把 is-open 一起抹掉。 */
@@ -111,9 +117,18 @@ body.collab-open .collab-panel { transform: none; opacity: 1; }
   background: var(--card);
   color: var(--ink-2);
   box-shadow: 0 2px 8px rgba(15, 23, 42, .08);
+  transition: transform .16s ease, background-color .16s ease,
+              box-shadow .16s ease, color .16s ease;
 }
-.collab-actions .collab-round-btn:hover { background: var(--subtle); color: var(--ink); }
-.collab-actions .collab-round-btn svg { width: 18px; height: 18px; }
+.collab-actions .collab-round-btn:hover {
+  background: var(--subtle);
+  color: var(--ink);
+  transform: translateY(-1px) scale(1.05);
+  box-shadow: 0 5px 14px rgba(15, 23, 42, .12);
+}
+.collab-actions .collab-round-btn:active { transform: scale(.92); box-shadow: 0 1px 4px rgba(15, 23, 42, .10); }
+.collab-actions .collab-round-btn svg { width: 18px; height: 18px; transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
+.collab-panel.is-tall [data-collab-tall] svg { transform: rotate(180deg); }
 /* 到顶 / 还原是同一个按钮的两态，换图标不换位置。 */
 .collab-actions .i-restore { display: none; }
 .collab-panel.is-tall .collab-actions .i-max { display: none; }
@@ -587,5 +602,8 @@ body.collab-open .collab-panel { transform: none; opacity: 1; }
   .collab-side-head { padding-right: 100px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .collab-panel { transition: none; }
+  .collab-panel, .collab-entry, .collab-actions .collab-round-btn,
+  .collab-actions .collab-round-btn svg { transition: none; }
+  .collab-entry:not(.is-hidden):hover,
+  .collab-actions .collab-round-btn:hover { transform: none; }
 }

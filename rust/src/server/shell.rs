@@ -525,8 +525,9 @@ const SHELL_SCRIPT: &str = r#"<script>
         host.dataset.loaded = '1';
         if (window.htmx) {
           window.htmx.ajax('GET', '/collab', { target: host, swap: 'innerHTML' }).then(function () {
-            requestAnimationFrame(reveal);
-            setTimeout(reveal, 80);
+            // 先让浏览器画出面板的收起态，再加 body 类，过渡才有起点。
+            requestAnimationFrame(function () { requestAnimationFrame(reveal); });
+            setTimeout(reveal, 120);
           });
         }
       } else {
