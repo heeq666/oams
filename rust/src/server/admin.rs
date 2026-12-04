@@ -2,13 +2,18 @@
 //!
 //! 每个写操作都先核对权限，再与审计写在同一事务里；页面上没有权限就不画按钮。
 
-use super::pages::{GRANT_CONTEXT, HUMAN_MEMBER, csrf, describe_event, escape_text};
-use super::session::{digest, private};
+use super::pages::{
+    API_MEMBER, GRANT_CONTEXT, HUMAN_MEMBER, canonical_uuid, csrf, describe_event, escape_text,
+};
+use super::session::{bearer, digest, private};
 use axum::{
-    extract::State,
+    Json,
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{Html, Redirect, Response},
 };
+use serde::Deserialize;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 const WORK_ITEM_FORM: &[u8] = b"oams:work-item-form:v1";
@@ -96,6 +101,219 @@ fn form_value<'a>(pairs: &'a [(String, String)], name: &str) -> &'a str {
         .find(|(key, _)| key == name)
         .map(|(_, value)| value.trim())
         .unwrap_or("")
+}
+
+#[derive(Deserialize)]
+pub(super) struct MemberStatusInput {
+    employment_status: String,
+    reason: String,
+}
+
+fn valid_member_status(status: &str) -> bool {
+    matches!(status, "active" | "suspended" | "departed")
+}
+
+/// 改成员状态，并立即让旧会话失效。
+///
+/// 停用（suspended）保留岗位与授权，只吊销会话；离职（departed）同时结束任职、
+/// 收回授权。两种情况都升 `token_version` 并把现有会话标成已吊销，旧 Cookie
+/// 下一次请求就会被拒，不能只靠界面隐藏入口。
+async fn change_member_status(
+    pool: &PgPool,
+    actor: &str,
+    target: &str,
+    status: &str,
+    reason: &str,
+) -> Result<Value, StatusCode> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let prior = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT member_id::text, display_name, employment_status
+           FROM oams.workforce_members WHERE member_id = $1::text::uuid FOR UPDATE",
+    )
+    .bind(target)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let Some((_, _, previous_status)) = prior else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+
+    let updated = sqlx::query_as::<_, (String, String, Option<String>)>(
+        "UPDATE oams.workforce_members
+            SET employment_status = $2::text,
+                departed_at = CASE WHEN $2::text = 'departed' THEN CURRENT_DATE
+                                   WHEN $2::text = 'active' THEN NULL
+                                   ELSE departed_at END,
+                token_version = token_version + 1,
+                updated_at = now()
+          WHERE member_id = $1::text::uuid
+          RETURNING display_name, employment_status, to_char(departed_at, 'YYYY-MM-DD')",
+    )
+    .bind(target)
+    .bind(status)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+
+    let sessions = sqlx::query(
+        "UPDATE oams.workforce_sessions SET revoked_at = now()
+          WHERE member_id = $1::text::uuid AND revoked_at IS NULL",
+    )
+    .bind(target)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+
+    if status == "departed" {
+        sqlx::query(
+            "UPDATE oams.permission_grants SET revoked_at = now()
+              WHERE member_id = $1::text::uuid AND revoked_at IS NULL",
+        )
+        .bind(target)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        sqlx::query(
+            "UPDATE oams.position_assignments
+                SET status = 'ended', ends_at = LEAST(COALESCE(ends_at, now()), now()),
+                    ended_at = now(), ended_by = $2::text::uuid
+              WHERE member_id = $1::text::uuid AND status = 'active' AND starts_at < now()",
+        )
+        .bind(target)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        sqlx::query(
+            "UPDATE oams.position_assignments SET status = 'cancelled'
+              WHERE member_id = $1::text::uuid AND status = 'scheduled'",
+        )
+        .bind(target)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    }
+
+    let value = json!({
+        "member_id": target,
+        "display_name": updated.0,
+        "employment_status": updated.1,
+        "departed_at": updated.2,
+        "previous_status": previous_status,
+        "sessions_revoked": sessions.rows_affected(),
+    });
+    sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+         VALUES ($1::text::uuid, 'member.status_changed', 'member', $2::text::uuid, $3, $4::jsonb)",
+    )
+    .bind(actor)
+    .bind(target)
+    .bind(reason)
+    .bind(value.to_string())
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(value)
+}
+
+/// `PATCH /v1/members/{id}/status`：给运维/账号中心用的 JSON 接口。
+pub(super) async fn api_member_status(
+    State(pool): State<PgPool>,
+    Path(member_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<MemberStatusInput>,
+) -> Response {
+    let unauthorized =
+        |detail: &str| private((StatusCode::UNAUTHORIZED, Json(json!({"detail": detail}))));
+    let error =
+        |status: StatusCode, detail: &str| private((status, Json(json!({"detail": detail}))));
+    let Some(token) = bearer(&headers) else {
+        return unauthorized("Bearer session required");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return unauthorized("Invalid or expired session");
+    };
+    if !admin.company && !admin.can("workforce.members", "manage") {
+        return error(StatusCode::FORBIDDEN, "缺少成员管理权限");
+    }
+    // 成员状态属于组织管理，不接受接入应用代办；只允许本人会话。
+    let app_sql = format!("{API_MEMBER} SELECT COALESCE(app_id::text, '') FROM member");
+    match sqlx::query_scalar::<_, String>(&app_sql)
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(app)) if !app.is_empty() => {
+            return error(StatusCode::FORBIDDEN, "接入应用不能修改成员状态");
+        }
+        Ok(Some(_)) => {}
+        Ok(None) => return unauthorized("Invalid or expired session"),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+    if !canonical_uuid(&member_id) {
+        return error(StatusCode::NOT_FOUND, "成员不存在");
+    }
+    let status = input.employment_status.trim();
+    let reason = input.reason.trim();
+    if !valid_member_status(status) {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "employment_status 只能是 active、suspended 或 departed",
+        );
+    }
+    if reason.is_empty() || reason.chars().count() > 1000 {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "reason 必填，最多 1000 字",
+        );
+    }
+    match change_member_status(&pool, &admin.member, &member_id, status, reason).await {
+        Ok(value) => private(Json(value)),
+        Err(StatusCode::NOT_FOUND) => error(StatusCode::NOT_FOUND, "成员不存在"),
+        Err(status) => private(status),
+    }
+}
+
+/// 成员页的状态表单：停用/离职之后回到列表并提示旧会话已失效。
+pub(super) async fn member_status_form(
+    State(pool): State<PgPool>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some(token) = super::session::cookie(&headers) else {
+        return login_redirect("/admin/members");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/admin/members");
+    };
+    if !admin.company && !admin.can("workforce.members", "manage") {
+        return denied("停用或离职成员需要 workforce.members/manage 权限。");
+    }
+    if form_value(&pairs, "csrf") != csrf(token, MEMBER_FORM) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let member_id = form_value(&pairs, "member_id");
+    let status = form_value(&pairs, "employment_status");
+    let reason = form_value(&pairs, "reason");
+    if !canonical_uuid(member_id) || !valid_member_status(status) {
+        return private(Redirect::to("/admin/members?status_error=invalid"));
+    }
+    if reason.is_empty() || reason.chars().count() > 1000 {
+        return private(Redirect::to("/admin/members?status_error=reason"));
+    }
+    match change_member_status(&pool, &admin.member, member_id, status, reason).await {
+        Ok(_) => private(Redirect::to("/admin/members?status_saved=1")),
+        Err(StatusCode::NOT_FOUND) => private(Redirect::to("/admin/members?status_error=notfound")),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
 }
 
 pub(super) async fn work_items_list(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
@@ -632,7 +850,17 @@ pub(super) async fn audit_list(State(pool): State<PgPool>, headers: HeaderMap) -
     )))
 }
 
-pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+#[derive(Deserialize, Default)]
+pub(super) struct MemberListView {
+    status_saved: Option<String>,
+    status_error: Option<String>,
+}
+
+pub(super) async fn members_list(
+    State(pool): State<PgPool>,
+    Query(view): Query<MemberListView>,
+    headers: HeaderMap,
+) -> Response {
     let Some(token) = super::session::cookie(&headers) else {
         return login_redirect("/admin/members");
     };
@@ -670,6 +898,17 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
         content.push_str("<div class=\"wh-page-actions\"><a class=\"page-link\" href=\"/admin/invitations\">邀请成员</a></div>");
     }
     content.push_str("</div>");
+    if view.status_saved.is_some() {
+        content.push_str("<div class=\"flash\">成员状态已更新，旧会话已失效。</div>");
+    }
+    if let Some(kind) = view.status_error.as_deref() {
+        let message = match kind {
+            "reason" => "请填写改动原因。",
+            "notfound" => "成员不存在，可能已被删除。",
+            _ => "状态或成员编号无效。",
+        };
+        content.push_str(&format!("<div class=\"flash error\">{message}</div>"));
+    }
     if can_manage {
         content.push_str(&format!(
             "<form method=\"post\" action=\"/admin/members\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建成员</h2><label>账号<input name=\"username\" maxlength=\"40\" autocomplete=\"off\" required></label><label>姓名<input name=\"display_name\" maxlength=\"80\" required></label><label>状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"pending\">待启用</option><option value=\"suspended\">停用</option></select></label><button type=\"submit\">新建</button></form>",
@@ -712,6 +951,25 @@ pub(super) async fn members_list(State(pool): State<PgPool>, headers: HeaderMap)
         ));
         content.push_str(&format!(
             "<form method=\"post\" action=\"/admin/members/token\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>签发应急登录令牌</h2><p class=\"sub\">只给还没设密码、或密码登录出问题时用。令牌 8 小时有效、只显示一次；日常请用密码登录。</p><label>成员<select name=\"member_id\">{password_people}</select></label><button type=\"submit\">签发令牌</button></form>",
+            csrf(token, MEMBER_FORM)
+        ));
+        let mut status_people = String::new();
+        for (id, _, name, status, _, _) in &rows {
+            let state = match status.as_str() {
+                "active" => "在职",
+                "pending" => "待启用",
+                "suspended" => "停用",
+                "departed" => "离职",
+                other => other,
+            };
+            status_people.push_str(&format!(
+                "<option value=\"{}\">{}（{state}）</option>",
+                escape_text(id),
+                escape_text(name)
+            ));
+        }
+        content.push_str(&format!(
+            "<form method=\"post\" action=\"/admin/members/status\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>成员状态</h2><p class=\"sub\">停用会立即吊销该成员的登录会话，保留岗位与授权；离职还会结束任职并收回授权。两种情况都会让旧 Cookie 当场失效。</p><label>成员<select name=\"member_id\">{status_people}</select></label><label>新状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"suspended\">停用</option><option value=\"departed\">离职</option></select></label><label>原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：离职交接完成\"></label><button type=\"submit\">更新状态</button></form>",
             csrf(token, MEMBER_FORM)
         ));
     }

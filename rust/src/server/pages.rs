@@ -6474,6 +6474,7 @@ pub(super) fn describe_event(event_type: &str) -> &'static str {
         "interface_entry.linked" => "挂了条目关联",
         "interface_entry.unlinked" => "解除了条目关联",
         "member.created" => "新建了成员",
+        "member.status_changed" => "改了成员状态",
         "assignment.created" => "安排了任职",
         "grant.created" => "授予了权限",
         "grant.revoked" => "收回了权限",
