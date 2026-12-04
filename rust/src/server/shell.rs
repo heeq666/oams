@@ -569,6 +569,14 @@ const SHELL_SCRIPT: &str = r#"<script>
       var p = panel();
       if (!p) return;
       if (event.target.closest('[data-collab-close]')) { closeCollab(true); return; }
+      var tall = event.target.closest('[data-collab-tall]');
+      if (tall) {
+        var isTall = p.classList.toggle('is-tall');
+        tall.setAttribute('aria-pressed', isTall ? 'true' : 'false');
+        tall.setAttribute('aria-label', isTall ? '还原高度' : '展开到顶');
+        tall.setAttribute('title', isTall ? '还原高度' : '展开到顶');
+        return;
+      }
       if (event.target.closest('[data-collab-view-toggle]')) {
         setView(p, p.dataset.collabView === 'directory' ? 'threads' : 'directory');
         return;

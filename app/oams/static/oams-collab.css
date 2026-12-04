@@ -97,11 +97,12 @@ body.collab-open .collab-panel { transform: none; opacity: 1; }
   z-index: 5;
   display: flex;
   align-items: center;
+  gap: 8px;
   height: 40px;
-  /* 容器本身不接点击，只有圆形按钮接，避免右上角出现看不见的点击块。 */
+  /* 容器本身不接点击，只有两个圆钮接，避免右上角出现看不见的点击块。 */
   pointer-events: none;
 }
-.collab-actions .collab-close-round {
+.collab-actions .collab-round-btn {
   pointer-events: auto;
   width: 40px;
   height: 40px;
@@ -111,8 +112,12 @@ body.collab-open .collab-panel { transform: none; opacity: 1; }
   color: var(--ink-2);
   box-shadow: 0 2px 8px rgba(15, 23, 42, .08);
 }
-.collab-actions .collab-close-round:hover { background: var(--subtle); color: var(--ink); }
-.collab-actions .collab-close-round svg { width: 18px; height: 18px; }
+.collab-actions .collab-round-btn:hover { background: var(--subtle); color: var(--ink); }
+.collab-actions .collab-round-btn svg { width: 18px; height: 18px; }
+/* 到顶 / 还原是同一个按钮的两态，换图标不换位置。 */
+.collab-actions .i-restore { display: none; }
+.collab-panel.is-tall .collab-actions .i-max { display: none; }
+.collab-panel.is-tall .collab-actions .i-restore { display: block; }
 
 /* --- 主体：左栏 + 右栏 --- */
 .collab-body { display: flex; flex: 1; min-height: 0; }
@@ -252,14 +257,14 @@ body.collab-open .collab-panel { transform: none; opacity: 1; }
 .collab-main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .collab-thread { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 /* 群头 52 高（规范 §7 协作室），也是整块面板唯一那条额头的右半。
-   右边内距 64 = 圆形关闭按钮 40 + 12 间隙 + 12，群名不会钻到按钮底下。 */
+   右边内距 100 = 两个 40 圆钮 + 8 间距 + 12 间隙，群名不会钻到按钮底下。 */
 .collab-thread-head {
   display: flex;
   align-items: center;
   gap: 8px;
   flex: none;
   height: 52px;
-  padding: 0 64px 0 20px;
+  padding: 0 100px 0 20px;
   border-bottom: 1px solid var(--line);
 }
 /* 没选会话时的空群头：只为了让那条下边线跨过右栏，不装任何内容。 */
@@ -579,7 +584,7 @@ body.collab-open .collab-panel { transform: none; opacity: 1; }
   .collab-back { display: inline-flex; }
   /* 单栏时左栏铺满整宽，右上角那两枚图标就压在搜索框上：把 96 让出来
      （84 图标 + 12 间隙）。宽屏不需要——那时图标落在右栏，左栏只有 264。 */
-  .collab-side-head { padding-right: 64px; }
+  .collab-side-head { padding-right: 100px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .collab-panel { transition: none; }
