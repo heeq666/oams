@@ -2,9 +2,9 @@ use super::session::{cookie, digest, private};
 use axum::{
     Form, Json,
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{Multipart, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::{Html, Redirect, Response},
+    response::{Html, IntoResponse, Redirect, Response},
 };
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use sqlx::PgPool;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+use subtle::ConstantTimeEq;
 
 // 一次查询内核对会话、有效岗位、授权和页面可见性，减少分步查询时状态变化的窗口。
 pub(super) const HUMAN_MEMBER: &str = "
@@ -65,7 +66,7 @@ pub(super) const GRANT_CONTEXT: &str = "
 const PAGE_COLUMNS: &str =
     "i.name, i.descriptor::text, m.member_id::text, rights.can_write, i.interface_id::text";
 const PUBLISHED_SCOPE: &str = "
-FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id)
+FROM oams.interfaces i JOIN oams.org_units o ON o.org_unit_id = i.org_unit_id
 CROSS JOIN member m
 CROSS JOIN LATERAL (SELECT (
     EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope)
@@ -87,21 +88,22 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
     };
     let query = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}, visible AS (
-            SELECT o.name AS department, i.name, o.org_unit_id::text AS org, i.interface_id::text AS page, 'active' AS status
+            SELECT o.name AS department, i.name, o.org_unit_id::text AS org, i.interface_id::text AS page, 'active' AS status,
+                   COALESCE(o.icon_key, 'files') AS icon
             {PUBLISHED_SCOPE}
         ), writable AS (
-            SELECT o.org_unit_id, o.name FROM oams.org_units o
+            SELECT o.org_unit_id, o.name, COALESCE(o.icon_key, 'files') AS icon FROM oams.org_units o
             WHERE o.status = 'active' AND EXISTS (SELECT 1 FROM report_writer)
               AND (EXISTS (SELECT 1 FROM company_admin) OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope))
         ), directory AS (
-            SELECT department, name, org, page, status FROM visible
+            SELECT department, name, org, page, status, icon FROM visible
             UNION ALL
-            SELECT w.name, i.name, w.org_unit_id::text, i.interface_id::text, i.status
+            SELECT w.name, i.name, w.org_unit_id::text, i.interface_id::text, i.status, w.icon
             FROM writable w JOIN oams.interfaces i USING (org_unit_id) CROSS JOIN member m
             WHERE i.status IN ('draft', 'pending') AND (i.created_by IS NULL OR i.created_by = m.member_id)
             UNION ALL
-            SELECT w.name, '新建页面', w.org_unit_id::text, '', 'new' FROM writable w
-        ) SELECT COALESCE((SELECT jsonb_agg(jsonb_build_array(department, name, org, page, status)
+            SELECT w.name, '新建页面', w.org_unit_id::text, '', 'new', w.icon FROM writable w
+        ) SELECT COALESCE((SELECT jsonb_agg(jsonb_build_array(department, name, org, page, status, icon)
                   ORDER BY department, status, name, page) FROM directory), '[]'::jsonb)::text FROM member"
     );
     let rows = match sqlx::query_scalar::<_, String>(&query)
@@ -113,7 +115,7 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
         Ok(None) => return private(Redirect::to("/login?next=/departments")),
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
-    type DirectoryRow = (String, String, String, String, String);
+    type DirectoryRow = (String, String, String, String, String, String);
     let Ok(rows) = serde_json::from_str::<Vec<DirectoryRow>>(&rows) else {
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
@@ -124,9 +126,9 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
         content.push_str("<p class=\"sub\">暂无可访问的发布页。</p>");
     } else {
         // 先按部门分组，再画成卡片：同一个部门下面的页面排在一起。
-        let mut order: Vec<String> = Vec::new();
+        let mut order: Vec<(String, String)> = Vec::new();
         let mut groups: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
-        for (department, name, org, page, status) in rows {
+        for (department, name, org, page, status, icon) in rows {
             let (path, state) = match status.as_str() {
                 "new" => (format!("/departments/{org}/new"), ""),
                 "draft" => (format!("/departments/{org}/{page}/draft"), "草稿"),
@@ -134,7 +136,7 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
                 _ => (format!("/departments/{org}/{page}"), ""),
             };
             if !groups.contains_key(&department) {
-                order.push(department.clone());
+                order.push((department.clone(), icon));
             }
             groups
                 .entry(department)
@@ -142,9 +144,10 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
                 .push((path, name, state.to_owned()));
         }
         content.push_str("<div class=\"dept-cards\">");
-        for department in order {
+        for (department, icon) in order {
             content.push_str(&format!(
-                "<section class=\"card\"><h2>{}</h2><div class=\"page-links\">",
+                "<section class=\"card\"><h2><svg class=\"rail-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">{}</svg> {}</h2><div class=\"page-links\">",
+                super::shell::icon_svg(&icon),
                 escape_text(&department)
             ));
             for (path, name, state) in groups.remove(&department).unwrap_or_default() {
@@ -1431,6 +1434,218 @@ pub(super) async fn api_attach_file(
     ))
 }
 
+/// 浏览器表单上传凭证：与 API 版共用同一张表和审计，只是身份来自会话 Cookie。
+pub(super) async fn browser_attach_file(
+    State(pool): State<PgPool>,
+    Path((org, page, entry)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    use sha2::Digest;
+    use tokio::io::AsyncWriteExt;
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login"));
+    };
+    if !canonical_uuid(&page) || !canonical_uuid(&entry) {
+        return private(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+SELECT m.member_id::text, i.org_unit_id::text, o.org_code, i.slug,
+       ((EXISTS (SELECT 1 FROM company_admin)
+         OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+        OR COALESCE((SELECT bool_or(a.can_write) FROM oams.interface_access a
+             WHERE a.owner_org_unit_id=i.org_unit_id AND a.slug=i.slug
+               AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)), false)),
+       EXISTS (SELECT 1 FROM oams.interface_entries e WHERE e.entry_id=$3::text::uuid
+               AND e.interface_id=i.interface_id AND e.status_entry='active'),
+       EXISTS (SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read'
+               GROUP BY resource HAVING NOT bool_or(effect='deny')),
+       EXISTS (SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit'
+               GROUP BY resource HAVING NOT bool_or(effect='deny'))
+FROM oams.interfaces i CROSS JOIN member m JOIN oams.org_units o USING (org_unit_id)
+WHERE i.interface_id=$2::text::uuid AND i.status='active'"
+    );
+    let access =
+        sqlx::query_as::<_, (String, String, String, String, bool, bool, bool, bool)>(&sql)
+            .bind(digest(token))
+            .bind(&page)
+            .bind(&entry)
+            .fetch_optional(&pool)
+            .await;
+    let (member, org_id, _org_code, _slug, can_write, has_entry, can_read, can_submit) =
+        match access {
+            Ok(Some(row)) => row,
+            Ok(None) => return private(StatusCode::NOT_FOUND),
+            Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+        };
+    if !can_write || !has_entry || !can_read || !can_submit {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let mut csrf_value = String::new();
+    let mut file = None;
+    while let Some(part) = match multipart.next_field().await {
+        Ok(part) => part,
+        Err(_) => return private(StatusCode::BAD_REQUEST),
+    } {
+        match part.name().unwrap_or_default() {
+            "csrf" => csrf_value = part.text().await.unwrap_or_default(),
+            "file" => {
+                let filename = part.file_name().unwrap_or_default().to_owned();
+                let bytes = match part.bytes().await {
+                    Ok(bytes) => bytes,
+                    Err(_) => return private(StatusCode::BAD_REQUEST),
+                };
+                if !filename.is_empty() && !bytes.is_empty() {
+                    file = Some((filename, bytes.to_vec()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let expected = csrf(token, b"oams:interface-form:v1");
+    if !bool::from(expected.as_bytes().ct_eq(csrf_value.as_bytes())) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let Some((filename, bytes)) = file else {
+        return private(Redirect::to(&format!(
+            "/departments/{org}/{page}?record={entry}&upload_error=empty"
+        )));
+    };
+    if bytes.len() > LIMIT {
+        return private(Redirect::to(&format!(
+            "/departments/{org}/{page}?record={entry}&upload_error=large"
+        )));
+    }
+    let Some(content_type) = sniff_type(&bytes) else {
+        return private(Redirect::to(&format!(
+            "/departments/{org}/{page}?record={entry}&upload_error=type"
+        )));
+    };
+    let filename = clean_name(&filename, content_type);
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let file_id = match sqlx::query_scalar::<_, String>("SELECT gen_random_uuid()::text")
+        .fetch_one(&pool)
+        .await
+    {
+        Ok(id) => id,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let directory = super::collab::upload_directory();
+    if tokio::fs::create_dir_all(&directory).await.is_err() {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let target = directory.join(&file_id);
+    let temp = directory.join(format!(".incoming-{file_id}"));
+    let stored = async {
+        let mut handle = tokio::fs::File::create(&temp).await?;
+        handle.write_all(&bytes).await?;
+        handle.flush().await?;
+        drop(handle);
+        tokio::fs::rename(&temp, &target).await?;
+        Ok::<_, std::io::Error>(())
+    }
+    .await;
+    if stored.is_err() {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let write = async {
+        sqlx::query("INSERT INTO oams.entry_files (file_id,entry_id,interface_id,org_unit_id,filename,content_type,byte_size,sha256,uploaded_by,uploaded_via) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5,$6,$7,$8,$9::text::uuid,'human')")
+            .bind(&file_id).bind(&entry).bind(&page).bind(&org_id)
+            .bind(&filename).bind(content_type).bind(bytes.len() as i32)
+            .bind(&sha256).bind(&member)
+            .execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO oams.workforce_audit_events(actor_member_id,event_type,subject_type,subject_id,reason,after_state) VALUES($1::uuid,'interface_entry.file_attached','interface_entry',$2::uuid,$3,$4)")
+            .bind(&member).bind(&entry)
+            .bind(format!("通过 本人 给一条记录挂了一份凭证「{filename}」"))
+            .bind(json!({"file_id":file_id,"filename":filename,"content_type":content_type,"byte_size":bytes.len(),"sha256":sha256}))
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(())
+    }
+    .await;
+    if write.is_err() {
+        let _ = tokio::fs::remove_file(&target).await;
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let _ = org;
+    private(Redirect::to(&format!(
+        "/departments/{org}/{page}?record={entry}&uploaded=1"
+    )))
+}
+
+/// 凭证下载：只发给此刻能看这一页的人；文件落在上传目录，库里只存编号。
+pub(super) async fn download_file(
+    State(pool): State<PgPool>,
+    Path(file): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if !canonical_uuid(&file) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+SELECT f.filename, f.content_type, i.slug, o.org_code
+FROM oams.entry_files f
+JOIN oams.interfaces i ON i.interface_id=f.interface_id
+JOIN oams.org_units o ON o.org_unit_id=i.org_unit_id
+CROSS JOIN member m
+CROSS JOIN LATERAL (SELECT (
+    EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope)
+) AS inside) scope
+WHERE f.file_id=$2::text::uuid AND f.status_entry='active'
+  AND i.status='active' AND o.status='active'
+  AND EXISTS (SELECT 1 FROM report_writer)
+  AND (scope.inside
+       OR EXISTS (SELECT 1 FROM oams.interface_access a WHERE a.owner_org_unit_id=i.org_unit_id
+                  AND a.slug=i.slug AND (a.can_read OR a.can_write)
+                  AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)))"
+    );
+    let found = sqlx::query_as::<_, (String, String, String, String)>(&sql)
+        .bind(digest(token))
+        .bind(&file)
+        .fetch_optional(&pool)
+        .await;
+    let (filename, content_type, _slug, _org) = match found {
+        Ok(Some(row)) => row,
+        Ok(None) => return private(StatusCode::NOT_FOUND),
+        Err(error) => {
+            eprintln!("Rust file access query failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let path = super::collab::upload_directory().join(&file);
+    let bytes = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(_) => return private(StatusCode::NOT_FOUND),
+    };
+    let encoded: String = url::form_urlencoded::byte_serialize(filename.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    let disposition = format!("inline; filename*=UTF-8''{encoded}");
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, content_type.as_str()),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                disposition.as_str(),
+            ),
+            (axum::http::header::CACHE_CONTROL, "private, max-age=300"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 const RECORD_SORTS: [(&str, &str); 3] = [
     ("reported_at_desc", "e.reported_at DESC, e.entry_id DESC"),
     ("reported_at_asc", "e.reported_at ASC, e.entry_id ASC"),
@@ -2211,6 +2426,8 @@ pub(super) async fn published(
             let context = RenderContext {
                 org: &org,
                 page: &page,
+                token,
+                can_write,
                 query: params.clone(),
                 path: &path,
                 tab: &tab,
@@ -2254,7 +2471,17 @@ pub(super) async fn published(
             } else {
                 modules
             };
-            let notice = if saved == "1" {
+            let uploaded = params.get("uploaded").map(String::as_str) == Some("1");
+            let upload_error = params.get("upload_error").map(String::as_str).unwrap_or("");
+            let notice = if uploaded {
+                "<p role=\"status\">凭证已上传</p>"
+            } else if upload_error == "large" {
+                "<p role=\"status\">凭证超过 8 MB，未上传</p>"
+            } else if upload_error == "type" {
+                "<p role=\"status\">只收 PNG/JPG/WebP 图片或 PDF</p>"
+            } else if upload_error == "empty" {
+                "<p role=\"status\">没有选择文件</p>"
+            } else if saved == "1" {
                 "<p role=\"status\">已保存 1 条记录</p>"
             } else if archived == "1" {
                 "<p role=\"status\">已打开当前发布版本</p>"
@@ -2552,6 +2779,8 @@ struct RenderContext<'a> {
     tab: &'a str,
     org: &'a str,
     page: &'a str,
+    token: &'a str,
+    can_write: bool,
     query: HashMap<String, String>,
     metrics: HashMap<&'a str, &'a PageMetric>,
     nav_counter: Cell<usize>,
@@ -2735,10 +2964,10 @@ fn render_modules(
                 render_board(params, &board, context)
             }
             "record_detail" if context.detail.is_some() => {
-                render_record_detail(params, context.detail.as_ref().unwrap())
+                render_record_detail(params, context.detail.as_ref().unwrap(), context)
             }
             "record_detail" if context.sample => {
-                render_record_detail(params, &DetailState::Empty)
+                render_record_detail(params, &DetailState::Empty, context)
             }
             "notice_rule" => {
                 // 同一页有几块提醒时按 key 取自己那一块；只有一块时不用给 key。
@@ -4556,10 +4785,12 @@ async fn load_board(
 /// 记录详情：选中一条就画它，没选就提示去列表点，整页还没记录时说人话。
 enum DetailState {
     Record {
+        entry_id: String,
         head: String,
         reporter: String,
         reported_at: String,
         facts: Vec<(String, String)>,
+        files: Vec<(String, String, String)>,
     },
     Pick,
     Empty,
@@ -4677,11 +4908,29 @@ async fn load_detail(
                     )
                 })
                 .collect();
+            let files: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT f.file_id::text, f.filename, f.content_type
+                 FROM oams.entry_files f
+                 JOIN oams.interface_entries e ON e.entry_id = f.entry_id
+                 WHERE f.entry_id = $1::text::uuid AND f.status_entry = 'active'
+                   AND e.status_entry = 'active'
+                   AND e.interface_id IN (SELECT v.interface_id FROM oams.interfaces v
+                       WHERE (v.org_unit_id, v.slug) = (SELECT w.org_unit_id, w.slug
+                           FROM oams.interfaces w WHERE w.interface_id = $2::text::uuid))
+                 ORDER BY f.uploaded_at, f.file_id",
+            )
+            .bind(wanted)
+            .bind(active_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
             return DetailState::Record {
+                entry_id: wanted.to_owned(),
                 head,
                 reporter,
                 reported_at,
                 facts,
+                files,
             };
         }
     }
@@ -4853,7 +5102,11 @@ fn render_board(params: &Value, board: &BoardData, context: &RenderContext<'_>) 
     html
 }
 
-fn render_record_detail(params: &Value, detail: &DetailState) -> String {
+fn render_record_detail(
+    params: &Value,
+    detail: &DetailState,
+    context: &RenderContext<'_>,
+) -> String {
     let mut html = String::from(
         "<section class=\"wh-m wh-display wh-record-detail\" data-type=\"record_detail\">",
     );
@@ -4865,10 +5118,12 @@ fn render_record_detail(params: &Value, detail: &DetailState) -> String {
     }
     match detail {
         DetailState::Record {
+            entry_id,
             head,
             reporter,
             reported_at,
             facts,
+            files,
         } => {
             html.push_str(&format!(
                 "<div class=\"wh-record-detail-head\"><span class=\"wh-record-title\">{}</span><span class=\"wh-record-meta\"><span class=\"wh-record-who\">{}</span><span class=\"wh-record-when\">{}</span></span></div><dl class=\"wh-record-facts\">",
@@ -4884,6 +5139,38 @@ fn render_record_detail(params: &Value, detail: &DetailState) -> String {
                 ));
             }
             html.push_str("</dl>");
+            html.push_str("<div class=\"files\">");
+            for (id, filename, content_type) in files {
+                let url = format!("/files/{id}");
+                if content_type.starts_with("image/") {
+                    html.push_str(&format!(
+                        "<a class=\"file-thumb\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"{}\" aria-label=\"打开凭证 {}\"><img src=\"{}\" alt=\"{}\" loading=\"lazy\"></a>",
+                        escape_text(&url),
+                        escape_text(filename),
+                        escape_text(filename),
+                        escape_text(&url),
+                        escape_text(filename)
+                    ));
+                } else {
+                    html.push_str(&format!(
+                        "<a class=\"file-chip\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\"><span>{}</span></a>",
+                        escape_text(&url),
+                        escape_text(filename)
+                    ));
+                }
+            }
+            if context.can_write && !context.token.is_empty() {
+                let action = format!(
+                    "/departments/{}/{}/entries/{}/files",
+                    context.org, context.page, entry_id
+                );
+                html.push_str(&format!(
+                    "<form method=\"post\" action=\"{}\" enctype=\"multipart/form-data\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label class=\"file-add\">上传凭证<input type=\"file\" name=\"file\" accept=\"image/png,image/jpeg,image/webp,application/pdf\" required hidden onchange=\"if(this.files.length)this.form.submit()\"></label></form>",
+                    escape_text(&action),
+                    csrf(context.token, b"oams:interface-form:v1")
+                ));
+            }
+            html.push_str("</div>");
         }
         DetailState::Empty => {
             html.push_str("<p class=\"wh-empty\">这一页还没有记录。</p>");
@@ -6963,18 +7250,22 @@ mod tests {
         let html = super::render_record_detail(
             &json!({"title": "记录详情"}),
             &DetailState::Record {
+                entry_id: "e-1".into(),
                 head: "看板甲".into(),
                 reporter: "示例管理员".into(),
                 reported_at: "12-01 09:30".into(),
                 facts: vec![("负责".into(), "—".into())],
+                files: Vec::new(),
             },
+            &RenderContext::default(),
         );
         assert!(html.contains("看板甲") && html.contains("<dd>—</dd>"));
         assert!(
-            super::render_record_detail(&json!({}), &DetailState::Empty).contains("还没有记录")
+            super::render_record_detail(&json!({}), &DetailState::Empty, &RenderContext::default())
+                .contains("还没有记录")
         );
         assert!(
-            super::render_record_detail(&json!({}), &DetailState::Pick)
+            super::render_record_detail(&json!({}), &DetailState::Pick, &RenderContext::default())
                 .contains("从列表点一条记录")
         );
     }

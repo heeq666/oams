@@ -17,6 +17,24 @@ const MEMBER_FORM: &[u8] = b"oams:member-form:v1";
 const GRANT_FORM: &[u8] = b"oams:grant-form:v1";
 const ORG_FORM: &[u8] = b"oams:org-form:v1";
 const APP_FORM: &[u8] = b"oams:apps-form:v1";
+const ORG_ICON_FORM: &[u8] = b"oams:org-icon-form:v1";
+
+const ICON_CHOICES: &[(&str, &str)] = &[
+    ("files", "文件"),
+    ("briefcase", "公文包"),
+    ("wallet", "财务"),
+    ("monitor", "信息"),
+    ("users", "人事"),
+    ("user-round", "个人"),
+    ("megaphone", "市场"),
+    ("shield-check", "法务"),
+    ("list-checks", "清单"),
+    ("sliders-horizontal", "设置"),
+    ("history", "历史"),
+    ("clipboard-list", "记录"),
+    ("clipboard-check", "审核"),
+    ("gauge", "仪表"),
+];
 
 /// 当前会话的成员与它有的权限（allow 减去 deny，按资源+动作）。
 pub(super) struct Admin {
@@ -1126,14 +1144,14 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
     if !admin.can("workforce.org_units", "manage") {
         return denied("新建部门需要 workforce.org_units/manage 权限。");
     }
-    let orgs: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT org_unit_id::text, org_code, name, unit_type FROM oams.org_units WHERE status = 'active' ORDER BY unit_type DESC, org_code",
+    let orgs: Vec<(String, String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT org_unit_id::text, org_code, name, unit_type, icon_key FROM oams.org_units WHERE status = 'active' ORDER BY unit_type DESC, org_code",
     )
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
     let mut options = String::new();
-    for (id, code, name, _) in &orgs {
+    for (id, code, name, _, _) in &orgs {
         options.push_str(&format!(
             "<option value=\"{}\">{} · {}</option>",
             escape_text(id),
@@ -1142,20 +1160,21 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
         ));
     }
     let mut rows = String::new();
-    for (_, code, name, kind) in &orgs {
+    for (id, code, name, kind, _) in &orgs {
         let label = if kind == "company" {
             "公司"
         } else {
             "部门"
         };
         rows.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{label}</td></tr>",
+            "<tr><td>{}</td><td>{}</td><td>{label}</td><td><a class=\"link\" href=\"/setup/icons/{}\">换图标</a></td></tr>",
             escape_text(code),
-            escape_text(name)
+            escape_text(name),
+            escape_text(id)
         ));
     }
     let content = format!(
-        "<h1>组织</h1><p class=\"sub\">新建部门后，再到「成员」「岗位」里安排人。</p><form method=\"post\" action=\"/setup/org-units\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建部门</h2><label>部门编号<input name=\"org_code\" maxlength=\"40\" required></label><label>名称<input name=\"name\" maxlength=\"80\" required></label><label>上级<select name=\"parent_org_unit_id\"><option value=\"\">（无）</option>{options}</select></label><label>类型<select name=\"unit_type\"><option value=\"department\">部门</option><option value=\"team\">小组</option></select></label><button type=\"submit\">新建</button></form><table class=\"wh-table\"><thead><tr><th>编号</th><th>名称</th><th>类型</th></tr></thead><tbody>{rows}</tbody></table>",
+        "<h1>组织</h1><p class=\"sub\">新建部门后，再到「成员」「岗位」里安排人。</p><form method=\"post\" action=\"/setup/org-units\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建部门</h2><label>部门编号<input name=\"org_code\" maxlength=\"40\" required></label><label>名称<input name=\"name\" maxlength=\"80\" required></label><label>上级<select name=\"parent_org_unit_id\"><option value=\"\">（无）</option>{options}</select></label><label>类型<select name=\"unit_type\"><option value=\"department\">部门</option><option value=\"team\">小组</option></select></label><button type=\"submit\">新建</button></form><table class=\"wh-table\"><thead><tr><th>编号</th><th>名称</th><th>类型</th><th>图标</th></tr></thead><tbody>{rows}</tbody></table>",
         csrf(token, ORG_FORM)
     );
     let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
@@ -1167,6 +1186,104 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
         &content,
         &caps,
     )))
+}
+
+pub(super) async fn org_icon_page(
+    State(pool): State<PgPool>,
+    axum::extract::Path(org): axum::extract::Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = super::session::cookie(&headers) else {
+        return login_redirect("/setup");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/setup");
+    };
+    if !admin.can("workforce.org_units", "manage") {
+        return denied("换图标需要 workforce.org_units/manage 权限。");
+    }
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT name, icon_key FROM oams.org_units WHERE org_unit_id=$1::text::uuid AND status='active'",
+    )
+    .bind(&org)
+    .fetch_optional(&pool)
+    .await
+    .unwrap_or(None);
+    let Some((name, current)) = row else {
+        return private(StatusCode::NOT_FOUND);
+    };
+    let current = current.unwrap_or_else(|| "files".to_owned());
+    let mut cells = String::new();
+    for (key, label) in ICON_CHOICES {
+        let class = if *key == current {
+            "icon-cell on"
+        } else {
+            "icon-cell"
+        };
+        cells.push_str(&format!(
+            "<form method=\"post\" action=\"/setup/icons/{org}\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"icon\" value=\"{key}\"><button type=\"submit\" class=\"{class}\" title=\"{label}\" aria-label=\"{label}\"{}><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">{}</svg></button></form>",
+            csrf(token, ORG_ICON_FORM),
+            if *key == current { " aria-pressed=\"true\"" } else { "" },
+            super::shell::icon_svg(key)
+        ));
+    }
+    let content = format!(
+        "<div class=\"pagehead\"><div><h1>换图标 · {}</h1><p class=\"sub\">图标显示在「部门页面」的分组上，也用于区分各部门。</p></div><a class=\"btn\" href=\"/setup\">返回组织</a></div><div class=\"card\"><div class=\"icon-groups\">{cells}</div></div>",
+        escape_text(&name)
+    );
+    let caps = super::shell::Caps::from_grants(admin.company, &admin.granted);
+    private(Html(super::shell::page_caps(
+        "换图标",
+        &super::shell::rails("/setup"),
+        &super::shell::org_tabs("/setup"),
+        &[],
+        &content,
+        &caps,
+    )))
+}
+
+pub(super) async fn org_icon_save(
+    State(pool): State<PgPool>,
+    axum::extract::Path(org): axum::extract::Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some(token) = super::session::cookie(&headers) else {
+        return login_redirect("/setup");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/setup");
+    };
+    if !admin.can("workforce.org_units", "manage") {
+        return denied("换图标需要 workforce.org_units/manage 权限。");
+    }
+    if form_value(&pairs, "csrf") != csrf(token, ORG_ICON_FORM) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let icon = form_value(&pairs, "icon");
+    if !ICON_CHOICES.iter().any(|(key, _)| *key == icon) {
+        return private(Redirect::to(&format!("/setup/icons/{org}?error=icon")));
+    }
+    let updated = sqlx::query("UPDATE oams.org_units SET icon_key=$2 WHERE org_unit_id=$1::text::uuid AND status='active'")
+        .bind(&org)
+        .bind(icon)
+        .execute(&pool)
+        .await
+        .map(|done| done.rows_affected())
+        .unwrap_or(0);
+    if updated == 0 {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let _ = sqlx::query(
+        "INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason) VALUES ($1::text::uuid, 'org_unit.icon_changed', 'org_unit', $2::text::uuid, $3)",
+    )
+    .bind(&admin.member)
+    .bind(&org)
+    .bind(format!("把部门图标换成了「{icon}」"))
+    .execute(&pool)
+    .await;
+    private(Redirect::to("/setup?saved=icon"))
 }
 
 pub(super) async fn org_create(
@@ -1244,7 +1361,7 @@ pub(super) async fn app_status(
     };
     let reason = form_value(&pairs, "reason");
     if reason.is_empty() {
-        return private(Redirect::to("/admin/grants?app_error=reason"));
+        return private(Redirect::to("/apps?app_error=reason"));
     }
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
@@ -1303,7 +1420,7 @@ pub(super) async fn app_status(
     .execute(&mut *tx)
     .await;
     let _ = tx.commit().await;
-    private(Redirect::to("/admin/grants?app_changed=1"))
+    private(Redirect::to("/apps?app_changed=1"))
 }
 
 pub(super) async fn settings(State(pool): State<PgPool>, headers: HeaderMap) -> Response {

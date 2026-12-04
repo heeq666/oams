@@ -869,6 +869,145 @@ async fn read_messages(
     }
 }
 
+const COLLAB_COMPOSER_SCRIPT: &str = r#"<script>
+(function () {
+  if (window.__oamsCollabComposer) return;
+  window.__oamsCollabComposer = true;
+  function formOf(el) { return el && el.closest ? el.closest('.collab-composer') : null; }
+  function newId() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    var b = new Uint8Array(16);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
+    else for (var i = 0; i < 16; i += 1) b[i] = Math.floor(Math.random() * 256);
+    b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+    var h = '';
+    for (var j = 0; j < 16; j += 1) h += ('0' + b[j].toString(16)).slice(-2);
+    return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
+  }
+  document.addEventListener('change', function (evt) {
+    var input = evt.target;
+    if (!input || !input.matches || !input.matches('.collab-composer input[type=file][name=image]')) return;
+    var file = input.files && input.files[0];
+    input.form.elements.body.required = !file;
+    var label = input.closest('.collab-composer-image').querySelector('.collab-image-name');
+    if (label) label.textContent = file ? file.name : '';
+  });
+  document.addEventListener('htmx:configRequest', function (evt) {
+    var form = formOf(evt.detail.elt);
+    var input = form && form.querySelector('input[name=client_msg_id]');
+    if (!input) return;
+    if (!input.value) input.value = newId();
+    evt.detail.parameters.client_msg_id = input.value;
+  });
+  function fail(evt) {
+    var detail = evt.detail || {};
+    var form = formOf(detail.elt || (detail.requestConfig && detail.requestConfig.elt));
+    if (!form) return;
+    var buttons = form.querySelectorAll('button[disabled]');
+    for (var i = 0; i < buttons.length; i += 1) buttons[i].disabled = false;
+    var box = form.querySelector('textarea[name=body]');
+    var host = document.getElementById('collab-msgs');
+    var tpl = document.getElementById('collab-failed-tpl');
+    if (!box || !host || !tpl) return;
+    var text = box.value.trim();
+    if (!text) return;
+    var input = form.querySelector('input[name=client_msg_id]');
+    var node = tpl.content.firstElementChild.cloneNode(true);
+    node.setAttribute('data-client-msg-id', input ? input.value : '');
+    node.querySelector('[data-failed-body]').textContent = text;
+    var status = detail.xhr && detail.xhr.status;
+    node.querySelector('[data-failed-because]').textContent = evt.type === 'htmx:sendError' ? '网络没连上' : (status ? '没发出去（' + status + '）' : '没发出去');
+    node.querySelector('[data-resend]').addEventListener('click', function () {
+      var current = document.querySelector('#collab-main .collab-composer');
+      if (!current) return;
+      var target = current.querySelector('textarea[name=body]');
+      var id = current.querySelector('input[name=client_msg_id]');
+      target.value = node.querySelector('[data-failed-body]').textContent;
+      if (id) id.value = node.getAttribute('data-client-msg-id') || '';
+      node.remove();
+      if (current.requestSubmit) current.requestSubmit(); else current.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true}));
+    });
+    host.appendChild(node);
+    host.scrollTop = host.scrollHeight;
+    box.value = ''; box.style.height = '';
+  }
+  document.addEventListener('htmx:sendError', fail);
+  document.addEventListener('htmx:responseError', fail);
+
+  var start = -1, chosen = 0;
+  function pop() { return document.querySelector('#collab-main .collab-mention-pop'); }
+  function box() { return document.querySelector('#collab-main .collab-composer textarea[name=body]'); }
+  function people() {
+    var seen = {}, out = [];
+    document.querySelectorAll('#collab-msgs .collab-msg-name').forEach(function (el) {
+      var name = (el.textContent || '').trim();
+      if (name && name !== '系统' && name !== '没有发出去' && !seen[name]) { seen[name] = 1; out.push(name); }
+    });
+    return out;
+  }
+  function hide() { var p = pop(); if (p) { p.hidden = true; p.innerHTML = ''; } start = -1; chosen = 0; }
+  function show(at, query) {
+    var p = pop();
+    if (!p) return;
+    var rows = people().filter(function (name) { return !query || name.toLowerCase().indexOf(query.toLowerCase()) >= 0; });
+    if (!rows.length) { hide(); return; }
+    if (chosen >= rows.length) chosen = 0;
+    p.innerHTML = '';
+    rows.forEach(function (name, index) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'collab-mention-item' + (index === chosen ? ' on' : '');
+      b.setAttribute('role', 'option'); b.setAttribute('aria-selected', index === chosen ? 'true' : 'false');
+      b.setAttribute('data-name', name); b.textContent = '@' + name;
+      p.appendChild(b);
+    });
+    p.hidden = false; start = at;
+  }
+  function pick(name) {
+    var el = box(); if (!el || start < 0) return;
+    var caret = el.selectionStart, text = el.value;
+    el.value = text.slice(0, start) + '@' + name + ' ' + text.slice(caret);
+    var pos = start + name.length + 2;
+    el.setSelectionRange(pos, pos); hide(); el.focus();
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  document.addEventListener('input', function (evt) {
+    var el = evt.target;
+    if (!el || !el.matches || !el.matches('#collab-main .collab-composer textarea[name=body]')) return;
+    var caret = el.selectionStart; if (caret === null) return;
+    var before = el.value.slice(0, caret), at = before.lastIndexOf('@');
+    if (at < 0 || (at > 0 && !/\s/.test(before.charAt(at - 1)))) { hide(); return; }
+    var query = before.slice(at + 1);
+    if (/[\s@]/.test(query) || query.length > 20) { hide(); return; }
+    show(at, query);
+  });
+  document.addEventListener('keydown', function (evt) {
+    var p = pop();
+    if (!p || p.hidden) return;
+    var el = evt.target;
+    if (!el || !el.matches || !el.matches('#collab-main .collab-composer textarea[name=body]')) return;
+    var items = p.querySelectorAll('.collab-mention-item');
+    if (!items.length) return;
+    if (evt.key === 'ArrowDown' || evt.key === 'ArrowUp') {
+      chosen = (chosen + (evt.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      for (var i = 0; i < items.length; i += 1) {
+        items[i].classList.toggle('on', i === chosen);
+        items[i].setAttribute('aria-selected', i === chosen ? 'true' : 'false');
+      }
+      evt.preventDefault(); return;
+    }
+    if (evt.key === 'Enter' || evt.key === 'Tab') {
+      evt.preventDefault(); pick(items[chosen].getAttribute('data-name')); return;
+    }
+    if (evt.key === 'Escape') { evt.preventDefault(); hide(); }
+  });
+  document.addEventListener('mousedown', function (evt) {
+    var item = evt.target.closest && evt.target.closest('.collab-mention-item');
+    if (!item) return;
+    evt.preventDefault(); pick(item.getAttribute('data-name'));
+  });
+})();
+</script>"#;
+
 fn render_thread(
     thread: &str,
     token: &str,
@@ -930,7 +1069,10 @@ fn render_thread(
     }
     let csrf = csrf(token, b"oams:collab-form:v1");
     let mut composer = String::new();
-    composer.push_str(&format!("<form class=\"collab-composer\" method=\"post\" action=\"/collab/threads/{thread}{panel_q}\" hx-post=\"/collab/threads/{thread}{panel_q}\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"collab-composer-box\"><textarea name=\"body\" rows=\"1\" maxlength=\"4000\" required placeholder=\"说点什么\" aria-label=\"发言\"></textarea><button type=\"submit\" class=\"collab-send\" aria-label=\"发送\" title=\"发送\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m5 12 7-7 7 7\"></path><path d=\"M12 19V5\"></path></svg></button></div><div class=\"collab-composer-image\"><label class=\"collab-image-pick\" title=\"添加图片\"><input type=\"file\" name=\"image\" accept=\"image/png,image/jpeg,image/webp\"><span>图片</span></label></div></form>"));
+    composer.push_str(&format!(
+        "<form class=\"collab-composer\" method=\"post\" action=\"/collab/threads/{thread}{panel_q}\" hx-post=\"/collab/threads/{thread}{panel_q}\" hx-target=\"#collab-main\" hx-swap=\"innerHTML\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><input type=\"hidden\" name=\"client_msg_id\" value=\"\"><div class=\"collab-composer-box\"><textarea name=\"body\" rows=\"1\" maxlength=\"4000\" required placeholder=\"说点什么；输入 @ 可以提醒同事\" aria-label=\"发言\"></textarea><button type=\"submit\" class=\"collab-send\" aria-label=\"发送\" title=\"发送\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m5 12 7-7 7 7\"></path><path d=\"M12 19V5\"></path></svg></button></div><div class=\"collab-mention-pop\" role=\"listbox\" aria-label=\"选择要提醒的人\" hidden></div><div class=\"collab-composer-image\"><label class=\"collab-image-pick\" title=\"添加图片\"><input type=\"file\" name=\"image\" accept=\"image/png,image/jpeg,image/webp\"><span>图片</span></label><span class=\"collab-image-name\" aria-live=\"polite\"></span></div><p class=\"collab-composer-hint\">输入 @ 提醒同事；图片上限 5 MB</p></form><template id=\"collab-failed-tpl\"><article class=\"collab-msg collab-msg-failed\"><div class=\"collab-msg-body\"><div class=\"collab-msg-meta\"><span class=\"collab-msg-name\">没有发出去</span></div><p class=\"collab-msg-text\" data-failed-body></p><p class=\"meta\" data-failed-because></p><button type=\"button\" class=\"collab-icon-btn\" data-resend>重发</button></div></article></template>"
+    ));
+    composer.push_str(COLLAB_COMPOSER_SCRIPT);
     let kind_label = escape_text(info["kind_label"].as_str().unwrap_or("会话"));
     let subtitle = if info["kind"].as_str() == Some("dm") {
         String::new()

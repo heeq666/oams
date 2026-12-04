@@ -149,6 +149,10 @@ const NAV_SECTIONS: [(&str, &str, &str); 4] = [
 ];
 
 /// 左栏图标：与 Python 的 `_rail_icons.html` 同一份 Lucide 线条。
+pub fn icon_svg(key: &str) -> &'static str {
+    rail_icon(key)
+}
+
 fn rail_icon(key: &str) -> &'static str {
     match key {
         "files" => {

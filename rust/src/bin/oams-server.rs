@@ -321,6 +321,10 @@ fn router(pool: PgPool) -> Router {
             axum::routing::post(admin::invitation_revoke),
         )
         .route("/setup", get(admin::setup_page))
+        .route(
+            "/setup/icons/{org}",
+            get(admin::org_icon_page).post(admin::org_icon_save),
+        )
         .route("/setup/org-units", axum::routing::post(admin::org_create))
         .route(
             "/admin/members/{member_id}/token",
@@ -447,6 +451,12 @@ fn router(pool: PgPool) -> Router {
             "/departments/{org}/{page}",
             get(pages::published).post(pages::submit),
         )
+        .route(
+            "/departments/{org}/{page}/entries/{entry}/files",
+            axum::routing::post(pages::browser_attach_file)
+                .layer(axum::extract::DefaultBodyLimit::max(11 * 1024 * 1024)),
+        )
+        .route("/files/{file}", get(pages::download_file))
         .route(
             "/departments/{org}/{page}/submit-review",
             axum::routing::post(reviews::submit_review),

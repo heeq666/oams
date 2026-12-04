@@ -817,6 +817,8 @@ pub(super) struct AppsView {
     disconnected: Option<String>,
     #[serde(default)]
     invalid_code: bool,
+    app_changed: Option<String>,
+    app_error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -891,13 +893,56 @@ pub(super) async fn apps_page(
         })
         .collect::<Vec<_>>()
         .join("");
-    let notice = match (&view.disconnected, view.invalid_code) {
-        (Some(count), _) if count != "0" => {
-            format!("<p role=\"status\">已断开，相关授权同时失效（{count} 项）。</p>")
+    let management = if caps.company {
+        let admin_token = csrf(token, b"oams:apps-form:v1");
+        let apps: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT app_id::text, name, status FROM oams.connected_apps ORDER BY name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default();
+        let mut rows = String::new();
+        for (id, name, status) in &apps {
+            let active = status == "active";
+            let action = if active { "disabled" } else { "active" };
+            let button = if active { "停用" } else { "启用" };
+            let placeholder = if active {
+                "填写停用理由"
+            } else {
+                "填写启用理由"
+            };
+            rows.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td><form method=\"post\" action=\"/settings/apps/{}/status\" class=\"form-row\"><input type=\"hidden\" name=\"csrf\" value=\"{admin_token}\"><input type=\"hidden\" name=\"status\" value=\"{action}\"><input name=\"reason\" maxlength=\"300\" required placeholder=\"{placeholder}\"><button type=\"submit\">{button}</button></form></td></tr>",
+                escape_text(name),
+                if active { "启用中" } else { "已停用" },
+                escape_text(id)
+            ));
         }
-        (Some(_), _) => "<p role=\"status\">已断开，相关授权同时失效。</p>".to_owned(),
-        (None, true) => "<p role=\"alert\">请输入 AI 返回的六位数字连接码。</p>".to_owned(),
-        (None, false) => String::new(),
+        format!(
+            "<h2>应用管理（{} 个）</h2><p class=\"sub\">停用会立刻吊销这个应用换出去的票；启用后需要重新连接。</p><table class=\"wh-table\"><thead><tr><th>应用</th><th>状态</th><th>操作</th></tr></thead><tbody>{}</tbody></table>",
+            apps.len(),
+            if rows.is_empty() {
+                "<tr><td colspan=\"3\">还没有连接过应用。</td></tr>".to_owned()
+            } else {
+                rows
+            }
+        )
+    } else {
+        String::new()
+    };
+    let notice = if view.app_changed.is_some() {
+        "<p role=\"status\">应用状态已更新。</p>".to_owned()
+    } else if view.app_error.is_some() {
+        "<p role=\"alert\">停用或启用应用要写一句理由。</p>".to_owned()
+    } else {
+        match (&view.disconnected, view.invalid_code) {
+            (Some(count), _) if count != "0" => {
+                format!("<p role=\"status\">已断开，相关授权同时失效（{count} 项）。</p>")
+            }
+            (Some(_), _) => "<p role=\"status\">已断开，相关授权同时失效。</p>".to_owned(),
+            (None, true) => "<p role=\"alert\">请输入 AI 返回的六位数字连接码。</p>".to_owned(),
+            (None, false) => String::new(),
+        }
     };
     private(Html(super::shell::upgrade_caps(
         &format!(
@@ -910,14 +955,15 @@ pub(super) async fn apps_page(
          <input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">\
          <label>连接码<input name=\"code\" inputmode=\"numeric\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" required></label>\
          <button class=\"wh-btn\" type=\"submit\">核对授权</button></form>{notice}</section>\
-         <h2>我的授权（{} 项）</h2>{}</main></html>",
+         <h2>我的授权（{} 项）</h2>{}{}</main></html>",
             escape_text(&prompt),
             rows.len(),
             if cards.is_empty() {
                 "<p class=\"meta\">当前没有应用代表成员执行操作。</p>".to_owned()
             } else {
                 cards
-            }
+            },
+            management
         ),
         "连接 AI",
         "/apps",

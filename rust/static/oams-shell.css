@@ -1236,3 +1236,7 @@ main.page-body form.card:not(:has(.form-row)) > .sub { flex-basis: 100%; margin:
 main.page-body form.card:not(:has(.form-row)) > label { margin: 0; }
 main.page-body .card form button[type="submit"] { margin-top: 0; }
 main.page-body .card > h2 { margin-top: 0; }
+
+/* 看板卡片上的最近汇报与阻塞说明：一行一句，不给整卡加边框。 */
+.wh-board-card-note { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.wh-board-card-time { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }

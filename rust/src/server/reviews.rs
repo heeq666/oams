@@ -51,17 +51,23 @@ const REVIEW_TARGET: &str = "
 const REVIEW_QUEUE: &str = "
 , awaiting AS (
 SELECT i.interface_id::text AS id, i.name, o.name AS department, i.review_stage, i.updated_at,
+       i.version_no, i.descriptor::text AS definition,
+       COALESCE(base.descriptor, live.descriptor)::text AS reference,
        p.admin OR (i.review_stage = 'company' AND p.company)
           OR (i.review_stage = 'department' AND p.department
               AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)) AS actionable
 FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id)
 CROSS JOIN powers p
+LEFT JOIN oams.interfaces base ON base.interface_id = i.based_on
+LEFT JOIN oams.interfaces live ON live.org_unit_id = i.org_unit_id AND live.slug = i.slug
+     AND live.status = 'active'
 WHERE i.status = 'pending' AND (p.department OR p.company) AND
       (p.admin OR p.company OR (i.review_stage = 'department' AND p.department
                               AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))
 )
 SELECT p.department OR p.company, COALESCE((
-    SELECT jsonb_agg(jsonb_build_array(id, name, department, review_stage, actionable)
+    SELECT jsonb_agg(jsonb_build_array(id, name, department, review_stage, actionable,
+        version_no, definition, COALESCE(reference, ''))
       ORDER BY actionable DESC, (review_stage = 'company') DESC, updated_at, id)
     FROM awaiting
 ), '[]'::jsonb)::text FROM powers p CROSS JOIN member";
@@ -82,18 +88,27 @@ pub(super) async fn queue(State(pool): State<PgPool>, headers: HeaderMap) -> Res
         Ok(None) => return private(Redirect::to("/login?next=/reviews")),
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
-    type ReviewRow = (String, String, String, String, bool);
+    type ReviewRow = (String, String, String, String, bool, i32, String, String);
     let Ok(rows) = serde_json::from_str::<Vec<ReviewRow>>(&rows) else {
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let mut html = String::from(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>待审核 · OAMS</title><main><h1>待审核</h1>",
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>待审核 · OAMS</title><style>\
+.review-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}\
+.review-card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin:0}\
+.review-card h2{font-size:15px;margin:0 0 4px}\
+.review-meta{color:var(--muted);font-size:12px;margin:0 0 10px}\
+.review-thumb{width:100%;height:190px;border:1px solid var(--line);border-radius:12px;background:var(--subtle);overflow:hidden;position:relative;display:block;margin:8px 0}\
+.review-thumb iframe{width:1200px;height:760px;border:0;transform:scale(.3);transform-origin:top left;pointer-events:none}\
+.review-diff{font-size:13px;margin:8px 0}\
+.review-actions{display:flex;gap:8px;align-items:center;margin-top:10px}\
+</style><main><h1>待审核</h1><p class=\"sub\">先看缩略图和改动摘要，再打开整页做决定。</p>",
     );
     if rows.is_empty() {
-        html.push_str("<p>暂无待审核页面</p>");
+        html.push_str("<p class=\"empty\">暂无待审核页面</p>");
     } else {
-        html.push_str("<ul>");
-        for (id, name, department, stage, actionable) in rows {
+        html.push_str("<div class=\"review-grid\">");
+        for (id, name, department, stage, actionable, version, definition, reference) in rows {
             let name = super::pages::escape_text(&name);
             let department = super::pages::escape_text(&department);
             let stage = if stage == "company" {
@@ -101,17 +116,44 @@ pub(super) async fn queue(State(pool): State<PgPool>, headers: HeaderMap) -> Res
             } else {
                 "部门初审"
             };
-            let access = if actionable { "可审核" } else { "仅查看" };
-            let label = if actionable {
+            let summary = if reference.is_empty() {
+                "首版：没有可对比的在线版本，请按整页审核".to_owned()
+            } else {
+                match (
+                    serde_json::from_str::<serde_json::Value>(&reference),
+                    serde_json::from_str::<serde_json::Value>(&definition),
+                ) {
+                    (Ok(old), Ok(new)) => {
+                        oams_descriptor::review::summarize_revision(&old, &new).headline()
+                    }
+                    _ => "改动对比读不出来，请打开整页预览".to_owned(),
+                }
+            };
+            let heading = if actionable {
                 format!("<a href=\"/reviews/{id}/preview\">{name}</a>")
             } else {
                 format!("<strong>{name}</strong>")
             };
+            let thumb = if actionable {
+                format!(
+                    "<a class=\"review-thumb\" href=\"/reviews/{id}/preview\" aria-label=\"打开整页预览\"><iframe src=\"/reviews/{id}/preview\" title=\"{name} 预览\" loading=\"lazy\" tabindex=\"-1\"></iframe></a>"
+                )
+            } else {
+                String::new()
+            };
+            let action = if actionable {
+                format!(
+                    "<div class=\"review-actions\"><a class=\"btn\" href=\"/reviews/{id}/preview\">打开预览并审核 →</a></div>"
+                )
+            } else {
+                "<div class=\"review-actions\"><span class=\"meta\">只读：不在你的审核范围</span></div>".to_owned()
+            };
             html.push_str(&format!(
-                "<li data-page=\"{id}\">{label} · {department} · {stage} · {access}</li>"
+                "<section class=\"review-card\" data-page=\"{id}\"><h2>{heading}</h2><p class=\"review-meta\">{department} · {stage} · 第 {version} 版</p>{thumb}<p class=\"review-diff\">{}</p>{action}</section>",
+                super::pages::escape_text(&summary)
             ));
         }
-        html.push_str("</ul>");
+        html.push_str("</div>");
     }
     html.push_str("</main></html>");
     private(Html(super::shell::upgrade_caps(
