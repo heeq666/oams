@@ -7,6 +7,8 @@ use std::{env, net::SocketAddr, process::ExitCode, time::Duration};
 mod activities;
 #[path = "../server/admin.rs"]
 mod admin;
+#[path = "../server/api_admin.rs"]
+mod api_admin;
 #[path = "../server/apps.rs"]
 mod apps;
 #[path = "../server/board.rs"]
@@ -175,13 +177,40 @@ fn router(pool: PgPool) -> Router {
         .route("/v1/pages", get(pages::api_department_pages))
         .route("/v1/me", get(pages::api_me))
         .route("/v1/work-items", get(work_items::list))
-        .route("/v1/members", get(admin::api_members))
+        .route(
+            "/v1/members",
+            get(admin::api_members).post(api_admin::create_member),
+        )
         .route("/v1/audit-events", get(admin::api_audit_events))
-        .route("/v1/positions", get(admin::api_positions))
-        .route("/v1/assignments", get(admin::api_assignments))
-        .route("/v1/grants", get(admin::api_grants))
-        .route("/v1/org-units", get(admin::api_org_units))
+        .route(
+            "/v1/positions",
+            get(admin::api_positions).post(api_admin::create_position),
+        )
+        .route(
+            "/v1/assignments",
+            get(admin::api_assignments).post(api_admin::create_assignment),
+        )
+        .route(
+            "/v1/grants",
+            get(admin::api_grants).post(api_admin::create_grant),
+        )
+        .route(
+            "/v1/grants/{grant_id}/revoke",
+            axum::routing::post(api_admin::revoke_grant),
+        )
+        .route(
+            "/v1/org-units",
+            get(admin::api_org_units).post(api_admin::create_org_unit),
+        )
         .route("/v1/apps", get(admin::api_apps))
+        .route(
+            "/v1/apps/{app_id}/status",
+            axum::routing::post(api_admin::app_status),
+        )
+        .route(
+            "/v1/work-items/{work_item_id}",
+            axum::routing::patch(api_admin::update_work_item),
+        )
         .route(
             "/v1/members/{member_id}/status",
             axum::routing::patch(admin::api_member_status),
