@@ -299,6 +299,10 @@ fn router(pool: PgPool) -> Router {
             axum::routing::post(pages::entry_link),
         )
         .route(
+            "/departments/{org}/{page}/entries/{entry}/edit",
+            get(pages::entry_edit_form).post(pages::entry_edit_submit),
+        )
+        .route(
             "/v1/interfaces/{id}/entries/{entry}/files",
             axum::routing::post(pages::api_attach_file)
                 .layer(axum::extract::DefaultBodyLimit::max(11 * 1024 * 1024)),

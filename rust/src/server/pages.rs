@@ -1184,6 +1184,404 @@ pub(super) async fn entry_transition(
     }
 }
 
+const ENTRY_EDIT_PURPOSE: &[u8] = b"oams:entry-edit:v1";
+
+struct EditTarget {
+    member: String,
+    descriptor: Value,
+    revision: i32,
+    title: String,
+    note: Option<String>,
+    evidence: Option<String>,
+    blocked_reason: Option<String>,
+    needs_decision: bool,
+    progress_value: Option<i32>,
+    extra: serde_json::Map<String, Value>,
+    allowed: bool,
+}
+
+async fn load_edit_target(
+    pool: &PgPool,
+    token: &str,
+    org: &str,
+    page: &str,
+    entry: &str,
+) -> Result<EditTarget, StatusCode> {
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT m.member_id::text, i.descriptor::text, e.revision, e.title, e.note, e.evidence,
+                e.blocked_reason, e.needs_decision, e.progress_value, e.extra::text,
+                (EXISTS (SELECT 1 FROM company_admin) OR e.reported_by = m.member_id
+                 OR (EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action = 'read'
+                             GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
+                     AND EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action = 'submit'
+                                 GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
+                     AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))
+           FROM member m
+           JOIN oams.interfaces i ON i.interface_id = $2::text::uuid
+                AND i.org_unit_id = $3::text::uuid AND i.status = 'active'
+           JOIN oams.interface_entries e ON e.interface_id = i.interface_id
+                AND e.entry_id = $4::text::uuid AND e.status_entry = 'active'"
+    );
+    let row = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            i32,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            bool,
+            Option<i32>,
+            Option<String>,
+            bool,
+        ),
+    >(&sql)
+    .bind(digest(token))
+    .bind(page)
+    .bind(org)
+    .bind(entry)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let Some((
+        member,
+        descriptor,
+        revision,
+        title,
+        note,
+        evidence,
+        blocked_reason,
+        needs_decision,
+        progress_value,
+        extra,
+        allowed,
+    )) = row
+    else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let descriptor = serde_json::from_str(&descriptor).unwrap_or(Value::Null);
+    let extra = extra
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    Ok(EditTarget {
+        member,
+        descriptor,
+        revision,
+        title,
+        note,
+        evidence,
+        blocked_reason,
+        needs_decision,
+        progress_value,
+        extra,
+        allowed,
+    })
+}
+
+fn edit_fields(target: &EditTarget) -> Vec<&Value> {
+    let keys: HashSet<&str> = target.descriptor["entry_edit"]["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    target.descriptor["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|field| field["key"].as_str().is_some_and(|key| keys.contains(key)))
+        .collect()
+}
+
+fn edit_current(target: &EditTarget, field: &Value) -> String {
+    let key = field["key"].as_str().unwrap_or_default();
+    let value = match field["map_to"].as_str().unwrap_or("") {
+        "title" => json!(target.title),
+        "note" => json!(target.note),
+        "evidence" => json!(target.evidence),
+        "blocked_reason" => json!(target.blocked_reason),
+        "needs_decision" => json!(target.needs_decision),
+        "progress_value" => json!(target.progress_value),
+        _ => target.extra.get(key).cloned().unwrap_or(Value::Null),
+    };
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text,
+        Value::Bool(true) => "true".to_owned(),
+        Value::Bool(false) => "false".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+fn edit_form_fields(target: &EditTarget) -> String {
+    let mut html = String::new();
+    for field in edit_fields(target) {
+        let key = field["key"].as_str().unwrap_or_default();
+        let label = field["label"].as_str().unwrap_or(key);
+        let current = escape_text(&edit_current(target, field));
+        let name = format!("value_{}", escape_text(key));
+        let map_to = field["map_to"].as_str().unwrap_or("");
+        let input = if map_to == "needs_decision" {
+            format!(
+                "<select id=\"edit-{name}\" name=\"{name}\"><option value=\"false\"{}>否</option><option value=\"true\"{}>是</option></select>",
+                if current == "true" { "" } else { " selected" },
+                if current == "true" { " selected" } else { "" }
+            )
+        } else if map_to == "progress_value" {
+            format!(
+                "<input id=\"edit-{name}\" name=\"{name}\" type=\"number\" min=\"0\" max=\"100\" value=\"{current}\">"
+            )
+        } else if matches!(field["type"].as_str(), Some("text") | Some("long_text"))
+            && matches!(map_to, "note" | "evidence" | "blocked_reason")
+        {
+            format!(
+                "<textarea id=\"edit-{name}\" name=\"{name}\" rows=\"2\" maxlength=\"4000\">{current}</textarea>"
+            )
+        } else {
+            format!(
+                "<input id=\"edit-{name}\" name=\"{name}\" type=\"text\" value=\"{current}\" maxlength=\"4000\">"
+            )
+        };
+        html.push_str(&format!(
+            "<div class=\"field\"><label for=\"edit-{name}\">{}</label>{input}</div>",
+            escape_text(label)
+        ));
+    }
+    html
+}
+
+pub(super) async fn entry_edit_form(
+    State(pool): State<PgPool>,
+    Path((org, page, entry)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to(&format!(
+            "/login?next=/departments/{org}/{page}"
+        )));
+    };
+    if !(canonical_uuid(&org) && canonical_uuid(&page) && canonical_uuid(&entry)) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let target = match load_edit_target(&pool, token, &org, &page, &entry).await {
+        Ok(target) => target,
+        Err(status) => return private(status),
+    };
+    if !target.allowed {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let fields = edit_fields(&target);
+    if fields.is_empty() {
+        return private((
+            StatusCode::BAD_REQUEST,
+            Html("<main><p>这个页面没有开放记录修改。</p><p><a href=\"/departments\">回到部门</a></p></main>".to_owned()),
+        ));
+    }
+    let caps = super::shell::caps(&pool, token).await;
+    let content = format!(
+        "<div class=\"pagehead\"><div><h1>编辑记录</h1><p class=\"sub\">只改这一页声明为可修改的字段；保存会写审计并递增版本号。</p></div><a class=\"btn ghost\" href=\"/departments/{org}/{page}\">← 返回</a></div>\
+         <form method=\"post\" action=\"/departments/{org}/{page}/entries/{entry}/edit\" class=\"card\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"revision\" value=\"{}\">\
+         <div class=\"form-row\">{}</div>\
+         <div class=\"field wide\"><label for=\"edit-reason\">修改原因（必填）</label><input id=\"edit-reason\" name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：金额录错，按发票更正\"></div>\
+         <p class=\"sub\">保存后记录版本号会 +1；其他人若已先改过，本次会提示刷新重试。</p>\
+         <button type=\"submit\">保存修改</button></form>",
+        csrf(token, ENTRY_EDIT_PURPOSE),
+        target.revision,
+        edit_form_fields(&target)
+    );
+    private(Html(super::shell::page_caps(
+        "编辑记录",
+        &super::shell::rails("/departments"),
+        &[],
+        &[],
+        &content,
+        &caps,
+    )))
+}
+
+pub(super) async fn entry_edit_submit(
+    State(pool): State<PgPool>,
+    Path((org, page, entry)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if !(canonical_uuid(&org) && canonical_uuid(&page) && canonical_uuid(&entry)) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let value = |name: &str| {
+        pairs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .unwrap_or("")
+    };
+    if value("csrf") != csrf(token, ENTRY_EDIT_PURPOSE) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let base = format!("/departments/{org}/{page}");
+    let reason = value("reason").trim();
+    if reason.is_empty() {
+        return private(Redirect::to(&format!("{base}?error=edit-reason")));
+    }
+    let revision: i32 = match value("revision").parse() {
+        Ok(revision) => revision,
+        Err(_) => return private(Redirect::to(&format!("{base}?error=edit-invalid"))),
+    };
+    let target = match load_edit_target(&pool, token, &org, &page, &entry).await {
+        Ok(target) => target,
+        Err(status) => return private(status),
+    };
+    if !target.allowed {
+        return private(StatusCode::FORBIDDEN);
+    }
+    if target.revision != revision {
+        return private(Redirect::to(&format!("{base}?error=edit-conflict")));
+    }
+    let fields = edit_fields(&target);
+    if fields.is_empty() {
+        return private(Redirect::to(&format!("{base}?error=edit-closed")));
+    }
+    let mut extra = target.extra.clone();
+    let mut extra_changed = false;
+    let mut sets: Vec<String> = Vec::new();
+    let mut binds: Vec<String> = Vec::new();
+    for field in fields {
+        let key = field["key"].as_str().unwrap_or_default();
+        let raw = value(&format!("value_{key}")).trim();
+        let map_to = field["map_to"].as_str().unwrap_or("");
+        let (old, new) = match map_to {
+            "title" | "evidence" => {
+                if raw.is_empty() {
+                    return private(Redirect::to(&format!("{base}?error=edit-required")));
+                }
+                (
+                    if map_to == "title" {
+                        json!(target.title)
+                    } else {
+                        json!(target.evidence)
+                    },
+                    json!(raw),
+                )
+            }
+            "note" | "blocked_reason" => {
+                let new = if raw.is_empty() {
+                    Value::Null
+                } else {
+                    json!(raw)
+                };
+                if map_to == "blocked_reason" && new.is_null() && target.needs_decision {
+                    // 阻塞原因只在该页状态词为阻塞时必填；这里没有状态字段就不强判。
+                }
+                (
+                    if map_to == "note" {
+                        json!(target.note)
+                    } else {
+                        json!(target.blocked_reason)
+                    },
+                    new,
+                )
+            }
+            "needs_decision" => {
+                let new = raw == "true";
+                (json!(target.needs_decision), json!(new))
+            }
+            "progress_value" => {
+                let parsed: i32 = match raw.parse() {
+                    Ok(parsed) if (0..=100).contains(&parsed) => parsed,
+                    _ => return private(Redirect::to(&format!("{base}?error=edit-invalid"))),
+                };
+                (json!(target.progress_value), json!(parsed))
+            }
+            _ => {
+                let old = extra.get(key).cloned().unwrap_or(Value::Null);
+                let new = if raw.is_empty() {
+                    Value::Null
+                } else {
+                    json!(raw)
+                };
+                if old != new {
+                    if new.is_null() {
+                        extra.remove(key);
+                    } else {
+                        extra.insert(key.to_owned(), new.clone());
+                    }
+                    extra_changed = true;
+                }
+                continue;
+            }
+        };
+        if old == new {
+            continue;
+        }
+        let cast = match map_to {
+            "needs_decision" => "::boolean",
+            "progress_value" => "::smallint",
+            _ => "::text",
+        };
+        let stored = match &new {
+            Value::Null => String::new(),
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let index = binds.len() + 1;
+        sets.push(format!("{map_to} = ${index}{cast}"));
+        binds.push(stored);
+    }
+    if extra_changed {
+        let index = binds.len() + 1;
+        sets.push(format!("extra = ${index}::jsonb"));
+        binds.push(Value::Object(extra.clone()).to_string());
+    }
+    if sets.is_empty() {
+        return private(Redirect::to(&format!("{base}?error=edit-nochange")));
+    }
+    let mut assignments = sets;
+    assignments.push("revision = revision + 1".to_owned());
+    let entry_index = binds.len() + 1;
+    let interface_index = binds.len() + 2;
+    let revision_index = binds.len() + 3;
+    let sql = format!(
+        "UPDATE oams.interface_entries SET {} WHERE entry_id = ${entry_index}::text::uuid \
+         AND interface_id = ${interface_index}::text::uuid AND revision = ${revision_index} \
+         AND status_entry = 'active'",
+        assignments.join(", ")
+    );
+    let mut query = sqlx::query(&sql);
+    for bind in &binds {
+        query = query.bind(bind);
+    }
+    let updated = query
+        .bind(&entry)
+        .bind(&page)
+        .bind(revision)
+        .execute(&pool)
+        .await;
+    if updated.map(|done| done.rows_affected()).unwrap_or(0) != 1 {
+        return private(Redirect::to(&format!("{base}?error=edit-conflict")));
+    }
+    let _ = sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason)
+         VALUES ($1::text::uuid, 'interface_entry.edited', 'interface_entry', $2::text::uuid, $3)",
+    )
+    .bind(&target.member)
+    .bind(&entry)
+    .bind(reason)
+    .execute(&pool)
+    .await;
+    private(Redirect::to(&format!("{base}?saved=edited")))
+}
+
 #[derive(Deserialize)]
 pub(super) struct LinkInput {
     csrf: String,
@@ -2950,6 +3348,10 @@ pub(super) async fn published(
             let Ok(distribution) = serde_json::from_str::<Vec<StatusGroup>>(&distribution) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
+            let can_edit = can_write
+                && descriptor["entry_edit"]["fields"]
+                    .as_array()
+                    .is_some_and(|fields| !fields.is_empty());
             let values = load_page_values(&pool, &page, &descriptor).await;
             let lookup_result = match params.get("lookup") {
                 Some(query) => load_lookup(&pool, &page, &descriptor, query).await,
@@ -3123,6 +3525,21 @@ pub(super) async fn published(
                 "<p role=\"status\">这条记录已撤回：它不再计入部门数字，记录本身还留着，审计里能查到谁在什么时候撤的。</p>"
             } else if saved == "linked" {
                 "<p role=\"status\">工作项关联已保存。</p>"
+            } else if saved == "edited" {
+                "<p role=\"status\">记录已保存，版本号已 +1。</p>"
+            } else if params.get("error").map(String::as_str) == Some("edit-conflict") {
+                "<p role=\"status\">记录已被其他人修改，请刷新后重试。</p>"
+            } else if matches!(
+                params.get("error").map(String::as_str),
+                Some(
+                    "edit-nochange"
+                        | "edit-required"
+                        | "edit-invalid"
+                        | "edit-reason"
+                        | "edit-closed"
+                )
+            ) {
+                "<p role=\"status\">没有保存：请检查修改原因、字段值，或确认页面仍开放修改。</p>"
             } else if archived == "1" {
                 "<p role=\"status\">已打开当前发布版本</p>"
             } else {
@@ -3154,6 +3571,7 @@ pub(super) async fn published(
                         Some(tab.as_str()),
                         can_retract,
                         can_write,
+                        can_edit,
                         &linkable_items,
                     )
                 ),
@@ -3261,6 +3679,7 @@ fn render_recent_records(
     tab: Option<&str>,
     can_retract: bool,
     can_link: bool,
+    can_edit: bool,
     work_items: &[(String, String)],
 ) -> String {
     if records.is_empty() {
@@ -3314,6 +3733,12 @@ fn render_recent_records(
         if can_retract {
             buttons.push_str(&format!(
                 "<form method=\"post\" action=\"/departments/{org}/{page}/entries/{}/retract\" class=\"wh-inline\" onsubmit=\"return confirm('撤回后这条记录会退出部门汇总，但记录本身和审计会保留。确定撤回？')\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input name=\"reason\" maxlength=\"120\" placeholder=\"撤回原因（可留空）\" aria-label=\"撤回原因\"><button class=\"wh-btn-sm\" type=\"submit\">撤回这条</button></form>",
+                record.entry_id.as_deref().unwrap_or("")
+            ));
+        }
+        if can_edit && record.entry_id.is_some() {
+            buttons.push_str(&format!(
+                "<a class=\"wh-btn-sm\" href=\"/departments/{org}/{page}/entries/{}/edit\">编辑</a>",
                 record.entry_id.as_deref().unwrap_or("")
             ));
         }
