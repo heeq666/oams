@@ -742,6 +742,279 @@ pub(super) async fn update_work_item(
     private(Json(after))
 }
 
+/// `GET /v1/positions/{id}/config-versions`
+pub(super) async fn list_position_config_versions(
+    State(pool): State<PgPool>,
+    Path(position_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = guard(&pool, &headers, "workforce.positions", "read").await {
+        return *response;
+    }
+    if !canonical_uuid(&position_id) {
+        return error(StatusCode::NOT_FOUND, "岗位不存在");
+    }
+    let token = token_from(&headers);
+    let sql = format!(
+        "{API_MEMBER}
+         SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'config_version_id', v.config_version_id, 'position_id', v.position_id,
+             'version_no', v.version_no, 'status', v.status,
+             'effective_from', v.effective_from, 'effective_to', v.effective_to,
+             'based_on_version_id', v.based_on_version_id, 'config', v.config,
+             'change_reason', v.change_reason, 'created_by', v.created_by,
+             'approved_by', v.approved_by, 'approved_at', v.approved_at)
+           ORDER BY v.version_no DESC), '[]')::text
+           FROM oams.position_config_versions v CROSS JOIN member m
+          WHERE v.position_id = $2::text::uuid"
+    );
+    match sqlx::query_scalar::<_, String>(&sql)
+        .bind(digest(&token))
+        .bind(&position_id)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(raw)) => match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => private(Json(value)),
+            Err(_) => private(StatusCode::INTERNAL_SERVER_ERROR),
+        },
+        _ => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct PositionConfigInput {
+    effective_from: String,
+    config: Option<Value>,
+    based_on_version_id: Option<String>,
+    change_reason: String,
+}
+
+pub(super) async fn create_position_config_version(
+    State(pool): State<PgPool>,
+    Path(position_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<PositionConfigInput>,
+) -> Response {
+    let (admin, _) = match guard(&pool, &headers, "workforce.positions", "manage").await {
+        Ok(value) => value,
+        Err(response) => return *response,
+    };
+    if !canonical_uuid(&position_id) {
+        return error(StatusCode::NOT_FOUND, "岗位不存在");
+    }
+    if !nonempty(&input.change_reason) {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "change_reason 必填");
+    }
+    if let Some(based) = input.based_on_version_id.as_deref()
+        && !canonical_uuid(based)
+    {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "based_on_version_id 无效");
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM oams.positions WHERE position_id = $1::text::uuid)",
+    )
+    .bind(&position_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap_or(false);
+    if !exists {
+        return error(StatusCode::NOT_FOUND, "岗位不存在");
+    }
+    let next: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(max(version_no), 0) + 1 FROM oams.position_config_versions
+          WHERE position_id = $1::text::uuid",
+    )
+    .bind(&position_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap_or(1);
+    let row = sqlx::query_as::<_, (String, String, i32, String, Option<String>)>(
+        "INSERT INTO oams.position_config_versions
+            (position_id, version_no, status, effective_from, based_on_version_id, config, change_reason, created_by)
+         VALUES ($1::text::uuid, $2, 'draft', $3::timestamptz, NULLIF($4, '')::text::uuid,
+                 COALESCE($5::jsonb, '{}'::jsonb), $6, $7::text::uuid)
+         RETURNING config_version_id::text, position_id::text, version_no, status,
+                   to_char(effective_from, 'YYYY-MM-DD HH24:MI')",
+    )
+    .bind(&position_id)
+    .bind(next)
+    .bind(input.effective_from.trim())
+    .bind(input.based_on_version_id.as_deref().unwrap_or(""))
+    .bind(input.config.as_ref().map(Value::to_string))
+    .bind(input.change_reason.trim())
+    .bind(&admin.member)
+    .fetch_optional(&mut *tx)
+    .await;
+    let row = match row {
+        Ok(Some(row)) => row,
+        Ok(None) => return private(StatusCode::INTERNAL_SERVER_ERROR),
+        Err(sqlx::Error::Database(db_error)) if db_error.is_foreign_key_violation() => {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "based_on_version_id 不属于这个岗位",
+            );
+        }
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let after = json!({"config_version_id": row.0, "position_id": row.1, "version_no": row.2, "status": row.3, "effective_from": row.4});
+    if sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+         VALUES ($1::text::uuid, 'position_config.created', 'position_config_version', $2::text::uuid, $3, $4::jsonb)",
+    )
+    .bind(&admin.member)
+    .bind(&row.0)
+    .bind(input.change_reason.trim())
+    .bind(after.to_string())
+    .execute(&mut *tx)
+    .await
+    .is_err()
+        || tx.commit().await.is_err()
+    {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    private((StatusCode::CREATED, Json(after)))
+}
+
+pub(super) async fn approve_position_config_version(
+    State(pool): State<PgPool>,
+    Path(version_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let (admin, _) = match guard(&pool, &headers, "workforce.positions", "manage").await {
+        Ok(value) => value,
+        Err(response) => return *response,
+    };
+    if !canonical_uuid(&version_id) {
+        return error(StatusCode::NOT_FOUND, "配置版本不存在");
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let prior = sqlx::query_as::<_, (String, i32, String, bool, Option<String>, String)>(
+        "SELECT position_id::text, version_no, status, effective_from <= now(),
+                based_on_version_id::text, change_reason
+           FROM oams.position_config_versions
+          WHERE config_version_id = $1::text::uuid FOR UPDATE",
+    )
+    .bind(&version_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let (position_id, version_no, status, past, based_on, reason) = match prior {
+        Ok(Some(row)) => row,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "配置版本不存在"),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    if status != "draft" {
+        return error(StatusCode::NOT_FOUND, "草稿配置版本不存在");
+    }
+    if let Some(based) = based_on.as_deref() {
+        let belongs = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM oams.position_config_versions
+               WHERE config_version_id = $1::text::uuid AND position_id = $2::text::uuid)",
+        )
+        .bind(based)
+        .bind(&position_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap_or(false);
+        if !belongs {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "based_on_version_id 不属于这个岗位",
+            );
+        }
+    }
+    let next_exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM oams.position_config_versions
+           WHERE position_id = $1::text::uuid AND status IN ('active', 'scheduled')
+             AND effective_from > (SELECT effective_from FROM oams.position_config_versions
+                                    WHERE config_version_id = $2::text::uuid))",
+    )
+    .bind(&position_id)
+    .bind(&version_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap_or(false);
+    if next_exists {
+        return error(
+            StatusCode::CONFLICT,
+            "不能在已有生效或待生效版本之前排新版本",
+        );
+    }
+    let previous = sqlx::query_scalar::<_, String>(
+        "SELECT config_version_id::text FROM oams.position_config_versions
+          WHERE position_id = $1::text::uuid AND status IN ('active', 'scheduled')
+            AND effective_from < (SELECT effective_from FROM oams.position_config_versions
+                                   WHERE config_version_id = $2::text::uuid)
+            AND (effective_to IS NULL OR effective_to > (SELECT effective_from FROM oams.position_config_versions
+                                                         WHERE config_version_id = $2::text::uuid))
+          ORDER BY effective_from DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind(&position_id)
+    .bind(&version_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .ok()
+    .flatten();
+    if previous.is_some() && past {
+        return error(StatusCode::CONFLICT, "已有配置时，新版本必须从未来开始");
+    }
+    if let Some(previous) = previous {
+        let _ = sqlx::query(
+            "UPDATE oams.position_config_versions SET effective_to =
+               (SELECT effective_from FROM oams.position_config_versions WHERE config_version_id = $2::text::uuid)
+             WHERE config_version_id = $1::text::uuid",
+        )
+        .bind(&previous)
+        .bind(&version_id)
+        .execute(&mut *tx)
+        .await;
+    }
+    let target = if past { "active" } else { "scheduled" };
+    let row = sqlx::query_as::<_, (String, String, i32, String, Option<String>, Option<String>)>(
+        "UPDATE oams.position_config_versions
+            SET status = $2, approved_by = $3::text::uuid, approved_at = now()
+          WHERE config_version_id = $1::text::uuid
+          RETURNING config_version_id::text, position_id::text, version_no, status,
+                    to_char(effective_from, 'YYYY-MM-DD HH24:MI'), to_char(effective_to, 'YYYY-MM-DD HH24:MI')",
+    )
+    .bind(&version_id)
+    .bind(target)
+    .bind(&admin.member)
+    .fetch_one(&mut *tx)
+    .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let after = json!({"config_version_id": row.0, "position_id": row.1, "version_no": row.2, "status": row.3, "effective_from": row.4, "effective_to": row.5});
+    if sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+         VALUES ($1::text::uuid, 'position_config.approved', 'position_config_version', $2::text::uuid, $3, $4::jsonb)",
+    )
+    .bind(&admin.member)
+    .bind(&version_id)
+    .bind(&reason)
+    .bind(after.to_string())
+    .execute(&mut *tx)
+    .await
+    .is_err()
+        || tx.commit().await.is_err()
+    {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let _ = version_no;
+    private(Json(after))
+}
+
 fn token_from(headers: &HeaderMap) -> String {
     bearer(headers).unwrap_or_default().to_owned()
 }

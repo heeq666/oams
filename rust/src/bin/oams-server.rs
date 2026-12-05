@@ -212,6 +212,15 @@ fn router(pool: PgPool) -> Router {
             axum::routing::patch(api_admin::update_work_item),
         )
         .route(
+            "/v1/positions/{position_id}/config-versions",
+            get(api_admin::list_position_config_versions)
+                .post(api_admin::create_position_config_version),
+        )
+        .route(
+            "/v1/position-config-versions/{version_id}/approve",
+            axum::routing::post(api_admin::approve_position_config_version),
+        )
+        .route(
             "/v1/members/{member_id}/status",
             axum::routing::patch(admin::api_member_status),
         )
