@@ -457,10 +457,34 @@ async fn logout(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     {
         return private(StatusCode::FORBIDDEN);
     }
+    let saml = match cookie(&headers) {
+        Some(token) => sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+            "SELECT auth_provider, saml_name_id, saml_session_index
+               FROM oams.workforce_sessions
+              WHERE token_digest = $1 AND revoked_at IS NULL",
+        )
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    };
     if let Some(token) = cookie(&headers)
         && revoke(&pool, token).await.is_err()
     {
         return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    if let Some((provider, Some(name_id), session_index)) = saml
+        && let Some(provider_id) = provider.strip_prefix("sso:")
+    {
+        return super::identity::saml_logout_start(
+            &pool,
+            provider_id,
+            &name_id,
+            session_index.as_deref(),
+        )
+        .await;
     }
     redirect(
         "/login",

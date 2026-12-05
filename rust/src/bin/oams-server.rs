@@ -92,6 +92,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         sqlx::raw_sql(include_str!("../../migrations/0005_saml_scim.sql"))
             .execute(&mut *conn)
             .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0006_saml_signing_slo.sql"))
+            .execute(&mut *conn)
+            .await?;
         eprintln!("身份提供商迁移已应用");
         return Ok(());
     }

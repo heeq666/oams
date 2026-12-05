@@ -21,7 +21,9 @@ use axum::{
 use rand::RngCore;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::collections::HashMap;
 
 const FORM: &[u8] = b"oams:scim-form:v1";
 const USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
@@ -41,6 +43,7 @@ pub(super) fn routes() -> Router<PgPool> {
         .route("/scim/v2/{id}/ServiceProviderConfig", get(service_config))
         .route("/scim/v2/{id}/Schemas", get(schemas))
         .route("/scim/v2/{id}/Users", get(list_users).post(create_user))
+        .route("/scim/v2/{id}/Bulk", post(bulk))
         .route(
             "/scim/v2/{id}/Users/{uid}",
             get(get_user)
@@ -306,6 +309,7 @@ fn user_resource(base: &str, row: &UserRow) -> Value {
             "resourceType": "User",
             "created": row.created,
             "lastModified": row.updated,
+            "version": user_version(row),
             "location": format!("{base}/Users/{}", row.member_id),
         }
     })
@@ -339,6 +343,10 @@ struct ListQuery {
     start_index: Option<usize>,
     count: Option<usize>,
     filter: Option<String>,
+    #[serde(rename = "sortBy")]
+    sort_by: Option<String>,
+    #[serde(rename = "sortOrder")]
+    sort_order: Option<String>,
 }
 
 fn parse_filter(filter: &str) -> Option<(String, String)> {
@@ -411,7 +419,28 @@ async fn list_users(
             " AND employment_status <> 'active'"
         });
     }
-    sql.push_str(" ORDER BY display_name LIMIT $2 OFFSET $3");
+    let sort_column = match query
+        .sort_by
+        .as_deref()
+        .map(|value| value.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("username") => "COALESCE(username, employee_code, '')",
+        Some("displayname") | Some("name.formatted") => "display_name",
+        Some("meta.created") | Some("created") => "created_at",
+        Some("meta.lastmodified") | Some("lastmodified") => "updated_at",
+        _ => "display_name",
+    };
+    let order = if query.sort_order.as_deref().is_some_and(|value| {
+        value.eq_ignore_ascii_case("descending") || value.eq_ignore_ascii_case("desc")
+    }) {
+        "DESC"
+    } else {
+        "ASC"
+    };
+    sql.push_str(&format!(
+        " ORDER BY {sort_column} {order} LIMIT $2 OFFSET $3"
+    ));
     let request = sqlx::query_as::<_, (String, String, String, String, String, String)>(&sql)
         .bind(&filter_value)
         .bind(count as i64)
@@ -448,28 +477,6 @@ async fn list_users(
     )
 }
 
-async fn get_user(
-    State(pool): State<PgPool>,
-    Path((id, uid)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let auth = match authenticate(&pool, &id, &headers).await {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    match load_user(&pool, &uid).await {
-        Ok(Some(row)) => scim_response(
-            StatusCode::OK,
-            user_resource(
-                &format!("{}/scim/v2/{}", base_url(), auth.provider.provider_id),
-                &row,
-            ),
-        ),
-        Ok(None) => scim_error(StatusCode::NOT_FOUND, "成员不存在", None),
-        Err(_) => scim_error(StatusCode::SERVICE_UNAVAILABLE, "数据库不可用", None),
-    }
-}
-
 #[derive(Deserialize)]
 struct UserInput {
     #[serde(rename = "userName")]
@@ -478,6 +485,7 @@ struct UserInput {
     display_name: Option<String>,
     name: Option<NameInput>,
     active: Option<bool>,
+    password: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -500,71 +508,161 @@ fn user_display(input: &UserInput) -> String {
         .to_owned()
 }
 
-async fn create_user(
-    State(pool): State<PgPool>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let auth = match authenticate(&pool, &id, &headers).await {
-        Ok(value) => value,
-        Err(response) => return response,
+fn password_error(password: &str) -> Option<&'static str> {
+    let length = password.chars().count();
+    if !(8..=200).contains(&length) {
+        return Some("密码长度需在 8 到 200 个字符之间");
+    }
+    None
+}
+
+#[allow(clippy::result_large_err)]
+async fn set_password(
+    pool: &PgPool,
+    auth: &Auth,
+    uid: &str,
+    password: &str,
+) -> Result<(), Response> {
+    if let Some(error) = password_error(password) {
+        return Err(scim_error(
+            StatusCode::BAD_REQUEST,
+            error,
+            Some("invalidValue"),
+        ));
+    }
+    let hash = super::passwords::hash(password)
+        .map_err(|_| scim_error(StatusCode::SERVICE_UNAVAILABLE, "密码无法保存", None))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|_| scim_error(StatusCode::SERVICE_UNAVAILABLE, "数据库不可用", None))?;
+    let changed = sqlx::query(
+        "UPDATE oams.workforce_members
+            SET password_hash = $2, token_version = token_version + 1, updated_at = now()
+          WHERE member_id = $1::text::uuid",
+    )
+    .bind(uid)
+    .bind(&hash)
+    .execute(&mut *tx)
+    .await
+    .map(|done| done.rows_affected())
+    .unwrap_or(0);
+    if changed != 1 {
+        return Err(scim_error(StatusCode::NOT_FOUND, "成员不存在", None));
+    }
+    let _ = sqlx::query(
+        "UPDATE oams.workforce_sessions SET revoked_at = now()
+          WHERE member_id = $1::text::uuid AND revoked_at IS NULL",
+    )
+    .bind(uid)
+    .execute(&mut *tx)
+    .await;
+    let _ = sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason)
+         VALUES ($1::text::uuid, 'scim.password_set', 'member', $2::text::uuid, 'SCIM 同步了成员密码')",
+    )
+    .bind(auth.actor.as_deref())
+    .bind(uid)
+    .execute(&mut *tx)
+    .await;
+    tx.commit()
+        .await
+        .map_err(|_| scim_error(StatusCode::SERVICE_UNAVAILABLE, "数据库不可用", None))
+}
+
+fn user_version(row: &UserRow) -> String {
+    let digest = Sha256::digest(format!("{}:{}", row.member_id, row.updated).as_bytes());
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn user_etag(row: &UserRow) -> String {
+    format!("W/\"{}\"", user_version(row))
+}
+
+fn attach_etag(mut response: Response, row: &UserRow) -> Response {
+    if let Ok(value) = HeaderValue::from_str(&user_etag(row)) {
+        response.headers_mut().insert(header::ETAG, value);
+    }
+    response
+}
+
+fn if_match_ok(headers: &HeaderMap, row: &UserRow) -> bool {
+    let Some(value) = headers
+        .get(header::IF_MATCH)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return true;
     };
-    let input: UserInput = match serde_json::from_slice(&body) {
-        Ok(value) => value,
-        Err(_) => {
-            return scim_error(
-                StatusCode::BAD_REQUEST,
-                "请求体不是有效的 JSON",
-                Some("invalidSyntax"),
-            );
-        }
-    };
+    let current = user_version(row);
+    value.split(',').any(|item| {
+        let item = item.trim();
+        item == "*"
+            || item == user_etag(row)
+            || item.trim_start_matches("W/").trim_matches('"') == current
+            || item.trim_matches('"') == current
+    })
+}
+
+#[allow(clippy::result_large_err)]
+async fn create_core(pool: &PgPool, auth: &Auth, input: &UserInput) -> Result<UserRow, Response> {
     let username = input.username.as_deref().unwrap_or("").trim().to_owned();
-    let display = user_display(&input);
+    let display = user_display(input);
     if username.is_empty() {
-        return scim_error(
+        return Err(scim_error(
             StatusCode::BAD_REQUEST,
             "userName 必填",
             Some("invalidValue"),
-        );
+        ));
     }
     if display.is_empty() {
-        return scim_error(
+        return Err(scim_error(
             StatusCode::BAD_REQUEST,
             "displayName 或 name.formatted 必填",
             Some("invalidValue"),
-        );
+        ));
     }
     if username.len() > 40 || display.len() > 80 {
-        return scim_error(
+        return Err(scim_error(
             StatusCode::BAD_REQUEST,
             "账号最长 40 个字符，姓名最长 80 个字符",
             Some("invalidValue"),
-        );
+        ));
     }
     let status = if input.active.unwrap_or(true) {
         "active"
     } else {
         "suspended"
     };
-    let created: Option<(String, String)> = sqlx::query_as(
+    let created: Option<String> = sqlx::query_scalar(
         "INSERT INTO oams.workforce_members (username, display_name, employment_status)
          VALUES ($1, $2, $3)
          ON CONFLICT DO NOTHING
-         RETURNING member_id::text, COALESCE(username, '')",
+         RETURNING member_id::text",
     )
     .bind(&username)
     .bind(&display)
     .bind(status)
-    .fetch_optional(&pool)
+    .fetch_optional(pool)
     .await
     .unwrap_or(None);
-    let Some((member, _)) = created else {
-        return scim_error(StatusCode::CONFLICT, "账号已存在", Some("uniqueness"));
+    let Some(member) = created else {
+        return Err(scim_error(
+            StatusCode::CONFLICT,
+            "账号已存在",
+            Some("uniqueness"),
+        ));
     };
+    if let Some(password) = input.password.as_deref()
+        && let Err(response) = set_password(pool, auth, &member, password).await
+    {
+        return Err(response);
+    }
     let _ = super::identity::audit(
-        &pool,
+        pool,
         auth.actor.as_deref(),
         "scim.user_created",
         &auth.provider.provider_id,
@@ -572,71 +670,17 @@ async fn create_user(
         json!({"member_id": member, "userName": username}),
     )
     .await;
-    match load_user(&pool, &member).await {
-        Ok(Some(row)) => {
-            let base = format!("{}/scim/v2/{}", base_url(), auth.provider.provider_id);
-            let mut response = scim_response(StatusCode::CREATED, user_resource(&base, &row));
-            if let Ok(value) = HeaderValue::from_str(&format!("{base}/Users/{member}")) {
-                response.headers_mut().insert(header::LOCATION, value);
-            }
-            response
-        }
-        _ => scim_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "成员已创建，但读取失败",
-            None,
-        ),
-    }
-}
-
-async fn replace_user(
-    State(pool): State<PgPool>,
-    Path((id, uid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let auth = match authenticate(&pool, &id, &headers).await {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    let input: UserInput = match serde_json::from_slice(&body) {
-        Ok(value) => value,
-        Err(_) => {
-            return scim_error(
-                StatusCode::BAD_REQUEST,
-                "请求体不是有效的 JSON",
-                Some("invalidSyntax"),
-            );
-        }
-    };
-    let username = input.username.as_deref().unwrap_or("").trim().to_owned();
-    let display = user_display(&input);
-    if username.is_empty() || display.is_empty() {
-        return scim_error(
-            StatusCode::BAD_REQUEST,
-            "userName 与 displayName 必填",
-            Some("invalidValue"),
-        );
-    }
-    if let Err(response) = update_profile(&pool, &uid, &username, &display).await {
-        return response;
-    }
-    if let Some(active) = input.active
-        && let Err(response) = set_active(&pool, &auth, &uid, active).await
-    {
-        return response;
-    }
-    match load_user(&pool, &uid).await {
-        Ok(Some(row)) => scim_response(
-            StatusCode::OK,
-            user_resource(
-                &format!("{}/scim/v2/{}", base_url(), auth.provider.provider_id),
-                &row,
-            ),
-        ),
-        Ok(None) => scim_error(StatusCode::NOT_FOUND, "成员不存在", None),
-        Err(_) => scim_error(StatusCode::SERVICE_UNAVAILABLE, "数据库不可用", None),
-    }
+    load_user(pool, &member)
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| {
+            scim_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "成员已创建，但读取失败",
+                None,
+            )
+        })
 }
 
 #[allow(clippy::result_large_err)]
@@ -687,29 +731,50 @@ async fn update_profile(
 
 #[allow(clippy::result_large_err)]
 async fn set_active(pool: &PgPool, auth: &Auth, uid: &str, active: bool) -> Result<(), Response> {
-    if active {
-        super::admin::change_member_status(
-            pool,
-            auth.actor.as_deref(),
-            uid,
-            "active",
-            "SCIM 启用成员",
-        )
-        .await
-        .map(|_| ())
-        .map_err(|_| scim_error(StatusCode::SERVICE_UNAVAILABLE, "更新成员状态失败", None))
-    } else {
-        super::admin::change_member_status(
-            pool,
-            auth.actor.as_deref(),
-            uid,
-            "suspended",
-            "SCIM 停用成员",
-        )
-        .await
-        .map(|_| ())
-        .map_err(|_| scim_error(StatusCode::SERVICE_UNAVAILABLE, "更新成员状态失败", None))
+    super::admin::change_member_status(
+        pool,
+        auth.actor.as_deref(),
+        uid,
+        if active { "active" } else { "suspended" },
+        if active {
+            "SCIM 启用成员"
+        } else {
+            "SCIM 停用成员"
+        },
+    )
+    .await
+    .map(|_| ())
+    .map_err(|_| scim_error(StatusCode::SERVICE_UNAVAILABLE, "更新成员状态失败", None))
+}
+
+#[allow(clippy::result_large_err)]
+async fn replace_core(
+    pool: &PgPool,
+    auth: &Auth,
+    uid: &str,
+    input: &UserInput,
+) -> Result<UserRow, Response> {
+    let username = input.username.as_deref().unwrap_or("").trim().to_owned();
+    let display = user_display(input);
+    if username.is_empty() || display.is_empty() {
+        return Err(scim_error(
+            StatusCode::BAD_REQUEST,
+            "userName 与 displayName 必填",
+            Some("invalidValue"),
+        ));
     }
+    update_profile(pool, uid, &username, &display).await?;
+    if let Some(active) = input.active {
+        set_active(pool, auth, uid, active).await?;
+    }
+    if let Some(password) = input.password.as_deref() {
+        set_password(pool, auth, uid, password).await?;
+    }
+    load_user(pool, uid)
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| scim_error(StatusCode::NOT_FOUND, "成员不存在", None))
 }
 
 #[derive(Deserialize)]
@@ -723,6 +788,231 @@ struct PatchOperation {
     op: String,
     path: Option<String>,
     value: Option<Value>,
+}
+
+#[allow(clippy::result_large_err)]
+async fn patch_core(
+    pool: &PgPool,
+    auth: &Auth,
+    uid: &str,
+    operations: Vec<PatchOperation>,
+) -> Result<UserRow, Response> {
+    let Some(mut current) = load_user(pool, uid)
+        .await
+        .map_err(|_| scim_error(StatusCode::SERVICE_UNAVAILABLE, "数据库不可用", None))?
+    else {
+        return Err(scim_error(StatusCode::NOT_FOUND, "成员不存在", None));
+    };
+    let mut username = current.username.clone();
+    let mut display = current.display_name.clone();
+    let mut active = current.status == "active";
+    let mut password: Option<String> = None;
+    let mut profile_changed = false;
+    for operation in operations {
+        let op = operation.op.to_ascii_lowercase();
+        if !matches!(op.as_str(), "add" | "replace") {
+            return Err(scim_error(
+                StatusCode::BAD_REQUEST,
+                "只支持 add / replace",
+                Some("invalidSyntax"),
+            ));
+        }
+        let path = operation.path.as_deref().unwrap_or("").to_ascii_lowercase();
+        match path.as_str() {
+            "active" | "" => {
+                if path.is_empty() {
+                    if let Some(value) = operation.value.as_ref() {
+                        if let Some(next) = value.get("active").and_then(Value::as_bool) {
+                            active = next;
+                        }
+                        if let Some(next) = value.get("userName").and_then(Value::as_str) {
+                            username = next.to_owned();
+                            profile_changed = true;
+                        }
+                        if let Some(next) = value
+                            .get("displayName")
+                            .and_then(Value::as_str)
+                            .or_else(|| value.pointer("/name/formatted").and_then(Value::as_str))
+                        {
+                            display = next.to_owned();
+                            profile_changed = true;
+                        }
+                        if let Some(next) = value.get("password").and_then(Value::as_str) {
+                            password = Some(next.to_owned());
+                        }
+                    }
+                } else if let Some(next) = operation.value.as_ref().and_then(Value::as_bool) {
+                    active = next;
+                } else {
+                    return Err(scim_error(
+                        StatusCode::BAD_REQUEST,
+                        "active 的值必须是布尔",
+                        Some("invalidValue"),
+                    ));
+                }
+            }
+            "username" => {
+                if let Some(next) = operation.value.as_ref().and_then(Value::as_str) {
+                    username = next.to_owned();
+                    profile_changed = true;
+                }
+            }
+            "displayname" | "name.formatted" => {
+                if let Some(next) = operation.value.as_ref().and_then(Value::as_str) {
+                    display = next.to_owned();
+                    profile_changed = true;
+                }
+            }
+            "password" => {
+                if let Some(next) = operation.value.as_ref().and_then(Value::as_str) {
+                    password = Some(next.to_owned());
+                } else {
+                    return Err(scim_error(
+                        StatusCode::BAD_REQUEST,
+                        "password 的值必须是字符串",
+                        Some("invalidValue"),
+                    ));
+                }
+            }
+            _ => {
+                return Err(scim_error(
+                    StatusCode::BAD_REQUEST,
+                    "不支持的 path",
+                    Some("invalidPath"),
+                ));
+            }
+        }
+    }
+    if profile_changed {
+        update_profile(pool, uid, &username, &display).await?;
+    }
+    if active != (current.status == "active") {
+        set_active(pool, auth, uid, active).await?;
+    }
+    if let Some(password) = password.as_deref() {
+        set_password(pool, auth, uid, password).await?;
+    }
+    match load_user(pool, uid).await {
+        Ok(Some(row)) => {
+            current = row;
+            Ok(current)
+        }
+        Ok(None) => Err(scim_error(StatusCode::NOT_FOUND, "成员不存在", None)),
+        Err(_) => Err(scim_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "数据库不可用",
+            None,
+        )),
+    }
+}
+
+#[allow(clippy::result_large_err)]
+async fn delete_core(pool: &PgPool, auth: &Auth, uid: &str) -> Result<(), Response> {
+    set_active(pool, auth, uid, false).await
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_user(body: &Bytes) -> Result<UserInput, Response> {
+    serde_json::from_slice(body).map_err(|_| {
+        scim_error(
+            StatusCode::BAD_REQUEST,
+            "请求体不是有效的 JSON",
+            Some("invalidSyntax"),
+        )
+    })
+}
+
+async fn create_user(
+    State(pool): State<PgPool>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let auth = match authenticate(&pool, &id, &headers).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let input = match parse_user(&body) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match create_core(&pool, &auth, &input).await {
+        Ok(row) => {
+            let base = format!("{}/scim/v2/{}", base_url(), auth.provider.provider_id);
+            let mut response = scim_response(StatusCode::CREATED, user_resource(&base, &row));
+            if let Ok(value) = HeaderValue::from_str(&format!("{base}/Users/{}", row.member_id)) {
+                response.headers_mut().insert(header::LOCATION, value);
+            }
+            attach_etag(response, &row)
+        }
+        Err(response) => response,
+    }
+}
+
+async fn get_user(
+    State(pool): State<PgPool>,
+    Path((id, uid)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match authenticate(&pool, &id, &headers).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match load_user(&pool, &uid).await {
+        Ok(Some(row)) => {
+            let response = scim_response(
+                StatusCode::OK,
+                user_resource(
+                    &format!("{}/scim/v2/{}", base_url(), auth.provider.provider_id),
+                    &row,
+                ),
+            );
+            attach_etag(response, &row)
+        }
+        Ok(None) => scim_error(StatusCode::NOT_FOUND, "成员不存在", None),
+        Err(_) => scim_error(StatusCode::SERVICE_UNAVAILABLE, "数据库不可用", None),
+    }
+}
+
+async fn replace_user(
+    State(pool): State<PgPool>,
+    Path((id, uid)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let auth = match authenticate(&pool, &id, &headers).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let input = match parse_user(&body) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match load_user(&pool, &uid).await {
+        Ok(Some(current)) if !if_match_ok(&headers, &current) => {
+            return scim_error(
+                StatusCode::PRECONDITION_FAILED,
+                "版本已变化，请先读取最新成员",
+                None,
+            );
+        }
+        Ok(Some(_)) => {}
+        Ok(None) => return scim_error(StatusCode::NOT_FOUND, "成员不存在", None),
+        Err(_) => return scim_error(StatusCode::SERVICE_UNAVAILABLE, "数据库不可用", None),
+    }
+    match replace_core(&pool, &auth, &uid, &input).await {
+        Ok(row) => {
+            let response = scim_response(
+                StatusCode::OK,
+                user_resource(
+                    &format!("{}/scim/v2/{}", base_url(), auth.provider.provider_id),
+                    &row,
+                ),
+            );
+            attach_etag(response, &row)
+        }
+        Err(response) => response,
+    }
 }
 
 async fn patch_user(
@@ -752,100 +1042,30 @@ async fn patch_user(
             Some("invalidSyntax"),
         );
     };
-    let Some(mut current) = (match load_user(&pool, &uid).await {
-        Ok(value) => value,
-        Err(_) => return scim_error(StatusCode::SERVICE_UNAVAILABLE, "数据库不可用", None),
-    }) else {
-        return scim_error(StatusCode::NOT_FOUND, "成员不存在", None);
-    };
-    let mut username = current.username.clone();
-    let mut display = current.display_name.clone();
-    let mut active = current.status == "active";
-    let mut profile_changed = false;
-    for operation in operations {
-        let op = operation.op.to_ascii_lowercase();
-        if !matches!(op.as_str(), "add" | "replace") {
+    match load_user(&pool, &uid).await {
+        Ok(Some(current)) if !if_match_ok(&headers, &current) => {
             return scim_error(
-                StatusCode::BAD_REQUEST,
-                "只支持 add / replace",
-                Some("invalidSyntax"),
+                StatusCode::PRECONDITION_FAILED,
+                "版本已变化，请先读取最新成员",
+                None,
             );
         }
-        let path = operation.path.as_deref().unwrap_or("").to_ascii_lowercase();
-        match path.as_str() {
-            "active" | "" => {
-                if path.is_empty() {
-                    // 无 path 时 value 是对象，逐字段处理。
-                    if let Some(value) = operation.value.as_ref() {
-                        if let Some(next) = value.get("active").and_then(Value::as_bool) {
-                            active = next;
-                        }
-                        if let Some(next) = value.get("userName").and_then(Value::as_str) {
-                            username = next.to_owned();
-                            profile_changed = true;
-                        }
-                        if let Some(next) = value
-                            .get("displayName")
-                            .and_then(Value::as_str)
-                            .or_else(|| value.pointer("/name/formatted").and_then(Value::as_str))
-                        {
-                            display = next.to_owned();
-                            profile_changed = true;
-                        }
-                    }
-                } else if let Some(next) = operation.value.as_ref().and_then(Value::as_bool) {
-                    active = next;
-                } else {
-                    return scim_error(
-                        StatusCode::BAD_REQUEST,
-                        "active 的值必须是布尔",
-                        Some("invalidValue"),
-                    );
-                }
-            }
-            "username" => {
-                if let Some(next) = operation.value.as_ref().and_then(Value::as_str) {
-                    username = next.to_owned();
-                    profile_changed = true;
-                }
-            }
-            "displayname" | "name.formatted" => {
-                if let Some(next) = operation.value.as_ref().and_then(Value::as_str) {
-                    display = next.to_owned();
-                    profile_changed = true;
-                }
-            }
-            _ => {
-                return scim_error(
-                    StatusCode::BAD_REQUEST,
-                    "不支持的 path",
-                    Some("invalidPath"),
-                );
-            }
-        }
+        Ok(Some(_)) => {}
+        Ok(None) => return scim_error(StatusCode::NOT_FOUND, "成员不存在", None),
+        Err(_) => return scim_error(StatusCode::SERVICE_UNAVAILABLE, "数据库不可用", None),
     }
-    if profile_changed && let Err(response) = update_profile(&pool, &uid, &username, &display).await
-    {
-        return response;
-    }
-    if active != (current.status == "active")
-        && let Err(response) = set_active(&pool, &auth, &uid, active).await
-    {
-        return response;
-    }
-    match load_user(&pool, &uid).await {
-        Ok(Some(row)) => {
-            current = row;
-            scim_response(
+    match patch_core(&pool, &auth, &uid, operations).await {
+        Ok(row) => {
+            let response = scim_response(
                 StatusCode::OK,
                 user_resource(
                     &format!("{}/scim/v2/{}", base_url(), auth.provider.provider_id),
-                    &current,
+                    &row,
                 ),
-            )
+            );
+            attach_etag(response, &row)
         }
-        Ok(None) => scim_error(StatusCode::NOT_FOUND, "成员不存在", None),
-        Err(_) => scim_error(StatusCode::SERVICE_UNAVAILABLE, "数据库不可用", None),
+        Err(response) => response,
     }
 }
 
@@ -858,10 +1078,213 @@ async fn delete_user(
         Ok(value) => value,
         Err(response) => return response,
     };
-    if let Err(response) = set_active(&pool, &auth, &uid, false).await {
-        return response;
+    match load_user(&pool, &uid).await {
+        Ok(Some(current)) if !if_match_ok(&headers, &current) => {
+            return scim_error(
+                StatusCode::PRECONDITION_FAILED,
+                "版本已变化，请先读取最新成员",
+                None,
+            );
+        }
+        Ok(Some(_)) => {}
+        Ok(None) => return scim_error(StatusCode::NOT_FOUND, "成员不存在", None),
+        Err(_) => return scim_error(StatusCode::SERVICE_UNAVAILABLE, "数据库不可用", None),
     }
-    private(StatusCode::NO_CONTENT)
+    match delete_core(&pool, &auth, &uid).await {
+        Ok(()) => private(StatusCode::NO_CONTENT),
+        Err(response) => response,
+    }
+}
+
+// ---- 批量 ----------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct BulkBody {
+    #[serde(rename = "Operations")]
+    operations: Option<Vec<BulkOperation>>,
+}
+
+#[derive(Deserialize)]
+struct BulkOperation {
+    method: String,
+    path: String,
+    #[serde(rename = "bulkId")]
+    bulk_id: Option<String>,
+    data: Option<Value>,
+}
+
+fn substitute_bulk_ids(value: &mut Value, ids: &HashMap<String, String>) {
+    match value {
+        Value::String(text) => {
+            if let Some(key) = text.strip_prefix("bulkId:")
+                && let Some(id) = ids.get(key)
+            {
+                *text = id.clone();
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                substitute_bulk_ids(item, ids);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                substitute_bulk_ids(item, ids);
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn bulk(
+    State(pool): State<PgPool>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let auth = match authenticate(&pool, &id, &headers).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let request: BulkBody = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(_) => {
+            return scim_error(
+                StatusCode::BAD_REQUEST,
+                "请求体不是有效的 JSON",
+                Some("invalidSyntax"),
+            );
+        }
+    };
+    let operations = request.operations.unwrap_or_default();
+    if operations.is_empty() {
+        return scim_error(
+            StatusCode::BAD_REQUEST,
+            "Operations 不能为空",
+            Some("invalidValue"),
+        );
+    }
+    if operations.len() > 100 {
+        return scim_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "单次批量最多 100 个操作",
+            Some("tooMany"),
+        );
+    }
+    let base = format!("{}/scim/v2/{}", base_url(), auth.provider.provider_id);
+    let mut created: HashMap<String, String> = HashMap::new();
+    let mut results = Vec::new();
+    for operation in operations {
+        let method = operation.method.to_ascii_uppercase();
+        let mut path = operation.path.clone();
+        for (key, id) in &created {
+            path = path.replace(&format!("bulkId:{key}"), id);
+        }
+        let mut data = operation.data.clone().unwrap_or(Value::Null);
+        substitute_bulk_ids(&mut data, &created);
+        let target = path.trim_start_matches('/');
+        let mut result = json!({
+            "method": method,
+            "path": path,
+        });
+        if let Some(bulk_id) = &operation.bulk_id {
+            result["bulkId"] = json!(bulk_id);
+        }
+        let outcome: Result<(StatusCode, Option<Value>), Response> = match (method.as_str(), target)
+        {
+            ("POST", "Users") => match serde_json::from_value::<UserInput>(data) {
+                Ok(input) => match create_core(&pool, &auth, &input).await {
+                    Ok(row) => {
+                        if let Some(bulk_id) = &operation.bulk_id {
+                            created.insert(bulk_id.clone(), row.member_id.clone());
+                        }
+                        Ok((StatusCode::CREATED, Some(user_resource(&base, &row))))
+                    }
+                    Err(response) => Err(response),
+                },
+                Err(_) => Err(scim_error(
+                    StatusCode::BAD_REQUEST,
+                    "用户数据无效",
+                    Some("invalidValue"),
+                )),
+            },
+            ("PUT", _) if target.starts_with("Users/") => {
+                let uid = &target[6..];
+                match serde_json::from_value::<UserInput>(data) {
+                    Ok(input) => match replace_core(&pool, &auth, uid, &input).await {
+                        Ok(row) => Ok((StatusCode::OK, Some(user_resource(&base, &row)))),
+                        Err(response) => Err(response),
+                    },
+                    Err(_) => Err(scim_error(
+                        StatusCode::BAD_REQUEST,
+                        "用户数据无效",
+                        Some("invalidValue"),
+                    )),
+                }
+            }
+            ("PATCH", _) if target.starts_with("Users/") => {
+                let uid = &target[6..];
+                match serde_json::from_value::<PatchBody>(data) {
+                    Ok(patch) => match patch.operations {
+                        Some(operations) => match patch_core(&pool, &auth, uid, operations).await {
+                            Ok(row) => Ok((StatusCode::OK, Some(user_resource(&base, &row)))),
+                            Err(response) => Err(response),
+                        },
+                        None => Err(scim_error(
+                            StatusCode::BAD_REQUEST,
+                            "缺少 Operations",
+                            Some("invalidSyntax"),
+                        )),
+                    },
+                    Err(_) => Err(scim_error(
+                        StatusCode::BAD_REQUEST,
+                        "用户数据无效",
+                        Some("invalidValue"),
+                    )),
+                }
+            }
+            ("DELETE", _) if target.starts_with("Users/") => {
+                let uid = &target[6..];
+                match delete_core(&pool, &auth, uid).await {
+                    Ok(()) => Ok((StatusCode::NO_CONTENT, None)),
+                    Err(response) => Err(response),
+                }
+            }
+            _ => Err(scim_error(
+                StatusCode::BAD_REQUEST,
+                "批量只支持 /Users 的 POST/PUT/PATCH/DELETE",
+                Some("invalidPath"),
+            )),
+        };
+        match outcome {
+            Ok((status, body)) => {
+                result["status"] = json!(status.as_u16().to_string());
+                if let Some(body) = body {
+                    result["response"] = body;
+                }
+            }
+            Err(response) => {
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), 262_144)
+                    .await
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .unwrap_or(Value::Null);
+                result["status"] = json!(status.as_u16().to_string());
+                if !body.is_null() {
+                    result["response"] = body;
+                }
+            }
+        }
+        results.push(result);
+    }
+    scim_response(
+        StatusCode::OK,
+        json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:BulkResponse"],
+            "Operations": results,
+        }),
+    )
 }
 
 // ---- 组（只读） -----------------------------------------------------------
@@ -985,9 +1408,9 @@ async fn service_config(
             "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
             "documentationUri": "https://www.rfc-editor.org/rfc/rfc7644",
             "patch": {"supported": true},
-            "bulk": {"supported": false, "maxOperations": 0, "maxPayloadSize": 0},
+            "bulk": {"supported": true, "maxOperations": 100, "maxPayloadSize": 1048576},
             "filter": {"supported": true, "maxResults": 200},
-            "changePassword": {"supported": false},
+            "changePassword": {"supported": true},
             "sort": {"supported": false},
             "etag": {"supported": false},
             "authenticationSchemes": [{
@@ -1055,6 +1478,7 @@ mod tests {
                 formatted: Some("张三".to_owned()),
             }),
             active: None,
+            password: None,
         };
         assert_eq!(user_display(&input), "张三");
         let input = UserInput {
@@ -1062,6 +1486,7 @@ mod tests {
             display_name: Some("  李四  ".to_owned()),
             name: None,
             active: None,
+            password: None,
         };
         assert_eq!(user_display(&input), "李四");
     }
