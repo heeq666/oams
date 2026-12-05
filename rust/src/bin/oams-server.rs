@@ -37,6 +37,8 @@ mod progress;
 mod reports;
 #[path = "../server/reviews.rs"]
 mod reviews;
+#[path = "../server/scim.rs"]
+mod scim;
 #[path = "../server/session.rs"]
 mod session;
 #[path = "../server/shell.rs"]
@@ -87,6 +89,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         sqlx::raw_sql(include_str!("../../migrations/0004_usernames.sql"))
             .execute(&mut *conn)
             .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0005_saml_scim.sql"))
+            .execute(&mut *conn)
+            .await?;
         eprintln!("身份提供商迁移已应用");
         return Ok(());
     }
@@ -100,6 +105,7 @@ fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
         .merge(identity::routes())
+        .merge(scim::routes())
         .merge(passwords::routes())
         .merge(join::routes())
         .route(

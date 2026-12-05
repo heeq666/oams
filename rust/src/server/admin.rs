@@ -118,9 +118,9 @@ fn valid_member_status(status: &str) -> bool {
 /// 停用（suspended）保留岗位与授权，只吊销会话；离职（departed）同时结束任职、
 /// 收回授权。两种情况都升 `token_version` 并把现有会话标成已吊销，旧 Cookie
 /// 下一次请求就会被拒，不能只靠界面隐藏入口。
-async fn change_member_status(
+pub(super) async fn change_member_status(
     pool: &PgPool,
-    actor: &str,
+    actor: Option<&str>,
     target: &str,
     status: &str,
     reason: &str,
@@ -637,7 +637,7 @@ pub(super) async fn api_member_status(
             "reason 必填，最多 1000 字",
         );
     }
-    match change_member_status(&pool, &admin.member, &member_id, status, reason).await {
+    match change_member_status(&pool, Some(&admin.member), &member_id, status, reason).await {
         Ok(value) => private(Json(value)),
         Err(StatusCode::NOT_FOUND) => error(StatusCode::NOT_FOUND, "成员不存在"),
         Err(status) => private(status),
@@ -672,7 +672,7 @@ pub(super) async fn member_status_form(
     if reason.is_empty() || reason.chars().count() > 1000 {
         return private(Redirect::to("/admin/members?status_error=reason"));
     }
-    match change_member_status(&pool, &admin.member, member_id, status, reason).await {
+    match change_member_status(&pool, Some(&admin.member), member_id, status, reason).await {
         Ok(_) => private(Redirect::to("/admin/members?status_saved=1")),
         Err(StatusCode::NOT_FOUND) => private(Redirect::to("/admin/members?status_error=notfound")),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),

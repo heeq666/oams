@@ -186,7 +186,7 @@ CREATE TABLE oams.identity_providers (
 5. 登录页统一入口、强制 SSO、管理员应急登录；停用提供商即吊销其签发的会话。
 6. 隔离演练：`rust/tests/check_session.py` 内置本地 mock IdP，覆盖第 8 节清单。
 
-未做：Python 基准的大屏实现；SAML；SCIM/组织同步；「待绑定」列表页（当前未知账号只拒绝并记审计）；真实客户 IdP 联调。
+未做：Python 基准的大屏实现；「待绑定」列表页（当前未知账号只拒绝并记审计）；真实客户 IdP 联调。SAML 2.0 与 SCIM 2.0 见第 12 节。
 
 ## 11. 本地账号密码（未接 SSO 时的默认登录）
 
@@ -206,3 +206,37 @@ CREATE TABLE oams.identity_providers (
 **为什么不用 Keycloak / Casdoor / Authentik 取代本地密码**：那些是完整的身份服务器，要多一个进程、数据库和运维面；对"一个组织自用、成员由管理员维护"的场景过重。它们的价值在客户已经有统一身份或需要多应用单点登录时——那时直接部署它们，把 OIDC 参数填进本页即可。
 
 **已知限制**：登录 `state` 存在进程内存里，只支持单实例；多实例部署前要挪到数据库或 Redis。ID Token 目前只支持 RS256 与 HS256。
+
+## 12. SAML 2.0 与 SCIM 2.0
+
+两者都是通用能力，不按客户开关：OIDC 与 SAML 在「新建身份提供商」时选协议；SCIM 对任一提供商都能单独签发令牌。
+
+### 12.1 SAML 2.0（SP 侧）
+
+- 新增依赖 `saml-rs`（纯 Rust，无 libxml2/xmlsec/OpenSSL C 依赖，Windows 部署不用额外装库）。
+- 设置页填 IdP 元数据：可直接贴 XML，也可填 https 地址（本机测试允许 `http://127.0.0.1`），测试连接时拉取并落库。
+- 每个提供商固定两条地址：
+  - SP 元数据：`/auth/saml/<provider>/metadata`
+  - ACS：`/auth/saml/<provider>/acs`（HTTP-POST）
+- 登录：`/auth/login/<provider>` 生成 AuthnRequest，走 HTTP-Redirect；RelayState 即一次性 state，5 分钟过期。
+- 回调：校验响应/断言签名、签发方、受众、时间窗、Destination/Recipient、InResponseTo 与 RelayState；断言 ID 进重放缓存。
+- 只接受签名断言；IdP 元数据本身不强制签名（管理员手工粘贴/HTTPS 拉取），断言签名才是信任根。
+- 成员绑定与 OIDC 相同：先按 `provider + tenant + subject` 找绑定，首次登录按账号属性或 NameID 匹配已有成员；不自动建成员、不自动授权。
+- 停用提供商同样立即吊销 `auth_provider='sso:<id>'` 的会话。
+
+已知限制：AuthnRequest 目前不签名（IdP 若强制要求签名请求，需要再加 SP 私钥配置）；只支持 HTTP-Redirect 发起 + HTTP-POST 响应；单实例的 RelayState/replay 缓存在进程内存。
+
+### 12.2 SCIM 2.0（成员供给）
+
+- 迁移 `0005_saml_scim.sql` 新增 `identity_scim_tokens`，按提供商签发，令牌只存 SHA-256 摘要，页面只显示一次；停用提供商或撤销令牌立即失效。
+- Base URL：`/scim/v2/<provider>`，Bearer 令牌鉴权。
+- 已实现：
+  - `GET /ServiceProviderConfig`、`GET /Schemas`
+  - `GET/POST /Users`，`GET/PUT/PATCH/DELETE /Users/{id}`
+  - `GET /Groups`、`GET /Groups/{id}`
+- 过滤支持 `userName eq "..."` 与 `active eq true/false`；分页 `startIndex/count`（上限 200）。
+- 映射：用户 = 成员（账号、姓名、在职状态）；组 = 部门（只读），成员来自该部门在职岗位。
+- SCIM 建成员只写 `username/display_name/employment_status`，不建岗位、不授权；停用与删除都会立即吊销会话并让旧 Cookie 失效。
+- 冲突返回 409 `uniqueness`；不支持的过滤/路径返回 400 并带 SCIM 错误体。
+
+已知限制：批量、排序、ETag、密码同步未实现；组只读（岗位与部门仍由 OAMS 管理）；`externalId` 不落库。

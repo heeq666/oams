@@ -16,11 +16,16 @@ use axum::{
     body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::{Html, Redirect, Response},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::RngCore;
+use saml_rs::{
+    AcsEndpoint, BrowserInput, EntityId, FormField, IdpDescriptor, InMemoryReplayCache,
+    MetadataTrustPolicy, PendingAuthnRequest, ReplayPolicy, Saml, SamlValidationContext, SpConfig,
+    SsoResponse, StartSso,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -28,7 +33,7 @@ use sqlx::PgPool;
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const FORM: &[u8] = b"oams:identity-form:v1";
@@ -46,28 +51,33 @@ pub(super) fn routes() -> Router<PgPool> {
         .route("/settings/identity/{id}/enforce", post(enforce))
         .route("/auth/login/{id}", get(login_entry))
         .route("/auth/callback/{id}", get(callback))
+        .route("/auth/saml/{id}/metadata", get(sp_metadata))
+        .route("/auth/saml/{id}/acs", get(saml_acs_hint).post(saml_acs))
 }
 
 #[derive(Clone, Deserialize)]
 pub(super) struct Provider {
-    provider_id: String,
-    name: String,
-    protocol: String,
-    issuer: String,
-    client_id: String,
-    client_secret: Option<String>,
-    scopes: String,
-    tenant_id: String,
-    claim_subject: String,
-    claim_employee: String,
-    claim_name: String,
-    claim_department: String,
-    link_policy: String,
-    status: String,
-    enforced: bool,
-    logout_url: Option<String>,
-    last_tested_at: Option<String>,
-    last_test_ok: Option<bool>,
+    pub(super) provider_id: String,
+    pub(super) name: String,
+    pub(super) protocol: String,
+    pub(super) issuer: String,
+    pub(super) client_id: String,
+    pub(super) client_secret: Option<String>,
+    pub(super) scopes: String,
+    pub(super) tenant_id: String,
+    pub(super) claim_subject: String,
+    pub(super) claim_employee: String,
+    pub(super) claim_name: String,
+    pub(super) claim_department: String,
+    pub(super) link_policy: String,
+    pub(super) status: String,
+    pub(super) enforced: bool,
+    pub(super) logout_url: Option<String>,
+    pub(super) saml_metadata_url: Option<String>,
+    pub(super) saml_metadata_xml: Option<String>,
+    pub(super) saml_entity_id: Option<String>,
+    pub(super) last_tested_at: Option<String>,
+    pub(super) last_test_ok: Option<bool>,
 }
 
 fn provider_json() -> &'static str {
@@ -78,6 +88,8 @@ fn provider_json() -> &'static str {
         'claim_employee', p.claim_employee, 'claim_name', p.claim_name,
         'claim_department', p.claim_department, 'link_policy', p.link_policy,
         'status', p.status, 'enforced', p.enforced, 'logout_url', p.logout_url,
+        'saml_metadata_url', p.saml_metadata_url, 'saml_metadata_xml', p.saml_metadata_xml,
+        'saml_entity_id', p.saml_entity_id,
         'last_tested_at', to_char(p.last_tested_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI'),
         'last_test_ok', p.last_test_ok)"
 }
@@ -94,7 +106,7 @@ async fn providers(pool: &PgPool) -> Result<Vec<Provider>, sqlx::Error> {
         .unwrap_or_default())
 }
 
-async fn provider(pool: &PgPool, id: &str) -> Option<Provider> {
+pub(super) async fn provider(pool: &PgPool, id: &str) -> Option<Provider> {
     if !canonical_uuid(id) {
         return None;
     }
@@ -119,7 +131,7 @@ fn canonical_uuid(value: &str) -> bool {
         })
 }
 
-fn form_value<'a>(pairs: &'a [(String, String)], name: &str) -> &'a str {
+pub(super) fn form_value<'a>(pairs: &'a [(String, String)], name: &str) -> &'a str {
     pairs
         .iter()
         .find(|(key, _)| key == name)
@@ -127,7 +139,7 @@ fn form_value<'a>(pairs: &'a [(String, String)], name: &str) -> &'a str {
         .unwrap_or("")
 }
 
-fn pairs(body: &Bytes) -> Vec<(String, String)> {
+pub(super) fn pairs(body: &Bytes) -> Vec<(String, String)> {
     url::form_urlencoded::parse(body).into_owned().collect()
 }
 
@@ -214,7 +226,7 @@ fn take_state(key: &str) -> Option<Pending> {
 // ---- 设置页 ----------------------------------------------------------------
 
 #[allow(clippy::result_large_err)]
-async fn guard(
+pub(super) async fn guard(
     pool: &PgPool,
     headers: &HeaderMap,
     next: &str,
@@ -251,7 +263,7 @@ async fn list(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
     let mut content = String::from(
-        "<div class=\"wh-page-head\"><div><h1>登录与身份</h1><p class=\"sub\">接入公司统一登录（OIDC）。不配置时继续使用会话令牌登录；成员与权限始终在本地管理。</p></div><div class=\"wh-page-actions\"><a class=\"page-link\" href=\"/settings/identity/new\">＋ 新建身份提供商</a></div></div>",
+        "<div class=\"wh-page-head\"><div><h1>登录与身份</h1><p class=\"sub\">接入公司统一登录（OIDC 或 SAML 2.0），并可用 SCIM 2.0 同步成员。不配置时继续使用账号密码登录；成员与权限始终在本地管理。</p></div><div class=\"wh-page-actions\"><a class=\"page-link\" href=\"/settings/identity/new\">＋ 新建身份提供商</a></div></div>",
     );
     if rows.is_empty() {
         content.push_str("<section class=\"card\"><p class=\"sub\">还没有配置身份提供商。没有它时，登录页只显示令牌登录。</p></section>");
@@ -265,8 +277,10 @@ async fn list(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
             };
             let id = escape_text(&row.provider_id);
             let csrf_value = csrf(&token, FORM);
+            let scim =
+                format!(" <a class=\"page-link\" href=\"/settings/identity/{id}/scim\">SCIM</a>");
             let actions = format!(
-                "<a class=\"page-link\" href=\"/settings/identity/{id}\">编辑</a> <form method=\"post\" action=\"/settings/identity/{id}/test\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf_value}\"><button type=\"submit\">测试连接</button></form> {} {} {}",
+                "<a class=\"page-link\" href=\"/settings/identity/{id}\">编辑</a>{scim} <form method=\"post\" action=\"/settings/identity/{id}/test\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf_value}\"><button type=\"submit\">测试连接</button></form> {} {} {}",
                 action_form(
                     &token,
                     &row.provider_id,
@@ -374,6 +388,19 @@ fn provider_form(token: &str, row: Option<&Provider>) -> String {
             "",
             "",
         ));
+    let protocol = row.map(|p| p.protocol.as_str()).unwrap_or("oidc");
+    let protocol_field = if row.is_some() {
+        format!(
+            "<div class=\"field\"><label>协议</label><input value=\"{}\" readonly><p class=\"field-help\">协议保存后不能改；要换协议请新建一个提供商。</p></div>",
+            escape_text(&protocol.to_uppercase())
+        )
+    } else {
+        format!(
+            "<div class=\"field\"><label for=\"protocol\">协议</label><select id=\"protocol\" name=\"protocol\"><option value=\"oidc\"{}>OIDC</option><option value=\"saml\"{}>SAML 2.0</option></select><p class=\"field-help\">OIDC 先试连接再启用；SAML 填 IdP 元数据。</p></div>",
+            if protocol == "oidc" { " selected" } else { "" },
+            if protocol == "saml" { " selected" } else { "" }
+        )
+    };
     let secret_help = if row.is_some() {
         "已配置时显示「已保存」，留空表示不修改。"
     } else {
@@ -403,13 +430,39 @@ fn provider_form(token: &str, row: Option<&Provider>) -> String {
     let callback = row
         .map(|p| format!("{}/auth/callback/{}", base_url(), p.provider_id))
         .unwrap_or_else(|| format!("{}/auth/callback/<保存后生成>", base_url()));
+    let saml_metadata_url = row
+        .and_then(|p| p.saml_metadata_url.as_deref())
+        .unwrap_or("");
+    let saml_metadata_xml = row
+        .and_then(|p| p.saml_metadata_xml.as_deref())
+        .unwrap_or("");
+    let saml_entity = row.and_then(|p| p.saml_entity_id.as_deref()).unwrap_or("");
+    let (acs, sp_metadata) = row
+        .map(|p| {
+            (
+                format!("{}/auth/saml/{}/acs", base_url(), p.provider_id),
+                format!("{}/auth/saml/{}/metadata", base_url(), p.provider_id),
+            )
+        })
+        .unwrap_or_else(|| {
+            (
+                format!("{}/auth/saml/<保存后生成>/acs", base_url()),
+                format!("{}/auth/saml/<保存后生成>/metadata", base_url()),
+            )
+        });
     format!(
         "<form method=\"post\" action=\"{action}\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">
-        <div class=\"form-row\">{name}{issuer}{client}</div>
+        <h2>基本信息</h2>
+        <div class=\"form-row\">{name}{protocol_field}<div class=\"field\"><label for=\"link_policy\">绑定策略</label><select id=\"link_policy\" name=\"link_policy\">{link_options}</select></div></div>
+        <h2>OIDC</h2>
+        <div class=\"form-row\">{issuer}{client}</div>
         <div class=\"form-row\"><div class=\"field\"><label for=\"client_secret\">客户端密钥</label><input id=\"client_secret\" name=\"client_secret\" type=\"password\" autocomplete=\"new-password\" placeholder=\"{placeholder}\"><p class=\"field-help\">{secret_help}</p></div>{scopes}{tenant}</div>
         <div class=\"form-row\">{subject}{employee}{cname}{cdept}</div>
-        <div class=\"form-row\">{logout}<div class=\"field\"><label for=\"link_policy\">绑定策略</label><select id=\"link_policy\" name=\"link_policy\">{link_options}</select></div></div>
-        <div class=\"form-row\"><div class=\"field wide\"><label>回调地址</label><input value=\"{callback}\" readonly><p class=\"field-help\">把这一条填到身份提供商那边。</p></div></div>
+        <div class=\"form-row\">{logout}<div class=\"field wide\"><label>OIDC 回调地址</label><input value=\"{callback}\" readonly><p class=\"field-help\">OIDC 提供商填这一条。</p></div></div>
+        <h2>SAML 2.0</h2>
+        <div class=\"form-row\">{saml_url}{saml_entity}</div>
+        <div class=\"field wide\"><label for=\"saml_metadata_xml\">IdP 元数据 XML</label><textarea id=\"saml_metadata_xml\" name=\"saml_metadata_xml\" rows=\"6\" placeholder=\"粘贴 IdP 的 EntityDescriptor XML；填了地址时这里可以留空\">{saml_xml}</textarea><p class=\"field-help\">也可以只填元数据地址，测试连接时自动拉取。SAML 的账号/姓名属性沿用上面的「账号字段 / 姓名字段」，留空则用 NameID。</p></div>
+        <div class=\"form-row\"><div class=\"field wide\"><label>ACS 地址（填给 IdP）</label><input value=\"{acs}\" readonly></div><div class=\"field wide\"><label>SP 元数据地址（填给 IdP）</label><input value=\"{sp_metadata}\" readonly></div></div>
         <div class=\"wh-page-actions\"><button type=\"submit\">保存</button><a class=\"page-link\" href=\"/settings/identity\">返回</a></div>
         </form>",
         action = row
@@ -417,18 +470,23 @@ fn provider_form(token: &str, row: Option<&Provider>) -> String {
             .unwrap_or_else(|| "/settings/identity".to_owned()),
         csrf = csrf(token, FORM),
         name = field("name", "名称", name, "text", "显示在登录页，如「公司统一登录」。", false),
-        issuer = field("issuer", "Issuer", issuer, "text", "必须与身份提供商的 iss 完全一致。", true),
-        client = field("client_id", "Client ID", client_id, "text", "", false),
-        scopes = field("scopes", "Scopes", scopes, "text", "", false),
+        issuer = field("issuer", "OIDC Issuer", issuer, "text", "必须与身份提供商的 iss 完全一致。", true),
+        client = field("client_id", "OIDC Client ID", client_id, "text", "", false),
+        scopes = field("scopes", "OIDC Scopes", scopes, "text", "", false),
         tenant = field("tenant_id", "租户标识", tenant, "text", "多租户身份提供商才需要，可留空。", false),
-        subject = field("claim_subject", "主体字段", subject, "text", "稳定不变的主体标识，默认 sub。", false),
-        employee = field("claim_employee", "账号字段", employee, "text", "用来匹配本地成员的账号（兼容旧工号），默认 employee_number。", false),
+        subject = field("claim_subject", "主体字段", subject, "text", "OIDC 稳定不变的主体标识，默认 sub。", false),
+        employee = field("claim_employee", "账号字段", employee, "text", "用来匹配本地成员的账号（兼容旧工号）。OIDC 默认 employee_number；SAML 可留空。", false),
         cname = field("claim_name", "姓名字段", cname, "text", "", false),
         cdept = field("claim_department", "部门字段", cdept, "text", "只作展示与匹配线索，不据此授权。", false),
         logout = field("logout_url", "登出地址", logout, "text", "可留空。", true),
+        saml_url = field("saml_metadata_url", "IdP 元数据地址", saml_metadata_url, "text", "可留空，改贴下面的 XML。", true),
+        saml_entity = field("saml_entity_id", "IdP Entity ID", saml_entity, "text", "留空表示用元数据里声明的 Entity ID。", false),
+        saml_xml = escape_text(saml_metadata_xml),
         placeholder = secret_placeholder,
         secret_help = secret_help,
         callback = escape_text(&callback),
+        acs = escape_text(&acs),
+        sp_metadata = escape_text(&sp_metadata),
     )
 }
 
@@ -481,6 +539,7 @@ async fn edit_form(
 
 struct Input {
     name: String,
+    protocol: String,
     issuer: String,
     client_id: String,
     client_secret: Option<String>,
@@ -492,6 +551,9 @@ struct Input {
     claim_department: String,
     link_policy: String,
     logout_url: String,
+    saml_metadata_url: String,
+    saml_metadata_xml: String,
+    saml_entity_id: String,
 }
 
 fn input(pairs: &[(String, String)]) -> Input {
@@ -506,23 +568,49 @@ fn input(pairs: &[(String, String)]) -> Input {
     let secret = form_value(pairs, "client_secret");
     Input {
         name: form_value(pairs, "name").to_owned(),
+        protocol: pick("protocol", "oidc"),
         issuer: form_value(pairs, "issuer").trim_end_matches('/').to_owned(),
         client_id: form_value(pairs, "client_id").to_owned(),
         client_secret: (!secret.is_empty()).then(|| secret.to_owned()),
         scopes: pick("scopes", "openid profile email"),
         tenant_id: form_value(pairs, "tenant_id").to_owned(),
         claim_subject: pick("claim_subject", "sub"),
-        claim_employee: pick("claim_employee", "employee_number"),
-        claim_name: pick("claim_name", "name"),
+        claim_employee: form_value(pairs, "claim_employee").to_owned(),
+        claim_name: form_value(pairs, "claim_name").to_owned(),
         claim_department: form_value(pairs, "claim_department").to_owned(),
         link_policy: pick("link_policy", "existing_member"),
         logout_url: form_value(pairs, "logout_url").to_owned(),
+        saml_metadata_url: form_value(pairs, "saml_metadata_url").to_owned(),
+        saml_metadata_xml: form_value(pairs, "saml_metadata_xml").to_owned(),
+        saml_entity_id: form_value(pairs, "saml_entity_id").to_owned(),
     }
 }
 
 fn input_error(value: &Input) -> Option<&'static str> {
     if value.name.is_empty() {
         return Some("请填写名称。");
+    }
+    if !matches!(value.protocol.as_str(), "oidc" | "saml") {
+        return Some("协议只能是 OIDC 或 SAML。");
+    }
+    if !matches!(
+        value.link_policy.as_str(),
+        "existing_member" | "pending_link"
+    ) {
+        return Some("绑定策略无效。");
+    }
+    if value.protocol == "saml" {
+        if value.saml_metadata_url.is_empty() && value.saml_metadata_xml.is_empty() {
+            return Some("SAML 需要 IdP 元数据地址或元数据 XML 其中一项。");
+        }
+        if !value.saml_metadata_url.is_empty() {
+            let loopback_http = value.saml_metadata_url.starts_with("http://127.0.0.1")
+                || value.saml_metadata_url.starts_with("http://localhost");
+            if !value.saml_metadata_url.starts_with("https://") && !loopback_http {
+                return Some("IdP 元数据地址必须是 https（本机测试可用 http://127.0.0.1）。");
+            }
+        }
+        return None;
     }
     let loopback_http = value.issuer.starts_with("http://127.0.0.1")
         || value.issuer.starts_with("http://localhost");
@@ -531,12 +619,6 @@ fn input_error(value: &Input) -> Option<&'static str> {
     }
     if value.client_id.is_empty() {
         return Some("请填写 Client ID。");
-    }
-    if !matches!(
-        value.link_policy.as_str(),
-        "existing_member" | "pending_link"
-    ) {
-        return Some("绑定策略无效。");
     }
     None
 }
@@ -567,11 +649,13 @@ async fn create(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) -> 
         "INSERT INTO oams.identity_providers
             (name, protocol, issuer, client_id, client_secret, scopes, tenant_id,
              claim_subject, claim_employee, claim_name, claim_department, link_policy,
-             logout_url, created_by)
-         VALUES ($1, 'oidc', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12,''), $13::text::uuid)
+             logout_url, saml_metadata_url, saml_metadata_xml, saml_entity_id, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                 NULLIF($13,''), NULLIF($14,''), NULLIF($15,''), NULLIF($16,''), $17::text::uuid)
          RETURNING provider_id::text",
     )
     .bind(&value.name)
+    .bind(&value.protocol)
     .bind(&value.issuer)
     .bind(&value.client_id)
     .bind(&sealed)
@@ -583,6 +667,9 @@ async fn create(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) -> 
     .bind(&value.claim_department)
     .bind(&value.link_policy)
     .bind(&value.logout_url)
+    .bind(&value.saml_metadata_url)
+    .bind(&value.saml_metadata_xml)
+    .bind(&value.saml_entity_id)
     .bind(&member)
     .fetch_optional(&pool)
     .await;
@@ -642,7 +729,10 @@ async fn update(
             client_secret = COALESCE($5, client_secret),
             scopes = $6, tenant_id = $7, claim_subject = $8, claim_employee = $9,
             claim_name = $10, claim_department = $11, link_policy = $12,
-            logout_url = NULLIF($13,''), updated_at = now(), status = CASE WHEN status = 'active' THEN 'draft' ELSE status END,
+            logout_url = NULLIF($13,''), updated_at = now(),
+            saml_metadata_url = NULLIF($14,''), saml_metadata_xml = NULLIF($15,''),
+            saml_entity_id = NULLIF($16,''),
+            status = CASE WHEN status = 'active' THEN 'draft' ELSE status END,
             last_test_ok = false, enforced = false
          WHERE provider_id = $1::text::uuid",
     )
@@ -659,6 +749,9 @@ async fn update(
     .bind(&value.claim_department)
     .bind(&value.link_policy)
     .bind(&value.logout_url)
+    .bind(&value.saml_metadata_url)
+    .bind(&value.saml_metadata_xml)
+    .bind(&value.saml_entity_id)
     .execute(&pool)
     .await;
     match changed {
@@ -751,13 +844,36 @@ async fn test_connection(
     let Some(row) = provider(&pool, &id).await else {
         return private(StatusCode::NOT_FOUND);
     };
-    let result = match discover(&row.issuer).await {
-        Ok(discovery) => match fetch_jwks(&discovery.jwks_uri).await {
-            Ok(keys) if keys["keys"].as_array().is_some_and(|list| !list.is_empty()) => Ok(()),
-            Ok(_) => Err("JWKS 里没有可用的签名公钥".to_owned()),
+    let result = if row.protocol == "saml" {
+        match saml_metadata_xml(&row).await {
+            Ok(xml) => match saml_descriptor(&row, &xml) {
+                Ok(_) => {
+                    if row.saml_metadata_url.is_some() {
+                        let _ = sqlx::query(
+                            "UPDATE oams.identity_providers
+                                SET saml_metadata_xml = $2, saml_metadata_fetched_at = now()
+                              WHERE provider_id = $1::text::uuid",
+                        )
+                        .bind(&id)
+                        .bind(&xml)
+                        .execute(&pool)
+                        .await;
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            },
             Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
+        }
+    } else {
+        match discover(&row.issuer).await {
+            Ok(discovery) => match fetch_jwks(&discovery.jwks_uri).await {
+                Ok(keys) if keys["keys"].as_array().is_some_and(|list| !list.is_empty()) => Ok(()),
+                Ok(_) => Err("JWKS 里没有可用的签名公钥".to_owned()),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        }
     };
     let ok = result.is_ok();
     let _ = sqlx::query(
@@ -825,10 +941,17 @@ async fn activate(
             Html(shell_error("先点「测试连接」，通过后才能启用。")),
         ));
     }
-    if row.client_secret.is_none() {
+    if row.protocol != "saml" && row.client_secret.is_none() {
         return private((
             StatusCode::UNPROCESSABLE_ENTITY,
             Html(shell_error("还没有填写客户端密钥。")),
+        ));
+    }
+    if row.protocol == "saml" && row.saml_metadata_xml.is_none() && row.saml_metadata_url.is_none()
+    {
+        return private((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Html(shell_error("还没有填写 IdP 元数据。")),
         ));
     }
     if sqlx::query(
@@ -975,7 +1098,7 @@ async fn enforce(
     private(Redirect::to("/settings/identity"))
 }
 
-fn base_url() -> String {
+pub(super) fn base_url() -> String {
     std::env::var("OAMS_BASE_URL")
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -984,14 +1107,14 @@ fn base_url() -> String {
         .to_owned()
 }
 
-fn shell_error(message: &str) -> String {
+pub(super) fn shell_error(message: &str) -> String {
     format!(
-        "<h1>没有保存</h1><section class=\"card\"><p>{}</p><p><a class=\"page-link\" href=\"/settings/identity\">返回</a></p></section>",
+        "<h1>操作未完成</h1><section class=\"card\"><p>{}</p><p><a class=\"page-link\" href=\"/settings/identity\">返回</a></p></section>",
         escape_text(message)
     )
 }
 
-async fn audit(
+pub(super) async fn audit(
     pool: &PgPool,
     actor: Option<&str>,
     event: &str,
@@ -1048,6 +1171,9 @@ async fn login_entry(
             Html(shell_error("这个身份提供商还没有启用。")),
         ));
     }
+    if row.protocol == "saml" {
+        return saml_login(&row, query.next.as_deref()).await;
+    }
     if row.client_secret.as_deref().and_then(open_secret).is_none() {
         return private((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1100,6 +1226,353 @@ async fn login_entry(
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
     private(Redirect::to(url.as_str()))
+}
+
+// ---- SAML 2.0 ------------------------------------------------------------
+
+struct SamlPending {
+    request: PendingAuthnRequest,
+    next: String,
+    created: Instant,
+}
+
+static SAML_PENDING: OnceLock<Mutex<HashMap<String, SamlPending>>> = OnceLock::new();
+
+fn saml_pending() -> &'static Mutex<HashMap<String, SamlPending>> {
+    SAML_PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remember_saml(key: String, value: SamlPending) {
+    let mut map = saml_pending()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    map.retain(|_, item| item.created.elapsed() < STATE_TTL);
+    map.insert(key, value);
+}
+
+fn take_saml(key: &str) -> Option<SamlPending> {
+    let mut map = saml_pending()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let item = map.remove(key)?;
+    (item.created.elapsed() < STATE_TTL).then_some(item)
+}
+
+fn replay_cache() -> &'static Mutex<InMemoryReplayCache> {
+    static CACHE: OnceLock<Mutex<InMemoryReplayCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(InMemoryReplayCache::new()))
+}
+
+fn sp_entity(row: &Provider) -> String {
+    format!("{}/auth/saml/{}/metadata", base_url(), row.provider_id)
+}
+
+fn acs_url(row: &Provider) -> String {
+    format!("{}/auth/saml/{}/acs", base_url(), row.provider_id)
+}
+
+fn sp_config(row: &Provider) -> Result<Saml<saml_rs::Sp>, String> {
+    let entity =
+        EntityId::try_new(sp_entity(row)).map_err(|error| format!("SP 地址无效：{error}"))?;
+    let acs = AcsEndpoint::post(acs_url(row)).map_err(|error| format!("ACS 地址无效：{error}"))?;
+    let config = SpConfig::builder(entity)
+        .acs_endpoint(acs)
+        .build()
+        .map_err(|error| format!("SAML 配置无效：{error}"))?;
+    Saml::sp(config).map_err(|error| format!("SAML 初始化失败：{error}"))
+}
+
+async fn saml_metadata_xml(row: &Provider) -> Result<String, String> {
+    if let Some(xml) = row
+        .saml_metadata_xml
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Ok(xml.to_owned());
+    }
+    if let Some(url) = row
+        .saml_metadata_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let client = http()?;
+        let response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|_| format!("连不上 {url}"))?;
+        if !response.status().is_success() {
+            return Err(format!("IdP 元数据返回 {}", response.status()));
+        }
+        let body = response
+            .text()
+            .await
+            .map_err(|_| "IdP 元数据不是文本".to_owned())?;
+        if body.trim().is_empty() {
+            return Err("IdP 元数据是空的".to_owned());
+        }
+        return Ok(body);
+    }
+    row.saml_metadata_xml
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "还没有填写 IdP 元数据。".to_owned())
+}
+
+fn saml_descriptor(row: &Provider, xml: &str) -> Result<IdpDescriptor, String> {
+    let trust = MetadataTrustPolicy::UnsignedForCompatibility;
+    let result = match row
+        .saml_entity_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(entity) => {
+            let entity = EntityId::try_new(entity)
+                .map_err(|error| format!("IdP Entity ID 无效：{error}"))?;
+            IdpDescriptor::from_metadata_xml_for(entity, xml, trust)
+        }
+        None => IdpDescriptor::from_metadata_xml(xml, trust),
+    };
+    result.map_err(|error| format!("IdP 元数据无法使用：{error}"))
+}
+
+async fn sp_metadata(State(pool): State<PgPool>, Path(id): Path<String>) -> Response {
+    let Some(row) = provider(&pool, &id).await else {
+        return private(StatusCode::NOT_FOUND);
+    };
+    if row.protocol != "saml" {
+        return private(StatusCode::NOT_FOUND);
+    }
+    match sp_config(&row) {
+        Ok(sp) => {
+            let mut response = sp.metadata_xml().to_owned().into_response();
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/samlmetadata+xml"),
+            );
+            private(response)
+        }
+        Err(error) => private((StatusCode::INTERNAL_SERVER_ERROR, Html(shell_error(&error)))),
+    }
+}
+
+async fn saml_login(row: &Provider, next: Option<&str>) -> Response {
+    let xml = match saml_metadata_xml(row).await {
+        Ok(value) => value,
+        Err(error) => return private((StatusCode::BAD_GATEWAY, Html(shell_error(&error)))),
+    };
+    let idp = match saml_descriptor(row, &xml) {
+        Ok(value) => value,
+        Err(error) => return private((StatusCode::BAD_GATEWAY, Html(shell_error(&error)))),
+    };
+    let sp = match sp_config(row) {
+        Ok(value) => value,
+        Err(error) => {
+            return private((StatusCode::INTERNAL_SERVER_ERROR, Html(shell_error(&error))));
+        }
+    };
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    let relay = URL_SAFE_NO_PAD.encode(bytes);
+    let relay_state = match saml_rs::RelayStateParam::try_from_option(Some(relay.clone())) {
+        Ok(value) => value,
+        Err(error) => {
+            return private((
+                StatusCode::BAD_REQUEST,
+                Html(shell_error(&format!("RelayState 无效：{error}"))),
+            ));
+        }
+    };
+    let started = match sp.start_sso(&idp, StartSso::redirect().relay_state(relay_state)) {
+        Ok(value) => value,
+        Err(error) => {
+            return private((
+                StatusCode::BAD_GATEWAY,
+                Html(shell_error(&format!("生成 SAML 登录请求失败：{error}"))),
+            ));
+        }
+    };
+    let url = match started.outbound.redirect_url() {
+        Ok(value) => value,
+        Err(error) => {
+            return private((
+                StatusCode::BAD_GATEWAY,
+                Html(shell_error(&format!("生成 SAML 跳转地址失败：{error}"))),
+            ));
+        }
+    };
+    remember_saml(
+        relay,
+        SamlPending {
+            request: started.pending,
+            next: super::session::login_destination(next).to_owned(),
+            created: Instant::now(),
+        },
+    );
+    private(Redirect::to(url))
+}
+
+async fn saml_acs_hint() -> Response {
+    private((
+        StatusCode::METHOD_NOT_ALLOWED,
+        Html(
+            "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><main><h1>SAML 登录回调</h1><p>这个地址只接收身份提供商 POST 回来的 SAMLResponse，请从登录页发起登录。</p></main></html>",
+        ),
+    ))
+}
+
+async fn saml_acs(State(pool): State<PgPool>, Path(id): Path<String>, body: Bytes) -> Response {
+    let Some(row) = provider(&pool, &id).await else {
+        return private(StatusCode::NOT_FOUND);
+    };
+    if row.protocol != "saml" || row.status != "active" {
+        return private((
+            StatusCode::CONFLICT,
+            Html(shell_error("这个 SAML 身份提供商不可用，请联系管理员。")),
+        ));
+    }
+    let data = pairs(&body);
+    if form_value(&data, "SAMLResponse").is_empty() {
+        return private((
+            StatusCode::BAD_REQUEST,
+            Html(shell_error("SAML 回调缺少 SAMLResponse。")),
+        ));
+    }
+    let xml = match saml_metadata_xml(&row).await {
+        Ok(value) => value,
+        Err(error) => return private((StatusCode::BAD_GATEWAY, Html(shell_error(&error)))),
+    };
+    let idp = match saml_descriptor(&row, &xml) {
+        Ok(value) => value,
+        Err(error) => return private((StatusCode::BAD_GATEWAY, Html(shell_error(&error)))),
+    };
+    let sp = match sp_config(&row) {
+        Ok(value) => value,
+        Err(error) => {
+            return private((StatusCode::INTERNAL_SERVER_ERROR, Html(shell_error(&error))));
+        }
+    };
+    let relay = form_value(&data, "RelayState").to_owned();
+    let pending = if relay.is_empty() {
+        None
+    } else {
+        take_saml(&relay)
+    };
+    let fields: Vec<FormField> = data
+        .iter()
+        .map(|(name, value)| FormField::new(name.clone(), value.clone()))
+        .collect();
+    let input = BrowserInput::<SsoResponse>::post(fields);
+    // 校验缓存不是 Send，放在独立作用域里，避免跨 await 持有。
+    let finished = {
+        let mut cache = replay_cache()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let validation =
+            SamlValidationContext::new(SystemTime::now(), ReplayPolicy::RequireCache(&mut *cache));
+        match &pending {
+            Some(item) => sp.finish_sso(&idp, &item.request, input, validation),
+            None => sp.accept_unsolicited_sso(&idp, input, validation),
+        }
+        .map_err(|error| error.to_string())
+    };
+    let session = match finished {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = audit(
+                &pool,
+                None,
+                "session.saml_login_failed",
+                &row.provider_id,
+                &format!("SAML 断言校验失败：{error}"),
+                json!({}),
+            )
+            .await;
+            return private((
+                StatusCode::UNAUTHORIZED,
+                Html(shell_error(&format!("SAML 断言校验失败：{error}"))),
+            ));
+        }
+    };
+    let subject = session.name_id().value().to_owned();
+    if subject.trim().is_empty() {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            Html(shell_error("SAML 断言里没有 NameID。")),
+        ));
+    }
+    // 没配置账号属性、或该属性缺失时，用 NameID 参与账号匹配。
+    let employee =
+        Some(saml_attribute(&session, &row.claim_employee).unwrap_or_else(|| subject.clone()));
+    let display = saml_attribute(&session, &row.claim_name)
+        .or_else(|| Some(subject.clone()))
+        .unwrap_or_default();
+    let next = pending
+        .map(|item| item.next)
+        .unwrap_or_else(|| "/departments".to_owned());
+    match resolve_member(&pool, &row, &subject, employee.as_deref()).await {
+        Ok(Resolved::Member(member)) => {
+            let token = match super::session::issue_session(
+                &pool,
+                &member,
+                &format!("sso:{}", row.provider_id),
+            )
+            .await
+            {
+                Ok(token) => token,
+                Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+            };
+            let _ = audit(
+                &pool,
+                Some(&member),
+                "session.saml_login",
+                &row.provider_id,
+                &format!("通过「{}」SAML 登录：{display}", row.name),
+                json!({"subject": subject}),
+            )
+            .await;
+            super::session::redirect(
+                &next,
+                format!(
+                    "{}={token}; Path=/; HttpOnly; SameSite=Lax",
+                    super::session::COOKIE
+                ),
+            )
+        }
+        Ok(Resolved::Unlinked) => {
+            let _ = audit(
+                &pool,
+                None,
+                "session.saml_unmatched",
+                &row.provider_id,
+                &format!("未绑定账号尝试 SAML 登录：{display}"),
+                json!({"subject": subject, "employee": employee}),
+            )
+            .await;
+            private((
+                StatusCode::FORBIDDEN,
+                Html(shell_error(
+                    "这个账号还没有绑定到 OAMS 成员，请联系管理员。未绑定的账号不会自动获得权限。",
+                )),
+            ))
+        }
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+fn saml_attribute(session: &saml_rs::SsoSession, name: &str) -> Option<String> {
+    if name.trim().is_empty() {
+        return None;
+    }
+    session
+        .attributes()
+        .get(name.trim())
+        .and_then(|attribute| attribute.values().first())
+        .map(|value| value.as_str().to_owned())
+        .filter(|value| !value.trim().is_empty())
 }
 
 #[derive(Deserialize)]
