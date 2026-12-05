@@ -1185,6 +1185,125 @@ pub(super) async fn entry_transition(
 }
 
 #[derive(Deserialize)]
+pub(super) struct LinkInput {
+    csrf: String,
+    #[serde(default)]
+    work_item_id: String,
+}
+
+/// 把一条记录挂到工作项上：这是它进入公司汇总的唯一开关。空值表示摘下来，
+/// 是更正而不是隐藏；两种都写审计。
+pub(super) async fn entry_link(
+    State(pool): State<PgPool>,
+    Path((org, page, entry)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Form(input): Form<LinkInput>,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if !(canonical_uuid(&org) && canonical_uuid(&page) && canonical_uuid(&entry)) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    if !bool::from(subtle::ConstantTimeEq::ct_eq(
+        csrf(token, ENTRY_ACTION_PURPOSE).as_bytes(),
+        input.csrf.as_bytes(),
+    )) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let target = input.work_item_id.trim();
+    if !target.is_empty() && !canonical_uuid(target) {
+        return private(Redirect::to(&format!(
+            "/departments/{org}/{page}?error=work-item-invalid"
+        )));
+    }
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT m.member_id::text, e.title,
+                (EXISTS (SELECT 1 FROM company_admin)
+                 OR (i.org_unit_id IN (SELECT org_unit_id FROM department_scope)
+                     AND EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action = 'read'
+                                 GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
+                     AND EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action = 'submit'
+                                 GROUP BY resource HAVING NOT bool_or(effect = 'deny')))) AS allowed
+           FROM member m
+           JOIN oams.interfaces i ON i.interface_id = $2::text::uuid AND i.org_unit_id = $3::text::uuid
+           JOIN oams.interface_entries e ON e.interface_id = i.interface_id AND e.entry_id = $4::text::uuid
+          WHERE e.status_entry = 'active'"
+    );
+    let row = sqlx::query_as::<_, (String, String, bool)>(&sql)
+        .bind(digest(token))
+        .bind(&page)
+        .bind(&org)
+        .bind(&entry)
+        .fetch_optional(&pool)
+        .await;
+    let (member, title, allowed) = match row {
+        Ok(Some(row)) => row,
+        Ok(None) => return private(StatusCode::NOT_FOUND),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    if !allowed {
+        return private(StatusCode::FORBIDDEN);
+    }
+    if !target.is_empty() {
+        let belongs = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM oams.work_items
+               WHERE work_item_id = $1::text::uuid AND org_unit_id = $2::text::uuid)",
+        )
+        .bind(target)
+        .bind(&org)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(false);
+        if !belongs {
+            return private(Redirect::to(&format!(
+                "/departments/{org}/{page}?error=work-item-invalid"
+            )));
+        }
+    }
+    let value = if target.is_empty() {
+        None
+    } else {
+        Some(target.to_owned())
+    };
+    if sqlx::query("UPDATE oams.interface_entries SET work_item_id = $1::text::uuid WHERE entry_id = $2::text::uuid")
+        .bind(value.as_deref())
+        .bind(&entry)
+        .execute(&pool)
+        .await
+        .is_err()
+    {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let (event, reason) = if target.is_empty() {
+        (
+            "interface_entry.unlinked",
+            format!("把条目「{title}」从工作项上摘了下来"),
+        )
+    } else {
+        (
+            "interface_entry.linked",
+            format!("把条目「{title}」挂到了工作项 {target}"),
+        )
+    };
+    let _ = sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason)
+         VALUES ($1::text::uuid, $2, 'interface_entry', $3::text::uuid, $4)",
+    )
+    .bind(&member)
+    .bind(event)
+    .bind(&entry)
+    .bind(reason)
+    .execute(&pool)
+    .await;
+    private(Redirect::to(&format!(
+        "/departments/{org}/{page}?saved=linked"
+    )))
+}
+
+#[derive(Deserialize)]
 pub(super) struct RetractInput {
     csrf: String,
     #[serde(default)]
@@ -2694,7 +2813,7 @@ pub(super) async fn published(
         )
         SELECT p.name, p.descriptor, p.can_write, p.page_id, p.member_id::text, CASE WHEN p.page_id = ($3::text::uuid)::text THEN COALESCE((
             SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.reported_at DESC, entry.entry_id DESC)
-            FROM (SELECT e.entry_id, e.reported_at, e.title, COALESCE(e.extra->>status_field.key, e.extra->>'status', e.status) AS status, e.evidence, e.blocked_reason, e.progress_value, e.note
+            FROM (SELECT e.entry_id, e.work_item_id::text, e.reported_at, e.title, COALESCE(e.extra->>status_field.key, e.extra->>'status', e.status) AS status, e.evidence, e.blocked_reason, e.progress_value, e.note
                   FROM oams.interface_entries e
                   JOIN oams.interfaces version ON version.interface_id = e.interface_id
                   LEFT JOIN LATERAL (
@@ -2815,6 +2934,16 @@ pub(super) async fn published(
                 .ok()
                 .flatten()
                 .unwrap_or(false);
+            let linkable_items: Vec<(String, String)> = sqlx::query_as(
+                "SELECT work_item_id::text, title FROM oams.work_items
+                  WHERE org_unit_id = $1::text::uuid
+                    AND status IN ('planned', 'in_progress', 'blocked')
+                  ORDER BY title",
+            )
+            .bind(&org)
+            .fetch_all(&pool)
+            .await
+            .unwrap_or_default();
             let Ok(descriptor) = serde_json::from_str::<Value>(&descriptor) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
@@ -2992,6 +3121,8 @@ pub(super) async fn published(
                 "<p role=\"status\">已保存 1 条记录</p>"
             } else if saved == "retracted" {
                 "<p role=\"status\">这条记录已撤回：它不再计入部门数字，记录本身还留着，审计里能查到谁在什么时候撤的。</p>"
+            } else if saved == "linked" {
+                "<p role=\"status\">工作项关联已保存。</p>"
             } else if archived == "1" {
                 "<p role=\"status\">已打开当前发布版本</p>"
             } else {
@@ -3022,6 +3153,8 @@ pub(super) async fn published(
                         &page,
                         Some(tab.as_str()),
                         can_retract,
+                        can_write,
+                        &linkable_items,
                     )
                 ),
                 &caps,
@@ -3083,6 +3216,7 @@ impl RecordCounts {
 #[derive(Deserialize)]
 struct RecentRecord {
     entry_id: Option<String>,
+    work_item_id: Option<String>,
     title: Option<String>,
     status: Option<String>,
     evidence: Option<String>,
@@ -3117,6 +3251,7 @@ fn row_actions(descriptor: &Value, word: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_recent_records(
     records: &[RecentRecord],
     descriptor: &Value,
@@ -3125,6 +3260,8 @@ fn render_recent_records(
     page: &str,
     tab: Option<&str>,
     can_retract: bool,
+    can_link: bool,
+    work_items: &[(String, String)],
 ) -> String {
     if records.is_empty() {
         return "<section><h2>最近记录</h2><p>暂无正式记录</p></section>".into();
@@ -3177,6 +3314,22 @@ fn render_recent_records(
         if can_retract {
             buttons.push_str(&format!(
                 "<form method=\"post\" action=\"/departments/{org}/{page}/entries/{}/retract\" class=\"wh-inline\" onsubmit=\"return confirm('撤回后这条记录会退出部门汇总，但记录本身和审计会保留。确定撤回？')\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input name=\"reason\" maxlength=\"120\" placeholder=\"撤回原因（可留空）\" aria-label=\"撤回原因\"><button class=\"wh-btn-sm\" type=\"submit\">撤回这条</button></form>",
+                record.entry_id.as_deref().unwrap_or("")
+            ));
+        }
+        if can_link && record.entry_id.is_some() {
+            let current = record.work_item_id.as_deref().unwrap_or("");
+            let mut options = String::from("<option value=\"\">— 不关联 —</option>");
+            for (id, title) in work_items {
+                options.push_str(&format!(
+                    "<option value=\"{}\"{}>{}</option>",
+                    escape_text(id),
+                    if id == current { " selected" } else { "" },
+                    escape_text(title)
+                ));
+            }
+            buttons.push_str(&format!(
+                "<form method=\"post\" action=\"/departments/{org}/{page}/entries/{}/link\" class=\"wh-inline\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><select name=\"work_item_id\" aria-label=\"关联到工作项\">{options}</select><button class=\"wh-btn-sm\" type=\"submit\">保存关联</button></form>",
                 record.entry_id.as_deref().unwrap_or("")
             ));
         }
