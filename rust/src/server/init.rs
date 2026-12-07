@@ -100,7 +100,10 @@ async fn init_page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
         .map(str::to_owned)
         .unwrap_or_else(new_token);
     with_init_cookie(
-        private(Html(super::shell::auth_page(&page(&token, None)))),
+        private(Html(super::shell::auth_page_titled(
+            "初始化",
+            &page(&token, None),
+        ))),
         &token,
     )
 }
@@ -140,29 +143,29 @@ async fn init_submit(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
     };
     if name.chars().count() > 80 || org_name.chars().count() > 120 {
         return with_init_cookie(
-            private(Html(super::shell::auth_page(&page(
-                &token,
-                Some("姓名或组织名称太长。"),
-            )))),
+            private(Html(super::shell::auth_page_titled(
+                "初始化",
+                &page(&token, Some("姓名或组织名称太长。")),
+            ))),
             &token,
         );
     }
     let password = value(&pairs, "password");
     if !super::passwords::valid(password) {
         return with_init_cookie(
-            private(Html(super::shell::auth_page(&page(
-                &token,
-                Some("密码至少 8 个字符。"),
-            )))),
+            private(Html(super::shell::auth_page_titled(
+                "初始化",
+                &page(&token, Some("密码至少 8 个字符。")),
+            ))),
             &token,
         );
     }
     if password != value(&pairs, "confirm") {
         return with_init_cookie(
-            private(Html(super::shell::auth_page(&page(
-                &token,
-                Some("两次输入的密码不一致。"),
-            )))),
+            private(Html(super::shell::auth_page_titled(
+                "初始化",
+                &page(&token, Some("两次输入的密码不一致。")),
+            ))),
             &token,
         );
     }
