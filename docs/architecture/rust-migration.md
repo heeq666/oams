@@ -159,3 +159,20 @@ Rust 协作网页可向尚未发言的群发送第一条文字消息。读取会
 - 外壳契约写在 [docs/design/app-shell.md](../design/app-shell.md)，含两份实现的对照清单；`rust/tests/check_session.py` 增加了外壳断言。
 
 试用站已换上新版本，逐页核过：默认展开、条目按栏目、胶囊跟随、点空白不收起、按钮开合正常。隔离演练全绿。
+
+## 初始化管理员与首次登录（2026-12-07）
+
+Rust 服务自带初始化命令，不再依赖 Python 的 `oams bootstrap-admin`：
+
+```sh
+# 先建表并应用迁移（迁移 0007 增加 must_change_password）
+oams db init
+./target/debug/oams-server migrate
+
+# 默认账号 admin；终端只显示一次初始密码
+./target/debug/oams-server bootstrap-admin
+```
+
+- 账号默认 `admin`，可用 `--username`、`--name`、`--org-code`、`--org-name` 覆盖；`--password` 可指定初始密码，不指定就随机生成。
+- 初始密码登录后，任何页面都会先跳到 `/account/password?first=1`，只填新密码，保存后才放行；`must_change_password` 随即清零，并写 `member.password_changed`（原因「首次登录设置了登录密码」）。
+- 早期库已有 `ADMIN001` 且没设过密码时，用 `bootstrap-admin --adopt` 接管成 `admin` 并设置初始密码；已有密码的管理员不会被覆盖。

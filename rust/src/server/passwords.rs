@@ -90,9 +90,17 @@ async fn audit(pool: &PgPool, member: &str, event: &str, reason: &str) {
     .await;
 }
 
-fn form_html(token: &str, has_password: bool, saved: bool, error: Option<&str>) -> String {
+fn form_html(
+    token: &str,
+    has_password: bool,
+    must_change: bool,
+    saved: bool,
+    error: Option<&str>,
+) -> String {
     let notice = if saved {
-        "<p class=\"sub\" role=\"status\">密码已更新。</p>"
+        "<p class=\"sub\" role=\"status\">密码已更新。<a class=\"page-link\" href=\"/departments\">进入首页</a></p>"
+    } else if must_change {
+        "<p class=\"sub\">首次登录，请先设置你自己的登录密码。</p>"
     } else {
         ""
     };
@@ -104,7 +112,7 @@ fn form_html(token: &str, has_password: bool, saved: bool, error: Option<&str>) 
             )
         })
         .unwrap_or_default();
-    let current = if has_password {
+    let current = if has_password && !must_change {
         "<div class=\"field\"><label for=\"current\">当前密码</label><input id=\"current\" name=\"current\" type=\"password\" autocomplete=\"current-password\" required></div>"
     } else {
         ""
@@ -123,18 +131,20 @@ async fn self_page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
         return login_redirect("/account/password");
     };
     let caps = super::shell::caps(&pool, token).await;
-    let has: Option<bool> = sqlx::query_scalar(
-        "SELECT password_hash IS NOT NULL FROM oams.workforce_members WHERE member_id = $1::text::uuid",
+    let has: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT password_hash IS NOT NULL, must_change_password
+           FROM oams.workforce_members WHERE member_id = $1::text::uuid",
     )
     .bind(&member)
     .fetch_optional(&pool)
     .await
     .ok()
     .flatten();
+    let (has_password, must_change) = has.unwrap_or((false, false));
     let token = token.to_owned();
     page(
         "修改密码",
-        &form_html(&token, has.unwrap_or(false), false, None),
+        &form_html(&token, has_password, must_change, false, None),
         &caps,
     )
 }
@@ -152,22 +162,24 @@ async fn self_change(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
     if form_value(&data, "csrf") != csrf(&token, SELF_FORM) {
         return private(StatusCode::FORBIDDEN);
     }
-    let stored: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT password_hash FROM oams.workforce_members WHERE member_id = $1::text::uuid",
+    let row: Option<(Option<String>, bool)> = sqlx::query_as(
+        "SELECT password_hash, must_change_password
+           FROM oams.workforce_members WHERE member_id = $1::text::uuid",
     )
     .bind(&member)
     .fetch_optional(&pool)
     .await
     .ok()
     .flatten();
-    let stored = stored.flatten();
+    let (stored, must_change) = row.unwrap_or((None, false));
     let current = form_value(&data, "current");
-    if let Some(hash) = stored.as_deref()
+    if !must_change
+        && let Some(hash) = stored.as_deref()
         && !verify(current, hash)
     {
         return page(
             "修改密码",
-            &form_html(&token, true, false, Some("当前密码不正确。")),
+            &form_html(&token, true, false, false, Some("当前密码不正确。")),
             &caps,
         );
     }
@@ -178,6 +190,7 @@ async fn self_change(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
             &form_html(
                 &token,
                 stored.is_some(),
+                must_change,
                 false,
                 Some("新密码至少 8 个字符。"),
             ),
@@ -190,6 +203,7 @@ async fn self_change(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
             &form_html(
                 &token,
                 stored.is_some(),
+                must_change,
                 false,
                 Some("两次输入的新密码不一致。"),
             ),
@@ -200,8 +214,10 @@ async fn self_change(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
     if sqlx::query(
-        "UPDATE oams.workforce_members SET password_hash = $2, password_updated_at = now(), updated_at = now()
-         WHERE member_id = $1::text::uuid",
+        "UPDATE oams.workforce_members
+            SET password_hash = $2, password_updated_at = now(),
+                must_change_password = false, updated_at = now()
+          WHERE member_id = $1::text::uuid",
     )
     .bind(&member)
     .bind(&hashed)
@@ -215,13 +231,21 @@ async fn self_change(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
         &pool,
         &member,
         "member.password_changed",
-        "成员自己修改了登录密码",
+        if must_change {
+            "首次登录设置了登录密码"
+        } else {
+            "成员自己修改了登录密码"
+        },
     )
     .await;
-    page("修改密码", &form_html(&token, true, true, None), &caps)
+    page(
+        "修改密码",
+        &form_html(&token, true, false, true, None),
+        &caps,
+    )
 }
 
-fn random_password() -> String {
+pub(super) fn random_password() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
     let mut bytes = [0u8; 12];
     rand::rng().fill_bytes(&mut bytes);

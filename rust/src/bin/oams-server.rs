@@ -95,13 +95,199 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         sqlx::raw_sql(include_str!("../../migrations/0006_saml_signing_slo.sql"))
             .execute(&mut *conn)
             .await?;
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0007_first_login_password.sql"
+        ))
+        .execute(&mut *conn)
+        .await?;
         eprintln!("身份提供商迁移已应用");
+        return Ok(());
+    }
+    if env::args().nth(1).as_deref() == Some("bootstrap-admin") {
+        bootstrap_admin(&pool, env::args().skip(2).collect()).await?;
         return Ok(());
     }
     let listener = tokio::net::TcpListener::bind(address).await?;
     eprintln!("OAMS Rust 正在监听 {}", listener.local_addr()?);
     axum::serve(listener, router(pool)).await?;
     Ok(())
+}
+
+/// 初始化第一位系统管理员：账号默认 admin，打印一次性初始密码，首次登录强制改密。
+/// `--adopt` 用于早期只有 ADMIN001、还没设过密码的库，把那位管理员接管成新账号。
+async fn bootstrap_admin(
+    pool: &PgPool,
+    args: Vec<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut username = "admin".to_owned();
+    let mut name = "系统管理员".to_owned();
+    let mut org_code = "COMPANY".to_owned();
+    let mut org_name = "公司".to_owned();
+    let mut password: Option<String> = None;
+    let mut adopt = false;
+    let mut iter = args.into_iter();
+    while let Some(flag) = iter.next() {
+        match flag.as_str() {
+            "--username" => username = iter.next().ok_or("--username 需要一个值")?,
+            "--name" => name = iter.next().ok_or("--name 需要一个值")?,
+            "--org-code" => org_code = iter.next().ok_or("--org-code 需要一个值")?,
+            "--org-name" => org_name = iter.next().ok_or("--org-name 需要一个值")?,
+            "--password" => password = Some(iter.next().ok_or("--password 需要一个值")?),
+            "--adopt" => adopt = true,
+            other => return Err(format!("未知选项 {other}").into()),
+        }
+    }
+    if username.trim().is_empty() {
+        return Err("账号不能为空".into());
+    }
+    let password = match password {
+        Some(value) if passwords::valid(&value) => value,
+        Some(_) => return Err("初始密码至少 8 个字符".into()),
+        None => passwords::random_password(),
+    };
+    let hashed = passwords::hash(&password).map_err(|_| "无法生成密码摘要")?;
+
+    let existing: Option<(String, bool, Option<String>)> = sqlx::query_as(
+        "SELECT m.member_id::text, m.password_hash IS NOT NULL, m.username
+           FROM oams.workforce_members m
+           JOIN oams.position_assignments a
+             ON a.member_id = m.member_id AND a.status = 'active'
+           JOIN oams.permission_grants g
+             ON g.subject_type = 'position' AND g.position_id = a.position_id
+          WHERE g.resource = 'workforce.grants' AND g.action = 'manage'
+            AND g.scope_type = 'all' AND g.revoked_at IS NULL
+          LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if let Some((member, has_password, current_username)) = existing {
+        if !adopt {
+            return Err(
+                "已有系统管理员，拒绝重复初始化；早期库可用 --adopt 接管还没设密码的管理员".into(),
+            );
+        }
+        if has_password {
+            return Err("现有管理员已经设过密码，不能用 --adopt 覆盖".into());
+        }
+        sqlx::query(
+            "UPDATE oams.workforce_members
+                SET username = $2, employee_code = $2, password_hash = $3,
+                    password_updated_at = now(), must_change_password = true, updated_at = now()
+              WHERE member_id = $1::text::uuid",
+        )
+        .bind(&member)
+        .bind(&username)
+        .bind(&hashed)
+        .execute(pool)
+        .await?;
+        let reason = format!(
+            "初始化接管：{current_username} 改为 {username}，首次登录必须设置密码",
+            current_username = current_username.unwrap_or_default(),
+        );
+        sqlx::query(
+            "INSERT INTO oams.workforce_audit_events
+                (actor_member_id, event_type, subject_type, subject_id, reason)
+             VALUES ($1::text::uuid, 'system.bootstrapped', 'member', $1::text::uuid, $2)",
+        )
+        .bind(&member)
+        .bind(&reason)
+        .execute(pool)
+        .await?;
+        println!("已接管现有管理员：{username}");
+        print_initial_password(&username, &password);
+        return Ok(());
+    }
+
+    let mut tx = pool.begin().await?;
+    let org: String = sqlx::query_scalar(
+        "INSERT INTO oams.org_units (org_code, name, unit_type)
+         VALUES ($1, $2, 'company') RETURNING org_unit_id::text",
+    )
+    .bind(&org_code)
+    .bind(&org_name)
+    .fetch_one(&mut *tx)
+    .await?;
+    let member: String = sqlx::query_scalar(
+        "INSERT INTO oams.workforce_members
+            (employee_code, username, display_name, employment_status,
+             password_hash, password_updated_at, must_change_password)
+         VALUES ($1, $1, $2, 'active', $3, now(), true)
+         RETURNING member_id::text",
+    )
+    .bind(&username)
+    .bind(&name)
+    .bind(&hashed)
+    .fetch_one(&mut *tx)
+    .await?;
+    let position: String = sqlx::query_scalar(
+        "INSERT INTO oams.positions (position_code, title, org_unit_id)
+         VALUES ('SYSADMIN', 'System Administrator', $1::text::uuid)
+         RETURNING position_id::text",
+    )
+    .bind(&org)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO oams.position_assignments
+            (member_id, position_id, assignment_type, status, starts_at, reason)
+         VALUES ($1::text::uuid, $2::text::uuid, 'primary', 'active', now(), 'initial system bootstrap')",
+    )
+    .bind(&member)
+    .bind(&position)
+    .execute(&mut *tx)
+    .await?;
+    for (resource, action) in [
+        ("workforce.org_units", "read"),
+        ("workforce.org_units", "manage"),
+        ("workforce.members", "read"),
+        ("workforce.members", "manage"),
+        ("workforce.positions", "read"),
+        ("workforce.positions", "manage"),
+        ("workforce.assignments", "read"),
+        ("workforce.assignments", "manage"),
+        ("workforce.grants", "read"),
+        ("workforce.grants", "manage"),
+        ("workforce.work_items", "read"),
+        ("workforce.work_items", "manage"),
+        ("workforce.reports", "read"),
+        ("workforce.reports", "submit"),
+        ("workforce.interfaces", "read"),
+        ("workforce.interfaces", "review"),
+        ("workforce.interfaces", "review_company"),
+        ("workforce.audit", "read"),
+    ] {
+        sqlx::query(
+            "INSERT INTO oams.permission_grants
+                (subject_type, position_id, resource, action, scope_type, effect, valid_from, reason)
+             VALUES ('position', $1::text::uuid, $2, $3, 'all', 'allow', now(), 'initial system bootstrap')",
+        )
+        .bind(&position)
+        .bind(resource)
+        .bind(action)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+            (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+         VALUES ($1::text::uuid, 'system.bootstrapped', 'member', $1::text::uuid,
+                 '初始化了第一位管理员', $2)",
+    )
+    .bind(&member)
+    .bind(json!({"position_id": position, "org_unit_id": org}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    println!("已创建系统管理员：{username}");
+    print_initial_password(&username, &password);
+    Ok(())
+}
+
+fn print_initial_password(username: &str, password: &str) {
+    println!("账号：{username}");
+    println!("初始密码：{password}");
+    println!("这串初始密码只显示这一次；首次登录会要求设置你自己的新密码。");
 }
 
 fn router(pool: PgPool) -> Router {
@@ -625,7 +811,31 @@ fn router(pool: PgPool) -> Router {
             get(|| async { Json(json!({"status": "ok"})) }),
         )
         .route("/health/ready", get(ready))
+        .layer(axum::middleware::from_fn_with_state(
+            pool.clone(),
+            enforce_first_login_password,
+        ))
         .with_state(pool)
+}
+
+/// 首次登录必须先设自己的密码：在拿到会话后、进入任何页面前拦到改密页。
+async fn enforce_first_login_password(
+    State(pool): State<PgPool>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let path = request.uri().path();
+    let exempt = path == "/account/password"
+        || path == "/logout"
+        || path.starts_with("/static/")
+        || path.starts_with("/health/");
+    if !exempt
+        && let Some(token) = session::cookie(request.headers())
+        && session::password_change_required(&pool, token).await
+    {
+        return session::private(Redirect::to("/account/password?first=1"));
+    }
+    next.run(request).await
 }
 
 async fn ready(State(pool): State<PgPool>) -> (StatusCode, Json<Value>) {

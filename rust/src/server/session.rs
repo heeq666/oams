@@ -379,6 +379,22 @@ pub(super) async fn member_for_token(
     lookup(pool, token).await.ok().flatten()
 }
 
+/// 首次登录还没设自己的密码时返回 true；会话无效时返回 false。
+pub(super) async fn password_change_required(pool: &PgPool, token: &str) -> bool {
+    let Some((_, member, _)) = member_for_token(pool, token).await else {
+        return false;
+    };
+    sqlx::query_scalar::<_, bool>(
+        "SELECT must_change_password FROM oams.workforce_members WHERE member_id = $1::text::uuid",
+    )
+    .bind(member)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
 async fn sign_in(pool: &PgPool, token: &str, next: &str, break_glass: bool) -> Response {
     let (sso, enforced) = super::identity::login_options(pool).await;
     if !valid_token(token) {
