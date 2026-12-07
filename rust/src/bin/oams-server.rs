@@ -1,4 +1,10 @@
-use axum::{Json, Router, extract::State, http::StatusCode, response::Redirect, routing::get};
+use axum::{
+    Json, Router,
+    extract::State,
+    http::StatusCode,
+    response::{IntoResponse, Redirect, Response},
+    routing::get,
+};
 use serde_json::{Value, json};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use std::{env, net::SocketAddr, process::ExitCode, time::Duration};
@@ -23,6 +29,8 @@ mod external;
 mod identity;
 #[path = "../server/info.rs"]
 mod info;
+#[path = "../server/init.rs"]
+mod init;
 #[path = "../server/join.rs"]
 mod join;
 #[path = "../server/page_access.rs"]
@@ -293,6 +301,7 @@ fn print_initial_password(username: &str, password: &str) {
 fn router(pool: PgPool) -> Router {
     Router::new()
         .merge(session::routes())
+        .merge(init::routes())
         .merge(identity::routes())
         .merge(scim::routes())
         .merge(passwords::routes())
@@ -815,7 +824,25 @@ fn router(pool: PgPool) -> Router {
             pool.clone(),
             enforce_first_login_password,
         ))
+        .layer(axum::middleware::from_fn_with_state(
+            pool.clone(),
+            enforce_initialized,
+        ))
         .with_state(pool)
+}
+
+/// 库里还没有系统管理员时，任何入口都先带到首次启动初始化页。
+async fn enforce_initialized(
+    State(pool): State<PgPool>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = request.uri().path();
+    let exempt = path == "/init" || path.starts_with("/static/") || path.starts_with("/health/");
+    if !exempt && !init::initialized(&pool).await {
+        return Redirect::to("/init").into_response();
+    }
+    next.run(request).await
 }
 
 /// 首次登录必须先设自己的密码：在拿到会话后、进入任何页面前拦到改密页。

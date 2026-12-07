@@ -162,17 +162,19 @@ Rust 协作网页可向尚未发言的群发送第一条文字消息。读取会
 
 ## 初始化管理员与首次登录（2026-12-07）
 
-Rust 服务自带初始化命令，不再依赖 Python 的 `oams bootstrap-admin`：
+**首次启动在浏览器里完成初始化，不需要先跑命令。** 库里还没有系统管理员时，打开站点任何入口都会先到 `/init`：
+
+- 账号固定为 `admin`；填写姓名、组织名称，并当场设置密码（至少 8 位，输两次）。
+- 提交后创建公司根节点、`admin` 成员、System Administrator 岗位和全部管理授权，写 `system.bootstrapped` 审计，并直接登录进入部门页。
+- 初始化只成功一次；已有管理员后 `/init` 回到登录页，初始化入口自动关闭。
+- 提交带一次性表单令牌和同源检查；并发提交用事务锁兜底，不会建出两个管理员。
+
+无浏览器的部署仍可用命令行：
 
 ```sh
-# 先建表并应用迁移（迁移 0007 增加 must_change_password）
 oams db init
 ./target/debug/oams-server migrate
-
-# 默认账号 admin；终端只显示一次初始密码
-./target/debug/oams-server bootstrap-admin
+./target/debug/oams-server bootstrap-admin   # 打印一次性初始密码
 ```
 
-- 账号默认 `admin`，可用 `--username`、`--name`、`--org-code`、`--org-name` 覆盖；`--password` 可指定初始密码，不指定就随机生成。
-- 初始密码登录后，任何页面都会先跳到 `/account/password?first=1`，只填新密码，保存后才放行；`must_change_password` 随即清零，并写 `member.password_changed`（原因「首次登录设置了登录密码」）。
-- 早期库已有 `ADMIN001` 且没设过密码时，用 `bootstrap-admin --adopt` 接管成 `admin` 并设置初始密码；已有密码的管理员不会被覆盖。
+命令行建出来的管理员带 `must_change_password`：用初始密码登录后先跳到 `/account/password?first=1` 设置新密码，保存后才放行。早期库已有 `ADMIN001` 且没设过密码时，用 `bootstrap-admin --adopt` 接管成 `admin`；已有密码的管理员不会被覆盖。
