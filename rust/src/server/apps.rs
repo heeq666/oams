@@ -409,10 +409,10 @@ pub(super) async fn connect_page(
         String::new()
     };
     let action = if reason.is_some() {
-        "<p><a class=\"btn-ghost\" href=\"/apps\">返回连接 AI</a></p>".to_owned()
+        "<p><a class=\"btn btn-ghost\" href=\"/apps\">返回连接 AI</a></p>".to_owned()
     } else if approved {
         "<p class=\"notice\">已允许。请回到 AI 那一侧完成换取授权，之后它会以你的名义行动。</p>\
-         <p><a class=\"btn-ghost\" href=\"/apps\">打开「连接 AI」查看授权</a></p>"
+         <p><a class=\"btn btn-ghost\" href=\"/apps\">打开「连接 AI」查看授权</a></p>"
             .to_owned()
     } else {
         format!(
@@ -421,7 +421,7 @@ pub(super) async fn connect_page(
              <div class=\"connect-actions\">\
              <label class=\"field\"><span>有效期</span><select name=\"days\"><option value=\"1\">1 天</option><option value=\"7\" selected>7 天</option><option value=\"30\">30 天</option></select></label>\
              <button type=\"submit\">允许连接</button>\
-             <a class=\"btn-ghost\" href=\"/apps\">取消</a></div></form>"
+             <a class=\"btn btn-ghost\" href=\"/apps\">取消</a></div></form>"
         )
     };
     let detail = match &reason {
@@ -1011,7 +1011,7 @@ pub(super) async fn apps_page(
             "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main>\
          <div class=\"pagehead\"><div><h1>连接 AI</h1>\
          <p class=\"sub\">把 AI 接到这个账号；它只能代表你做你允许它做的事，随时可以断开。</p></div>\
-         <a class=\"btn-ghost\" href=\"/settings/help#ai\">接入指南</a></div>{notice}\
+         <a class=\"btn btn-ghost\" href=\"/settings/help#ai\">接入指南</a></div>{notice}\
          <div class=\"grid-12\">\
          <section class=\"card span-6\"><h2>1. 给 AI 发一条新消息</h2>\
          <p class=\"sub\">复制下方指令，在 AI 中新开对话，粘贴并发送。</p>\
@@ -1024,7 +1024,7 @@ pub(super) async fn apps_page(
          <input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">\
          <div class=\"field\"><label for=\"connect-code\">连接码</label>\
          <input id=\"connect-code\" name=\"code\" inputmode=\"numeric\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" autocomplete=\"off\" required></div>\
-         <p><button class=\"btn-ghost\" type=\"submit\">核对授权</button></p></form></section></div>\
+         <p><button class=\"btn btn-ghost\" type=\"submit\">核对授权</button></p></form></section></div>\
          <div class=\"pagehead\"><h2>我的授权</h2><span class=\"pill neutral\">{} 项</span></div>\
          <div class=\"grid-12\">{}</div>{}\
          <script>(function(){{var b=document.getElementById('copy-ai-prompt'),t=document.getElementById('ai-prompt'),s=document.getElementById('copy-ai-status');if(!b||!t)return;b.addEventListener('click',function(){{t.select();if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText(t.value).then(function(){{s.textContent='已复制';}},function(){{s.textContent='复制失败，请手动选择';}});}}else{{s.textContent='请手动选择并复制';}}}});}})();</script></main></html>",
