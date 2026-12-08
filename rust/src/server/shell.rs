@@ -370,8 +370,19 @@ fn statusbar(
     } else {
         ""
     };
+    // 公告和更新提示也是全站入口，和花名册同一列；提示由脚本按 /api/version 填。
+    let announce_on = if current.starts_with("/announcements") {
+        " on"
+    } else {
+        ""
+    };
+    let announce_current = if current.starts_with("/announcements") {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
     format!(
-        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><a class=\"statusbar-roster{roster_on}\" id=\"roster-entry\" href=\"/roster\" title=\"花名册\" aria-label=\"花名册\"{roster_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg><span class=\"label\">花名册</span></a></div></div>"
+        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><span class=\"statusbar-slot\" id=\"update-slot\"></span><a class=\"statusbar-roster{announce_on}\" id=\"announce-entry\" href=\"/announcements\" title=\"更新公告\" aria-label=\"更新公告\"{announce_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9\"></path><path d=\"M13.73 21a2 2 0 0 1-3.46 0\"></path></svg><span class=\"label\">公告</span><span class=\"statusbar-dot\" id=\"announce-dot\" hidden></span></a><a class=\"statusbar-roster{roster_on}\" id=\"roster-entry\" href=\"/roster\" title=\"花名册\" aria-label=\"花名册\"{roster_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg><span class=\"label\">花名册</span></a></div></div>"
     )
 }
 
@@ -735,6 +746,36 @@ const SHELL_SCRIPT: &str = r#"<script>
 })();
 </script>"#;
 
+/// 底栏上的公告未读点与「发现新版本」提示：只读 /api/version，不拦页面。
+const VERSION_SCRIPT: &str = r#"<script>
+(function () {
+  function paint(view) {
+    var dot = document.getElementById('announce-dot');
+    if (dot) dot.hidden = !(view.unread_announcements > 0);
+    var slot = document.getElementById('update-slot');
+    if (!slot) return;
+    slot.textContent = '';
+    if (!view.latest || !view.update_available) return;
+    var link = document.createElement('a');
+    link.className = 'update-chip';
+    link.href = '/system/update';
+    link.textContent = view.can_update
+      ? '发现新版本 ' + view.version + ' → ' + view.latest.version
+      : '新版本 ' + view.latest.version;
+    slot.appendChild(link);
+  }
+  function poll() {
+    fetch('/api/version', { cache: 'no-store', headers: { Accept: 'application/json' } })
+      .then(function (response) { return response.ok ? response.json() : null; })
+      .then(function (view) { if (view) paint(view); })
+      .catch(function () {});
+  }
+  poll();
+  setInterval(poll, 60000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
+})();
+</script>"#;
+
 /// 登录页：不带顶栏与底栏，居中的一张卡（与 Python 的 login.html 同一套标记）。
 pub fn auth_page(content: &str) -> String {
     auth_page_titled("登录", content)
@@ -743,7 +784,7 @@ pub fn auth_page(content: &str) -> String {
 /// 和登录页同一套外壳，只换浏览器标题（初始化页用）。
 pub fn auth_page_titled(title: &str, content: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=20\"></head><body class=\"auth\">{content}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=23\"></head><body class=\"auth\">{content}</body></html>"
     )
 }
 
@@ -787,14 +828,15 @@ pub fn page_at(
         ""
     };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=20\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=23\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps),
         start_panel(rails),
         statusbar(current, rails, tabs, actions),
         "<button type=\"button\" class=\"collab-entry\" id=\"collab-entry\" title=\"协作室\" aria-label=\"协作室\" aria-haspopup=\"dialog\" aria-expanded=\"false\" aria-controls=\"collab-host\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"></path></svg><span class=\"collab-entry-count\" id=\"collab-entry-count\"></span></button><div class=\"collab-host\" id=\"collab-host\" aria-live=\"polite\"></div>",
         account_menu(caps),
-        SHELL_SCRIPT
+        SHELL_SCRIPT,
+        VERSION_SCRIPT
     )
 }
 

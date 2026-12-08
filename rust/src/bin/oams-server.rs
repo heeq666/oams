@@ -13,6 +13,8 @@ use std::{env, net::SocketAddr, process::ExitCode, time::Duration};
 mod activities;
 #[path = "../server/admin.rs"]
 mod admin;
+#[path = "../server/announcements.rs"]
+mod announcements;
 #[path = "../server/api_admin.rs"]
 mod api_admin;
 #[path = "../server/apps.rs"]
@@ -41,6 +43,8 @@ mod pages;
 mod passwords;
 #[path = "../server/progress.rs"]
 mod progress;
+#[path = "../server/release.rs"]
+mod release;
 #[path = "../server/reports.rs"]
 mod reports;
 #[path = "../server/reviews.rs"]
@@ -51,6 +55,8 @@ mod scim;
 mod session;
 #[path = "../server/shell.rs"]
 mod shell;
+#[path = "../server/updates.rs"]
+mod updates;
 #[path = "../server/work_items.rs"]
 mod work_items;
 
@@ -108,6 +114,11 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         ))
         .execute(&mut *conn)
         .await?;
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0008_announcements_updates.sql"
+        ))
+        .execute(&mut *conn)
+        .await?;
         eprintln!("身份提供商迁移已应用");
         return Ok(());
     }
@@ -115,6 +126,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         bootstrap_admin(&pool, env::args().skip(2).collect()).await?;
         return Ok(());
     }
+    // 版本收尾：上次更新中断的记录、当前版本的系统公告，都在这时补齐。
+    release::reconcile(&pool).await;
+    announcements::ensure_system(&pool).await;
     let listener = tokio::net::TcpListener::bind(address).await?;
     eprintln!("OAMS Rust 正在监听 {}", listener.local_addr()?);
     axum::serve(listener, router(pool)).await?;
@@ -306,6 +320,8 @@ fn router(pool: PgPool) -> Router {
         .merge(scim::routes())
         .merge(passwords::routes())
         .merge(join::routes())
+        .merge(announcements::routes())
+        .merge(updates::routes())
         .route(
             "/",
             get(|| async { axum::response::Redirect::to("/departments") }),

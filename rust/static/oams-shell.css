@@ -1391,3 +1391,22 @@ main.page-body .card .scope-row input { flex: none; width: 16px; height: 16px; m
 .connect-actions { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
 .connect-actions .field { width: auto; }
 .connect-actions .field > span { font-size: 13px; color: var(--muted); }
+
+/* 底栏右侧：公告未读点与「发现新版本」提示。 */
+.statusbar-slot { display: inline-flex; align-items: center; }
+.statusbar-roster { position: relative; }
+.statusbar-dot { position: absolute; top: 5px; right: 8px; width: 7px; height: 7px;
+                 border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 2px var(--card); }
+.update-chip { display: inline-flex; align-items: center; height: 30px; padding: 0 12px;
+               border-radius: var(--r-small); background: var(--hover); color: var(--ink);
+               font-size: 13px; text-decoration: none; white-space: nowrap; }
+.update-chip:hover { background: var(--line-soft); }
+
+/* 公告列表：一条一段，细线分开，正文按段落原样换行。 */
+.ann-item { padding: 14px 0; border-top: 1px solid var(--line); }
+.ann-item:first-of-type { border-top: 0; padding-top: 4px; }
+.ann-body { margin: 8px 0 0; font-size: 14px; line-height: 1.65; color: var(--ink); }
+/* 更新页的按钮和说明之间留一口气，别贴着上一段。 */
+.update-action { margin-top: 16px; }
+/* 表单里两个字段之间留一行：标签紧贴上一个输入框会看不出分组。 */
+main.page-body .card form .field + .field { margin-top: 12px; }

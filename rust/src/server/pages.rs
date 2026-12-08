@@ -7606,6 +7606,9 @@ pub(super) fn describe_event(event_type: &str) -> &'static str {
         "identity_provider.disabled" => "停用了身份提供商",
         "identity_provider.enforced" => "调整了强制登录",
         "member.identity_linked" => "绑定了外部身份",
+        "announcement.published" => "发布了公司公告",
+        "system.updated" => "更新了 OAMS 版本",
+        "system.update_applied" => "应用了新版本",
         _ => "完成了一次操作",
     }
 }
