@@ -1037,22 +1037,12 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                             border-radius: var(--r-control);
                             background: var(--line); }
   }
-  /* 展开按钮：只在 ≥1180 且当前栏目有 3 个以上二级项时露出。窄屏没有停靠的
-     余地，按钮直接不画，避免点了没反应。 */
-  .statusbar .rail-toggle { display: none; }
-  html[data-rail-dockable="1"] .statusbar .rail-toggle svg { width: 18px; height: 18px; display: block; }
+  /* 展开按钮跟着开始面板走，是那一列最底下的一颗；这里只留图标切换。
+     按钮本身在面板里，位置与导航胶囊同一套。 */
   .rail-toggle .ico-collapse { display: none; }
   .rail-docked .rail-toggle .ico-expand { display: none; }
   .rail-docked .rail-toggle .ico-collapse { display: block; }
   @media (min-width: 1180px) {
-    html[data-rail-dockable="1"] .statusbar { padding-left: 104px; }
-    html[data-rail-dockable="1"] .statusbar .rail-toggle {
-      position: absolute; left: 65px; top: 7px; width: 30px; height: 30px;
-      display: grid; place-items: center; padding: 0; border: 0;
-      border-radius: var(--r-control); background: none;
-      color: var(--ink-2); cursor: pointer; }
-    .statusbar .rail-toggle:hover { background: var(--line-soft); color: var(--ink); }
-    .statusbar .rail-toggle[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
     /* 展开时正文让出侧栏宽度。只动内距、不动 transform，滚动区里的 iframe
        跟着容器重排，不会出现被横向拉伸的预览。 */
     .app-frame > main { transition: padding-left 260ms cubic-bezier(.16, 1, .3, 1); }
@@ -1197,7 +1187,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 
   /* 停靠形态：同一条列从底边往右展开成 208 的白卡，图标留在原位，名字滑出来。
      正文同时让出 208（见下方 ≥1180 的 main 内距），窄屏不启用。 */
-  .rail-docked .start-panel { top: 80px; bottom: calc(var(--statusbar-h) - 5px);
+  .rail-docked .start-panel { top: 80px; bottom: calc(var(--statusbar-h) + 8px);
                               width: 208px; max-height: none; padding: 16px 12px;
                               align-items: stretch; justify-content: flex-start;
                               overflow: visible; }
@@ -1213,6 +1203,44 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                                 background-image: none; }
   .rail-docked .start-label { width: auto; max-width: 140px; opacity: 1;
                               transition-delay: 60ms, 40ms; }
+
+  /* 展开/收起：这一列最底下的一颗，与导航胶囊同一层玻璃；展开后变成最后一行。
+     margin-top:auto 让它始终贴着列的底边，点它的时候按钮不会从指针下跑掉。 */
+  .rail-toggle { position: relative; flex: none; box-sizing: border-box;
+                 width: 44px; height: 44px; display: flex; align-items: center;
+                 justify-content: center; gap: 0; padding: 0; overflow: hidden;
+                 border: 0; border-radius: var(--r-pill); margin-top: auto;
+                 color: var(--ink-2); cursor: pointer; font: inherit;
+                 background-color: rgba(255, 255, 255, .70);
+                 -webkit-backdrop-filter: saturate(1.2) blur(10px);
+                 backdrop-filter: saturate(1.2) blur(10px);
+                 box-shadow: 0 4px 12px -2px rgba(15, 23, 42, .10);
+                 transition: width 260ms cubic-bezier(.16, 1, .3, 1),
+                             padding 260ms cubic-bezier(.16, 1, .3, 1),
+                             gap 260ms cubic-bezier(.16, 1, .3, 1),
+                             border-radius 260ms cubic-bezier(.16, 1, .3, 1),
+                             background-color 200ms cubic-bezier(.4, 0, .2, 1),
+                             color 200ms cubic-bezier(.4, 0, .2, 1),
+                             box-shadow 260ms cubic-bezier(.16, 1, .3, 1); }
+  .rail-toggle:hover { color: var(--ink);
+                 background-image: linear-gradient(rgba(23, 23, 23, .05),
+                                                   rgba(23, 23, 23, .05)); }
+  .rail-toggle:focus-visible { outline: 2px solid var(--ink-2); outline-offset: 2px; }
+  .rail-toggle svg { width: 22px; height: 22px; display: block; flex: none; }
+  .rail-toggle-label { flex: none; width: 0; max-width: 0; opacity: 0; overflow: hidden;
+                       white-space: nowrap; font-size: 13px; line-height: 1.2;
+                       font-weight: 500;
+                       transition: max-width 260ms cubic-bezier(.16, 1, .3, 1),
+                                   opacity 160ms linear; }
+  .rail-docked .rail-toggle { width: 100%; justify-content: flex-start; gap: 10px;
+                              padding: 0 10px; border-radius: var(--r-control);
+                              background-color: transparent; background-image: none;
+                              -webkit-backdrop-filter: none; backdrop-filter: none;
+                              box-shadow: none; }
+  .rail-docked .rail-toggle:hover { background: var(--line-soft);
+                                    background-image: none; }
+  .rail-docked .rail-toggle-label { width: auto; max-width: 140px; opacity: 1;
+                                    transition-delay: 60ms, 40ms; }
 
   /* 共享胶囊：整条栏只有这一个节点，跟着指针/焦点竖向滑动（原左栏那颗，照抄）。 */
   .rail-tip { position: fixed; top: 0; left: 0; z-index: var(--z-popover);
@@ -1233,6 +1261,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     .rail-tip, .rail-tip .rail-tip-track { transition: none; }
     .start-panel, .start-panel.is-open, .start-panel.is-closing { transition: none; }
     .start-panel::before, .start-item, .start-label { transition: none; }
+    .rail-toggle, .rail-toggle-label { transition: none; }
     .app-frame > main { transition: none; }
     .statusbar-tab, .statusbar-roster { animation: none; transition: none; }
     .statusbar-tab.on .label::after,

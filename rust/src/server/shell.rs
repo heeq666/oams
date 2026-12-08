@@ -310,8 +310,14 @@ fn start_panel(rails: &[(String, String, bool)]) -> String {
             escape_text(label)
         ));
     }
+    // 展开/收起：这一列最底下的一颗，和导航胶囊同一个位置语言。三项以下不画。
+    let dock = if rails.len() >= 3 {
+        "<button type=\"button\" class=\"rail-toggle\" id=\"rail-toggle\" aria-controls=\"start-panel\" aria-expanded=\"false\" aria-label=\"展开侧栏\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"3.5\" y=\"4.5\" width=\"17\" height=\"15\" rx=\"2.5\"></rect><path d=\"M9 4.5v15\"></path><g class=\"ico-expand\"><path d=\"M13.5 9.5 16 12l-2.5 2.5\"></path></g><g class=\"ico-collapse\"><path d=\"M16 9.5 13.5 12 16 14.5\"></path></g></svg><span class=\"rail-toggle-label\">展开侧栏</span></button>"
+    } else {
+        ""
+    };
     format!(
-        "<nav class=\"start-panel\" id=\"start-panel\" aria-label=\"开始\" hidden>{items}</nav>"
+        "<nav class=\"start-panel\" id=\"start-panel\" aria-label=\"开始\" hidden>{items}{dock}</nav>"
     )
 }
 
@@ -364,11 +370,8 @@ fn statusbar(
     } else {
         ""
     };
-    // 展开按钮：胶囊列 ↔ 停靠侧栏。只在当前栏目有 3 个以上二级项时由 CSS 露出
-    // （data-rail-dockable），否则给一两颗图标铺一整列侧栏没有意义。
-    let dock = "<button type=\"button\" class=\"rail-toggle\" id=\"rail-toggle\" aria-controls=\"start-panel\" aria-expanded=\"false\" aria-label=\"展开侧栏\" title=\"展开侧栏\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"3.5\" y=\"4.5\" width=\"17\" height=\"15\" rx=\"2.5\"></rect><path d=\"M9 4.5v15\"></path><g class=\"ico-expand\"><path d=\"M13.5 9.5 16 12l-2.5 2.5\"></path></g><g class=\"ico-collapse\"><path d=\"M16 9.5 13.5 12 16 14.5\"></path></g></svg></button>";
     format!(
-        "<div class=\"statusbar\" id=\"statusbar\">{start}{dock}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><a class=\"statusbar-roster{roster_on}\" id=\"roster-entry\" href=\"/roster\" title=\"花名册\" aria-label=\"花名册\"{roster_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg><span class=\"label\">花名册</span></a></div></div>"
+        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><a class=\"statusbar-roster{roster_on}\" id=\"roster-entry\" href=\"/roster\" title=\"花名册\" aria-label=\"花名册\"{roster_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg><span class=\"label\">花名册</span></a></div></div>"
     )
 }
 
@@ -460,7 +463,8 @@ const SHELL_SCRIPT: &str = r#"<script>
     var on = isDocked();
     toggle.setAttribute('aria-expanded', on ? 'true' : 'false');
     toggle.setAttribute('aria-label', on ? '收起侧栏' : '展开侧栏');
-    toggle.setAttribute('title', on ? '收起侧栏' : '展开侧栏');
+    var text = toggle.querySelector('.rail-toggle-label');
+    if (text) text.textContent = on ? '收起侧栏' : '展开侧栏';
   }
   // 量旧位置 → 换形态 → 量新位置 → 用 WAAPI 把每一颗从旧位置飞回新位置。
   // 宽度、圆角和文字的过渡交给 CSS，这里只补纵向，所以两条动画不互相覆盖。
@@ -471,15 +475,17 @@ const SHELL_SCRIPT: &str = r#"<script>
       animate = false;
     }
     var list = itemList();
-    var before = (animate && !panel.hidden && list.length)
-      ? list.map(function (item) { return item.getBoundingClientRect(); })
+    var fly = list.slice();
+    if (toggle) fly.push(toggle);
+    var before = (animate && !panel.hidden && fly.length)
+      ? fly.map(function (item) { return item.getBoundingClientRect(); })
       : null;
     root.classList.toggle('rail-docked', on);
     if (on) dismiss();
     syncToggle();
     if (!before) return;
-    var after = list.map(function (item) { return item.getBoundingClientRect(); });
-    list.forEach(function (item, i) {
+    var after = fly.map(function (item) { return item.getBoundingClientRect(); });
+    fly.forEach(function (item, i) {
       var dy = before[i].top - after[i].top;
       if (Math.abs(dy) < 1 || !item.animate) return;
       item.animate(
@@ -636,12 +642,14 @@ const SHELL_SCRIPT: &str = r#"<script>
 
   // 共享胶囊：整条栏只有一个提示节点，跟着指针/焦点竖向滑动。
   var items = itemList();
+  if (toggle) items.push(toggle);
   if (!items.length) return;
   var H = 30, PAD = 12, LEAVE = 75, MOVE = 430;
-  var labels = items.map(function (item) {
-    var named = item.querySelector('.start-label');
-    return ((named ? named.textContent : item.textContent) || '').trim();
-  });
+  function labelOf(index) {
+    var item = items[index];
+    var named = item.querySelector('.start-label, .rail-toggle-label');
+    return ((named ? named.textContent : item.getAttribute('aria-label')) || '').trim();
+  }
   var tip = document.createElement('div');
   tip.className = 'rail-tip';
   tip.setAttribute('role', 'tooltip');
@@ -657,12 +665,12 @@ const SHELL_SCRIPT: &str = r#"<script>
   ruler.style.top = '0';
   ruler.style.visibility = 'hidden';
   document.body.appendChild(ruler);
-  function textWidth(index) { ruler.textContent = labels[index]; return ruler.offsetWidth; }
+  function textWidth(index) { ruler.textContent = labelOf(index); return ruler.offsetWidth; }
   var named = document.createElement('span');
   named.id = 'rail-tip-name';
   named.className = 'rail-sr';
   panel.appendChild(named);
-  var rows = labels.map(function () {
+  var rows = items.map(function () {
     var row = document.createElement('div');
     row.className = 'rail-tip-row';
     track.appendChild(row);
@@ -674,10 +682,11 @@ const SHELL_SCRIPT: &str = r#"<script>
     if (document.documentElement.classList.contains('rail-docked')) return;
     clearTimeout(leaveTimer);
     clearTimeout(tidyTimer);
+    var label = labelOf(index);
     var boxes = items.map(function (item) { return item.getBoundingClientRect(); });
     var here = boxes[index];
     var width = textWidth(index) + PAD * 2;
-    rows.forEach(function (row, i) { row.textContent = (i === index || i === drawn) ? labels[i] : ''; });
+    rows.forEach(function (row, i) { row.textContent = (i === index || i === drawn) ? labelOf(i) : ''; });
     var x = here.right + 7;
     var y = here.top + here.height / 2 - H / 2;
     boxes.forEach(function (one, i) {
@@ -689,7 +698,7 @@ const SHELL_SCRIPT: &str = r#"<script>
     tip.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
     tip.classList.add('on');
     tip.setAttribute('aria-hidden', 'false');
-    named.textContent = labels[index];
+    named.textContent = label;
     if (drawn >= 0 && drawn !== index) items[drawn].removeAttribute('aria-describedby');
     items[index].setAttribute('aria-describedby', 'rail-tip-name');
     drawn = index;
@@ -733,7 +742,7 @@ pub fn auth_page(content: &str) -> String {
 /// 和登录页同一套外壳，只换浏览器标题（初始化页用）。
 pub fn auth_page_titled(title: &str, content: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=7\"></head><body class=\"auth\">{content}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=8\"></head><body class=\"auth\">{content}</body></html>"
     )
 }
 
@@ -777,7 +786,7 @@ pub fn page_at(
         ""
     };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=7\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=8\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps),
         start_panel(rails),
