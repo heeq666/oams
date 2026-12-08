@@ -268,7 +268,10 @@ fn topbar(current: &str, caps: &Caps) -> String {
                 || current.starts_with("/setup")
                 || current == "/apps"
         } else if *prefix == "/progress" {
-            current.starts_with("/progress") || current.starts_with("/reports")
+            // 部门页面和公司总览、工作项管理同属「主页」这一栏的二级项。
+            current.starts_with("/progress")
+                || current.starts_with("/reports")
+                || current.starts_with("/departments")
         } else {
             current.starts_with(*prefix)
         };

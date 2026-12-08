@@ -423,8 +423,109 @@ pub(super) async fn new_draft_form(
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
     let csrf = csrf(token, b"oams:page-form:v1");
-    private(Html(format!(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>新建页面 · OAMS</title><main><a href=\"/departments\">部门页面</a><h1>{department} · 新建页面</h1><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>页面名称 <input name=\"name\" maxlength=\"120\" required></label><label>页面标识 <input name=\"slug\" maxlength=\"64\" pattern=\"[a-z0-9_\\-]+\" required></label><label>页面定义 <textarea name=\"descriptor_text\" required></textarea></label><button>创建草稿</button></form></main></html>"
+    let caps = super::shell::caps(&pool, token).await;
+    private(Html(new_draft_page(
+        &department,
+        &csrf,
+        "",
+        "",
+        "",
+        None,
+        &[],
+        &caps,
+    )))
+}
+
+/// 新建页面表单：和站内其他页同一套外壳与表单样式；创建失败时带着原内容重画。
+#[allow(clippy::too_many_arguments)]
+fn new_draft_page(
+    department: &str,
+    csrf: &str,
+    name: &str,
+    slug: &str,
+    descriptor: &str,
+    error: Option<&str>,
+    problems: &[String],
+    caps: &super::shell::Caps,
+) -> String {
+    let error_block = error
+        .map(|message| {
+            format!(
+                "<p class=\"auth-error\" role=\"alert\">{}</p>",
+                super::pages::escape_text(message)
+            )
+        })
+        .unwrap_or_default();
+    let problems_block = if problems.is_empty() {
+        String::new()
+    } else {
+        let items: String = problems
+            .iter()
+            .map(|problem| {
+                format!(
+                    "<li>{}</li>",
+                    super::pages::escape_text(problem.trim_start_matches("- "))
+                )
+            })
+            .collect();
+        format!(
+            "<section class=\"card\"><h2>页面定义还有这些问题</h2><ul class=\"sub\">{items}</ul></section>"
+        )
+    };
+    let content = format!(
+        "<p class=\"sub\"><a class=\"page-link\" href=\"/departments\">← 返回部门页面</a></p><h1>{department} · 新建页面</h1><p class=\"sub\">填好名称和标识。页面定义用 JSON 描述字段、布局和操作；创建后是草稿，可以先试填、再提交审核。</p>{error_block}{problems_block}<form method=\"post\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"form-row\"><div class=\"field\"><label for=\"name\">页面名称</label><input id=\"name\" name=\"name\" maxlength=\"120\" value=\"{name}\" required></div><div class=\"field\"><label for=\"slug\">页面标识</label><input id=\"slug\" name=\"slug\" maxlength=\"64\" pattern=\"[a-z0-9_\\-]+\" value=\"{slug}\" required><p class=\"field-help\">小写字母、数字、- 或 _，创建后不随名称变化。</p></div></div><div class=\"field\"><label for=\"descriptor_text\">页面定义（JSON）</label><textarea id=\"descriptor_text\" name=\"descriptor_text\" rows=\"14\" spellcheck=\"false\" required>{descriptor}</textarea></div><button type=\"submit\">创建草稿</button></form>",
+        department = super::pages::escape_text(department),
+        csrf = super::pages::escape_text(csrf),
+        name = super::pages::escape_text(name),
+        slug = super::pages::escape_text(slug),
+        descriptor = super::pages::escape_text(descriptor),
+    );
+    super::shell::page_caps(
+        "新建页面",
+        &super::shell::rails("/departments"),
+        &[],
+        &[],
+        &content,
+        caps,
+    )
+}
+
+/// 创建失败时，按当前权限重新取部门名，带着已填内容把表单画回来。
+#[allow(clippy::too_many_arguments)]
+async fn new_draft_retry(
+    pool: &PgPool,
+    token: &str,
+    org: &str,
+    name: &str,
+    slug: &str,
+    descriptor: &str,
+    error: Option<&str>,
+    problems: &[String],
+) -> Response {
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT} SELECT o.name FROM oams.org_units o CROSS JOIN member
+        WHERE o.org_unit_id=$2::text::uuid AND o.status='active' AND EXISTS (SELECT 1 FROM report_writer)
+        AND (EXISTS (SELECT 1 FROM company_admin) OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope))");
+    let department = match sqlx::query_scalar::<_, String>(&query)
+        .bind(digest(token))
+        .bind(org)
+        .fetch_optional(pool)
+        .await
+    {
+        Ok(Some(name)) => name,
+        Ok(None) => return private(StatusCode::NOT_FOUND),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let caps = super::shell::caps(pool, token).await;
+    let csrf = csrf(token, b"oams:page-form:v1");
+    private(Html(new_draft_page(
+        &department,
+        &csrf,
+        name,
+        slug,
+        descriptor,
+        error,
+        problems,
+        &caps,
     )))
 }
 
@@ -507,10 +608,30 @@ pub(super) async fn create_draft(
         || position.is_some_and(|id| !canonical_uuid(id))
         || basis.is_some_and(|id| !canonical_uuid(id))
     {
-        return private(StatusCode::BAD_REQUEST);
+        return new_draft_retry(
+            &pool,
+            token,
+            &org,
+            name,
+            slug,
+            &input.descriptor_text,
+            Some("页面名称或标识不符合要求。标识只能用小写字母、数字、- 或 _。"),
+            &[],
+        )
+        .await;
     }
     let Ok(definition) = serde_json::from_str(&input.descriptor_text) else {
-        return private(StatusCode::UNPROCESSABLE_ENTITY);
+        return new_draft_retry(
+            &pool,
+            token,
+            &org,
+            name,
+            slug,
+            &input.descriptor_text,
+            Some("页面定义不是有效的 JSON，请检查括号、引号和逗号。"),
+            &[],
+        )
+        .await;
     };
     let Ok(mut tx) = pool.begin().await else {
         return private(StatusCode::SERVICE_UNAVAILABLE);
@@ -534,8 +655,20 @@ pub(super) async fn create_draft(
             Ok(None) => return private(StatusCode::NOT_FOUND),
             Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
         };
-    if let Some(error) = draft_problems(&definition, &departments, &positions, &pages) {
-        return error;
+    let problems = draft_problem_list(&definition, &departments, &positions, &pages);
+    if !problems.is_empty() {
+        drop(tx);
+        return new_draft_retry(
+            &pool,
+            token,
+            &org,
+            name,
+            slug,
+            &input.descriptor_text,
+            None,
+            &problems,
+        )
+        .await;
     }
     let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}
         , candidate AS (
@@ -603,16 +736,16 @@ pub(super) async fn create_draft(
     }
 }
 
-fn draft_problems(
+fn raw_draft_problems(
     definition: &serde_json::Value,
     departments: &[String],
     positions: &[String],
     pages: &[String],
-) -> Option<Response> {
+) -> Vec<serde_json::Value> {
     let departments = departments.iter().map(String::as_str).collect();
     let positions = positions.iter().map(String::as_str).collect();
     let pages = pages.iter().map(String::as_str).collect();
-    let problems = oams_descriptor::check_structure_with_context(
+    oams_descriptor::check_structure_with_context(
         definition,
         oams_descriptor::ValidationContext {
             departments: Some(&departments),
@@ -620,7 +753,55 @@ fn draft_problems(
             pages: Some(&pages),
             ..Default::default()
         },
-    );
+    )
+}
+
+fn problem_text(problem: &serde_json::Value) -> String {
+    let field = problem
+        .as_array()
+        .and_then(|items| items.get(1))
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let code = problem
+        .as_array()
+        .and_then(|items| items.first())
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let label = match code {
+        "DATA_RULE_VIOLATION" => "定义不符合页面规则",
+        "STATUS_UNMAPPED" => "状态没有映射",
+        "UNKNOWN_DEPARTMENT" => "引用了不存在的部门",
+        "UNKNOWN_POSITION" => "引用了不存在的岗位",
+        "UNKNOWN_PAGE" => "引用了不存在的页面",
+        "" => "页面定义未通过校验",
+        other => other,
+    };
+    if field.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label}：{field}")
+    }
+}
+
+fn draft_problem_list(
+    definition: &serde_json::Value,
+    departments: &[String],
+    positions: &[String],
+    pages: &[String],
+) -> Vec<String> {
+    raw_draft_problems(definition, departments, positions, pages)
+        .iter()
+        .map(problem_text)
+        .collect()
+}
+
+fn draft_problems(
+    definition: &serde_json::Value,
+    departments: &[String],
+    positions: &[String],
+    pages: &[String],
+) -> Option<Response> {
+    let problems = raw_draft_problems(definition, departments, positions, pages);
     (!problems.is_empty()).then(|| {
         private((
             StatusCode::UNPROCESSABLE_ENTITY,
