@@ -1122,10 +1122,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
      的一层（2026-11-17）。宽 68 = 内距 12 + 图标 44 + 12；名字不上画面，走下面
      那颗共享胶囊。左栏原来的占位还给正文。 */
   /* 容器本身透明：浮在内容上的只有那几颗圆底按钮，不是一张白卡。 */
-  .start-panel { position: fixed; top: auto; left: 0; bottom: calc(var(--statusbar-h) - 5px);
+  .start-panel { position: fixed; top: auto; left: 0; bottom: var(--statusbar-h);
                  z-index: var(--z-popover); box-sizing: border-box; width: 68px;
                  max-height: calc(100vh - 60px - var(--statusbar-h) - 8px); overflow-y: auto;
-                 padding: 16px 12px; display: flex; flex-direction: column;
+                 padding: 16px 7px 0; display: flex; flex-direction: column;
                  align-items: center; justify-content: flex-end; gap: 8px;
                  background: none; border: 0; box-shadow: none;
                  opacity: 0; transform: translateY(8px) scale(.985);
@@ -1187,11 +1187,12 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 
   /* 停靠形态：同一条列从底边往右展开成 208 的白卡，图标留在原位，名字滑出来。
      正文同时让出 208（见下方 ≥1180 的 main 内距），窄屏不启用。 */
-  .rail-docked .start-panel { top: 80px; bottom: calc(var(--statusbar-h) + 8px);
+  .rail-docked .start-panel { top: 80px; bottom: var(--statusbar-h);
                               width: 208px; max-height: none; padding: 16px 12px;
                               align-items: stretch; justify-content: flex-start;
                               overflow: visible; }
-  .rail-docked .start-panel::before { opacity: 1; clip-path: inset(0 0 0 0); }
+  .rail-docked .start-panel::before { opacity: 1; clip-path: inset(0 0 0 0);
+                                      border-radius: 0 var(--r-card) 0 0; }
   .rail-docked .start-item { width: 100%; justify-content: flex-start; gap: 10px;
                              padding: 0 10px; border-radius: var(--r-control);
                              background-color: transparent; background-image: none;
@@ -1204,17 +1205,15 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .rail-docked .start-label { width: auto; max-width: 140px; opacity: 1;
                               transition-delay: 60ms, 40ms; }
 
-  /* 展开/收起：这一列最底下的一颗，与导航胶囊同一层玻璃；展开后变成最后一行。
-     margin-top:auto 让它始终贴着列的底边，点它的时候按钮不会从指针下跑掉。 */
+  /* 展开/收起：收起态与底栏那颗「开始」胶囊同一位置语言（54×30、贴左 7），
+     就叠在它正上方；展开后变成侧栏最后一行。margin-top:auto 让它始终贴着列的
+     底边，点它的时候按钮不会从指针下跑掉。 */
   .rail-toggle { position: relative; flex: none; box-sizing: border-box;
-                 width: 44px; height: 44px; display: flex; align-items: center;
+                 width: 54px; height: 30px; display: flex; align-items: center;
                  justify-content: center; gap: 0; padding: 0; overflow: hidden;
-                 border: 0; border-radius: var(--r-pill); margin-top: auto;
+                 border: 0; border-radius: var(--r-control); margin-top: auto;
                  color: var(--ink-2); cursor: pointer; font: inherit;
-                 background-color: rgba(255, 255, 255, .70);
-                 -webkit-backdrop-filter: saturate(1.2) blur(10px);
-                 backdrop-filter: saturate(1.2) blur(10px);
-                 box-shadow: 0 4px 12px -2px rgba(15, 23, 42, .10);
+                 background-color: var(--line);
                  transition: width 260ms cubic-bezier(.16, 1, .3, 1),
                              padding 260ms cubic-bezier(.16, 1, .3, 1),
                              gap 260ms cubic-bezier(.16, 1, .3, 1),
@@ -1232,7 +1231,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                        font-weight: 500;
                        transition: max-width 260ms cubic-bezier(.16, 1, .3, 1),
                                    opacity 160ms linear; }
-  .rail-docked .rail-toggle { width: 100%; justify-content: flex-start; gap: 10px;
+  .rail-docked .rail-toggle { width: 100%; height: 44px; justify-content: flex-start; gap: 10px;
                               padding: 0 10px; border-radius: var(--r-control);
                               background-color: transparent; background-image: none;
                               -webkit-backdrop-filter: none; backdrop-filter: none;
@@ -1241,6 +1240,10 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                                     background-image: none; }
   .rail-docked .rail-toggle-label { width: auto; max-width: 140px; opacity: 1;
                                     transition-delay: 60ms, 40ms; }
+  /* 停靠是宽屏形态：1180 以下不画展开按钮，仍用胶囊列。放在基础规则之后才有同等优先级。 */
+  @media (max-width: 1179.98px) {
+    .rail-toggle { display: none; }
+  }
 
   /* 共享胶囊：整条栏只有这一个节点，跟着指针/焦点竖向滑动（原左栏那颗，照抄）。 */
   .rail-tip { position: fixed; top: 0; left: 0; z-index: var(--z-popover);
