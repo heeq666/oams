@@ -46,6 +46,14 @@ const APP_MAX_AUTH_DAYS: i64 = 30;
 const CONNECT_FORM_PURPOSE: &[u8] = b"oams:app-connect:v1";
 const APPS_PAGE_PURPOSE: &[u8] = b"oams:apps-page:v1";
 
+fn form_value<'a>(pairs: &'a [(String, String)], name: &str) -> &'a str {
+    pairs
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+        .unwrap_or("")
+}
+
 #[derive(Deserialize)]
 pub(super) struct CodeInput {
     name: Option<String>,
@@ -58,13 +66,10 @@ pub(super) struct TokenInput {
     code: Option<String>,
 }
 
-#[derive(Deserialize)]
 pub(super) struct ConnectForm {
     csrf: String,
-    #[serde(default)]
     scope: Vec<String>,
     days: Option<String>,
-    #[serde(default)]
     approve_all: bool,
 }
 
@@ -430,10 +435,25 @@ pub(super) async fn connect_approve(
     State(pool): State<PgPool>,
     Path(code): Path<String>,
     headers: HeaderMap,
-    Form(input): Form<ConnectForm>,
+    body: axum::body::Bytes,
 ) -> Response {
     let Some(token) = cookie(&headers) else {
         return redirect(format!("/login?next=/connect/{}", quoted(&code)));
+    };
+    // 复选框同名 scope 以重复键提交，serde_urlencoded 解不成 Vec，这里手动解析。
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let input = ConnectForm {
+        csrf: form_value(&pairs, "csrf").to_owned(),
+        scope: pairs
+            .iter()
+            .filter(|(key, _)| key == "scope")
+            .map(|(_, value)| value.clone())
+            .collect(),
+        days: pairs
+            .iter()
+            .find(|(key, _)| key == "days")
+            .map(|(_, value)| value.clone()),
+        approve_all: !form_value(&pairs, "approve_all").is_empty(),
     };
     let code = code.trim().to_owned();
     let back = format!("/connect/{}", quoted(&code));
