@@ -98,9 +98,10 @@ FROM allowed a"
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
     if can != "true" {
+        let rails = super::shell::main_rails(&pool, token, "/reports").await;
         return private(Html(super::shell::page_caps(
             "部门进度汇报",
-            &super::shell::rails("/reports"),
+            &rails,
             &[],
             &[],
             "<h1>部门进度汇报</h1><p class=\"sub\">汇报需要工作项查看和进度提交权限。</p>",
@@ -209,9 +210,10 @@ FROM allowed a"
             ));
         }
     }
+    let rails = super::shell::main_rails(&pool, token, "/reports").await;
     private(Html(super::shell::page_caps(
         "部门进度汇报",
-        &super::shell::rails("/reports"),
+        &rails,
         &[],
         &[],
         &content,

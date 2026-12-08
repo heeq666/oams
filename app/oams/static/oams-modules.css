@@ -169,6 +169,15 @@
   grid-column: span var(--m-span, 12);
   min-width: 0;
 }
+/* 可写页面把模块包在 <form> 里：表单本身也要铺满 12 栏，否则整页会缩成第一栏。 */
+.wh-interface-body > form {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.wh-interface-body > form > .wh-m {
+  grid-column: span var(--m-span, 12);
+  min-width: 0;
+}
 
 /* 一个数 / 一块数：够放下单位和一位小数就行，它该跟同伴并排。 */
 .wh-interface-body > .wh-m[data-type="metric_input"],

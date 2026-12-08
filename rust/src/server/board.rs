@@ -115,9 +115,10 @@ WHERE o.status = 'active' AND o.unit_type <> 'company'
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
     if orgs.is_empty() {
+        let rails = super::shell::main_rails(&pool, token, "/board").await;
         return private(Html(super::shell::page_caps(
             "工作看板",
-            &super::shell::rails("/board"),
+            &rails,
             &[],
             &[],
             "<h1>工作看板</h1><p class=\"sub\">没有可查看的工作项，或当前账号没有查看权限。</p>",
@@ -373,9 +374,10 @@ ORDER BY CASE w.status WHEN 'blocked' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 EN
     let content = format!(
         "<div class=\"pagehead\"><div><h1>工作看板</h1><p class=\"sub\">按部门看未完成事项；先看风险，再按层级和阶段收窄。数据每 {stale_days} 天未更新记为逾期。</p></div></div>{orgnav}<div class=\"grid-12\">{summary}{scorecard}{layer_tabs}{flow}{list}</div>"
     );
+    let rails = super::shell::main_rails(&pool, token, "/board").await;
     private(Html(super::shell::page_caps(
         "工作看板",
-        &super::shell::rails("/board"),
+        &rails,
         &[],
         &[],
         &content,

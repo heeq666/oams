@@ -261,8 +261,9 @@ pub(super) async fn preview(
     let query = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}
          SELECT i.name, i.version_no, i.descriptor::text, i.status = 'pending',
-                COALESCE(reference.descriptor, live.descriptor)::text
-         FROM oams.interfaces i CROSS JOIN member CROSS JOIN powers p
+                COALESCE(reference.descriptor, live.descriptor)::text, o.name, i.review_stage
+         FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id)
+         CROSS JOIN member CROSS JOIN powers p
          LEFT JOIN oams.interfaces reference ON reference.interface_id = i.based_on AND i.status = 'pending'
          LEFT JOIN oams.interfaces live ON live.org_unit_id = i.org_unit_id AND live.slug = i.slug
              AND live.status = 'active' AND i.status = 'pending'
@@ -271,77 +272,120 @@ pub(super) async fn preview(
             OR (i.review_stage = 'department' AND p.department
                 AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))"
     );
-    let (name, version, definition, pending, reference) =
-        match sqlx::query_as::<_, (String, i32, String, bool, Option<String>)>(&query)
-            .bind(digest(token))
-            .bind(&page)
-            .fetch_optional(&pool)
-            .await
-        {
-            Ok(Some(row)) => row,
-            Ok(None) => return private(StatusCode::NOT_FOUND),
-            Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
-        };
+    let (name, version, definition, pending, reference, department, stage) = match sqlx::query_as::<
+        _,
+        (String, i32, String, bool, Option<String>, String, String),
+    >(&query)
+    .bind(digest(token))
+    .bind(&page)
+    .fetch_optional(&pool)
+    .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return private(StatusCode::NOT_FOUND),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
     let Ok(definition) = serde_json::from_str::<serde_json::Value>(&definition) else {
         return private(StatusCode::UNPROCESSABLE_ENTITY);
     };
     let name = super::pages::escape_text(&name);
+    let department = super::pages::escape_text(&department);
+    let stage = if stage == "company" {
+        "公司终审"
+    } else {
+        "部门初审"
+    };
     let modules = super::pages::render_review_modules(
         &definition,
         &format!("/reviews/{page}/preview"),
         view.tab.as_deref().unwrap_or_default(),
     );
-    let mut html = format!(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>页面预览 · OAMS</title><main><a href=\"/reviews\">待审核</a><h1>{name}</h1><p>第 {version} 版</p>{modules}<h2>字段预览</h2><dl>"
-    );
+    // 字段预览按表格读：字段名、类型、示例各一列，比一串 dt/dd 好扫。
+    let mut rows = String::new();
     for field in definition["fields"].as_array().into_iter().flatten() {
         let label = field["label"]
             .as_str()
             .or_else(|| field["key"].as_str())
             .unwrap_or("未命名字段");
+        let kind = field["type"].as_str().unwrap_or("text");
         let example = &field["example"];
         let example = match example {
             serde_json::Value::Null => "—".to_owned(),
             serde_json::Value::String(value) => value.clone(),
             value => value.to_string(),
         };
-        html.push_str(&format!(
-            "<dt>{}</dt><dd>{}</dd>",
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td class=\"meta\">{}</td><td>{}</td></tr>",
             super::pages::escape_text(label),
+            super::pages::escape_text(kind),
             super::pages::escape_text(&example)
         ));
     }
-    html.push_str("</dl>");
-    if pending {
-        let headline = match reference {
-            Some(reference) => match serde_json::from_str(&reference) {
-                Ok(old) => {
-                    oams_descriptor::review::summarize_revision(&old, &definition).headline()
-                }
-                Err(_) => return private(StatusCode::UNPROCESSABLE_ENTITY),
-            },
-            None => "首版：没有可对比的在线版本，请按整页审核".to_owned(),
-        };
-        html.push_str(&format!(
-            "<section><h2>变更摘要</h2><p>{}</p></section>",
-            super::pages::escape_text(&headline)
-        ));
-        let csrf = csrf(token, b"oams:review-form:v1");
-        html.push_str(&format!(
-            "<section><h2>审核决定</h2>\
-             <form method=\"post\" action=\"/reviews/{page}/approve\">\
-             <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
-             <label>审核意见 <textarea name=\"note\"></textarea></label>\
-             <button type=\"submit\">通过</button></form>\
-             <form method=\"post\" action=\"/reviews/{page}/reject\">\
-             <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
-             <label>退回原因 <textarea name=\"note\" required></textarea></label>\
-             <button type=\"submit\">退回</button></form></section>"
-        ));
-    }
-    html.push_str("</main></html>");
-    private(Html(super::shell::upgrade_caps(
-        &html, "审核", "/reviews", &caps,
+    let fields = if rows.is_empty() {
+        "<p class=\"meta\">这个页面还没有字段。</p>".to_owned()
+    } else {
+        format!(
+            "<table class=\"wh-table\"><thead><tr><th>字段</th><th>类型</th><th>示例</th></tr></thead><tbody>{rows}</tbody></table>"
+        )
+    };
+    let headline = match reference {
+        Some(reference) => match serde_json::from_str(&reference) {
+            Ok(old) => oams_descriptor::review::summarize_revision(&old, &definition).headline(),
+            Err(_) => return private(StatusCode::UNPROCESSABLE_ENTITY),
+        },
+        None => "首版：没有可对比的在线版本，请按整页审核".to_owned(),
+    };
+    let headline = super::pages::escape_text(&headline);
+    let decision = if pending {
+        let form_token = csrf(token, b"oams:review-form:v1");
+        format!(
+            "<form method=\"post\" action=\"/reviews/{page}/approve\" class=\"review-form\">\
+             <input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">\
+             <div class=\"field\"><label for=\"review-note\">审核意见</label>\
+             <textarea id=\"review-note\" name=\"note\" rows=\"4\" placeholder=\"通过可不填；退回请写清原因。\"></textarea></div>\
+             <div class=\"review-actions\">\
+             <button type=\"submit\" formnovalidate>通过</button>\
+             <button type=\"submit\" class=\"ghost\" id=\"review-reject\" formaction=\"/reviews/{page}/reject\">退回</button>\
+             </div></form>\
+             <script>(function(){{var t=document.getElementById('review-note');var r=document.getElementById('review-reject');\
+             if(!t||!r)return;\
+             r.addEventListener('click',function(e){{if(!t.value.trim()){{e.preventDefault();t.setCustomValidity('退回请写清原因');t.reportValidity();}}}});\
+             t.addEventListener('input',function(){{t.setCustomValidity('');}});}})();</script>"
+        )
+    } else {
+        "<p class=\"notice\">这个页面已经启用，没有待处理的决定。</p>".to_owned()
+    };
+    let content = format!(
+        "<p class=\"sub\"><a class=\"page-link\" href=\"/reviews\">← 返回待审核</a></p>\
+         <div class=\"pagehead\"><div><h1>{name}</h1>\
+         <p class=\"sub\">{department} · {stage} · 第 {version} 版</p></div>\
+         <span class=\"pill {pill}\">{pill_text}</span></div>\
+         <div class=\"grid-12 review-layout\">\
+         <section class=\"card span-8 review-preview-card\"><div class=\"row1\"><h2>页面预览</h2>\
+         <a class=\"pos meta\" href=\"/reviews/{page}/thumb\" target=\"_blank\" rel=\"noopener\">打开整页</a></div>\
+         <div class=\"review-canvas\"><div class=\"review-canvas-head\"><strong>{name}</strong>\
+         <span class=\"pill neutral\">示例数据</span></div>{modules}</div></section>\
+         <section class=\"card span-8 review-fields-card\"><div class=\"row1\"><h2>字段</h2>\
+         <span class=\"pos meta\">{field_count} 个</span></div>{fields}</section>\
+         <aside class=\"span-4 review-aside\"><section class=\"card review-panel\">\
+         <h2>审核</h2>\
+         <div class=\"review-summary\"><span class=\"meta\">变更摘要</span>\
+         <p>{headline}</p></div>{decision}</section></aside></div>",
+        pill = if pending { "warning" } else { "success" },
+        pill_text = if pending { "待审核" } else { "已启用" },
+        field_count = definition["fields"]
+            .as_array()
+            .map(|rows| rows.len())
+            .unwrap_or(0),
+    );
+    private(Html(super::shell::page_at(
+        "/reviews",
+        "页面审核",
+        &super::shell::rails("/reviews"),
+        &[],
+        &[],
+        &content,
+        &caps,
     )))
 }
 
@@ -383,8 +427,8 @@ pub(super) async fn thumb(
         super::pages::render_review_modules(&definition, &format!("/reviews/{page}/preview"), "");
     private(Html(format!(
         "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{} · 预览</title>\
-         <link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\">\
-         <link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=25\">\
+         <link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=7\">\
+         <link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=26\">\
          <body class=\"review-thumb-body\"><main class=\"review-thumb-canvas\">\
          <p class=\"sub\">第 {version} 版 · 页面预览</p>{modules}</main></body></html>",
         super::pages::escape_text(&name),
@@ -472,6 +516,8 @@ pub(super) async fn new_draft_form(
     };
     let csrf = csrf(token, b"oams:page-form:v1");
     let caps = super::shell::caps(&pool, token).await;
+    let rails = super::shell::main_rails(&pool, token, &format!("/departments/{org}")).await;
+    let tabs = super::pages::department_tabs(&pool, token, &org, "").await;
     private(Html(new_draft_page(
         &department,
         &csrf,
@@ -480,6 +526,8 @@ pub(super) async fn new_draft_form(
         "",
         None,
         &[],
+        &rails,
+        &tabs,
         &caps,
     )))
 }
@@ -494,6 +542,8 @@ fn new_draft_page(
     descriptor: &str,
     error: Option<&str>,
     problems: &[String],
+    rails: &[(String, String, bool)],
+    tabs: &[(String, String, bool)],
     caps: &super::shell::Caps,
 ) -> String {
     let error_block = error
@@ -521,21 +571,14 @@ fn new_draft_page(
         )
     };
     let content = format!(
-        "<p class=\"sub\"><a class=\"page-link\" href=\"/departments\">← 返回部门页面</a></p><h1>{department} · 新建页面</h1><p class=\"sub\">填好名称和标识。页面定义用 JSON 描述字段、布局和操作；创建后是草稿，可以先试填、再提交审核。</p>{error_block}{problems_block}<form method=\"post\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"form-row\"><div class=\"field\"><label for=\"name\">页面名称</label><input id=\"name\" name=\"name\" maxlength=\"120\" value=\"{name}\" required></div><div class=\"field\"><label for=\"slug\">页面标识</label><input id=\"slug\" name=\"slug\" maxlength=\"64\" pattern=\"[a-z0-9_\\-]+\" value=\"{slug}\" required><p class=\"field-help\">小写字母、数字、- 或 _，创建后不随名称变化。</p></div></div><div class=\"field\"><label for=\"descriptor_text\">页面定义（JSON）</label><textarea id=\"descriptor_text\" name=\"descriptor_text\" rows=\"14\" spellcheck=\"false\" required>{descriptor}</textarea></div><button type=\"submit\">创建草稿</button></form>",
+        "<p class=\"sub\"><a class=\"page-link\" href=\"/departments\">← 返回部门</a></p><h1>{department} · 新建页面</h1><p class=\"sub\">先建草稿，再试填、送审。</p>{error_block}{problems_block}<form method=\"post\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"form-row\"><div class=\"field\"><label for=\"name\">页面名称</label><input id=\"name\" name=\"name\" maxlength=\"120\" value=\"{name}\" required></div><div class=\"field\"><label for=\"slug\">页面标识</label><input id=\"slug\" name=\"slug\" maxlength=\"64\" pattern=\"[a-z0-9_\\-]+\" value=\"{slug}\" required><p class=\"field-help\">小写字母、数字、- 或 _，创建后不随名称变化。</p></div></div><div class=\"field\"><label for=\"descriptor_text\">页面定义（JSON）</label><textarea id=\"descriptor_text\" name=\"descriptor_text\" rows=\"14\" spellcheck=\"false\" required>{descriptor}</textarea></div><button type=\"submit\">创建草稿</button></form>",
         department = super::pages::escape_text(department),
         csrf = super::pages::escape_text(csrf),
         name = super::pages::escape_text(name),
         slug = super::pages::escape_text(slug),
         descriptor = super::pages::escape_text(descriptor),
     );
-    super::shell::page_caps(
-        "新建页面",
-        &super::shell::rails("/departments"),
-        &[],
-        &[],
-        &content,
-        caps,
-    )
+    super::shell::page_caps("新建页面", rails, tabs, &[], &content, caps)
 }
 
 /// 创建失败时，按当前权限重新取部门名，带着已填内容把表单画回来。
@@ -565,6 +608,8 @@ async fn new_draft_retry(
     };
     let caps = super::shell::caps(pool, token).await;
     let csrf = csrf(token, b"oams:page-form:v1");
+    let rails = super::shell::main_rails(pool, token, &format!("/departments/{org}")).await;
+    let tabs = super::pages::department_tabs(pool, token, org, "").await;
     private(Html(new_draft_page(
         &department,
         &csrf,
@@ -573,6 +618,8 @@ async fn new_draft_retry(
         descriptor,
         error,
         problems,
+        &rails,
+        &tabs,
         &caps,
     )))
 }
@@ -617,8 +664,20 @@ pub(super) async fn draft_page(
     let name = super::pages::escape_text(&name);
     let csrf = csrf(token, b"oams:page-form:v1");
     let form = action.map_or_else(String::new, |(path, button)| format!("<form action=\"/departments/{org}/{page}/{path}\" method=\"post\"><input type=\"hidden\" name=\"review_csrf\" value=\"{csrf}\"><button>{button}</button></form>"));
-    private(Html(format!(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{name} · OAMS</title><main><a href=\"/departments\">部门页面</a><h1>{name}</h1><p>第 {version} 版 · {state}</p>{form}</main></html>"
+    let caps = super::shell::caps(&pool, token).await;
+    let rails = super::shell::main_rails(&pool, token, &format!("/departments/{org}")).await;
+    let tabs = super::pages::department_tabs(&pool, token, &org, &page).await;
+    let content = format!(
+        "<p class=\"sub\"><a class=\"page-link\" href=\"/departments/{org}\">← 返回部门</a></p>\
+         <h1>{name}</h1><p class=\"sub\">第 {version} 版 · {state}</p>{form}"
+    );
+    private(Html(super::shell::page_caps(
+        "页面草稿",
+        &rails,
+        &tabs,
+        &[],
+        &content,
+        &caps,
     )))
 }
 

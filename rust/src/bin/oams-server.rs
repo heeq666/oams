@@ -369,14 +369,7 @@ fn router(pool: PgPool) -> Router {
                 },
             ),
         )
-        .route(
-            "/departments/{org}",
-            get(
-                |axum::extract::Path(_): axum::extract::Path<String>| async {
-                    Redirect::to("/departments")
-                },
-            ),
-        )
+        .route("/departments/{org}", get(pages::department_entry))
         .route(
             "/activities/{activity_id}",
             get(

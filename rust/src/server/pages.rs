@@ -86,6 +86,10 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/departments"));
     };
+    // 部门现在是侧栏里的二级项：/departments 只当旧入口，直接进第一个部门。
+    if let Some(org) = super::shell::first_department(&pool, token).await {
+        return private(Redirect::to(&format!("/departments/{org}")));
+    }
     let query = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}, visible AS (
             SELECT o.name AS department, i.name, o.org_unit_id::text AS org, i.interface_id::text AS page, 'active' AS status,
@@ -167,14 +171,32 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
         content.push_str("</div>");
     }
     let caps = super::shell::caps(&pool, token).await;
+    let rails = super::shell::main_rails(&pool, token, "/departments").await;
     private(Html(super::shell::page_caps(
         "部门页面",
-        &super::shell::rails("/departments"),
+        &rails,
         &[],
         &[],
         &content,
         &caps,
     )))
+}
+
+pub(super) async fn department_entry(
+    State(pool): State<PgPool>,
+    Path(org): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login?next=/departments"));
+    };
+    if !canonical_uuid(&org) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    match super::shell::first_department_path(&pool, token, &org).await {
+        Some(path) => private(Redirect::to(&path)),
+        None => private(Redirect::to(&format!("/departments/{org}/new"))),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1395,10 +1417,12 @@ pub(super) async fn entry_edit_form(
         target.revision,
         edit_form_fields(&target)
     );
+    let rails = super::shell::main_rails(&pool, token, &format!("/departments/{org}")).await;
+    let tabs = shell_tabs(&pool, token, &org, &page).await;
     private(Html(super::shell::page_caps(
         "编辑记录",
-        &super::shell::rails("/departments"),
-        &[],
+        &rails,
+        &tabs,
         &[],
         &content,
         &caps,
@@ -3552,9 +3576,11 @@ pub(super) async fn published(
                 Vec::new()
             };
             let caps = super::shell::caps(&pool, token).await;
+            let rails =
+                super::shell::main_rails(&pool, token, &format!("/departments/{org}")).await;
             private(Html(super::shell::page_caps(
                 &name,
-                &super::shell::rails("/departments"),
+                &rails,
                 &tabs,
                 &actions,
                 &format!(
@@ -7472,6 +7498,16 @@ async fn external_states(
 }
 
 /// 底栏那排三级页：这个部门里这个人能打开的发布页，当前那一页高亮。
+/// 底栏三级页：一个部门下的发布页；current 是当前页的 id，空串表示新建页。
+pub(super) async fn department_tabs(
+    pool: &PgPool,
+    token: &str,
+    org: &str,
+    current: &str,
+) -> Vec<(String, String, bool)> {
+    shell_tabs(pool, token, org, current).await
+}
+
 async fn shell_tabs(
     pool: &PgPool,
     token: &str,
@@ -7490,7 +7526,29 @@ async fn shell_tabs(
         .flatten()
         .and_then(|body| serde_json::from_str::<Vec<(String, String)>>(&body).ok())
         .unwrap_or_default();
-    rows.into_iter()
+    // 自己的草稿和送审页也要留在底栏，否则离开目录页就找不回来了。
+    let drafts_sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT COALESCE(jsonb_agg(jsonb_build_array(i.interface_id::text, i.name, i.status)
+             ORDER BY i.name), '[]')::text
+         FROM oams.interfaces i CROSS JOIN member m
+         WHERE i.org_unit_id = $2::text::uuid AND i.status IN ('draft', 'pending')
+           AND (i.created_by IS NULL OR i.created_by = m.member_id)
+           AND EXISTS (SELECT 1 FROM report_writer)
+           AND (EXISTS (SELECT 1 FROM company_admin)
+                OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))"
+    );
+    let drafts = sqlx::query_scalar::<_, String>(&drafts_sql)
+        .bind(digest(token))
+        .bind(org)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|body| serde_json::from_str::<Vec<(String, String, String)>>(&body).ok())
+        .unwrap_or_default();
+    let mut tabs: Vec<(String, String, bool)> = rows
+        .into_iter()
         .map(|(id, name)| {
             (
                 format!("/departments/{org}/{id}"),
@@ -7498,7 +7556,23 @@ async fn shell_tabs(
                 id.eq_ignore_ascii_case(current),
             )
         })
-        .collect()
+        .collect();
+    for (id, name, status) in drafts {
+        tabs.push((
+            format!("/departments/{org}/{id}/draft"),
+            format!(
+                "{} · {}",
+                name,
+                if status == "draft" {
+                    "草稿"
+                } else {
+                    "待审核"
+                }
+            ),
+            id.eq_ignore_ascii_case(current),
+        ));
+    }
+    tabs
 }
 
 /// 模块树里有没有会产出记录、或需要填空的模块。

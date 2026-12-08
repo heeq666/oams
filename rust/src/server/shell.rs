@@ -226,6 +226,105 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         .collect()
 }
 
+/// 主页这一栏的侧栏：部门列成二级项，而不是一项「部门页面」。
+///
+/// 点一个部门就进它的第一张页面；这张部门页的页面在底栏，是三级项。
+/// 其他栏目照旧用静态导航。
+pub async fn main_rails(pool: &PgPool, token: &str, current: &str) -> Vec<(String, String, bool)> {
+    let mut items = rails(current);
+    let head = current.trim_matches('/').split('/').next().unwrap_or("");
+    if !matches!(
+        head,
+        "departments" | "progress" | "reports" | "board" | "interfaces"
+    ) {
+        return items;
+    }
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT COALESCE(jsonb_agg(jsonb_build_array(
+             o.org_unit_id::text, o.name, COALESCE(o.icon_key, 'files')) ORDER BY o.name), '[]')::text
+         FROM oams.org_units o CROSS JOIN member
+         WHERE o.status = 'active' AND EXISTS (SELECT 1 FROM report_writer)
+           AND (EXISTS (SELECT 1 FROM company_admin)
+                OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope))"
+    );
+    let departments = sqlx::query_scalar::<_, String>(&sql)
+        .bind(digest(token))
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|body| serde_json::from_str::<Vec<(String, String, String)>>(&body).ok())
+        .unwrap_or_default();
+    if departments.is_empty() {
+        return items;
+    }
+    items.retain(|(href, _, _)| !href.starts_with("/departments|"));
+    let at = items
+        .iter()
+        .position(|(href, _, _)| href.starts_with("/progress|"))
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    for (offset, (id, name, icon)) in departments.into_iter().enumerate() {
+        let on = current.starts_with(&format!("/departments/{id}"));
+        items.insert(at + offset, (format!("/departments/{id}|{icon}"), name, on));
+    }
+    items
+}
+
+/// 成员能进的第一个部门，用于 /departments 的入口重定向。
+pub async fn first_department(pool: &PgPool, token: &str) -> Option<String> {
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT o.org_unit_id::text FROM oams.org_units o CROSS JOIN member
+         WHERE o.status = 'active' AND EXISTS (SELECT 1 FROM report_writer)
+           AND (EXISTS (SELECT 1 FROM company_admin)
+                OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+         ORDER BY EXISTS (SELECT 1 FROM oams.interfaces i
+                          WHERE i.org_unit_id = o.org_unit_id AND i.status = 'active') DESC,
+                  o.name
+         LIMIT 1"
+    );
+    sqlx::query_scalar::<_, String>(&sql)
+        .bind(digest(token))
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// 一个部门里第一个能打开的页面：先发布页，再自己的草稿/送审页，最后回新建页。
+pub async fn first_department_path(pool: &PgPool, token: &str, org: &str) -> Option<String> {
+    let sql = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+         SELECT i.interface_id::text, i.status,
+                (i.status = 'active' OR i.created_by IS NULL OR i.created_by = m.member_id) AS mine
+         FROM oams.interfaces i CROSS JOIN member m
+         WHERE i.org_unit_id = $2::text::uuid AND i.status IN ('active', 'draft', 'pending')
+           AND EXISTS (SELECT 1 FROM report_writer)
+           AND (EXISTS (SELECT 1 FROM company_admin)
+                OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+         ORDER BY (i.status = 'active') DESC, i.name
+         LIMIT 1"
+    );
+    let row = sqlx::query_as::<_, (String, String, bool)>(&sql)
+        .bind(digest(token))
+        .bind(org)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()?;
+    let (id, status, mine) = row;
+    if !mine {
+        return None;
+    }
+    Some(if status == "active" {
+        format!("/departments/{org}/{id}")
+    } else {
+        format!("/departments/{org}/{id}/draft")
+    })
+}
+
 /// 成员与邀请下的三级页。
 pub fn member_tabs(current: &str) -> Vec<(String, String, bool)> {
     [("/admin/members", "成员"), ("/admin/invitations", "邀请")]
@@ -831,7 +930,7 @@ pub fn auth_page(content: &str) -> String {
 /// 和登录页同一套外壳，只换浏览器标题（初始化页用）。
 pub fn auth_page_titled(title: &str, content: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=25\"></head><body class=\"auth\">{content}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=7\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=26\"></head><body class=\"auth\">{content}</body></html>"
     )
 }
 
@@ -875,7 +974,7 @@ pub fn page_at(
         " data-rail-dockable=\"1\""
     };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=25\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=7\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=26\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps),
         start_panel(rails),
@@ -898,4 +997,18 @@ pub fn upgrade_caps(html: &str, title: &str, current: &str, caps: &Caps) -> Stri
         _ => html,
     };
     page_caps(title, &rails(current), &[], &[], content, caps)
+}
+
+/// 同 `upgrade_caps`，但侧栏由调用方给（主页那一栏要带部门）。
+pub fn upgrade_caps_rails(
+    html: &str,
+    title: &str,
+    rails: &[(String, String, bool)],
+    caps: &Caps,
+) -> String {
+    let content = match (html.find("<main>"), html.rfind("</main>")) {
+        (Some(start), Some(end)) if end > start => &html[start + 6..end],
+        _ => html,
+    };
+    page_caps(title, rails, &[], &[], content, caps)
 }

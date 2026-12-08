@@ -1437,6 +1437,29 @@ button.statusbar-roster { background: none; border: 0; cursor: pointer; font-fam
 .announce-panel .ann-item:first-of-type { border-top: 0; }
 .announce-panel .ann-body { font-size: 13px; line-height: 1.55; display: -webkit-box;
                             -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+/* 审核页：左边只放页面预览，右边独立一列审核，不和页面内容混在一起。 */
+.review-layout { align-items: start; }
+.review-preview-card { grid-column: 1 / span 8; grid-row: 1; }
+.review-fields-card { grid-column: 1 / span 8; grid-row: 2; }
+.review-aside { grid-column: 9 / span 4; grid-row: 1 / span 2; position: sticky; top: 96px; }
+.review-canvas { background: var(--bg); border-radius: 18px; padding: 20px; }
+.review-canvas-head { display: flex; align-items: center; justify-content: space-between;
+                      gap: 12px; margin-bottom: 12px; }
+.review-canvas-head strong { font-size: 15px; }
+.review-panel h2 { margin-top: 0; }
+.review-fields-card .wh-table { width: 100%; }
+.review-summary { background: var(--subtle); border-radius: 12px; padding: 12px;
+                  margin: 10px 0 16px; font-size: 13px; line-height: 1.55; }
+.review-summary .meta { display: block; margin-bottom: 4px; }
+.review-summary p { margin: 0; }
+.review-form .field { margin: 0 0 12px; }
+.review-form .field textarea { width: 100%; min-height: 96px; }
+.review-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.review-actions button { min-width: 88px; }
+@media (max-width: 1080px) {
+  .review-preview-card, .review-fields-card { grid-column: 1 / -1; grid-row: auto; }
+  .review-aside { grid-column: 1 / -1; grid-row: auto; position: static; }
+}
 /* 审核列表的缩略图页：只有页面本身，不套外壳。 */
 .review-thumb-body { margin: 0; background: var(--bg); }
 /* 外壳在 body 上画了一条贴底栏的过渡带，缩略图页没有底栏，别让它浮在内容上。 */

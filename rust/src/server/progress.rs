@@ -213,11 +213,9 @@ pub(super) async fn center(
         ));
     }
     html.push_str("</div></main></html>");
-    private(Html(super::shell::upgrade_caps(
-        &html,
-        "进度",
-        "/progress",
-        &caps,
+    let rails = super::shell::main_rails(&pool, token, "/progress").await;
+    private(Html(super::shell::upgrade_caps_rails(
+        &html, "进度", &rails, &caps,
     )))
 }
 
@@ -332,10 +330,8 @@ pub(super) async fn detail(
         html.push_str("</tbody></table></div>");
     }
     html.push_str("</main></html>");
-    private(Html(super::shell::upgrade_caps(
-        &html,
-        "进度",
-        "/progress",
-        &caps,
+    let rails = super::shell::main_rails(&pool, token, "/progress").await;
+    private(Html(super::shell::upgrade_caps_rails(
+        &html, "进度", &rails, &caps,
     )))
 }

@@ -148,7 +148,7 @@ async fn page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
         }
         Ok(Some(manifest)) => (
             format!(
-                "<h2>已是最新版本</h2><p class=\"meta\">更新源里的最新版本是 {}，和正在运行的一样。</p>",
+                "<h2>已是最新版本 {}</h2>",
                 escape_text(&manifest.version)
             ),
             false,
@@ -224,15 +224,10 @@ async fn page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     };
     let content = format!(
         "<div class=\"pagehead\"><div><h1>版本与更新</h1>\
-         <p class=\"sub\">当前运行 {version}（构建 {build}）。更新会替换程序并重启，数据不动。</p></div>\
+         <p class=\"sub\">当前 {version}（构建 {build}）。</p></div>\
          <a class=\"btn-ghost\" href=\"/announcements\">更新公告</a></div>\
          {rolling_view}<div class=\"grid-12\">\
-         <section class=\"card span-8\">{latest_block}{managed_note}{action}</section>\
-         <section class=\"card span-4\"><h2>怎么更新</h2>\
-         <p class=\"meta\">1. 下载新版本并核对摘要，不合格直接拒绝。</p>\
-         <p class=\"meta\">2. 写进发布目录，再把 current 指过去。</p>\
-         <p class=\"meta\">3. 进程退出，由守护脚本拉起新版本。</p>\
-         <p class=\"meta\">更新失败不会切换版本，旧版本继续运行。</p></section></div>{poll_script}",
+         <section class=\"card span-12\">{latest_block}{managed_note}{action}</section></div>{poll_script}",
         version = escape_text(release::VERSION),
         build = escape_text(release::BUILD),
     );
