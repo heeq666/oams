@@ -1037,6 +1037,27 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                             border-radius: var(--r-control);
                             background: var(--line); }
   }
+  /* 展开按钮：只在 ≥1180 且当前栏目有 3 个以上二级项时露出。窄屏没有停靠的
+     余地，按钮直接不画，避免点了没反应。 */
+  .statusbar .rail-toggle { display: none; }
+  html[data-rail-dockable="1"] .statusbar .rail-toggle svg { width: 18px; height: 18px; display: block; }
+  .rail-toggle .ico-collapse { display: none; }
+  .rail-docked .rail-toggle .ico-expand { display: none; }
+  .rail-docked .rail-toggle .ico-collapse { display: block; }
+  @media (min-width: 1180px) {
+    html[data-rail-dockable="1"] .statusbar { padding-left: 104px; }
+    html[data-rail-dockable="1"] .statusbar .rail-toggle {
+      position: absolute; left: 65px; top: 7px; width: 30px; height: 30px;
+      display: grid; place-items: center; padding: 0; border: 0;
+      border-radius: var(--r-control); background: none;
+      color: var(--ink-2); cursor: pointer; }
+    .statusbar .rail-toggle:hover { background: var(--line-soft); color: var(--ink); }
+    .statusbar .rail-toggle[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+    /* 展开时正文让出侧栏宽度。只动内距、不动 transform，滚动区里的 iframe
+       跟着容器重排，不会出现被横向拉伸的预览。 */
+    .app-frame > main { transition: padding-left 260ms cubic-bezier(.16, 1, .3, 1); }
+    .rail-docked.rail-shown .app-frame > main { padding-left: 240px; }
+  }
 
   /* 底栏那一排是我打开过的具体页面（三级）：按第一次打开的先后往后追加，点哪个都
      不挪位置；没有关闭。当前这一页在名字下面画一条 2px 小横线，不换整块高亮。
@@ -1108,7 +1129,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .statusbar-action:hover { background: var(--line-soft); }
 
   /* 开始面板：就是原来那条左栏图标列，只是不再占内容区的位置，改成浮在内容之上
-     的一层（2026-11-17）。宽 68 = 内距 12 + 图标 44 + 12；名字不在画面上，走下面
+     的一层（2026-11-17）。宽 68 = 内距 12 + 图标 44 + 12；名字不上画面，走下面
      那颗共享胶囊。左栏原来的占位还给正文。 */
   /* 容器本身透明：浮在内容上的只有那几颗圆底按钮，不是一张白卡。 */
   .start-panel { position: fixed; top: auto; left: 0; bottom: calc(var(--statusbar-h) - 5px);
@@ -1119,8 +1140,20 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                  background: none; border: 0; box-shadow: none;
                  opacity: 0; transform: translateY(8px) scale(.985);
                  transition: opacity 200ms cubic-bezier(.16, 1, .3, 1),
-                             transform 200ms cubic-bezier(.16, 1, .3, 1); }
+                             transform 200ms cubic-bezier(.16, 1, .3, 1),
+                             width 260ms cubic-bezier(.16, 1, .3, 1); }
   .start-panel[hidden] { display: none; }
+  /* 展开后的底板：从底边往上「铺开」的一层白卡，不是整块淡入。裁切只在
+     ::before 上做，图标和文字不被切。 */
+  .start-panel::before { content: ""; position: absolute; inset: 0; z-index: -1;
+                         box-sizing: border-box; background: var(--card);
+                         border-right: 1px solid var(--line);
+                         border-radius: 0 var(--r-card) var(--r-card) 0;
+                         box-shadow: 12px 0 32px -28px rgba(15, 23, 42, .45);
+                         opacity: 0; clip-path: inset(100% 0 0 0);
+                         pointer-events: none;
+                         transition: opacity 160ms cubic-bezier(.16, 1, .3, 1),
+                                     clip-path 280ms cubic-bezier(.16, 1, .3, 1); }
   /* 开：上浮 8px 落位、放大到原尺寸；关：反向沉 6px 再缩一点。关到动画结束才置
      hidden，中途连点由脚本取消计时器，不会留半截。 */
   .start-panel.is-open { opacity: 1; transform: translateY(0) scale(1); }
@@ -1131,23 +1164,55 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   /* 每颗图标自己就是一颗小号导航胶囊：底色与顶栏那颗玻璃一模一样（同一层
      rgba 白 + 同一份模糊与投影），当前项与悬停只在圆内叠一层同款浸润，
      不换底色，玻璃才不会被盖掉。 */
-  .start-item { position: relative; flex: none; width: 44px; height: 44px; display: grid;
-                place-items: center; padding: 0; border-radius: var(--r-pill);
+  .start-item { position: relative; flex: none; box-sizing: border-box;
+                width: 44px; height: 44px; display: flex; align-items: center;
+                justify-content: center; gap: 0; padding: 0; overflow: hidden;
+                border-radius: var(--r-pill);
                 color: var(--ink-2); text-decoration: none;
                 background-color: rgba(255, 255, 255, .70);
                 -webkit-backdrop-filter: saturate(1.2) blur(10px);
                 backdrop-filter: saturate(1.2) blur(10px);
-                box-shadow: 0 4px 12px -2px rgba(15, 23, 42, .10); }
+                box-shadow: 0 4px 12px -2px rgba(15, 23, 42, .10);
+                transition: width 260ms cubic-bezier(.16, 1, .3, 1),
+                            padding 260ms cubic-bezier(.16, 1, .3, 1),
+                            gap 260ms cubic-bezier(.16, 1, .3, 1),
+                            border-radius 260ms cubic-bezier(.16, 1, .3, 1),
+                            background-color 200ms cubic-bezier(.4, 0, .2, 1),
+                            color 200ms cubic-bezier(.4, 0, .2, 1),
+                            box-shadow 260ms cubic-bezier(.16, 1, .3, 1); }
   .start-item:hover { color: var(--ink);
                       background-image: linear-gradient(rgba(23, 23, 23, .05),
                                                         rgba(23, 23, 23, .05)); }
   .start-item.on { color: var(--ink);
                    background-image: linear-gradient(rgba(23, 23, 23, .10),
                                                      rgba(23, 23, 23, .10)); }
-  .start-item .rail-ico { width: 24px; height: 24px; display: block; }
-  /* 名字仍然在链接里（读屏照读、悬停胶囊也读它），只是不上画面。 */
-  .start-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-                 overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .start-item .rail-ico { width: 24px; height: 24px; display: block; flex: none; }
+  /* 名字仍然在链接里（读屏照读、悬停胶囊也读它）。收起时宽 0，图标才能正好
+     落在 44 圆的圆心；展开时放开，图标横向一点都不挪。 */
+  .start-label { flex: none; width: 0; max-width: 0; opacity: 0; overflow: hidden;
+                 white-space: nowrap; border: 0; font-size: 13px; line-height: 1.2;
+                 font-weight: 500;
+                 transition: max-width 260ms cubic-bezier(.16, 1, .3, 1),
+                             opacity 160ms linear; }
+
+  /* 停靠形态：同一条列从底边往右展开成 208 的白卡，图标留在原位，名字滑出来。
+     正文同时让出 208（见下方 ≥1180 的 main 内距），窄屏不启用。 */
+  .rail-docked .start-panel { top: 80px; bottom: calc(var(--statusbar-h) - 5px);
+                              width: 208px; max-height: none; padding: 16px 12px;
+                              align-items: stretch; justify-content: flex-start;
+                              overflow: visible; }
+  .rail-docked .start-panel::before { opacity: 1; clip-path: inset(0 0 0 0); }
+  .rail-docked .start-item { width: 100%; justify-content: flex-start; gap: 10px;
+                             padding: 0 10px; border-radius: var(--r-control);
+                             background-color: transparent; background-image: none;
+                             -webkit-backdrop-filter: none; backdrop-filter: none;
+                             box-shadow: none; }
+  .rail-docked .start-item:hover { color: var(--ink); background: var(--line-soft);
+                                   background-image: none; }
+  .rail-docked .start-item.on { color: var(--ink); background: var(--hover);
+                                background-image: none; }
+  .rail-docked .start-label { width: auto; max-width: 140px; opacity: 1;
+                              transition-delay: 60ms, 40ms; }
 
   /* 共享胶囊：整条栏只有这一个节点，跟着指针/焦点竖向滑动（原左栏那颗，照抄）。 */
   .rail-tip { position: fixed; top: 0; left: 0; z-index: var(--z-popover);
@@ -1167,6 +1232,8 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   @media (prefers-reduced-motion: reduce) {
     .rail-tip, .rail-tip .rail-tip-track { transition: none; }
     .start-panel, .start-panel.is-open, .start-panel.is-closing { transition: none; }
+    .start-panel::before, .start-item, .start-label { transition: none; }
+    .app-frame > main { transition: none; }
     .statusbar-tab, .statusbar-roster { animation: none; transition: none; }
     .statusbar-tab.on .label::after,
     .statusbar-roster.on .label::after { animation: none; }

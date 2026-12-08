@@ -364,8 +364,11 @@ fn statusbar(
     } else {
         ""
     };
+    // 展开按钮：胶囊列 ↔ 停靠侧栏。只在当前栏目有 3 个以上二级项时由 CSS 露出
+    // （data-rail-dockable），否则给一两颗图标铺一整列侧栏没有意义。
+    let dock = "<button type=\"button\" class=\"rail-toggle\" id=\"rail-toggle\" aria-controls=\"start-panel\" aria-expanded=\"false\" aria-label=\"展开侧栏\" title=\"展开侧栏\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"3.5\" y=\"4.5\" width=\"17\" height=\"15\" rx=\"2.5\"></rect><path d=\"M9 4.5v15\"></path><g class=\"ico-expand\"><path d=\"M13.5 9.5 16 12l-2.5 2.5\"></path></g><g class=\"ico-collapse\"><path d=\"M16 9.5 13.5 12 16 14.5\"></path></g></svg></button>";
     format!(
-        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><a class=\"statusbar-roster{roster_on}\" id=\"roster-entry\" href=\"/roster\" title=\"花名册\" aria-label=\"花名册\"{roster_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg><span class=\"label\">花名册</span></a></div></div>"
+        "<div class=\"statusbar\" id=\"statusbar\">{start}{dock}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><a class=\"statusbar-roster{roster_on}\" id=\"roster-entry\" href=\"/roster\" title=\"花名册\" aria-label=\"花名册\"{roster_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg><span class=\"label\">花名册</span></a></div></div>"
     )
 }
 
@@ -384,10 +387,10 @@ fn account_menu(caps: &Caps) -> String {
     )
 }
 
-/// 外壳脚本：开始面板的开合与悬停胶囊（与 Python `base.html` 末尾那两段同源）。
+/// 外壳脚本：开始面板的开合、胶囊与停靠侧栏的互转、悬停胶囊。
 ///
-/// 规矩：默认展开；开合只由「开始」按钮决定，点别处、按 Esc、换页都不收起；
-/// 开合状态记在 sessionStorage；面板收起时胶囊立刻消失。
+/// 规矩：默认展开；显隐只由「开始」按钮决定，点别处、按 Esc、换页都不收起；
+/// 展开/收起形态只由底栏「展开」按钮决定，记在 localStorage；面板收起时胶囊立刻消失。
 const SHELL_SCRIPT: &str = r#"<script>
 (function () {
   var OPEN_KEY = 'oams.start.open';
@@ -413,6 +416,9 @@ const SHELL_SCRIPT: &str = r#"<script>
     panel.classList.remove('is-closing');
     void panel.offsetWidth;
     panel.classList.add('is-open');
+    document.documentElement.classList.add('rail-shown');
+    if (wantsDock()) document.documentElement.classList.add('rail-docked');
+    syncToggle();
     btn.setAttribute('aria-expanded', 'true');
     if (focusFirst) { var list = itemList(); if (list.length) list[0].focus(); }
   }
@@ -420,6 +426,7 @@ const SHELL_SCRIPT: &str = r#"<script>
     if (panel.hidden && !panel.classList.contains('is-open')) return;
     panel.classList.remove('is-open');
     panel.classList.add('is-closing');
+    document.documentElement.classList.remove('rail-shown');
     btn.setAttribute('aria-expanded', 'false');
     btn.focus();
     panel.dispatchEvent(new Event('oams-close'));
@@ -430,6 +437,73 @@ const SHELL_SCRIPT: &str = r#"<script>
   panel.addEventListener('transitionend', function (event) {
     if (event.target !== panel || event.propertyName !== 'opacity') return;
     if (panel.classList.contains('is-closing')) finishClose();
+  });
+
+  // 胶囊列 ↔ 停靠侧栏。显隐归「开始」，形态归「展开」，两个状态互不覆盖。
+  // 展开时正文让出 208px；这一条只在 ≥1180 生效，窄屏保留胶囊。
+  var DOCK_KEY = 'oams.start.docked';
+  var DOCK_MIN = 1180;
+  var toggle = document.getElementById('rail-toggle');
+  var root = document.documentElement;
+  function isDocked() { return root.classList.contains('rail-docked'); }
+  function canDock() {
+    return root.getAttribute('data-rail-dockable') === '1' && itemList().length >= 3;
+  }
+  function wantsDock() {
+    try {
+      return canDock() && window.innerWidth >= DOCK_MIN && localStorage.getItem(DOCK_KEY) === 'true';
+    } catch (e) { return false; }
+  }
+  function saveDock(on) { try { localStorage.setItem(DOCK_KEY, on ? 'true' : 'false'); } catch (e) {} }
+  function syncToggle() {
+    if (!toggle) return;
+    var on = isDocked();
+    toggle.setAttribute('aria-expanded', on ? 'true' : 'false');
+    toggle.setAttribute('aria-label', on ? '收起侧栏' : '展开侧栏');
+    toggle.setAttribute('title', on ? '收起侧栏' : '展开侧栏');
+  }
+  // 量旧位置 → 换形态 → 量新位置 → 用 WAAPI 把每一颗从旧位置飞回新位置。
+  // 宽度、圆角和文字的过渡交给 CSS，这里只补纵向，所以两条动画不互相覆盖。
+  function applyDock(on, animate) {
+    if (on === isDocked()) { syncToggle(); return; }
+    if (on && !canDock()) return;
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      animate = false;
+    }
+    var list = itemList();
+    var before = (animate && !panel.hidden && list.length)
+      ? list.map(function (item) { return item.getBoundingClientRect(); })
+      : null;
+    root.classList.toggle('rail-docked', on);
+    if (on) dismiss();
+    syncToggle();
+    if (!before) return;
+    var after = list.map(function (item) { return item.getBoundingClientRect(); });
+    list.forEach(function (item, i) {
+      var dy = before[i].top - after[i].top;
+      if (Math.abs(dy) < 1 || !item.animate) return;
+      item.animate(
+        [{ transform: 'translateY(' + dy + 'px)' }, { transform: 'translateY(0)' }],
+        { duration: 300, delay: 20 + i * 16, easing: 'cubic-bezier(.16, 1, .3, 1)', fill: 'none' }
+      );
+    });
+  }
+  if (toggle) {
+    toggle.addEventListener('click', function () {
+      var next = !isDocked();
+      saveDock(next);
+      if (panel.hidden) { applyDock(next, false); open(false); return; }
+      applyDock(next, true);
+    });
+    syncToggle();
+  }
+  var wide = window.innerWidth >= DOCK_MIN;
+  window.addEventListener('resize', function () {
+    var now = window.innerWidth >= DOCK_MIN;
+    if (now === wide) return;
+    wide = now;
+    if (!now) { if (isDocked()) applyDock(false, false); }
+    else if (wantsDock() && !panel.hidden) applyDock(true, false);
   });
   if (read(OPEN_KEY, true) && itemList().length) open(false);
   btn.addEventListener('click', function () {
@@ -597,6 +671,7 @@ const SHELL_SCRIPT: &str = r#"<script>
   var drawn = -1, leaveTimer = 0, tidyTimer = 0;
   function show(index) {
     if (panel.hidden) return;
+    if (document.documentElement.classList.contains('rail-docked')) return;
     clearTimeout(leaveTimer);
     clearTimeout(tidyTimer);
     var boxes = items.map(function (item) { return item.getBoundingClientRect(); });
@@ -658,7 +733,7 @@ pub fn auth_page(content: &str) -> String {
 /// 和登录页同一套外壳，只换浏览器标题（初始化页用）。
 pub fn auth_page_titled(title: &str, content: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=6\"></head><body class=\"auth\">{content}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=7\"></head><body class=\"auth\">{content}</body></html>"
     )
 }
 
@@ -695,8 +770,14 @@ pub fn page_at(
         .cloned()
         .collect();
     let rails = &rails[..];
+    // 三个以上二级项才值得展开成一整列；一两项保持胶囊。
+    let dockable = if rails.len() >= 3 {
+        " data-rail-dockable=\"1\""
+    } else {
+        ""
+    };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=6\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=7\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps),
         start_panel(rails),
