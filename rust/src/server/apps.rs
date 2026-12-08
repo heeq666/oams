@@ -379,29 +379,61 @@ pub(super) async fn connect_page(
         .filter(|scope| selectable(&powers, scope))
         .collect();
     let form_token = csrf(token, CONNECT_FORM_PURPOSE);
-    let boxes = allowed
+    let app_name = row.as_ref().map(|row| row.3.as_str()).unwrap_or("这个应用");
+    let approved = row.as_ref().is_some_and(|row| !row.6.is_empty());
+    let expired = reason.is_some();
+    let (pill_class, pill_text) = if row.is_none() {
+        ("danger", "链接无效")
+    } else if approved {
+        ("success", "已允许")
+    } else if expired {
+        ("warning", "不可用")
+    } else {
+        ("neutral", "待确认")
+    };
+    let scope_rows = allowed
         .iter()
         .map(|scope| {
             format!(
-                "<label><input type=\"checkbox\" name=\"scope\" value=\"{scope}\" checked>{}</label>",
+                "<label class=\"scope-row\"><input type=\"checkbox\" name=\"scope\" value=\"{scope}\" checked><span>{}</span></label>",
                 escape_text(label(scope))
             )
         })
-        .collect::<Vec<_>>()
-        .join("");
-    let body = match &reason {
-        Some(reason) => format!("<p role=\"alert\">{}</p>", escape_text(reason)),
-        None if row.as_ref().is_some_and(|row| !row.6.is_empty()) => {
-            "<p role=\"status\">此码已允许，请在客户端换取授权。</p>".to_owned()
-        }
-        None => format!(
-            "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">{}<label>有效期（天）<select name=\"days\"><option>1</option><option selected>7</option><option>30</option></select></label><button class=\"wh-btn\" type=\"submit\">允许连接</button></form>",
-            if boxes.is_empty() {
-                "（本账号没有可委托的范围）".to_owned()
-            } else {
-                boxes
-            }
+        .collect::<String>();
+    let overflow = requested.len().saturating_sub(allowed.len());
+    let scope_note = if allowed.is_empty() {
+        "<p class=\"notice\">这个账号现在没有可以委托给 AI 的范围。</p>".to_owned()
+    } else if overflow > 0 {
+        format!("<p class=\"meta\">另有 {overflow} 项超出你这个账号的可委托范围，不会授予。</p>")
+    } else {
+        String::new()
+    };
+    let action = if reason.is_some() {
+        "<p><a class=\"btn-ghost\" href=\"/apps\">返回连接 AI</a></p>".to_owned()
+    } else if approved {
+        "<p class=\"notice\">已允许。请回到 AI 那一侧完成换取授权，之后它会以你的名义行动。</p>\
+         <p><a class=\"btn-ghost\" href=\"/apps\">打开「连接 AI」查看授权</a></p>"
+            .to_owned()
+    } else {
+        format!(
+            "<form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">\
+             <div class=\"scope-list\">{scope_rows}</div>{scope_note}\
+             <div class=\"connect-actions\">\
+             <label class=\"field\"><span>有效期</span><select name=\"days\"><option value=\"1\">1 天</option><option value=\"7\" selected>7 天</option><option value=\"30\">30 天</option></select></label>\
+             <button type=\"submit\">允许连接</button>\
+             <a class=\"btn-ghost\" href=\"/apps\">取消</a></div></form>"
+        )
+    };
+    let detail = match &reason {
+        Some(reason) => format!(
+            "<p class=\"notice\" role=\"alert\">{}</p>",
+            escape_text(reason)
         ),
+        None if approved => {
+            "<p class=\"meta\">这次连接已经确认过，同一个码不会再重复授权。</p>".to_owned()
+        }
+        None => "<p class=\"meta\">连接码十分钟内有效，只绑定当前账号；确认后可以随时断开。</p>"
+            .to_owned(),
     };
     private((
         if row.is_some() {
@@ -411,19 +443,22 @@ pub(super) async fn connect_page(
         },
         Html(super::shell::upgrade_caps(
             &format!(
-                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>连接应用</h1><p>应用：{}（{}）</p><p>申请范围：{}</p>{}<p>确认后只授予本账号当前可委托的权限，可随时断开。</p></main></html>",
-                escape_text(row.as_ref().map(|row| row.3.as_str()).unwrap_or("—")),
-                escape_text(&code),
-                escape_text(
-                    &allowed
-                        .iter()
-                        .map(|scope| label(scope))
-                        .collect::<Vec<_>>()
-                        .join("、")
-                ),
-                body
+                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>连接 AI 应用 · OAMS</title>\
+                 <div class=\"pagehead\"><div><h1>连接 AI 应用</h1>\
+                 <p class=\"sub\">应用 <strong>{app}</strong> 想代表这个账号做事，核对下面的范围再允许。</p></div>\
+                 <span class=\"pill {pill_class}\">{pill_text}</span></div>\
+                 <div class=\"grid-12\">\
+                 <section class=\"card span-8\"><div class=\"row1\"><h2>可以委托的范围</h2>\
+                 <span class=\"pos meta\">{code}</span></div>\
+                 <p class=\"sub\">确认后只授予这个账号当前能委托的部分，不涉及组织管理和权限调整。</p>\
+                 {action}</section>\
+                 <section class=\"card span-4\"><h2>这次连接</h2>{detail}\
+                 <p class=\"meta\">应用：{app}</p><p class=\"meta\">连接码：{code}</p>\
+                 <p class=\"meta\">断开位置：连接 AI → 我的授权</p></section></div>",
+                app = escape_text(app_name),
+                code = escape_text(&code),
             ),
-            "连接应用",
+            "连接 AI 应用",
             "/apps",
             &caps,
         )),
@@ -976,7 +1011,7 @@ pub(super) async fn apps_page(
             "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main>\
          <div class=\"pagehead\"><div><h1>连接 AI</h1>\
          <p class=\"sub\">把 AI 接到这个账号；它只能代表你做你允许它做的事，随时可以断开。</p></div>\
-         <a class=\"btn ghost\" href=\"/settings/help#ai\">接入指南</a></div>{notice}\
+         <a class=\"btn-ghost\" href=\"/settings/help#ai\">接入指南</a></div>{notice}\
          <div class=\"grid-12\">\
          <section class=\"card span-6\"><h2>1. 给 AI 发一条新消息</h2>\
          <p class=\"sub\">复制下方指令，在 AI 中新开对话，粘贴并发送。</p>\
@@ -989,7 +1024,7 @@ pub(super) async fn apps_page(
          <input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">\
          <div class=\"field\"><label for=\"connect-code\">连接码</label>\
          <input id=\"connect-code\" name=\"code\" inputmode=\"numeric\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" autocomplete=\"off\" required></div>\
-         <p><button class=\"btn ghost\" type=\"submit\">核对授权</button></p></form></section></div>\
+         <p><button class=\"btn-ghost\" type=\"submit\">核对授权</button></p></form></section></div>\
          <div class=\"pagehead\"><h2>我的授权</h2><span class=\"pill neutral\">{} 项</span></div>\
          <div class=\"grid-12\">{}</div>{}\
          <script>(function(){{var b=document.getElementById('copy-ai-prompt'),t=document.getElementById('ai-prompt'),s=document.getElementById('copy-ai-status');if(!b||!t)return;b.addEventListener('click',function(){{t.select();if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText(t.value).then(function(){{s.textContent='已复制';}},function(){{s.textContent='复制失败，请手动选择';}});}}else{{s.textContent='请手动选择并复制';}}}});}})();</script></main></html>",

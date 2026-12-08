@@ -1377,3 +1377,17 @@ main.page-body .card .field > textarea { width: 100%; max-width: 680px; }
 /* 看板卡片上的最近汇报与阻塞说明：一行一句，不给整卡加边框。 */
 .wh-board-card-note { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.45; }
 .wh-board-card-time { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
+
+/* 连接 AI 应用的确认页：范围是一条条可勾的行，不是挤在一段的复选框。 */
+.notice { background: var(--subtle, rgba(23,23,23,.04)); border-radius: var(--r-control);
+          padding: 10px 12px; font-size: 13px; line-height: 1.5; margin: 12px 0; }
+.scope-list { display: flex; flex-direction: column; gap: 2px; margin: 8px 0 4px; }
+/* 行必须覆盖 main.page-body .card label 的竖排表单规则（那条给普通字段用）。 */
+main.page-body .card .scope-row { display: flex; flex-direction: row; align-items: center;
+             gap: 10px; min-height: 40px; margin: 0; padding: 0 10px;
+             border-radius: var(--r-control); cursor: pointer; font-size: 13px; color: var(--ink); }
+main.page-body .card .scope-row:hover { background: var(--line-soft); }
+main.page-body .card .scope-row input { flex: none; width: 16px; height: 16px; margin: 0; }
+.connect-actions { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.connect-actions .field { width: auto; }
+.connect-actions .field > span { font-size: 13px; color: var(--muted); }
