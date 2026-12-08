@@ -26,6 +26,8 @@ const MAX_BODY: usize = 4000;
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
         .route("/announcements", get(list))
+        .route("/announcements/panel", get(panel))
+        .route("/settings/announcements", get(settings))
         .route("/announcements/company", post(create_company))
 }
 
@@ -66,6 +68,40 @@ pub(super) async fn unread(pool: &PgPool, member: &str) -> i64 {
     .unwrap_or(0)
 }
 
+async fn fetch(pool: &PgPool) -> Vec<Announcement> {
+    let rows: Vec<(String, Option<String>, String, String, String, String)> = sqlx::query_as(
+        "SELECT a.kind, a.version, a.title, a.body, COALESCE(m.display_name, ''), to_char(a.published_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI')
+           FROM oams.announcements a
+           LEFT JOIN oams.workforce_members m ON m.member_id = a.author_member_id
+          ORDER BY a.published_at DESC LIMIT 100",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    rows.into_iter()
+        .map(|(kind, version, title, body, author, when)| Announcement {
+            kind,
+            version,
+            title,
+            body,
+            author,
+            when,
+        })
+        .collect()
+}
+
+/// 打开公告就算读过：未读数只用来提醒，不记录读了多久。
+async fn mark_read(pool: &PgPool, member: &str) {
+    let _ = sqlx::query(
+        "INSERT INTO oams.announcement_reads (member_id, announcement_id)
+         SELECT $1::text::uuid, announcement_id FROM oams.announcements
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(member)
+    .execute(pool)
+    .await;
+}
+
 pub(super) async fn list(
     State(pool): State<PgPool>,
     Query(view): Query<View>,
@@ -78,48 +114,11 @@ pub(super) async fn list(
         return redirect("/login?next=/announcements");
     };
     let caps = shell::caps(&pool, token).await;
-    let rows: Vec<(String, Option<String>, String, String, String, String)> = sqlx::query_as(
-        "SELECT a.kind, a.version, a.title, a.body, COALESCE(m.display_name, ''), to_char(a.published_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI')
-           FROM oams.announcements a
-           LEFT JOIN oams.workforce_members m ON m.member_id = a.author_member_id
-          ORDER BY a.published_at DESC LIMIT 100",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap_or_default();
-    let rows: Vec<Announcement> = rows
-        .into_iter()
-        .map(|(kind, version, title, body, author, when)| Announcement {
-            kind,
-            version,
-            title,
-            body,
-            author,
-            when,
-        })
-        .collect();
-    // 打开这一页就算读过：未读数只用来提醒，不记录读了多久。
-    let _ = sqlx::query(
-        "INSERT INTO oams.announcement_reads (member_id, announcement_id)
-         SELECT $1::text::uuid, announcement_id FROM oams.announcements
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&member)
-    .execute(&pool)
-    .await;
+    let rows = fetch(&pool).await;
+    mark_read(&pool, &member).await;
 
-    let system = section(
-        "系统更新公告",
-        "OAMS 本身的版本、修复和体验调整。",
-        &rows,
-        "system",
-    );
-    let company = section(
-        "公司更新公告",
-        "公司层面的页面、流程和制度变化。",
-        &rows,
-        "company",
-    );
+    let system = section(&rows, "system");
+    let company = section(&rows, "company");
     let notice = if view.saved.is_some() {
         "<p role=\"status\" class=\"notice\">公司公告已发布。</p>".to_owned()
     } else if view.error.is_some() {
@@ -127,32 +126,10 @@ pub(super) async fn list(
     } else {
         String::new()
     };
-    let compose = if caps.company {
-        let form_token = csrf(token, ANN_PURPOSE);
-        format!(
-            "<section class=\"card span-4\"><h2>发布公司公告</h2>\
-             <p class=\"sub\">写给全公司看，发布后所有人都会在公告页看到。</p>\
-             <form method=\"post\" action=\"/announcements/company\">\
-             <input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">\
-             <div class=\"field\"><label for=\"ann-title\">标题</label>\
-             <input id=\"ann-title\" name=\"title\" maxlength=\"{MAX_TITLE}\" required placeholder=\"例如：报销流程改为线上提交\"></div>\
-             <div class=\"field\"><label for=\"ann-body\">正文</label>\
-             <textarea id=\"ann-body\" name=\"body\" rows=\"6\" maxlength=\"{MAX_BODY}\" required placeholder=\"写清变化、生效时间和找谁问。\"></textarea></div>\
-             <button type=\"submit\">发布公告</button></form></section>"
-        )
-    } else {
-        String::new()
-    };
-    let grid = if compose.is_empty() {
-        format!("<div class=\"grid-12\">{system}{company}</div>")
-    } else {
-        format!(
-            "<div class=\"grid-12\"><div class=\"span-8\">{system}{company}</div>{compose}</div>"
-        )
-    };
+    let grid = format!("<div class=\"grid-12\">{system}{company}</div>");
     let content = format!(
         "<div class=\"pagehead\"><div><h1>更新公告</h1>\
-         <p class=\"sub\">系统更新公告记录 OAMS 每个版本做了什么；公司更新公告记录公司层面的变化。</p></div></div>\
+         <p class=\"sub\">系统更新与公司公告。</p></div></div>\
          {notice}{grid}"
     );
     private(Html(shell::page_at(
@@ -166,7 +143,113 @@ pub(super) async fn list(
     )))
 }
 
-fn section(heading: &str, hint: &str, rows: &[Announcement], kind: &str) -> String {
+/// 底栏「公告」弹窗：只给最近几条，完整列表在 /announcements。
+pub(super) async fn panel(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    let Some((_, member, _)) = super::session::member_for_token(&pool, token).await else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    let caps = shell::caps(&pool, token).await;
+    let rows = fetch(&pool).await;
+    mark_read(&pool, &member).await;
+    let manage = if caps.company {
+        "<a href=\"/settings/announcements\">发布公告</a>"
+    } else {
+        ""
+    };
+    private(Html(format!(
+        "<div class=\"ann-panel-head\"><strong>更新公告</strong>\
+         <span class=\"ann-panel-links\">{manage}<a href=\"/announcements\">全部</a>\
+         <button type=\"button\" class=\"ann-panel-close\" aria-label=\"关闭\">×</button></span></div>\
+         <div class=\"ann-panel-body\">\
+         <h3 class=\"ann-group-title\">系统更新</h3>{}\
+         <h3 class=\"ann-group-title\">公司公告</h3>{}\
+         </div>",
+        brief(&rows, "system"),
+        brief(&rows, "company"),
+    )))
+}
+
+/// 设置里的公告管理：公司管理员在这里发布，公告本身在底栏弹窗里看。
+pub(super) async fn settings(
+    State(pool): State<PgPool>,
+    Query(view): Query<View>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return redirect("/login?next=/settings/announcements");
+    };
+    let caps = shell::caps(&pool, token).await;
+    if !caps.company {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let notice = if view.saved.is_some() {
+        "<p role=\"status\" class=\"notice\">公司公告已发布，所有人在底栏「公告」里能看到。</p>"
+            .to_owned()
+    } else if view.error.is_some() {
+        "<p role=\"alert\" class=\"notice\">标题和正文都要填，标题不超过 120 字、正文不超过 4000 字。</p>".to_owned()
+    } else {
+        String::new()
+    };
+    let form_token = csrf(token, ANN_PURPOSE);
+    let content = format!(
+        "<div class=\"pagehead\"><div><h1>公告管理</h1>\
+         <p class=\"sub\">发布公司层面的页面、流程和制度变化。</p></div></div>{notice}\
+         <div class=\"grid-12\"><section class=\"card span-6\">\
+         <h2>发布公司公告</h2>\
+         <form method=\"post\" action=\"/announcements/company\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">\
+         <div class=\"field wide\"><label for=\"ann-title\">标题</label>\
+         <input id=\"ann-title\" name=\"title\" maxlength=\"{MAX_TITLE}\" required placeholder=\"例如：报销流程改为线上提交\"></div>\
+         <div class=\"field\"><label for=\"ann-body\">正文</label>\
+         <textarea id=\"ann-body\" name=\"body\" rows=\"8\" maxlength=\"{MAX_BODY}\" required placeholder=\"写清变化、生效时间和找谁问。\"></textarea></div>\
+         <button type=\"submit\">发布公告</button></form></section></div>"
+    );
+    private(Html(shell::page_at(
+        "/settings/announcements",
+        "公告管理",
+        &shell::rails("/settings/announcements"),
+        &[],
+        &[],
+        &content,
+        &caps,
+    )))
+}
+
+fn brief(rows: &[Announcement], kind: &str) -> String {
+    let items: Vec<&Announcement> = rows.iter().filter(|row| row.kind == kind).take(6).collect();
+    if items.is_empty() {
+        return format!(
+            "<p class=\"meta\">{}</p>",
+            if kind == "system" {
+                "还没有系统公告。"
+            } else {
+                "还没有公司公告。"
+            }
+        );
+    }
+    items
+        .iter()
+        .map(|row| {
+            format!(
+                "<article class=\"ann-item\"><div class=\"row1\"><strong>{}</strong></div>\
+                 <p class=\"meta\">{}</p><p class=\"ann-body\">{}</p></article>",
+                escape_text(&row.title),
+                escape_text(&row.when),
+                escape_text(&row.body).replace('\n', "<br>")
+            )
+        })
+        .collect()
+}
+
+fn section(rows: &[Announcement], kind: &str) -> String {
+    let heading = if kind == "system" {
+        "系统更新公告"
+    } else {
+        "公司更新公告"
+    };
     let items: Vec<&Announcement> = rows.iter().filter(|row| row.kind == kind).collect();
     let body = if items.is_empty() {
         format!(
@@ -222,8 +305,7 @@ fn section(heading: &str, hint: &str, rows: &[Announcement], kind: &str) -> Stri
     };
     format!(
         "<section class=\"card span-12\"><div class=\"row1\"><h2>{heading}</h2>\
-         <span class=\"pill neutral\">{count} 条</span></div>\
-         <p class=\"sub\">{hint}</p>{body}</section>",
+         <span class=\"pill neutral\">{count} 条</span></div>{body}</section>",
         count = items.len()
     )
 }
@@ -259,7 +341,7 @@ async fn create_company(
         && !body.is_empty()
         && body.chars().count() <= MAX_BODY;
     if !ok {
-        return redirect("/announcements?error=1");
+        return redirect("/settings/announcements?error=1");
     }
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
@@ -289,7 +371,7 @@ async fn create_company(
     }
     .await;
     match (id, tx.commit().await) {
-        (Ok(_), Ok(())) => redirect("/announcements?saved=1"),
+        (Ok(_), Ok(())) => redirect("/settings/announcements?saved=1"),
         _ => private(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
@@ -339,7 +421,7 @@ pub(super) async fn record_release(
         return Ok(());
     }
     let body = if notes.trim().is_empty() {
-        "这次更新没有附变更说明。"
+        "本次更新没有附变更说明。"
     } else {
         notes.trim()
     };

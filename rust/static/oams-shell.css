@@ -1084,6 +1084,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     to { opacity: 1; transform: translateY(0); }
   }
   .statusbar-tab:hover, .statusbar-roster:hover { background: var(--line-soft); color: var(--ink); }
+  .statusbar-roster[aria-expanded="true"] { background: var(--line-soft); color: var(--ink); }
   .statusbar-tab.on, .statusbar-roster.on { color: var(--ink); }
   /* 名字过长要用省略号，所以 .label 自己必须 overflow:hidden——那条横线就不能画在框外
      （画在外面会被这层整体裁掉，屏幕上什么都看不见）。做法是给它留 4px 下内距，
@@ -1390,6 +1391,7 @@ main.page-body .card .scope-row:hover { background: var(--line-soft); }
 main.page-body .card .scope-row input { flex: none; width: 16px; height: 16px; margin: 0; }
 .connect-actions { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
 .connect-actions .field { width: auto; }
+main.page-body .card .connect-actions .field { margin: 0; }
 .connect-actions .field > span { font-size: 13px; color: var(--muted); }
 
 /* 底栏右侧：公告未读点与「发现新版本」提示。 */
@@ -1410,3 +1412,34 @@ main.page-body .card .scope-row input { flex: none; width: 16px; height: 16px; m
 .update-action { margin-top: 16px; }
 /* 表单里两个字段之间留一行：标签紧贴上一个输入框会看不出分组。 */
 main.page-body .card form .field + .field { margin-top: 12px; }
+/* 字段后面紧跟提交按钮时留一行，否则按钮会贴在输入框/文本框底边上。 */
+main.page-body .card form > .field + button,
+main.page-body .card form > .field + .btn { margin-top: 16px; }
+/* 底栏「公告」按钮与弹窗。 */
+button.statusbar-roster { background: none; border: 0; cursor: pointer; font-family: inherit; }
+.announce-panel { position: fixed; right: 16px; bottom: calc(var(--statusbar-h) + 12px); z-index: 35;
+                  width: min(420px, calc(100vw - 32px)); max-height: min(70vh, 620px);
+                  display: flex; flex-direction: column; padding: 0; overflow: hidden;
+                  background: var(--card);
+                  box-shadow: 0 24px 60px -24px rgba(15, 23, 42, .45), 0 2px 8px rgba(15, 23, 42, .08); }
+.announce-panel[hidden] { display: none; }
+.ann-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+                  padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.ann-panel-links { display: inline-flex; align-items: center; gap: 12px; font-size: 13px; }
+.ann-panel-links a { color: var(--ink-2); text-decoration: none; }
+.ann-panel-links a:hover { text-decoration: underline; }
+.ann-panel-close { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 999px;
+                   background: none; color: var(--muted); font-size: 18px; line-height: 24px;
+                   cursor: pointer; }
+.ann-panel-close:hover { background: var(--line-soft); color: var(--ink); }
+.ann-panel-body { overflow-y: auto; padding: 2px 16px 16px; }
+.ann-group-title { font-size: 12px; color: var(--muted); font-weight: 500; margin: 12px 0 2px; }
+.announce-panel .ann-item:first-of-type { border-top: 0; }
+.announce-panel .ann-body { font-size: 13px; line-height: 1.55; display: -webkit-box;
+                            -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+/* 审核列表的缩略图页：只有页面本身，不套外壳。 */
+.review-thumb-body { margin: 0; background: var(--bg); }
+/* 外壳在 body 上画了一条贴底栏的过渡带，缩略图页没有底栏，别让它浮在内容上。 */
+.review-thumb-body::before, .review-thumb-body::after { display: none; }
+.review-thumb-canvas { width: 100%; min-height: 100vh; box-sizing: border-box; padding: 32px;
+                       margin: 0; background: var(--bg); }

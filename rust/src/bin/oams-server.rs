@@ -759,6 +759,7 @@ fn router(pool: PgPool) -> Router {
             get(page_access::dialog).post(page_access::save),
         )
         .route("/reviews/{page}/preview", get(reviews::preview))
+        .route("/reviews/{page}/thumb", get(reviews::thumb))
         .route("/v1/collab/threads", get(collab::api_threads))
         .route("/collab", get(collab::browser_threads))
         .route("/collab/side", get(collab::browser_side))

@@ -92,17 +92,19 @@ pub(super) async fn queue(State(pool): State<PgPool>, headers: HeaderMap) -> Res
     let Ok(rows) = serde_json::from_str::<Vec<ReviewRow>>(&rows) else {
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
+    // 这段样式必须放在 <main> 里：外壳只取 <main> 之间的内容，放外面的 <style> 会被丢掉。
     let mut html = String::from(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>待审核 · OAMS</title><style>\
-.review-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}\
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>待审核 · OAMS</title><main>\
+<style>\
+.review-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,420px));justify-content:start;gap:16px}\
 .review-card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin:0}\
 .review-card h2{font-size:15px;margin:0 0 4px}\
 .review-meta{color:var(--muted);font-size:12px;margin:0 0 10px}\
-.review-thumb{width:100%;height:190px;border:1px solid var(--line);border-radius:12px;background:var(--subtle);overflow:hidden;position:relative;display:block;margin:8px 0}\
-.review-thumb iframe{width:1200px;height:760px;border:0;transform:scale(.3);transform-origin:top left;pointer-events:none}\
+.review-thumb{display:block;position:relative;width:100%;aspect-ratio:1200/760;border:1px solid var(--line);border-radius:12px;background:var(--bg);overflow:hidden;margin:10px 0}\
+.review-thumb iframe{position:absolute;inset:0;width:400%;height:400%;border:0;transform:scale(.25);transform-origin:top left;pointer-events:none;background:var(--bg)}\
 .review-diff{font-size:13px;margin:8px 0}\
 .review-actions{display:flex;gap:8px;align-items:center;margin-top:10px}\
-</style><main><h1>待审核</h1><p class=\"sub\">先看缩略图和改动摘要，再打开整页做决定。</p>",
+</style><h1>待审核</h1><p class=\"sub\">先看缩略图和改动摘要，再打开整页做决定。</p>",
     );
     if rows.is_empty() {
         html.push_str("<div class=\"card\"><p class=\"empty\">暂无待审核页面。</p></div>");
@@ -136,7 +138,7 @@ pub(super) async fn queue(State(pool): State<PgPool>, headers: HeaderMap) -> Res
             };
             let thumb = if actionable {
                 format!(
-                    "<a class=\"review-thumb\" href=\"/reviews/{id}/preview\" aria-label=\"打开整页预览\"><iframe src=\"/reviews/{id}/preview\" title=\"{name} 预览\" loading=\"lazy\" tabindex=\"-1\"></iframe></a>"
+                    "<a class=\"review-thumb\" href=\"/reviews/{id}/preview\" aria-label=\"打开整页预览\"><iframe src=\"/reviews/{id}/thumb\" title=\"{name} 预览\" loading=\"lazy\" tabindex=\"-1\"></iframe></a>"
                 )
             } else {
                 String::new()
@@ -290,7 +292,7 @@ pub(super) async fn preview(
         view.tab.as_deref().unwrap_or_default(),
     );
     let mut html = format!(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>页面预览 · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css\"><main><a href=\"/reviews\">待审核</a><h1>{name}</h1><p>第 {version} 版</p>{modules}<h2>字段预览</h2><dl>"
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>页面预览 · OAMS</title><main><a href=\"/reviews\">待审核</a><h1>{name}</h1><p>第 {version} 版</p>{modules}<h2>字段预览</h2><dl>"
     );
     for field in definition["fields"].as_array().into_iter().flatten() {
         let label = field["label"]
@@ -340,6 +342,52 @@ pub(super) async fn preview(
     html.push_str("</main></html>");
     private(Html(super::shell::upgrade_caps(
         &html, "审核", "/reviews", &caps,
+    )))
+}
+
+/// 审核列表的缩略图：只画页面本身（写入模块），不套顶栏、侧栏和底栏。
+pub(super) async fn thumb(
+    State(pool): State<PgPool>,
+    Path(page): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if !canonical_uuid(&page) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    let query = format!(
+        "{HUMAN_MEMBER}{GRANT_CONTEXT}{REVIEW_POWERS}
+         SELECT i.name, i.version_no, i.descriptor::text
+         FROM oams.interfaces i CROSS JOIN member CROSS JOIN powers p
+         WHERE i.interface_id = $2::text::uuid AND i.status IN ('pending', 'active')
+           AND (p.admin OR (i.review_stage = 'company' AND p.company)
+             OR (i.review_stage = 'department' AND p.department
+                 AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))"
+    );
+    let (name, version, definition) = match sqlx::query_as::<_, (String, i32, String)>(&query)
+        .bind(digest(token))
+        .bind(&page)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return private(StatusCode::NOT_FOUND),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let Ok(definition) = serde_json::from_str::<serde_json::Value>(&definition) else {
+        return private(StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    let modules =
+        super::pages::render_review_modules(&definition, &format!("/reviews/{page}/preview"), "");
+    private(Html(format!(
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{} · 预览</title>\
+         <link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\">\
+         <link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=25\">\
+         <body class=\"review-thumb-body\"><main class=\"review-thumb-canvas\">\
+         <p class=\"sub\">第 {version} 版 · 页面预览</p>{modules}</main></body></html>",
+        super::pages::escape_text(&name),
     )))
 }
 

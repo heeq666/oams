@@ -41,6 +41,7 @@ impl Caps {
             "登录与身份" => self.identity,
             "审计" => self.audit,
             "连接 AI" => false,
+            "公告管理" => self.company,
             _ => true,
         }
     }
@@ -189,6 +190,7 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
             ("/settings/identity", "登录与身份", "user-round"),
             ("/admin/audit", "审计", "history"),
             ("/apps", "连接 AI", "monitor"),
+            ("/settings/announcements", "公告管理", "megaphone"),
         ],
         _ => &[],
     };
@@ -310,11 +312,11 @@ fn start_panel(rails: &[(String, String, bool)]) -> String {
             escape_text(label)
         ));
     }
-    // 展开/收起：这一列最底下的一颗，和导航胶囊同一个位置语言。三项以下不画。
-    let dock = if rails.len() >= 3 {
-        "<button type=\"button\" class=\"rail-toggle\" id=\"rail-toggle\" aria-controls=\"start-panel\" aria-expanded=\"false\" aria-label=\"展开侧栏\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"3.5\" y=\"4.5\" width=\"17\" height=\"15\" rx=\"2.5\"></rect><path d=\"M9 4.5v15\"></path><g class=\"ico-expand\"><path d=\"M13.5 9.5 16 12l-2.5 2.5\"></path></g><g class=\"ico-collapse\"><path d=\"M16 9.5 13.5 12 16 14.5\"></path></g></svg><span class=\"rail-toggle-label\">展开侧栏</span></button>"
-    } else {
+    // 展开/收起：这一列最底下的一颗，和导航胶囊同一个位置语言。
+    let dock = if rails.is_empty() {
         ""
+    } else {
+        "<button type=\"button\" class=\"rail-toggle\" id=\"rail-toggle\" aria-controls=\"start-panel\" aria-expanded=\"false\" aria-label=\"展开侧栏\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"3.5\" y=\"4.5\" width=\"17\" height=\"15\" rx=\"2.5\"></rect><path d=\"M9 4.5v15\"></path><g class=\"ico-expand\"><path d=\"M13.5 9.5 16 12l-2.5 2.5\"></path></g><g class=\"ico-collapse\"><path d=\"M16 9.5 13.5 12 16 14.5\"></path></g></svg><span class=\"rail-toggle-label\">展开侧栏</span></button>"
     };
     format!(
         "<nav class=\"start-panel\" id=\"start-panel\" aria-label=\"开始\" hidden>{items}{dock}</nav>"
@@ -370,19 +372,16 @@ fn statusbar(
     } else {
         ""
     };
-    // 公告和更新提示也是全站入口，和花名册同一列；提示由脚本按 /api/version 填。
-    let announce_on = if current.starts_with("/announcements") {
+    // 公告和更新提示也是全站入口，和花名册同一列；公告点开是弹窗，不跳整页。
+    let announce_on = if current.starts_with("/announcements")
+        || current.starts_with("/settings/announcements")
+    {
         " on"
     } else {
         ""
     };
-    let announce_current = if current.starts_with("/announcements") {
-        " aria-current=\"page\""
-    } else {
-        ""
-    };
     format!(
-        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><span class=\"statusbar-slot\" id=\"update-slot\"></span><a class=\"statusbar-roster{announce_on}\" id=\"announce-entry\" href=\"/announcements\" title=\"更新公告\" aria-label=\"更新公告\"{announce_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9\"></path><path d=\"M13.73 21a2 2 0 0 1-3.46 0\"></path></svg><span class=\"label\">公告</span><span class=\"statusbar-dot\" id=\"announce-dot\" hidden></span></a><a class=\"statusbar-roster{roster_on}\" id=\"roster-entry\" href=\"/roster\" title=\"花名册\" aria-label=\"花名册\"{roster_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg><span class=\"label\">花名册</span></a></div></div>"
+        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><span class=\"statusbar-slot\" id=\"update-slot\"></span><button type=\"button\" class=\"statusbar-roster{announce_on}\" id=\"announce-entry\" title=\"更新公告\" aria-label=\"更新公告\" aria-haspopup=\"dialog\" aria-controls=\"announce-panel\" aria-expanded=\"false\"><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9\"></path><path d=\"M13.73 21a2 2 0 0 1-3.46 0\"></path></svg><span class=\"label\">公告</span><span class=\"statusbar-dot\" id=\"announce-dot\" hidden></span></button><a class=\"statusbar-roster{roster_on}\" id=\"roster-entry\" href=\"/roster\" title=\"花名册\" aria-label=\"花名册\"{roster_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg><span class=\"label\">花名册</span></a></div></div><div class=\"wh-popover announce-panel\" id=\"announce-panel\" role=\"dialog\" aria-label=\"更新公告\" hidden></div>"
     )
 }
 
@@ -461,7 +460,7 @@ const SHELL_SCRIPT: &str = r#"<script>
   var root = document.documentElement;
   function isDocked() { return root.classList.contains('rail-docked'); }
   function canDock() {
-    return root.getAttribute('data-rail-dockable') === '1' && itemList().length >= 3
+    return root.getAttribute('data-rail-dockable') === '1'
       && window.innerWidth >= DOCK_MIN;
   }
   function wantsDock() {
@@ -776,6 +775,54 @@ const VERSION_SCRIPT: &str = r#"<script>
 })();
 </script>"#;
 
+/// 底栏「公告」弹窗：点开时按需取一次内容，打开就算读过。
+const ANNOUNCE_SCRIPT: &str = r#"<script>
+(function () {
+  var btn = document.getElementById('announce-entry');
+  var panel = document.getElementById('announce-panel');
+  if (!btn || !panel) return;
+  var loaded = false;
+  var open = false;
+  function setOpen(on) {
+    open = on;
+    panel.hidden = !on;
+    btn.setAttribute('aria-expanded', on ? 'true' : 'false');
+    if (on) load();
+  }
+  function load() {
+    if (loaded) return;
+    loaded = true;
+    fetch('/announcements/panel', { headers: { Accept: 'text/html' } })
+      .then(function (response) {
+        if (!response.ok) throw new Error('bad');
+        return response.text();
+      })
+      .then(function (html) {
+        panel.innerHTML = html;
+        var dot = document.getElementById('announce-dot');
+        if (dot) dot.hidden = true;
+        var close = panel.querySelector('.ann-panel-close');
+        if (close) close.addEventListener('click', function () { setOpen(false); btn.focus(); });
+        var first = panel.querySelector('a, button');
+        if (first && open) first.focus();
+      })
+      .catch(function () {
+        loaded = false;
+        panel.innerHTML = '<p class="meta">公告加载失败，刷新后再试。</p>';
+      });
+  }
+  btn.addEventListener('click', function () { setOpen(!open); });
+  document.addEventListener('pointerdown', function (event) {
+    if (!open) return;
+    if (panel.contains(event.target) || btn.contains(event.target)) return;
+    setOpen(false);
+  });
+  document.addEventListener('keydown', function (event) {
+    if (open && event.key === 'Escape') { setOpen(false); btn.focus(); }
+  });
+})();
+</script>"#;
+
 /// 登录页：不带顶栏与底栏，居中的一张卡（与 Python 的 login.html 同一套标记）。
 pub fn auth_page(content: &str) -> String {
     auth_page_titled("登录", content)
@@ -784,7 +831,7 @@ pub fn auth_page(content: &str) -> String {
 /// 和登录页同一套外壳，只换浏览器标题（初始化页用）。
 pub fn auth_page_titled(title: &str, content: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=23\"></head><body class=\"auth\">{content}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=25\"></head><body class=\"auth\">{content}</body></html>"
     )
 }
 
@@ -821,14 +868,14 @@ pub fn page_at(
         .cloned()
         .collect();
     let rails = &rails[..];
-    // 三个以上二级项才值得展开成一整列；一两项保持胶囊。
-    let dockable = if rails.len() >= 3 {
-        " data-rail-dockable=\"1\""
-    } else {
+    // 二级项至少一项就能展开；一列只有一两项时也允许停靠。
+    let dockable = if rails.is_empty() {
         ""
+    } else {
+        " data-rail-dockable=\"1\""
     };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=23\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=6\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=25\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps),
         start_panel(rails),
@@ -836,11 +883,15 @@ pub fn page_at(
         "<button type=\"button\" class=\"collab-entry\" id=\"collab-entry\" title=\"协作室\" aria-label=\"协作室\" aria-haspopup=\"dialog\" aria-expanded=\"false\" aria-controls=\"collab-host\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"></path></svg><span class=\"collab-entry-count\" id=\"collab-entry-count\"></span></button><div class=\"collab-host\" id=\"collab-host\" aria-live=\"polite\"></div>",
         account_menu(caps),
         SHELL_SCRIPT,
-        VERSION_SCRIPT
+        VERSION_SCRIPT,
+        ANNOUNCE_SCRIPT
     )
 }
 
 /// 旧页面自带整页 HTML：取 `<main>` 里面的内容，套同一套外壳。
+///
+/// 只取 `<main>` 之间的内容：写在 `<main>` 外面的 `<style>`、`<link>` 会被丢掉，
+/// 页面自己的样式要放在 `<main>` 里（外壳已经加载 shell / modules 两份 CSS）。
 pub fn upgrade_caps(html: &str, title: &str, current: &str, caps: &Caps) -> String {
     let content = match (html.find("<main>"), html.rfind("</main>")) {
         (Some(start), Some(end)) if end > start => &html[start + 6..end],

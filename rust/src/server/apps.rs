@@ -411,8 +411,8 @@ pub(super) async fn connect_page(
     let action = if reason.is_some() {
         "<p><a class=\"btn btn-ghost\" href=\"/apps\">返回连接 AI</a></p>".to_owned()
     } else if approved {
-        "<p class=\"notice\">已允许。请回到 AI 那一侧完成换取授权，之后它会以你的名义行动。</p>\
-         <p><a class=\"btn btn-ghost\" href=\"/apps\">打开「连接 AI」查看授权</a></p>"
+        "<p class=\"notice\">已允许。回到 AI 那侧换取授权。</p>\
+         <p><a class=\"btn btn-ghost\" href=\"/apps\">查看授权</a></p>"
             .to_owned()
     } else {
         format!(
@@ -429,11 +429,8 @@ pub(super) async fn connect_page(
             "<p class=\"notice\" role=\"alert\">{}</p>",
             escape_text(reason)
         ),
-        None if approved => {
-            "<p class=\"meta\">这次连接已经确认过，同一个码不会再重复授权。</p>".to_owned()
-        }
-        None => "<p class=\"meta\">连接码十分钟内有效，只绑定当前账号；确认后可以随时断开。</p>"
-            .to_owned(),
+        None if approved => "<p class=\"meta\">已确认，同一个码不会再重复授权。</p>".to_owned(),
+        None => "<p class=\"meta\">连接码 10 分钟内有效，确认后可随时断开。</p>".to_owned(),
     };
     private((
         if row.is_some() {
@@ -445,16 +442,14 @@ pub(super) async fn connect_page(
             &format!(
                 "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>连接 AI 应用 · OAMS</title>\
                  <div class=\"pagehead\"><div><h1>连接 AI 应用</h1>\
-                 <p class=\"sub\">应用 <strong>{app}</strong> 想代表这个账号做事，核对下面的范围再允许。</p></div>\
+                 <p class=\"sub\">应用 <strong>{app}</strong> 请求代表这个账号操作。</p></div>\
                  <span class=\"pill {pill_class}\">{pill_text}</span></div>\
                  <div class=\"grid-12\">\
                  <section class=\"card span-8\"><div class=\"row1\"><h2>可以委托的范围</h2>\
                  <span class=\"pos meta\">{code}</span></div>\
-                 <p class=\"sub\">确认后只授予这个账号当前能委托的部分，不涉及组织管理和权限调整。</p>\
                  {action}</section>\
-                 <section class=\"card span-4\"><h2>这次连接</h2>{detail}\
-                 <p class=\"meta\">应用：{app}</p><p class=\"meta\">连接码：{code}</p>\
-                 <p class=\"meta\">断开位置：连接 AI → 我的授权</p></section></div>",
+                 <section class=\"card span-4\"><h2>本次连接</h2>{detail}\
+                 <p class=\"meta\">连接码：{code}</p></section></div>",
                 app = escape_text(app_name),
                 code = escape_text(&code),
             ),
@@ -657,7 +652,7 @@ pub(super) async fn api_exchange_token(
         return refusal(StatusCode::CONFLICT, "该应用已停用");
     }
     let Some(authorization_id) = authorization_id else {
-        return refusal(StatusCode::FORBIDDEN, "这次授权已经被撤销");
+        return refusal(StatusCode::FORBIDDEN, "本次授权已经被撤销");
     };
     let authorization: Option<(String, Vec<String>, bool, bool)> = sqlx::query_as(
         "SELECT member_id::text, scopes, revoked_at IS NULL, valid_until > now()
@@ -668,13 +663,13 @@ pub(super) async fn api_exchange_token(
     .await
     .unwrap_or(None);
     let Some((member_id, scopes, alive, valid)) = authorization else {
-        return refusal(StatusCode::FORBIDDEN, "这次授权已经被撤销");
+        return refusal(StatusCode::FORBIDDEN, "本次授权已经被撤销");
     };
     if !alive {
-        return refusal(StatusCode::FORBIDDEN, "这次授权已经被撤销");
+        return refusal(StatusCode::FORBIDDEN, "本次授权已经被撤销");
     }
     if !valid {
-        return refusal(StatusCode::FORBIDDEN, "这次授权已经到期");
+        return refusal(StatusCode::FORBIDDEN, "本次授权已经到期");
     }
     let member: Option<(String,)> = sqlx::query_as(
         "SELECT display_name FROM oams.workforce_members WHERE member_id = $1::text::uuid",
