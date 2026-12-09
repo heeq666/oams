@@ -27,6 +27,8 @@ mod collab;
 mod export;
 #[path = "../server/external.rs"]
 mod external;
+#[path = "../server/external_admin.rs"]
+mod external_admin;
 #[path = "../server/identity.rs"]
 mod identity;
 #[path = "../server/info.rs"]
@@ -49,6 +51,8 @@ mod release;
 mod reports;
 #[path = "../server/reviews.rs"]
 mod reviews;
+#[path = "../server/schedule.rs"]
+mod schedule;
 #[path = "../server/scim.rs"]
 mod scim;
 #[path = "../server/session.rs"]
@@ -119,6 +123,26 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         ))
         .execute(&mut *conn)
         .await?;
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0009_entry_file_versions.sql"
+        ))
+        .execute(&mut *conn)
+        .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0010_external_sources.sql"))
+            .execute(&mut *conn)
+            .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0011_notifications.sql"))
+            .execute(&mut *conn)
+            .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0012_review_settings.sql"))
+            .execute(&mut *conn)
+            .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0013_parent_entries.sql"))
+            .execute(&mut *conn)
+            .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0014_saved_views.sql"))
+            .execute(&mut *conn)
+            .await?;
         eprintln!("身份提供商迁移已应用");
         return Ok(());
     }
@@ -129,6 +153,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     // 版本收尾：上次更新中断的记录、当前版本的系统公告，都在这时补齐。
     release::reconcile(&pool).await;
     announcements::ensure_system(&pool).await;
+    schedule::spawn(pool.clone());
     let listener = tokio::net::TcpListener::bind(address).await?;
     eprintln!("OAMS Rust 正在监听 {}", listener.local_addr()?);
     axum::serve(listener, router(pool)).await?;
@@ -322,6 +347,10 @@ fn router(pool: PgPool) -> Router {
         .merge(join::routes())
         .merge(announcements::routes())
         .merge(updates::routes())
+        .route(
+            "/system/run-schedule",
+            axum::routing::post(schedule::run_once),
+        )
         .route(
             "/",
             get(|| async { axum::response::Redirect::to("/departments") }),
@@ -730,6 +759,18 @@ fn router(pool: PgPool) -> Router {
         .route("/board", get(board::board))
         .route("/roster", get(info::roster))
         .route("/settings/help", get(info::help))
+        .route(
+            "/settings/external",
+            get(external_admin::page).post(external_admin::save),
+        )
+        .route(
+            "/settings/external/status",
+            axum::routing::post(external_admin::status),
+        )
+        .route(
+            "/settings/external/delete",
+            axum::routing::post(external_admin::delete),
+        )
         .route("/connect-guide", get(info::guide))
         .route("/connect-guide.json", get(info::guide_json))
         .route("/progress", get(progress::center))
@@ -746,12 +787,20 @@ fn router(pool: PgPool) -> Router {
         )
         .route("/departments/{org}/{page}/draft", get(reviews::draft_page))
         .route(
+            "/departments/{org}/{page}/views",
+            axum::routing::post(pages::save_view),
+        )
+        .route(
             "/departments/{org}/{page}/archive-draft",
             axum::routing::post(reviews::archive_draft),
         )
         .route("/reviews", get(reviews::queue))
         .route("/reviews/decided", get(reviews::decided))
         .route("/reviews/settings", get(page_access::list))
+        .route(
+            "/reviews/settings/company-review",
+            axum::routing::post(page_access::save_company_review),
+        )
         .route(
             "/reviews/settings/{org}/{slug}/access",
             get(page_access::dialog).post(page_access::save),

@@ -540,6 +540,13 @@ pub(super) async fn api_create_entry(
     if !canonical_uuid(&id) {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "页面编号无效");
     }
+    let parent = input
+        .flat
+        .get("parent_entry_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| canonical_uuid(value))
+        .map(str::to_owned);
     let values = input.values.unwrap_or(input.flat);
     let sql = format!("{API_MEMBER}{GRANT_CONTEXT}, scope AS (
         SELECT i.*, m.member_id,
@@ -691,11 +698,11 @@ pub(super) async fn api_create_entry(
     let write = async {
         let mode = if page_status == "active" { "live" } else { "draft" };
         let row = sqlx::query_as::<_, (String, String, String, String, i32)>(
-            "INSERT INTO oams.interface_entries(interface_id,title,status,blocked_reason,progress_value,note,needs_decision,evidence,extra,reported_by,submitted_via,entry_mode) VALUES($1::uuid,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9::jsonb,$10::uuid,CASE WHEN EXISTS(SELECT 1 FROM oams.workforce_sessions s JOIN oams.connected_apps a ON s.auth_provider='connected-app:' || a.app_id::text WHERE s.token_digest=$11 AND a.status='active') THEN 'agent' ELSE 'human' END,$12) RETURNING entry_id::text,title,status,coalesce(evidence,''),revision")
+            "INSERT INTO oams.interface_entries(interface_id,title,status,blocked_reason,progress_value,note,needs_decision,evidence,extra,reported_by,submitted_via,entry_mode,parent_entry_id) VALUES($1::uuid,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9::jsonb,$10::uuid,CASE WHEN EXISTS(SELECT 1 FROM oams.workforce_sessions s JOIN oams.connected_apps a ON s.auth_provider='connected-app:' || a.app_id::text WHERE s.token_digest=$11 AND a.status='active') THEN 'agent' ELSE 'human' END,$12,$13::uuid) RETURNING entry_id::text,title,status,coalesce(evidence,''),revision")
             .bind(&page).bind(title).bind(status).bind(blocked)
             .bind(columns.get("progress_value").and_then(Value::as_i64).map(|n|n as i32))
             .bind(columns.get("note").and_then(Value::as_str)).bind(columns.get("needs_decision").and_then(Value::as_bool).unwrap_or(false))
-            .bind(evidence).bind(Value::Object(extra.clone()).to_string()).bind(&member).bind(digest(token)).bind(mode)
+            .bind(evidence).bind(Value::Object(extra.clone()).to_string()).bind(&member).bind(digest(token)).bind(mode).bind(&parent)
             .fetch_one(&mut *tx).await?;
         sqlx::query("INSERT INTO oams.workforce_audit_events(actor_member_id,event_type,subject_type,subject_id,reason,after_state,metadata) VALUES($1::uuid,'interface_entry.created','interface_entry',$2::uuid,$3,to_jsonb($4::text),jsonb_build_object('app_id',$5::text))")
             .bind(&member).bind(&row.0).bind(format!("通过接口记录了「{}」", row.1)).bind(&row.1)
@@ -2220,8 +2227,12 @@ pub(super) struct FileInput {
     content_base64: Option<String>,
 }
 
-/// 只认头几个字节，不认客户端报的类型，也不认文件名。
-fn sniff_type(bytes: &[u8]) -> Option<&'static str> {
+/// 只认内容特征，不认客户端报的类型；文本类再按扩展名细分。
+fn sniff_type(bytes: &[u8], filename: &str) -> Option<&'static str> {
+    let extension = filename
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(b"\xff\xd8\xff") {
@@ -2230,9 +2241,43 @@ fn sniff_type(bytes: &[u8]) -> Option<&'static str> {
         Some("image/webp")
     } else if bytes.starts_with(b"%PDF-") {
         Some("application/pdf")
+    } else if bytes.starts_with(b"PK\x03\x04") {
+        match extension.as_str() {
+            "docx" => {
+                Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            }
+            "xlsx" => Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            "zip" => Some("application/zip"),
+            _ => None,
+        }
+    } else if !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok() {
+        match extension.as_str() {
+            "txt" | "log" => Some("text/plain"),
+            "csv" => Some("text/csv"),
+            "md" | "markdown" => Some("text/markdown"),
+            "json" => Some("application/json"),
+            _ => None,
+        }
     } else {
         None
     }
+}
+
+/// 同名凭证的新版本号，以及它替代的那一份。
+async fn next_file_version(pool: &PgPool, entry: &str, filename: &str) -> (i32, Option<String>) {
+    sqlx::query_as::<_, (i32, Option<String>)>(
+        "SELECT COALESCE(max(version_no), 0) + 1,
+                (SELECT file_id::text FROM oams.entry_files
+                  WHERE entry_id = $1::text::uuid AND filename = $2 AND status_entry = 'active'
+                  ORDER BY version_no DESC, uploaded_at DESC LIMIT 1)
+           FROM oams.entry_files
+          WHERE entry_id = $1::text::uuid AND filename = $2 AND status_entry = 'active'",
+    )
+    .bind(entry)
+    .bind(filename)
+    .fetch_one(pool)
+    .await
+    .unwrap_or((1, None))
 }
 
 /// 文件名只用来显示：去路径、去控制字符，空的话给一个通用名。
@@ -2386,7 +2431,7 @@ pub(super) async fn api_attach_file(
         );
         return error(StatusCode::UNPROCESSABLE_ENTITY, &message);
     }
-    let Some(content_type) = sniff_type(&bytes) else {
+    let Some(content_type) = sniff_type(&bytes, &input.filename.clone().unwrap_or_default()) else {
         return error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "只收图片（PNG/JPG/WebP）和 PDF：这份文件的格式认不出来。",
@@ -2394,6 +2439,7 @@ pub(super) async fn api_attach_file(
     };
     let filename = clean_name(&input.filename.unwrap_or_default(), content_type);
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let (version, supersedes) = next_file_version(&pool, &entry_id, &filename).await;
     let file_id = match sqlx::query_as::<_, (String,)>("SELECT gen_random_uuid()::text")
         .fetch_one(&pool)
         .await
@@ -2434,10 +2480,11 @@ pub(super) async fn api_attach_file(
         }
     };
     let write = async {
-        sqlx::query("INSERT INTO oams.entry_files (file_id,entry_id,interface_id,org_unit_id,filename,content_type,byte_size,sha256,uploaded_by,uploaded_via) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5,$6,$7,$8,$9::text::uuid,$10)")
+        sqlx::query("INSERT INTO oams.entry_files (file_id,entry_id,interface_id,org_unit_id,filename,content_type,byte_size,sha256,uploaded_by,uploaded_via,version_no,supersedes) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5,$6,$7,$8,$9::text::uuid,$10,$11,$12::text::uuid)")
             .bind(&file_id).bind(&entry_id).bind(&page).bind(&org)
             .bind(&filename).bind(content_type).bind(bytes.len() as i32)
             .bind(&sha256).bind(&member).bind(if app_id.is_some() {"agent"} else {"human"})
+            .bind(version).bind(supersedes)
             .execute(&mut *tx).await?;
         sqlx::query("INSERT INTO oams.workforce_audit_events(actor_member_id,event_type,subject_type,subject_id,reason,after_state,metadata) VALUES($1::uuid,'interface_entry.file_attached','interface_entry',$2::uuid,$3,$4::jsonb,$5::jsonb)")
             .bind(&member).bind(&entry_id)
@@ -2459,7 +2506,7 @@ pub(super) async fn api_attach_file(
         Json(json!({
             "file_id":file_id,"entry_id":entry_id,"interface_id":page,
             "filename":filename,"content_type":content_type,
-            "byte_size":bytes.len(),"sha256":sha256,"url":format!("/files/{file_id}")
+            "byte_size":bytes.len(),"sha256":sha256,"version_no":version,"url":format!("/files/{file_id}")
         })),
     ))
 }
@@ -2548,13 +2595,14 @@ WHERE i.interface_id=$2::text::uuid AND i.status='active'"
             "/departments/{org}/{page}?record={entry}&upload_error=large"
         )));
     }
-    let Some(content_type) = sniff_type(&bytes) else {
+    let Some(content_type) = sniff_type(&bytes, &filename) else {
         return private(Redirect::to(&format!(
             "/departments/{org}/{page}?record={entry}&upload_error=type"
         )));
     };
     let filename = clean_name(&filename, content_type);
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let (version, supersedes) = next_file_version(&pool, &entry, &filename).await;
     let file_id = match sqlx::query_scalar::<_, String>("SELECT gen_random_uuid()::text")
         .fetch_one(&pool)
         .await
@@ -2586,10 +2634,11 @@ WHERE i.interface_id=$2::text::uuid AND i.status='active'"
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
     let write = async {
-        sqlx::query("INSERT INTO oams.entry_files (file_id,entry_id,interface_id,org_unit_id,filename,content_type,byte_size,sha256,uploaded_by,uploaded_via) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5,$6,$7,$8,$9::text::uuid,'human')")
+        sqlx::query("INSERT INTO oams.entry_files (file_id,entry_id,interface_id,org_unit_id,filename,content_type,byte_size,sha256,uploaded_by,uploaded_via,version_no,supersedes) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5,$6,$7,$8,$9::text::uuid,'human',$10,$11::text::uuid)")
             .bind(&file_id).bind(&entry).bind(&page).bind(&org_id)
             .bind(&filename).bind(content_type).bind(bytes.len() as i32)
             .bind(&sha256).bind(&member)
+            .bind(version).bind(supersedes)
             .execute(&mut *tx).await?;
         sqlx::query("INSERT INTO oams.workforce_audit_events(actor_member_id,event_type,subject_type,subject_id,reason,after_state) VALUES($1::uuid,'interface_entry.file_attached','interface_entry',$2::uuid,$3,$4)")
             .bind(&member).bind(&entry)
@@ -3336,7 +3385,7 @@ pub(super) async fn published(
             let Ok(counts) = serde_json::from_str::<RecordCounts>(&counts) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
-            let Ok(metrics) = serde_json::from_str::<Vec<PageMetric>>(&metrics) else {
+            let Ok(mut metrics) = serde_json::from_str::<Vec<PageMetric>>(&metrics) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
             let can_retract_sql = format!(
@@ -3369,6 +3418,7 @@ pub(super) async fn published(
             let Ok(descriptor) = serde_json::from_str::<Value>(&descriptor) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
+            metrics = resolve_display_metrics(&pool, &digest(token), &descriptor, metrics).await;
             let Ok(distribution) = serde_json::from_str::<Vec<StatusGroup>>(&distribution) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
@@ -3575,6 +3625,7 @@ pub(super) async fn published(
             } else {
                 Vec::new()
             };
+            let views = saved_views(&pool, &token, &page, &path, &params).await;
             let caps = super::shell::caps(&pool, token).await;
             let rails =
                 super::shell::main_rails(&pool, token, &format!("/departments/{org}")).await;
@@ -3584,7 +3635,7 @@ pub(super) async fn published(
                 &tabs,
                 &actions,
                 &format!(
-                    "<h1>{}</h1>{notice}<div class=\"wh-interface\"><div class=\"wh-interface-body\">{modules}</div></div>{}{}{}",
+                    "<h1>{}</h1>{notice}{views}<div class=\"wh-interface\"><div class=\"wh-interface-body\">{modules}</div></div>{}{}{}",
                     escape_text(&name),
                     counts.render(),
                     render_metrics(&metrics),
@@ -3611,6 +3662,146 @@ pub(super) async fn published(
 
 #[derive(Deserialize)]
 struct PageMetric(String, String, String, Option<String>);
+/// 跨部门只读汇总：把 `dept.<部门代码>.<指标键>` 的 display 绑定解析成来源页算出的值。
+/// 只算调用方有权看的部门；来源页不存在或无权看时留空，页面显示「—」。
+async fn resolve_display_metrics(
+    pool: &PgPool,
+    token_digest: &[u8],
+    descriptor: &Value,
+    mut metrics: Vec<PageMetric>,
+) -> Vec<PageMetric> {
+    let bindings: Vec<(String, String)> = descriptor["metrics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|binding| binding["mode"] == "display")
+        .filter_map(|binding| {
+            let key = binding["metric_key"].as_str()?.trim().to_owned();
+            (!key.is_empty() && !metrics.iter().any(|metric| metric.0 == key))
+                .then_some((key, binding["label"].as_str().unwrap_or("").to_owned()))
+        })
+        .collect();
+    for (key, fallback_label) in bindings {
+        let mut parts = key.split('.');
+        if parts.next() != Some("dept") {
+            continue;
+        }
+        let Some(code) = parts.next().filter(|code| !code.is_empty()) else {
+            continue;
+        };
+        let Some(name) = parts.next().filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        let source_sql = format!(
+            "{HUMAN_MEMBER}{GRANT_CONTEXT}
+             SELECT i.interface_id::text, i.descriptor::text
+               FROM oams.interfaces i JOIN oams.org_units o USING (org_unit_id) CROSS JOIN member
+              WHERE i.status = 'active'
+                AND (EXISTS (SELECT 1 FROM company_admin)
+                     OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+                AND EXISTS (SELECT 1 FROM jsonb_array_elements(
+                      CASE WHEN jsonb_typeof(i.descriptor->'metrics') = 'array'
+                           THEN i.descriptor->'metrics' ELSE '[]'::jsonb END) b
+                     WHERE b->>'metric_key' = $3 AND b->>'mode' = 'emit')
+              ORDER BY (o.org_code = $2) DESC, i.updated_at DESC LIMIT 1"
+        );
+        let Ok(Some((interface_id, source_descriptor))) =
+            sqlx::query_as::<_, (String, String)>(&source_sql)
+                .bind(token_digest)
+                .bind(code)
+                .bind(&key)
+                .fetch_optional(pool)
+                .await
+        else {
+            metrics.push(PageMetric(key, fallback_label, String::new(), None));
+            continue;
+        };
+        let source: Value = serde_json::from_str(&source_descriptor).unwrap_or(Value::Null);
+        let Some(binding) = source["metrics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|binding| {
+                binding["mode"] == "emit" && binding["metric_key"].as_str() == Some(key.as_str())
+            })
+        else {
+            metrics.push(PageMetric(key, fallback_label, String::new(), None));
+            continue;
+        };
+        let field_key = binding["from_field"].as_str().unwrap_or_default();
+        let field = source["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|field| field["key"].as_str() == Some(field_key));
+        let label = (!fallback_label.trim().is_empty())
+            .then_some(fallback_label.trim().to_owned())
+            .or_else(|| {
+                binding["label"]
+                    .as_str()
+                    .filter(|label| !label.trim().is_empty())
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                field
+                    .and_then(|field| field["label"].as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| name.to_owned());
+        let unit = binding["unit"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let agg = binding["agg"].as_str().unwrap_or("count");
+        let expr = match field
+            .and_then(|field| field["map_to"].as_str())
+            .unwrap_or("")
+        {
+            "title" => "e.title",
+            "status" => "COALESCE(e.extra->>$4, e.status)",
+            "blocked_reason" => "e.blocked_reason",
+            "note" => "e.note",
+            "evidence" => "e.evidence",
+            "progress_value" => "e.progress_value::text",
+            _ => "e.extra->>$4",
+        };
+        let aggregate = match agg {
+            "count_distinct" => "count(DISTINCT raw)::numeric",
+            "sum" => "sum(num)",
+            "avg" => "avg(num)",
+            _ => "count(*)::numeric",
+        };
+        let value_sql = format!(
+            "{HUMAN_MEMBER}
+             SELECT ({aggregate})::text FROM (
+                 SELECT {expr} AS raw,
+                        CASE WHEN length(btrim({expr})) <= 128
+                                  AND btrim({expr}) ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{{1,3}})?$'
+                             THEN btrim({expr})::numeric END AS num
+                   FROM oams.interface_entries e
+                  WHERE e.interface_id = $2::text::uuid
+                    AND e.status_entry = 'active' AND e.entry_mode = 'live'
+                    AND ($3::text IS NULL OR e.status = $3)
+             ) s"
+        );
+        let status = binding["where_status"]
+            .as_str()
+            .filter(|status| !status.is_empty());
+        let value = sqlx::query_scalar::<_, Option<String>>(&value_sql)
+            .bind(token_digest)
+            .bind(&interface_id)
+            .bind(status)
+            .bind(field_key)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+        metrics.push(PageMetric(key, label, unit, value));
+    }
+    metrics
+}
 
 fn render_metrics(metrics: &[PageMetric]) -> String {
     if metrics.is_empty() {
@@ -4382,6 +4573,60 @@ fn render_tabs(
     Some(html)
 }
 
+/// 审核预览用的真实表单：控件形状与录入一致，值只放示例占位符。
+pub(super) fn preview_fields(descriptor: &Value) -> String {
+    let Some(fields) = descriptor["fields"]
+        .as_array()
+        .filter(|fields| !fields.is_empty())
+    else {
+        return String::new();
+    };
+    let mut html = String::from(
+        "<fieldset class=\"wh-preview-form\" disabled><legend>表单预览（示例值）</legend><div class=\"wh-preview-grid\">",
+    );
+    for field in fields {
+        let Some(key) = field["key"].as_str() else {
+            continue;
+        };
+        let label = escape_text(field["label"].as_str().unwrap_or(key));
+        let example = match &field["example"] {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            _ => String::new(),
+        };
+        let placeholder = if example.is_empty() {
+            String::new()
+        } else {
+            format!(" placeholder=\"示例：{}\"", escape_text(&example))
+        };
+        let map_to = field["map_to"].as_str().unwrap_or("");
+        let control = if map_to == "status" {
+            let options = field["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|option| format!("<option>{}</option>", escape_text(option)))
+                .collect::<Vec<_>>()
+                .join("");
+            format!("<select><option value=\"\">请选择</option>{options}</select>")
+        } else if field["type"].as_str() == Some("date") {
+            format!("<input type=\"date\">")
+        } else if matches!(field["type"].as_str(), Some("number" | "money")) {
+            format!("<input type=\"number\"{placeholder} value=\"\">")
+        } else if matches!(field["type"].as_str(), Some("long_text"))
+            || matches!(map_to, "note" | "evidence" | "blocked_reason")
+        {
+            format!("<textarea rows=\"2\"{placeholder}></textarea>")
+        } else {
+            format!("<input type=\"text\"{placeholder} value=\"\">")
+        };
+        html.push_str(&format!("<label>{label}{control}</label>"));
+    }
+    html.push_str("</div></fieldset>");
+    html
+}
+
 pub(super) fn render_review_modules(descriptor: &Value, path: &str, tab: &str) -> String {
     let sample = render_progress_sample(descriptor);
     let field_labels: HashMap<_, _> = descriptor["fields"]
@@ -4395,7 +4640,7 @@ pub(super) fn render_review_modules(descriptor: &Value, path: &str, tab: &str) -
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|binding| binding["mode"] == "emit")
+        .filter(|binding| matches!(binding["mode"].as_str(), Some("emit" | "display")))
         .filter_map(|binding| {
             let key = binding["metric_key"].as_str()?.trim();
             if key.is_empty() {
@@ -4405,7 +4650,11 @@ pub(super) fn render_review_modules(descriptor: &Value, path: &str, tab: &str) -
                 .as_str()
                 .map(str::trim)
                 .filter(|label| !label.is_empty())
-                .or_else(|| field_labels.get(binding["from_field"].as_str()?).copied())
+                .or_else(|| {
+                    binding["from_field"]
+                        .as_str()
+                        .and_then(|field| field_labels.get(field).copied())
+                })
                 .filter(|label| !label.is_empty())
                 .unwrap_or(key);
             let unit = binding["unit"].as_str().unwrap_or_default().trim();
@@ -4441,7 +4690,9 @@ fn render_progress_sample(descriptor: &Value) -> String {
     if progress_form(descriptor).is_none() {
         return String::new();
     }
-    let mut html = String::from("<fieldset disabled><legend>填报示例</legend>");
+    let mut html = String::from(
+        "<fieldset disabled><legend>填报示例</legend><p class=\"wh-meta\">控件形状按真实表单画；里面的数字和文字都是示例，不是已保存的数据。</p>",
+    );
     for field in descriptor["fields"].as_array().into_iter().flatten() {
         let target = field["map_to"].as_str().unwrap_or_default();
         let default_label = match target {
@@ -4477,12 +4728,18 @@ fn render_progress_sample(descriptor: &Value) -> String {
                 }
                 html.push_str("</select>");
             }
-            "note" => html.push_str(&format!("<textarea>{}</textarea>", escape_text(&example))),
-            "progress_value" => html.push_str(&format!(
-                "<input type=\"number\" min=\"0\" max=\"100\" value=\"{}\">",
+            "note" => html.push_str(&format!(
+                "<textarea placeholder=\"示例：{}\"></textarea>",
                 escape_text(&example)
             )),
-            _ => html.push_str(&format!("<input value=\"{}\">", escape_text(&example))),
+            "progress_value" => html.push_str(&format!(
+                "<input type=\"number\" min=\"0\" max=\"100\" placeholder=\"示例：{}\" value=\"\">",
+                escape_text(&example)
+            )),
+            _ => html.push_str(&format!(
+                "<input placeholder=\"示例：{}\" value=\"\">",
+                escape_text(&example)
+            )),
         }
         html.push_str("</label>");
     }
@@ -4821,6 +5078,12 @@ async fn save_generic(
     page: &str,
     pairs: &[(String, String)],
 ) -> Result<SaveOutcome, sqlx::Error> {
+    let parent = pairs
+        .iter()
+        .find(|(key, _)| key == "parent_entry_id")
+        .map(|(_, value)| value.trim())
+        .filter(|value| canonical_uuid(value))
+        .map(str::to_owned);
     let mut tx = pool.begin().await?;
     let query = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT} SELECT {PAGE_COLUMNS} {PUBLISHED_SCOPE} AND i.org_unit_id = $2::text::uuid AND i.interface_id = $3::text::uuid FOR UPDATE OF i"
@@ -4940,8 +5203,8 @@ async fn save_generic(
         let entry: (String, Option<String>) = sqlx::query_as(
             "INSERT INTO oams.interface_entries
                (interface_id, title, status, blocked_reason, needs_decision, progress_value,
-                note, evidence, extra, reported_by, entry_mode)
-             VALUES ($1::text::uuid, $2, $3, $4, false, $5, $6, $7, $8::jsonb, $9::text::uuid, 'live')
+                note, evidence, extra, reported_by, entry_mode, parent_entry_id)
+             VALUES ($1::text::uuid, $2, $3, $4, false, $5, $6, $7, $8::jsonb, $9::text::uuid, 'live', $10::text::uuid)
              RETURNING entry_id::text, title",
         )
         .bind(page)
@@ -4953,6 +5216,7 @@ async fn save_generic(
         .bind(&record.evidence)
         .bind(Value::Object(record.extra).to_string())
         .bind(&member)
+        .bind(&parent)
         .fetch_one(&mut *tx)
         .await?;
         sqlx::query(
@@ -5036,6 +5300,8 @@ async fn save(
         None
     };
     let note = fields.note.map(value).filter(|note| !note.is_empty());
+    let parent = value("parent_entry_id");
+    let parent = canonical_uuid(parent).then_some(parent);
     if [Some(title), Some(evidence), blocked_reason, note]
         .into_iter()
         .flatten()
@@ -5044,18 +5310,143 @@ async fn save(
         return Ok(StatusCode::BAD_REQUEST);
     }
     sqlx::query("WITH entry AS (
-        INSERT INTO oams.interface_entries (interface_id, title, status, evidence, reported_by, extra, blocked_reason, progress_value, note)
-        VALUES ($1::text::uuid, $2, $3, $4, $5::text::uuid, jsonb_build_object($9::text, $6::text), $7, $8, $10)
+        INSERT INTO oams.interface_entries (interface_id, title, status, evidence, reported_by, extra, blocked_reason, progress_value, note, parent_entry_id)
+        VALUES ($1::text::uuid, $2, $3, $4, $5::text::uuid, jsonb_build_object($9::text, $6::text), $7, $8, $10, $11::text::uuid)
         RETURNING entry_id, title, status, note, evidence, reported_at
     ) INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
       SELECT $5::text::uuid, 'interface_entry.created', 'interface_entry', entry_id,
              '在部门页面填了一条「' || title || '」（正式）', to_jsonb(entry) FROM entry")
         .bind(page).bind(title).bind(status).bind(evidence).bind(member).bind(department_status).bind(blocked_reason).bind(progress)
-         .bind(fields.status).bind(note).execute(&mut *tx).await?;
+         .bind(fields.status).bind(note).bind(&parent).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(StatusCode::SEE_OTHER)
 }
 
+const SAVED_VIEW_PURPOSE: &[u8] = b"oams:saved-view:v1";
+
+/// 保存的筛选/会议视图：一条链接回到同一组筛选；保存的是当前地址里的查询串。
+async fn saved_views(
+    pool: &PgPool,
+    token: &str,
+    page: &str,
+    path: &str,
+    params: &HashMap<String, String>,
+) -> String {
+    let views_sql = format!(
+        "{HUMAN_MEMBER}
+         SELECT v.name, v.query, v.kind
+           FROM oams.saved_views v CROSS JOIN member
+          WHERE v.member_id = member.member_id AND v.interface_id = $2::text::uuid
+          ORDER BY v.created_at DESC LIMIT 12"
+    );
+    let views: Vec<(String, String, String)> = sqlx::query_as(&views_sql)
+        .bind(digest(token))
+        .bind(page)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    let current: Vec<(String, String)> = params
+        .iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "saved" | "uploaded" | "upload_error" | "error" | "archived" | "record"
+            )
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in &current {
+        serializer.append_pair(key, value);
+    }
+    let query = serializer.finish();
+    let links = views
+        .iter()
+        .map(|(name, saved, kind)| {
+            let href = if saved.is_empty() {
+                escape_text(path)
+            } else {
+                escape_text(&format!("{path}?{saved}"))
+            };
+            format!(
+                "<a class=\"saved-view{}\" href=\"{href}\">{}{}</a>",
+                if kind == "meeting" { " is-meeting" } else { "" },
+                if kind == "meeting" { "会议 · " } else { "" },
+                escape_text(name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    format!(
+        "<div class=\"saved-views\"><span class=\"saved-views-label\">视图</span>{links}\
+         <form method=\"post\" action=\"/departments/{org}/{page}/views\" class=\"saved-views-save\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+         <input type=\"hidden\" name=\"query\" value=\"{query}\">\
+         <input name=\"name\" maxlength=\"60\" required placeholder=\"给这组筛选起个名\">\
+         <select name=\"kind\"><option value=\"filter\">筛选视图</option><option value=\"meeting\">会议视图</option></select>\
+         <button class=\"wh-btn-sm\" type=\"submit\">保存</button></form></div>",
+        org = escape_text(&path.split('/').nth(2).unwrap_or_default()),
+        page = escape_text(page),
+        csrf = escape_text(&csrf(token, SAVED_VIEW_PURPOSE)),
+    )
+}
+
+#[derive(Deserialize)]
+pub(super) struct SavedViewForm {
+    csrf: String,
+    name: String,
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    kind: String,
+}
+
+/// 保存当前视图；只存查询串，不存数据本身。
+pub(super) async fn save_view(
+    State(pool): State<PgPool>,
+    Path((org, page)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(input): Form<SavedViewForm>,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if !canonical_uuid(&org) || !canonical_uuid(&page) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    if input.csrf != csrf(token, SAVED_VIEW_PURPOSE) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let name = input.name.trim();
+    if name.is_empty() || name.chars().count() > 60 {
+        return private(Redirect::to(&format!("/departments/{org}/{page}")));
+    }
+    let kind = if input.kind == "meeting" {
+        "meeting"
+    } else {
+        "filter"
+    };
+    let query: String = input.query.trim().chars().take(1000).collect();
+    // 只留查询串，别让保存的视图把整段地址带进来。
+    let query = query.split('?').next_back().unwrap_or_default();
+    let insert_sql = format!(
+        "{HUMAN_MEMBER}
+         INSERT INTO oams.saved_views (member_id, interface_id, name, query, kind)
+         SELECT m.member_id, i.interface_id, $3, $4, $5
+           FROM member m JOIN oams.interfaces i ON i.interface_id = $2::text::uuid
+          WHERE i.org_unit_id = $6::text::uuid"
+    );
+    let _ = sqlx::query(&insert_sql)
+        .bind(digest(token))
+        .bind(&page)
+        .bind(name)
+        .bind(query)
+        .bind(kind)
+        .bind(&org)
+        .execute(&pool)
+        .await;
+    private(Redirect::to(&format!("/departments/{org}/{page}")))
+}
 pub(super) fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(index, byte)| {
@@ -5918,7 +6309,8 @@ enum DetailState {
         reporter: String,
         reported_at: String,
         facts: Vec<(String, String)>,
-        files: Vec<(String, String, String)>,
+        files: Vec<(String, String, String, i32, Option<String>)>,
+        children: Vec<(String, String, String)>,
     },
     Pick,
     Empty,
@@ -6036,8 +6428,8 @@ async fn load_detail(
                     )
                 })
                 .collect();
-            let files: Vec<(String, String, String)> = sqlx::query_as(
-                "SELECT f.file_id::text, f.filename, f.content_type
+            let mut files: Vec<(String, String, String, i32, Option<String>)> = sqlx::query_as(
+                "SELECT f.file_id::text, f.filename, f.content_type, f.version_no, f.sha256
                  FROM oams.entry_files f
                  JOIN oams.interface_entries e ON e.entry_id = f.entry_id
                  WHERE f.entry_id = $1::text::uuid AND f.status_entry = 'active'
@@ -6045,10 +6437,34 @@ async fn load_detail(
                    AND e.interface_id IN (SELECT v.interface_id FROM oams.interfaces v
                        WHERE (v.org_unit_id, v.slug) = (SELECT w.org_unit_id, w.slug
                            FROM oams.interfaces w WHERE w.interface_id = $2::text::uuid))
-                 ORDER BY f.uploaded_at, f.file_id",
+                 ORDER BY f.filename, f.version_no DESC, f.file_id",
             )
             .bind(wanted)
             .bind(active_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+            // 文本类凭证读前 4 KB 给详情页做预览；读不到就只留下载。
+            for file in &mut files {
+                if matches!(
+                    file.2.as_str(),
+                    "text/plain" | "text/csv" | "text/markdown" | "application/json"
+                ) {
+                    let path = super::collab::upload_directory().join(&file.0);
+                    file.4 = tokio::fs::read_to_string(&path)
+                        .await
+                        .ok()
+                        .map(|text| text.chars().take(4000).collect());
+                }
+            }
+            let children: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT entry_id::text, COALESCE(title, ''),
+                        to_char(reported_at AT TIME ZONE 'Asia/Shanghai', 'MM-DD HH24:MI')
+                   FROM oams.interface_entries
+                  WHERE parent_entry_id = $1::text::uuid AND status_entry = 'active'
+                  ORDER BY reported_at, entry_id",
+            )
+            .bind(wanted)
             .fetch_all(pool)
             .await
             .unwrap_or_default();
@@ -6059,6 +6475,7 @@ async fn load_detail(
                 reported_at,
                 facts,
                 files,
+                children,
             };
         }
     }
@@ -6252,6 +6669,7 @@ fn render_record_detail(
             reported_at,
             facts,
             files,
+            children,
         } => {
             html.push_str(&format!(
                 "<div class=\"wh-record-detail-head\"><span class=\"wh-record-title\">{}</span><span class=\"wh-record-meta\"><span class=\"wh-record-who\">{}</span><span class=\"wh-record-when\">{}</span></span></div><dl class=\"wh-record-facts\">",
@@ -6267,23 +6685,60 @@ fn render_record_detail(
                 ));
             }
             html.push_str("</dl>");
+            html.push_str(&format!(
+                "<p class=\"wh-meta\">编号 {}</p>",
+                escape_text(entry_id.get(..8).unwrap_or(&entry_id))
+            ));
+            if !children.is_empty() {
+                html.push_str("<div class=\"wh-child-list\"><span class=\"wh-meta\">挂在这条下面的记录</span><ul>");
+                for (child, title, when) in children {
+                    html.push_str(&format!(
+                        "<li><a href=\"{}?record={}\">{}</a><span class=\"wh-meta\">{}</span></li>",
+                        escape_text(&record_href(context, child)),
+                        escape_text(child),
+                        escape_text(title),
+                        escape_text(when)
+                    ));
+                }
+                html.push_str("</ul></div>");
+            }
             html.push_str("<div class=\"files\">");
-            for (id, filename, content_type) in files {
+            for (id, filename, content_type, version, preview) in files {
                 let url = format!("/files/{id}");
+                let badge = format!("v{version}");
                 if content_type.starts_with("image/") {
                     html.push_str(&format!(
-                        "<a class=\"file-thumb\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"{}\" aria-label=\"打开凭证 {}\"><img src=\"{}\" alt=\"{}\" loading=\"lazy\"></a>",
+                        "<a class=\"file-thumb\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"{} {}\" aria-label=\"打开凭证 {} {}\"><img src=\"{}\" alt=\"{}\" loading=\"lazy\"><span class=\"file-version\">{}</span></a>",
                         escape_text(&url),
                         escape_text(filename),
+                        badge,
                         escape_text(filename),
+                        badge,
+                        escape_text(&url),
+                        escape_text(filename),
+                        badge
+                    ));
+                } else if content_type == "application/pdf" {
+                    html.push_str(&format!(
+                        "<details class=\"file-preview\"><summary class=\"file-chip\"><span>{}</span><span class=\"file-version\">{}</span></summary><iframe class=\"file-frame\" src=\"{}\" title=\"{}\" loading=\"lazy\"></iframe></details>",
+                        escape_text(filename),
+                        badge,
                         escape_text(&url),
                         escape_text(filename)
                     ));
+                } else if let Some(text) = preview {
+                    html.push_str(&format!(
+                        "<details class=\"file-preview\"><summary class=\"file-chip\"><span>{}</span><span class=\"file-version\">{}</span></summary><pre class=\"file-text\">{}</pre></details>",
+                        escape_text(filename),
+                        badge,
+                        escape_text(&text)
+                    ));
                 } else {
                     html.push_str(&format!(
-                        "<a class=\"file-chip\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\"><span>{}</span></a>",
+                        "<a class=\"file-chip\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\"><span>{}</span><span class=\"file-version\">{}</span></a>",
                         escape_text(&url),
-                        escape_text(filename)
+                        escape_text(filename),
+                        badge
                     ));
                 }
             }
@@ -6293,7 +6748,7 @@ fn render_record_detail(
                     context.org, context.page, entry_id
                 );
                 html.push_str(&format!(
-                    "<form method=\"post\" action=\"{}\" enctype=\"multipart/form-data\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label class=\"file-add\">上传凭证<input type=\"file\" name=\"file\" accept=\"image/png,image/jpeg,image/webp,application/pdf\" required hidden onchange=\"if(this.files.length)this.form.submit()\"></label></form>",
+                    "<form method=\"post\" action=\"{}\" enctype=\"multipart/form-data\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label class=\"file-add\">上传凭证<input type=\"file\" name=\"file\" accept=\".png,.jpg,.jpeg,.webp,.pdf,.txt,.csv,.md,.json,.docx,.xlsx,.zip\" required hidden onchange=\"if(this.files.length)this.form.submit()\"></label></form>",
                     escape_text(&action),
                     csrf(context.token, b"oams:interface-form:v1")
                 ));
@@ -7459,7 +7914,7 @@ async fn external_states(
     .ok()
     .flatten();
     let address = address.map(|(code, slug)| format!("{code}/{slug}"));
-    let registry = super::external::load();
+    let registry = super::external::load(pool).await;
     let selected = params.get("source_block").map(String::as_str);
     let query = params.get("source_q").map(String::as_str).unwrap_or("");
     let mut states = HashMap::new();
@@ -7830,6 +8285,48 @@ async fn load_lookup(pool: &PgPool, page_id: &str, descriptor: &Value, query: &s
 }
 
 /// 条件提醒：与记录列表同一处取数（本页启用版、active、live、同一套「只看本人」）。
+/// 定时任务用：这一页每条件有多少条，以及该显示的那句话。
+pub(super) async fn notice_summaries(
+    pool: &PgPool,
+    page_id: &str,
+    descriptor: &Value,
+) -> Vec<(String, usize)> {
+    let mut texts: HashMap<Option<String>, String> = HashMap::new();
+    let mut pending: Vec<&Value> = descriptor["modules"]
+        .as_array()
+        .map(|items| items.iter().collect())
+        .unwrap_or_default();
+    let mut nodes: Vec<&Value> = Vec::new();
+    while let Some(node) = pending.pop() {
+        if node["type"].as_str() == Some("notice_rule") {
+            nodes.push(node);
+        }
+        if let Some(children) = node["children"].as_array() {
+            pending.extend(children.iter());
+        }
+    }
+    nodes.reverse();
+    for node in nodes {
+        let text = node["params"]["text"]
+            .as_str()
+            .unwrap_or("有新的条件提醒")
+            .to_owned();
+        texts.insert(node["key"].as_str().map(str::to_owned), text);
+    }
+    load_notices(pool, page_id, descriptor, "", false)
+        .await
+        .into_iter()
+        .filter(|notice| notice.count > 0)
+        .map(|notice| {
+            let text = texts
+                .get(&notice.key)
+                .cloned()
+                .unwrap_or_else(|| "有新的条件提醒".to_owned());
+            (text, notice.count)
+        })
+        .collect()
+}
+
 async fn load_notices(
     pool: &PgPool,
     active_id: &str,
@@ -8012,8 +8509,9 @@ fn notice_matches(
     if age_hours > 0 {
         return entry.hours > age_hours as f64;
     }
+    // 只写 status_in 的提醒：命中状态就算一条，不需要再比字段。
     let Some(field) = field else {
-        return false;
+        return !status_in.is_empty() && op.is_empty();
     };
     let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
         return false;
@@ -8521,6 +9019,7 @@ mod tests {
                 reported_at: "12-01 09:30".into(),
                 facts: vec![("负责".into(), "—".into())],
                 files: Vec::new(),
+                children: Vec::new(),
             },
             &RenderContext::default(),
         );

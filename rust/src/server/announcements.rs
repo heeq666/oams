@@ -55,7 +55,7 @@ struct Announcement {
 
 /// 底栏「公告」上的未读数：这个成员还没进过公告页看的那几条。
 pub(super) async fn unread(pool: &PgPool, member: &str) -> i64 {
-    sqlx::query_scalar::<_, i64>(
+    let announcements = sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM oams.announcements a
           WHERE NOT EXISTS (
                 SELECT 1 FROM oams.announcement_reads r
@@ -65,7 +65,58 @@ pub(super) async fn unread(pool: &PgPool, member: &str) -> i64 {
     .bind(member)
     .fetch_one(pool)
     .await
-    .unwrap_or(0)
+    .unwrap_or(0);
+    let reminders = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM oams.notifications
+          WHERE member_id = $1::text::uuid AND read_at IS NULL",
+    )
+    .bind(member)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    announcements + reminders
+}
+
+/// 底栏弹窗里的「提醒」：定时任务写进来的条件提醒，打开即已读。
+async fn reminder_section(pool: &PgPool, member: &str) -> String {
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT notification_id::text, title, body, link
+           FROM oams.notifications
+          WHERE member_id = $1::text::uuid AND read_at IS NULL
+          ORDER BY created_at DESC LIMIT 8",
+    )
+    .bind(member)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    if rows.is_empty() {
+        return String::new();
+    }
+    let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
+    let _ = sqlx::query(
+        "UPDATE oams.notifications SET read_at = now()
+          WHERE notification_id = ANY($1::text[]::uuid[]) AND member_id = $2::text::uuid",
+    )
+    .bind(&ids)
+    .bind(member)
+    .execute(pool)
+    .await;
+    let mut html = String::from("<h3 class=\"ann-group-title\">提醒</h3>");
+    for (_, title, body, link) in rows {
+        let heading = match link.filter(|link| link.starts_with('/')) {
+            Some(link) => format!(
+                "<a href=\"{}\">{}</a>",
+                escape_text(&link),
+                escape_text(&title)
+            ),
+            None => escape_text(&title),
+        };
+        html.push_str(&format!(
+            "<article class=\"ann-item\"><strong>{heading}</strong><p class=\"ann-body\">{}</p></article>",
+            escape_text(&body)
+        ));
+    }
+    html
 }
 
 async fn fetch(pool: &PgPool) -> Vec<Announcement> {
@@ -163,10 +214,11 @@ pub(super) async fn panel(State(pool): State<PgPool>, headers: HeaderMap) -> Res
         "<div class=\"ann-panel-head\"><strong>更新公告</strong>\
          <span class=\"ann-panel-links\">{manage}<a href=\"/announcements\">全部</a>\
          <button type=\"button\" class=\"ann-panel-close\" aria-label=\"关闭\">×</button></span></div>\
-         <div class=\"ann-panel-body\">\
+         <div class=\"ann-panel-body\">{}\
          <h3 class=\"ann-group-title\">系统更新</h3>{}\
          <h3 class=\"ann-group-title\">公司公告</h3>{}\
          </div>",
+        reminder_section(&pool, &member).await,
         brief(&rows, "system"),
         brief(&rows, "company"),
     )))
@@ -194,6 +246,7 @@ pub(super) async fn settings(
         String::new()
     };
     let form_token = csrf(token, ANN_PURPOSE);
+    let run_token = csrf(token, b"oams:schedule-run:v1");
     let content = format!(
         "<div class=\"pagehead\"><div><h1>公告管理</h1>\
          <p class=\"sub\">发布公司层面的页面、流程和制度变化。</p></div></div>{notice}\
@@ -205,7 +258,10 @@ pub(super) async fn settings(
          <input id=\"ann-title\" name=\"title\" maxlength=\"{MAX_TITLE}\" required placeholder=\"例如：报销流程改为线上提交\"></div>\
          <div class=\"field\"><label for=\"ann-body\">正文</label>\
          <textarea id=\"ann-body\" name=\"body\" rows=\"8\" maxlength=\"{MAX_BODY}\" required placeholder=\"写清变化、生效时间和找谁问。\"></textarea></div>\
-         <button type=\"submit\">发布公告</button></form></section></div>"
+         <button type=\"submit\">发布公告</button></form></section></div>\
+         <section class=\"card\"><h2>定时提醒与周报</h2>\
+         <p class=\"sub\">每天 09:00 把条件提醒推给相关部门的人；每周一 09:00 生成部门周报公告。下面这颗按钮可以手动补跑一次。</p>\
+         <form method=\"post\" action=\"/system/run-schedule\"><input type=\"hidden\" name=\"csrf\" value=\"{run_token}\"><button type=\"submit\">现在运行一次</button></form></section>"
     );
     private(Html(shell::page_at(
         "/settings/announcements",

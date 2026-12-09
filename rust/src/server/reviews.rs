@@ -364,7 +364,7 @@ pub(super) async fn preview(
          <section class=\"card span-8 review-preview-card\"><div class=\"row1\"><h2>页面预览</h2>\
          <a class=\"pos meta\" href=\"/reviews/{page}/thumb\" target=\"_blank\" rel=\"noopener\">打开整页</a></div>\
          <div class=\"review-canvas\"><div class=\"review-canvas-head\"><strong>{name}</strong>\
-         <span class=\"pill neutral\">示例数据</span></div>{modules}</div></section>\
+         <span class=\"pill neutral\">示例数据</span></div>{modules}{form}</div></section>\
          <section class=\"card span-8 review-fields-card\"><div class=\"row1\"><h2>字段</h2>\
          <span class=\"pos meta\">{field_count} 个</span></div>{fields}</section>\
          <aside class=\"span-4 review-aside\"><section class=\"card review-panel\">\
@@ -373,6 +373,7 @@ pub(super) async fn preview(
          <p>{headline}</p></div>{decision}</section></aside></div>",
         pill = if pending { "warning" } else { "success" },
         pill_text = if pending { "待审核" } else { "已启用" },
+        form = super::pages::preview_fields(&definition),
         field_count = definition["fields"]
             .as_array()
             .map(|rows| rows.len())
@@ -427,7 +428,7 @@ pub(super) async fn thumb(
         super::pages::render_review_modules(&definition, &format!("/reviews/{page}/preview"), "");
     private(Html(format!(
         "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{} · 预览</title>\
-         <link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=10\">\
+         <link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=12\">\
          <link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=26\">\
          <body class=\"review-thumb-body\"><main class=\"review-thumb-canvas\">\
          <p class=\"sub\">第 {version} 版 · 页面预览</p>{modules}</main></body></html>",
@@ -1733,7 +1734,7 @@ pub(super) async fn archive_draft(
 }
 
 const APPROVE_BROWSER: &str = "
-SELECT t.member_id::text, w.employee_code, t.review_stage, t.descriptor::text,
+SELECT t.member_id::text, w.employee_code, t.review_stage, t.org_unit_id::text, t.descriptor::text,
        t.cross_department, t.acting, live.interface_id::text,
        COALESCE(reference.descriptor, live.descriptor)::text
 FROM target t JOIN oams.workforce_members w USING (member_id)
@@ -1815,17 +1816,27 @@ async fn activate(
         Option<String>,
         String,
         String,
+        String,
         bool,
         String,
         Option<String>,
         Option<String>,
     );
-    let Some((member, signer, stage, descriptor, cross_department, acting, old_id, old_descriptor)) =
-        sqlx::query_as::<_, Approval>(&query)
-            .bind(digest(token))
-            .bind(page)
-            .fetch_optional(&mut *tx)
-            .await?
+    let Some((
+        member,
+        signer,
+        stage,
+        org,
+        descriptor,
+        cross_department,
+        acting,
+        old_id,
+        old_descriptor,
+    )) = sqlx::query_as::<_, Approval>(&query)
+        .bind(digest(token))
+        .bind(page)
+        .fetch_optional(&mut *tx)
+        .await?
     else {
         return Ok(StatusCode::NOT_FOUND);
     };
@@ -1835,7 +1846,19 @@ async fn activate(
     if !descriptor.is_object() {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY);
     }
+    let company_review = if stage == "department" {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT company_review FROM oams.review_settings WHERE org_unit_id = $1::text::uuid",
+        )
+        .bind(&org)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(true)
+    } else {
+        true
+    };
     if stage == "department"
+        && company_review
         && oams_descriptor::review::needs_company_review(&descriptor, cross_department)
     {
         record_escalation(&mut tx, page, &member, note, &acting).await?;

@@ -54,13 +54,13 @@ Content-Type: application/json
 | --- | --- |
 | 看一个部门里有哪些页（拿 `interface_id`） | `GET {base}/v1/pages?org_code=GA` → 每页带 `interface_id`、`slug`、`name`、`status`、`version_no`、`entry_count`（含草稿；成员须有部门访问权，应用票须有 `interfaces:draft` 或 `entries:read:dept`） |
 | 读本部门条目 | `GET {base}/v1/interfaces/{interface_id}/entries` → 兼容回传条目字段、`status_word`、`actions`；支持页面声明的筛选/搜索/排序/分页，也可用 `entry_id` 读取声明的详情 |
-| 往页面里填报条目 | `POST {base}/v1/interfaces/{interface_id}/entries`，体是 `{"values": {字段: 值}}` |
+| 往页面里填报条目 | `POST {base}/v1/interfaces/{interface_id}/entries`，体是 `{"values": {字段: 值}, "parent_entry_id": "可选，挂到另一条下面"}` |
 | 新建草稿页面 | `POST {base}/v1/interfaces`，体是 `{"slug": ..., "name": ..., "descriptor": {...}}` |
 | 把草稿送审 | `POST {base}/v1/interfaces/{interface_id}/submit`，不需要请求体（只有草稿能送） |
 | 回读一页现在什么状态 | `GET {base}/v1/interfaces/{interface_id}` → `status`、`review_stage`、`versions` |
 | 替人签一版页面 | `POST {base}/v1/interfaces/{interface_id}/review`，体是 `{"decision": "approve"\|"reject", "note": "..."}`（退回必须写 note） |
 | 按一下记录上的动作 | `POST {base}/v1/interfaces/{interface_id}/entries/{entry_id}/actions`，体是 `{"action": "动作名", "note": "..."}`（动作名从定义或那一条的 `actions` 里取；要求写原因的动作不写 `note` 会被 422 打回） |
-| 给一条记录挂凭证 | `POST {base}/v1/interfaces/{interface_id}/entries/{entry_id}/files`，体是 `{"filename": "发票.jpg", "content_base64": "<文件内容的 base64>"}` 或 `multipart/form-data` 的 `file` 字段 → 回 `file_id` 与 `url`（只收图片 PNG/JPG/WebP 与 PDF，单份 ≤ 8 MB） |
+| 给一条记录挂凭证 | `POST {base}/v1/interfaces/{interface_id}/entries/{entry_id}/files`，体是 `{"filename": "发票.jpg", "content_base64": "<文件内容的 base64>"}` 或 `multipart/form-data` 的 `file` 字段 → 回 `file_id`、`version_no` 与 `url`（图片 PNG/JPG/WebP、PDF、TXT/CSV/MD/JSON、DOCX/XLSX/ZIP，单份 ≤ 8 MB；同名文件重复上传会升到 v2、v3，旧版本仍保留） |
 | 读一条记录挂着的凭证 | `GET {base}/v1/interfaces/{interface_id}/entries` 里每条带 `files`（`filename`、`content_type`、`byte_size`、`url`）；`url` 要带票才打得开，**不是可以贴出去的外链** |
 | 看我手上还有哪些事 | `GET {base}/v1/work-items?mine=true&open_only=true` → 每条带 `work_item_id`、`title`、`status` |
 | 替人报一条进展 | `POST {base}/v1/work-items/{work_item_id}/reports`，体是 `{"progress_value": 0-100, "note": "...", "evidence": "...必填"}` |

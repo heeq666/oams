@@ -118,6 +118,19 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .files .file-add { height: 30px; padding: 0 12px; font-size: 13px; cursor: pointer;
                      display: inline-flex; align-items: center; }
   .files .file-add:hover { background: var(--subtle); }
+  /* 产物版本与预览：同一文件名的新上传显示 v2、v3；PDF 和文本可以就地展开看。 */
+  .files .file-version { font-size: 11px; color: var(--muted); background: var(--card);
+                         border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; }
+  .files a.file-thumb { position: relative; }
+  .files a.file-thumb .file-version { position: absolute; right: 4px; bottom: 4px; }
+  .files .file-preview { display: inline-flex; flex-direction: column; gap: 6px; max-width: 520px; }
+  .files .file-preview > summary { cursor: pointer; list-style: none; }
+  .files .file-preview > summary::-webkit-details-marker { display: none; }
+  .files .file-frame { width: 480px; max-width: 100%; height: 320px; border: 1px solid var(--line);
+                       border-radius: 10px; background: var(--card); }
+  .files .file-text { margin: 0; padding: 10px 12px; max-height: 260px; overflow: auto;
+                      font-size: 12px; line-height: 1.55; white-space: pre-wrap;
+                      border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
   .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
   /* Keyboard users get to see where they are; WCAG 2.4.7. */
   a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-micro); }

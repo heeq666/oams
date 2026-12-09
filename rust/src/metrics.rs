@@ -3,6 +3,14 @@ use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
 const UNDEFINED: &str = "METRIC_UNDEFINED";
+
+/// 跨部门指标键：`dept.<部门代码>.<指标键>`。本页只引用，值在渲染时从来源页解析。
+fn cross_department_key(key: &str) -> bool {
+    let mut parts = key.split('.');
+    parts.next() == Some("dept")
+        && parts.next().is_some_and(|code| !code.trim().is_empty())
+        && parts.next().is_some_and(|name| !name.trim().is_empty())
+}
 const INVALID: &str = "DATA_RULE_VIOLATION";
 
 fn emitted_keys(document: &Map<String, Value>) -> HashSet<&str> {
@@ -65,9 +73,10 @@ fn check_references(
                 .as_array()
                 .map_or_else(|| std::slice::from_ref(raw), Vec::as_slice);
             for value in values {
-                if !nonblank(value)
-                    .is_some_and(|key| emitted.contains(key.trim_matches(python_whitespace)))
-                {
+                if !nonblank(value).is_some_and(|key| {
+                    let key = key.trim_matches(python_whitespace);
+                    emitted.contains(key) || cross_department_key(key)
+                }) {
                     problems.push(json!([UNDEFINED, format!("{path}.params.{parameter}")]));
                 }
             }
@@ -122,7 +131,7 @@ pub(super) fn check(
             |code, field: &str| problems.push(json!([code, format!("metrics[{key}].{field}")]));
         match binding.get("mode").and_then(Value::as_str) {
             Some("display") => {
-                if !emitted.contains(key) {
+                if !emitted.contains(key) && !cross_department_key(key) {
                     issue(UNDEFINED, "metric_key");
                 }
                 for name in binding

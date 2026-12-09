@@ -3,7 +3,7 @@
 //! Rust 之前只有打开页面时的权限判断，没有改权限的界面，跨部门共享只能靠直接改库。
 //! 这一屏补上列表和权限弹窗，保存时按操作人的管理范围复核，并写审计。
 
-use super::pages::{GRANT_CONTEXT, HUMAN_MEMBER, csrf, escape_text};
+use super::pages::{GRANT_CONTEXT, HUMAN_MEMBER, canonical_uuid, csrf, escape_text};
 use super::session::{cookie, digest, private};
 use axum::{
     extract::{Path, Query, State},
@@ -86,6 +86,32 @@ FROM powers"
             "<div class=\"flash error\">{}</div>",
             escape_text(message)
         ));
+    }
+    if caps.company {
+        let departments: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT o.org_unit_id::text, o.name, COALESCE(s.company_review, true)
+               FROM oams.org_units o
+               LEFT JOIN oams.review_settings s USING (org_unit_id)
+              WHERE o.status = 'active' AND o.unit_type <> 'company'
+              ORDER BY o.name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default();
+        if !departments.is_empty() {
+            content.push_str("<section class=\"card\"><h2>评审层级</h2><p class=\"sub\">部门主管通过后，是否还要公司管理员再签一次。关闭后，跨部门页面也只由部门签。</p><table class=\"wh-table\"><thead><tr><th>部门</th><th>公司复审</th><th></th></tr></thead><tbody>");
+            for (org, name, company_review) in departments {
+                content.push_str(&format!(
+                    "<tr><td>{}</td><td><form method=\"post\" action=\"/reviews/settings/company-review\" class=\"form-row\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"org_unit_id\" value=\"{}\"><select name=\"company_review\"><option value=\"true\"{}>需要</option><option value=\"false\"{}>不需要</option></select><button type=\"submit\">保存</button></form></td><td></td></tr>",
+                    escape_text(&name),
+                    escape_text(&csrf(&token, ACCESS_FORM)),
+                    escape_text(&org),
+                    if company_review { " selected" } else { "" },
+                    if company_review { "" } else { " selected" },
+                ));
+            }
+            content.push_str("</tbody></table></section>");
+        }
     }
     if rows.is_empty() {
         content.push_str("<p class=\"empty\">当前没有可管理的页面。</p>");
@@ -485,4 +511,41 @@ fn denied(caps: &super::shell::Caps, message: &str) -> Response {
         &body,
         caps,
     )))
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct ReviewSettingForm {
+    csrf: String,
+    org_unit_id: String,
+    company_review: String,
+}
+
+/// 保存部门评审层级：只给公司管理员。
+pub(super) async fn save_company_review(
+    State(pool): State<PgPool>,
+    headers: HeaderMap,
+    axum::Form(input): axum::Form<ReviewSettingForm>,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(StatusCode::UNAUTHORIZED);
+    };
+    if input.csrf != csrf(&token, ACCESS_FORM) || !canonical_uuid(&input.org_unit_id) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let caps = super::shell::caps(&pool, &token).await;
+    if !caps.company {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let enabled = input.company_review == "true";
+    let _ = sqlx::query(
+        "INSERT INTO oams.review_settings (org_unit_id, company_review, updated_at)
+         VALUES ($1::text::uuid, $2, now())
+         ON CONFLICT (org_unit_id) DO UPDATE SET company_review = EXCLUDED.company_review,
+             updated_at = now()",
+    )
+    .bind(&input.org_unit_id)
+    .bind(enabled)
+    .execute(&pool)
+    .await;
+    private(Redirect::to("/reviews/settings"))
 }

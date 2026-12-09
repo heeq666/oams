@@ -4,6 +4,7 @@
 //! 地址、工具名、页面白名单和展示分区都在 `OAMS_EXTERNAL_SOURCES` 里，页面自己改不了。
 
 use serde_json::{Map, Value, json};
+use sqlx::PgPool;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ pub struct Source {
     pub sections: Map<String, Value>,
 }
 
-pub fn load() -> HashMap<String, Source> {
+pub fn load_env() -> HashMap<String, Source> {
     let Ok(raw) = std::env::var("OAMS_EXTERNAL_SOURCES") else {
         return HashMap::new();
     };
@@ -69,6 +70,72 @@ pub fn load() -> HashMap<String, Source> {
                 title_key: title_key.to_owned(),
                 identifier_key: identifier_key.to_owned(),
                 sections: sections.clone(),
+            },
+        );
+    }
+    sources
+}
+
+/// 环境变量登记 + 工作台登记，同名时以环境变量为准（运维兜底优先）。
+pub async fn load(pool: &PgPool) -> HashMap<String, Source> {
+    let mut sources = load_env();
+    let rows: Vec<(
+        String,
+        String,
+        String,
+        Vec<String>,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    )> = sqlx::query_as(
+        "SELECT name, endpoint, tool, pages, query_arg, arguments::text, items_key,
+                title_key, identifier_key, sections::text
+           FROM oams.external_sources WHERE status = 'active' ORDER BY name",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    for (
+        name,
+        endpoint,
+        tool,
+        pages,
+        query_arg,
+        arguments,
+        items_key,
+        title_key,
+        identifier_key,
+        sections,
+    ) in rows
+    {
+        if sources.contains_key(&name) || !valid_endpoint(&endpoint) || pages.is_empty() {
+            continue;
+        }
+        let sections = serde_json::from_str::<Value>(&sections)
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+            .filter(|map| !map.is_empty());
+        let Some(sections) = sections else {
+            continue;
+        };
+        sources.insert(
+            name,
+            Source {
+                endpoint,
+                tool,
+                pages,
+                query_arg,
+                arguments: serde_json::from_str::<Value>(&arguments)
+                    .ok()
+                    .and_then(|value| value.as_object().cloned())
+                    .unwrap_or_default(),
+                items_key,
+                title_key,
+                identifier_key,
+                sections,
             },
         );
     }
