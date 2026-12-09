@@ -227,6 +227,7 @@ curl -sS {base}/v1/interfaces \\\n\
 ## 建页与删草稿\n\n\
 - 建草稿：`POST {base}/v1/interfaces`，需要 `interfaces:draft` 范围，以及成员本人的页面填报读写权限。\n\
 - 改版：`POST {base}/v1/interfaces/{{id}}/revisions`，请求体传 `descriptor`（JSON 对象）和可选的 `name`。自动版本号 +1、`based_on` 指向当前在线版本，之后走同一套送审与审核；只能对已启用页面改版。\n\
+  返回的 `interface_id` 是**新版本**的 id：接着对它 `submit`、`withdraw` 或 `DELETE`，不要再用原页面 id（原页面已启用，提交会返回 409）。\n\
 - 撤回送审：`POST {base}/v1/interfaces/{{id}}/withdraw`，把自己送审中的页面退回草稿，之后可改可删。\n\
 - 删草稿或待审核页：`DELETE {base}/v1/interfaces/{{id}}`，只处理自己创建的草稿和待审核页面，同样用 `interfaces:draft`。\n\
 - 删除是归档：成功返回 `200`，`status` 为 `archived`，审计仍可查；同一 `slug` 随后可以重新建草稿。待审核页面删除等于「撤回并删除」。\n\
@@ -245,7 +246,8 @@ curl -sS {base}/v1/interfaces \\\n\
 | 403 | 只能删除自己创建的页面 | 想动别人的页面 | 让对方自己操作 |\n\
 | 409 | 只有草稿或待审核的页面可以删除 | 已启用或已归档 | 启用页请提交改版；已归档不用再删 |\n\
 | 409 | 只有已启用的页面可以改版 | 拿草稿或待审核页去改版 | 先送审并通过，或直接改当前草稿 |\n\
-| 409 | 只有待审核的页面可以撤回 | 页面不在待审核状态 | 刷新后确认当前状态 |\n\n\
+| 409 | 只有待审核的页面可以撤回 | 页面不在待审核状态 | 刷新后确认当前状态 |\n\
+| 409 | 该页面已启用，无须再次提交 | 拿已启用的原页 id 去提交 | 先 `revisions` 改版，再对返回的新版本 id 提交 |\n\n\
 ## 断开\n\n\
 成员在「连接 AI → 我的授权」点断开；断开后票立即失效，正在跑的任务会拿到 401。\
 应用侧不要重试或换接口绕过，回到第 1 步请成员重新授权。\n\n\
@@ -293,7 +295,7 @@ pub(super) async fn guide_json(headers: HeaderMap) -> Response {
                 "path": "/v1/interfaces/{id}/revisions",
                 "scope": "interfaces:draft",
                 "body": {"descriptor": "JSON", "name": "optional"},
-                "rule": "只对已启用页面改版；版本号自动 +1，based_on 指向当前版本，走同一审核"
+                "rule": "只对已启用页面改版；版本号自动 +1，based_on 指向当前版本，走同一审核；返回新版本 id，后续 submit/withdraw/delete 都用它"
             },
             "withdraw_interface": {
                 "method": "POST",

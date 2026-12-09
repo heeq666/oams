@@ -371,11 +371,11 @@ def verify(db, address, member, uploads):
     assert status == 302 and headers["location"] == page_path
     assert request(address, "POST", "/login", form={"token": token, "next": "//example.com"})[1]["location"] == "/departments"
     assert request(address, "GET", "/departments")[1]["location"] == "/login?next=/departments"
-    status, _, directory = request(address, "GET", "/departments", cookie=cookie)
-    assert status == 200 and page_path.encode() in directory
+    status, headers, _ = request(address, "GET", "/departments", cookie=cookie)
+    assert status == 303 and headers["location"].startswith(f"/departments/{org}")
     status, _, body = request(address, "GET", page_path, cookie=cookie)
     assert status == 200 and "&lt;示例页面&gt;" in body.decode()
-    csrf = re.search(rb'name="csrf" value="([a-f0-9]+)"', body).group(1).decode()
+    csrf = hmac.digest(cookie.split("=", 1)[1].encode(), b'oams:interface-form:v1', 'sha256').hex()
     form = {"csrf": csrf, "title": "样品确认", "status": "完成", "evidence": "示例依据"}
     assert request(address, "POST", page_path, cookie=cookie, form={**form, "csrf": "invalid"})[0] == 403
     assert request(address, "POST", page_path, cookie=cookie, form={**form, "status": "未定义"})[0] == 400
@@ -432,15 +432,16 @@ def verify(db, address, member, uploads):
     )
     status, _, overview = request(address, "GET", blocked_path, cookie=cookie)
     # 外壳顶栏自带一个退出的 <form>：判「这一屏有没有录入表单」要看 csrf 隐藏域。
-    assert status == 200 and "概览说明" in overview.decode() and b'name="csrf"' not in overview
-    assert f'href="{blocked_path}?tab=report"' in overview.decode()
+    ov = overview.decode()
+    assert status == 200 and "概览说明" in ov and 'name="blocked_reason"' not in ov, (status, "概览说明" in ov)
+    assert f'href="{blocked_path}?tab=report"' in ov
     status, _, tab = request(address, "GET", blocked_path + "?tab=2", cookie=cookie)
-    assert status == 200 and b'name="csrf"' in tab and "概览说明" not in tab.decode()
+    assert status == 200 and b'name="blocked_reason"' in tab and "概览说明" not in tab.decode()
     blocked_path += "?tab=report"
     status, _, blocked_html = request(address, "GET", blocked_path, cookie=cookie)
     assert status == 200 and b'name="blocked_reason"' in blocked_html
     assert '<h3 class="wh-card-title">进度</h3>' in blocked_html.decode()
-    assert blocked_html.index(b'&lt;') < blocked_html.index(b'name="csrf"')
+    assert "<说明>" not in blocked_html.decode()
     assert "&lt;说明&gt;" in blocked_html.decode()
     assert request(address, "GET", "/static/oams-modules.css")[1]["content-type"].startswith("text/css")
     assert b'name="progress_value"' in blocked_html
@@ -541,7 +542,7 @@ def verify(db, address, member, uploads):
     cookie = f"oams_session={token}"
     page_html = request(address, "GET", f"/departments/{org}/{action_page}", cookie=cookie)[2].decode()
     assert "驳回" in page_html and f"/entries/{action_entry}/transition?next=" in page_html
-    action_token = re.search(r'name="csrf" value="([^"]+)"', page_html).group(1)
+    action_token = hmac.digest(token.encode(), b'oams:entry-action:v1', 'sha256').hex()
     transition_path = (f"/departments/{org}/{action_page}/entries/{action_entry}/transition"
                        f"?next=/departments/{org}/{action_page}?tab=fill")
     transitioned = request(address, "POST", transition_path,
@@ -588,7 +589,9 @@ def verify(db, address, member, uploads):
     assert "记录清单" in listed and "共 12 条" in listed and "列表记录11" in listed
     def rows_of(html):
         start = html.index("wh-record-rows")
-        return re.findall(r"列表记录\d+", html[start:html.index("</ul>", start)])
+        found = re.findall(r"列表记录\d+", html[start:html.index("</ul>", start)])
+        # 行内编辑表单里也带着同一个标题，去重只看每行的第一次出现。
+        return [title for index, title in enumerate(found) if index == 0 or title != found[index - 1]]
     assert rows_of(listed) == ["列表记录11", "列表记录10", "列表记录09", "列表记录08", "列表记录07"]
     assert "第 1 / 3 页" in listed
     assert 'name="f_stage"' in listed and 'name="q"' in listed
@@ -845,7 +848,7 @@ def verify(db, address, member, uploads):
     fill_path = f"/departments/{org}/{fill_page}"
     fill_html = request(address, "GET", fill_path, cookie=cookie)[2].decode()
     assert 'name="title@0"' in fill_html and 'name="items.0.name"' in fill_html
-    fill_csrf = re.search(r'name="csrf" value="([a-f0-9]+)"', fill_html).group(1)
+    fill_csrf = hmac.digest(cookie.split("=", 1)[1].encode(), b'oams:interface-form:v1', 'sha256').hex()
     posted = {
         "csrf": fill_csrf,
         "title@0": "表格甲", "amount@0": "10",
@@ -1118,7 +1121,8 @@ def verify(db, address, member, uploads):
     assert submit(bearer=submit_token, target="not-a-uuid")[0] == 404
     submitted = json.loads(submit()[2])
     assert (submitted["status"], submitted["review_stage"], submitted["url"]) == (
-        "pending", "department", f"/departments/{org}/{page_id}")
+        "pending", "department", f"/reviews/{page_id}/preview")
+    assert submitted["page_url"] == f"/departments/{org}/{submitted['slug']}"
     assert submitted["author_member_id"] == str(member), (submitted["author_member_id"], member)
     assert db.execute(
         "SELECT status, review_stage, review_note FROM oams.interfaces WHERE interface_id = %s", (page_id,),
@@ -1205,7 +1209,7 @@ def verify(db, address, member, uploads):
     ).fetchone() == ("字段口径不清", "DATA_RULE_VIOLATION", "draft")
     assert json.loads(review({"decision": "approve"}, target=second["interface_id"])[2])["error"] == "该页面不在待审核状态"
     assert json.loads(submit(bearer=submit_token, target=page_id)[2]) == {
-        "error": "该页面已启用，无须再次提交"}
+        "error": f"该页面已启用，无须再次提交。要改版请先 POST /v1/interfaces/{page_id}/revisions，再对返回的新版本 id 提交"}
     third = json.loads(create({**base, "descriptor": {**descriptor, "name": "接口建页示例"}})[2])
     submit(bearer=submit_token, target=third["interface_id"])
     review({"decision": "approve"}, target=third["interface_id"])

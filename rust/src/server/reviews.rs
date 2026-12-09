@@ -1584,7 +1584,12 @@ pub(super) async fn api_submit_interface(
     }
     match status.as_str() {
         "pending" => return error(StatusCode::CONFLICT, "该页面已提交，正在等待审核"),
-        "active" => return error(StatusCode::CONFLICT, "该页面已启用，无须再次提交"),
+        "active" => {
+            let message = format!(
+                "该页面已启用，无须再次提交。要改版请先 POST /v1/interfaces/{page}/revisions，再对返回的新版本 id 提交"
+            );
+            return error(StatusCode::CONFLICT, &message);
+        }
         "archived" => {
             let current = sqlx::query_as::<_, (Option<String>,)>(
                 "SELECT interface_id::text FROM oams.interfaces WHERE org_unit_id=$1::text::uuid AND slug=$2 AND status='active' ORDER BY version_no DESC LIMIT 1",
@@ -1644,7 +1649,8 @@ pub(super) async fn api_submit_interface(
             "interface_id":id,"org_unit_id":org,"slug":slug,"name":name,
             "status":"pending","review_stage":"department","version_no":version,
             "author_member_id":author_id,
-            "url":format!("/departments/{org}/{page}")
+            "url":format!("/reviews/{id}/preview"),
+            "page_url":format!("/departments/{org}/{slug}")
         })),
     ))
 }
