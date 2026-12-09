@@ -478,7 +478,10 @@ fn router(pool: PgPool) -> Router {
             "/v1/reports/{report_id}/retract",
             axum::routing::post(work_items::retract_report),
         )
-        .route("/v1/interfaces/{id}", get(pages::api_definition))
+        .route(
+            "/v1/interfaces/{id}",
+            get(pages::api_definition).delete(reviews::api_delete_interface),
+        )
         .route(
             "/v1/interfaces",
             axum::routing::post(reviews::api_create_interface),

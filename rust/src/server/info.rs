@@ -224,6 +224,11 @@ curl -sS {base}/v1/interfaces \\\n\
   -H 'Authorization: Bearer <票>'\n\
 ```\n\n\
 所有 `/v1/*` 请求都带 `Authorization: Bearer <票>`，不要用 cookie 冒充网页登录（那会 403）。\n\n\
+## 建页与删草稿\n\n\
+- 建草稿：`POST {base}/v1/interfaces`，需要 `interfaces:draft` 范围，以及成员本人的页面填报读写权限。\n\
+- 删草稿：`DELETE {base}/v1/interfaces/{{id}}`，只删**自己创建**的草稿，同样用 `interfaces:draft`。\n\
+- 删除是归档：成功返回 `200`，`status` 为 `archived`，审计仍可查；同一 `slug` 随后可以重新建草稿。\n\
+- 别人的草稿返回 `403`；页面不存在返回 `404`；已送审、已启用、已归档的页面返回 `409`，`error` 里写明当前状态。\n\n\
 ## 错误码对照\n\n\
 | 状态 | 原文要点 | 含义 | 怎么办 |\n\
 | --- | --- | --- | --- |\n\
@@ -233,7 +238,10 @@ curl -sS {base}/v1/interfaces \\\n\
 | 410 | 已过期 | 码过期，或授权后超时 | 重新申请 |\n\
 | 401 | 票无效或已失效 | 票过期、应用被停用、成员已断开 | 先问是否被停用，再重新连接 |\n\
 | 403 | 授权被撤销或到期 | 范围不在了 | 重新连接并勾选范围 |\n\
-| 403 | 这张票没有被允许做这件事 | 打了管理面 | 请成员自己在工作台操作 |\n\n\
+| 403 | 这张票没有被允许做这件事 | 打了管理面 | 请成员自己在工作台操作 |\n\
+| 404 | 页面不存在 | 编号写错，或页面已不存在 | 核对 `interface_id` |\n\
+| 403 | 只能删除自己创建的草稿 | 想删别人的草稿 | 让对方自己删 |\n\
+| 409 | 只有草稿可以删除 | 已送审、已启用或已归档 | 先撤回送审，或改用新版本 |\n\n\
 ## 断开\n\n\
 成员在「连接 AI → 我的授权」点断开；断开后票立即失效，正在跑的任务会拿到 401。\
 应用侧不要重试或换接口绕过，回到第 1 步请成员重新授权。\n\n\
@@ -274,7 +282,15 @@ pub(super) async fn guide_json(headers: HeaderMap) -> Response {
         "endpoints": {
             "request_code": {"method": "POST", "path": "/api/apps/codes"},
             "exchange_token": {"method": "POST", "path": "/api/apps/token"},
-            "me": {"method": "GET", "path": "/v1/me"}
+            "me": {"method": "GET", "path": "/v1/me"},
+            "create_interface": {"method": "POST", "path": "/v1/interfaces", "scope": "interfaces:draft"},
+            "delete_interface": {
+                "method": "DELETE",
+                "path": "/v1/interfaces/{id}",
+                "scope": "interfaces:draft",
+                "rule": "只删自己创建的草稿；删除是归档，审计保留",
+                "statuses": {"200": "archived", "403": "不是自己的草稿或没有范围", "404": "页面不存在", "409": "不是草稿，error 里带当前状态"}
+            }
         },
         "notes": [
             "connect_url 可能是相对路径，需要拼上 base_url",

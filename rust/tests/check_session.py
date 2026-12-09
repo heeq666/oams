@@ -1156,9 +1156,42 @@ def verify(db, address, member, uploads):
         "SELECT event_type, after_state FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface.approved'",
         (page_id,),
     ).fetchone() == ("interface.approved", {"to": "active", "version_no": 1, "stage": "department", "acting": "department", "changes": 0})
+    def remove(bearer=submit_token, target=None):
+        return request(address, "DELETE", f"/v1/interfaces/{target}", bearer=bearer)
+    doomed = json.loads(create({**base, "slug": "api-delete", "name": "待删草稿"})[2])
+    doomed_id = doomed["interface_id"]
+    assert remove(target="not-a-uuid")[0] == 404
+    assert remove(bearer=None, target=doomed_id)[0] == 401
+    assert remove(bearer=outsider_token, target=doomed_id)[0] == 403
+    assert json.loads(remove(bearer=outsider_token, target=doomed_id)[2])["error"] == "只能删除自己创建的草稿"
+    assert json.loads(remove(bearer=read_only_token, target=doomed_id)[2])["error"] == "删除草稿需要 workforce.reports 读写权限"
+    active = remove(target=page_id)
+    assert active[0] == 409, active[2].decode()
+    assert json.loads(active[2])["error"] == "只有草稿可以删除，当前状态为 已启用"
+    missing = remove(target=str(uuid.uuid4()))
+    assert missing[0] == 404
+    gone = remove(target=doomed_id)
+    assert gone[0] == 200, gone[2].decode()
+    assert json.loads(gone[2]) == {
+        "interface_id": doomed_id, "slug": "api-delete", "name": "待删草稿", "status": "archived"}
+    assert db.execute(
+        "SELECT status FROM oams.interfaces WHERE interface_id = %s", (doomed_id,),
+    ).fetchone() == ("archived",)
+    assert db.execute(
+        "SELECT reason, after_state, metadata FROM oams.workforce_audit_events WHERE subject_id = %s AND event_type = 'interface.archived'",
+        (doomed_id,),
+    ).fetchone() == (
+        "通过 API 删除了页面草稿「待删草稿」",
+        {"slug": "api-delete", "from": "draft", "to": "archived"},
+        {"app_id": str(submit_app), "slug": "api-delete"},
+    )
+    assert json.loads(remove(target=doomed_id)[2])["error"] == "只有草稿可以删除，当前状态为 已归档"
     second = json.loads(create({**base, "descriptor": {**descriptor, "name": "接口建页示例"}})[2])
     assert second["version_no"] == 2
     assert json.loads(submit(bearer=submit_token, target=second["interface_id"])[2])["status"] == "pending"
+    pending = remove(target=second["interface_id"])
+    assert pending[0] == 409, pending[2].decode()
+    assert json.loads(pending[2])["error"] == "只有草稿可以删除，当前状态为 待审核"
     rejected = json.loads(review({"decision": "reject", "note": "字段口径不清", "reason_code": "DATA_RULE_VIOLATION"},
                                  target=second["interface_id"])[2])
     assert (rejected["saved"], rejected["status"], rejected["review_stage"]) == (None, "draft", "department")
@@ -2388,7 +2421,7 @@ def main(pg_bin, server_path, legacy_schema=None):
                             })}
         cli = [sys.executable, "-m", "oams.cli"]
         pg_options = f"-h 127.0.0.1 -p {port}"
-        if os.name != "nt":
+        if os.name != "nt" and sys.platform != "darwin":
             pg_options += " -k ''"
 
         def run(args):

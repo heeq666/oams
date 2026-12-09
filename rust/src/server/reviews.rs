@@ -1733,6 +1733,139 @@ pub(super) async fn archive_draft(
     }
 }
 
+/// `DELETE /v1/interfaces/{id}`：只归档调用方自己创建的草稿。已送审、已启用或已归档的页面
+/// 一律拒绝，返回当前状态；别人的草稿返回 403。删除是归档，审计里仍查得到。
+pub(super) async fn api_delete_interface(
+    State(pool): State<PgPool>,
+    Path(page): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    use axum::Json;
+    use serde_json::json;
+    let error = |status, detail| private((status, Json(json!({"error": detail}))));
+    let Some(token) = page_api_token(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail": "需要会话令牌"})),
+        ));
+    };
+    if !canonical_uuid(&page) {
+        return error(StatusCode::NOT_FOUND, "页面不存在");
+    }
+    let sql = format!(
+        "{API_MEMBER}{GRANT_CONTEXT}
+         SELECT m.member_id::text, m.app_id::text, i.name, i.slug, i.status,
+                (i.created_by IS NULL OR i.created_by = m.member_id),
+                EXISTS (SELECT 1 FROM report_writer),
+                (EXISTS (SELECT 1 FROM company_admin)
+                 OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope)),
+                (m.app_id IS NULL OR EXISTS (
+                    SELECT 1 FROM oams.app_authorizations g
+                    WHERE g.app_id = m.app_id AND g.member_id = m.member_id
+                      AND g.revoked_at IS NULL AND g.valid_until > now()
+                      AND 'interfaces:draft' = ANY(g.scopes)))
+           FROM member m JOIN oams.interfaces i ON i.interface_id = $2::text::uuid"
+    );
+    type Target = (
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        bool,
+        bool,
+    );
+    let row = match sqlx::query_as::<_, Target>(&sql)
+        .bind(digest(token))
+        .bind(&page)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            // 分清「票不认」和「页面不存在」：前者让客户端重新连接，后者是地址写错。
+            let known: Option<(String,)> = sqlx::query_as(&format!(
+                "{API_MEMBER} SELECT m.member_id::text FROM member m LIMIT 1"
+            ))
+            .bind(digest(token))
+            .fetch_optional(&pool)
+            .await
+            .unwrap_or(None);
+            if known.is_none() {
+                return error(StatusCode::UNAUTHORIZED, "票无效或已失效");
+            }
+            return error(StatusCode::NOT_FOUND, "页面不存在");
+        }
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let (member, app_id, name, slug, status, author, writer, in_scope, app_allowed) = row;
+    if !writer {
+        return error(
+            StatusCode::FORBIDDEN,
+            "删除草稿需要 workforce.reports 读写权限",
+        );
+    }
+    if !app_allowed {
+        return error(
+            StatusCode::FORBIDDEN,
+            "该接入方未获授权「新建草稿页面并送审」",
+        );
+    }
+    if !author {
+        return error(StatusCode::FORBIDDEN, "只能删除自己创建的草稿");
+    }
+    if !in_scope {
+        return error(StatusCode::FORBIDDEN, "没有删除该部门页面草稿的权限");
+    }
+    if status != "draft" {
+        let current = match status.as_str() {
+            "pending" => "待审核",
+            "active" => "已启用",
+            "archived" => "已归档",
+            other => other,
+        };
+        let message = format!("只有草稿可以删除，当前状态为 {current}");
+        return error(StatusCode::CONFLICT, &message);
+    }
+    let query = format!(
+        "WITH archived AS (
+             UPDATE oams.interfaces SET status='archived', updated_at=now()
+             WHERE interface_id=$1::text::uuid AND status='draft'
+               AND (created_by IS NULL OR created_by=$2::text::uuid)
+             RETURNING interface_id, name, slug
+         )
+         INSERT INTO oams.workforce_audit_events
+             (actor_member_id, event_type, subject_type, subject_id, reason, after_state, metadata)
+         SELECT $2::text::uuid, 'interface.archived', 'interface', interface_id,
+                '通过 API 删除了页面草稿「' || name || '」',
+                jsonb_build_object('slug', slug, 'from', 'draft', 'to', 'archived'),
+                jsonb_build_object('app_id', $3::text, 'slug', slug)
+         FROM archived"
+    );
+    match sqlx::query(&query)
+        .bind(&page)
+        .bind(&member)
+        .bind(app_id.as_deref())
+        .execute(&pool)
+        .await
+    {
+        Ok(result) if result.rows_affected() == 1 => private((
+            StatusCode::OK,
+            Json(json!({
+                "interface_id": page,
+                "slug": slug,
+                "name": name,
+                "status": "archived"
+            })),
+        )),
+        Ok(_) => error(StatusCode::CONFLICT, "草稿状态已变化，请刷新后再试"),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
 const APPROVE_BROWSER: &str = "
 SELECT t.member_id::text, w.employee_code, t.review_stage, t.org_unit_id::text, t.descriptor::text,
        t.cross_department, t.acting, live.interface_id::text,
