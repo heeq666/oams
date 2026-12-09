@@ -9,11 +9,10 @@ mod queries;
 pub mod review;
 
 const VERSIONS: [&str; 2] = ["0.1", "0.2"];
-const REQUIRED_KEYS: [&str; 9] = [
+const REQUIRED_KEYS: [&str; 8] = [
     "interface_id",
     "name",
     "org_unit_code",
-    "position_codes",
     "modules",
     "fields",
     "status_map",
@@ -75,20 +74,17 @@ pub fn check_structure_with_context(
     {
         problems.push(json!(["DATA_RULE_VIOLATION", "org_unit_code"]));
     }
-    // position_codes 是页面的适用岗位说明，不参与权限判断。空数组表示「这个部门里
-    // 没有专门岗位」，页面照建；这样没有岗位的部门不会卡在建页这一步。公司级岗位
-    // （挂在公司根节点下的岗位）同样可以写进来，校验时和部门岗位一视同仁。
-    match object.get("position_codes").and_then(Value::as_array) {
-        Some(positions) => {
-            if let Some(known) = context.positions {
-                for position in positions {
-                    if !position.as_str().is_some_and(|code| known.contains(code)) {
-                        problems.push(json!(["DATA_RULE_VIOLATION", "position_codes"]));
-                    }
-                }
+    // position_codes 是页面的适用岗位说明，不参与权限判断。空数组或整个键省略都表示
+    // 「这个部门里没有专门岗位」，页面照建；这样没有岗位的部门不会卡在建页这一步。
+    // 公司级岗位（挂在公司根节点下的岗位）同样可以写进来，校验时和部门岗位一视同仁。
+    if let Some(positions) = object.get("position_codes").and_then(Value::as_array)
+        && let Some(known) = context.positions
+    {
+        for position in positions {
+            if !position.as_str().is_some_and(|code| known.contains(code)) {
+                problems.push(json!(["DATA_RULE_VIOLATION", "position_codes"]));
             }
         }
-        None => problems.push(json!(["DATA_RULE_VIOLATION", "position_codes"])),
     }
     fields::check(
         object,
@@ -302,4 +298,60 @@ fn nonblank(value: &Value) -> Option<&str> {
 fn python_whitespace(ch: char) -> bool {
     // Python 的 str.strip() 也把 U+001C–001F 算作空白。
     ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ValidationContext, check_structure_with_context, json};
+
+    #[test]
+    fn position_codes_can_be_omitted_when_department_has_no_positions() {
+        let document = json!({
+            "schema_version": "0.2",
+            "interface_id": "no-positions",
+            "name": "没有岗位的部门页面",
+            "org_unit_code": "IT",
+            "modules": [],
+            "fields": [],
+            "status_map": {"完成": "done"},
+            "rules": {},
+            "meta": {"visibility": "department"}
+        });
+        let problems = check_structure_with_context(&document, ValidationContext::default());
+        assert!(
+            !problems
+                .iter()
+                .any(|problem| problem == &json!(["DATA_RULE_VIOLATION", "position_codes"])),
+            "省略 position_codes 不应再被拦下：{problems:?}"
+        );
+    }
+
+    #[test]
+    fn unknown_position_code_is_still_reported() {
+        let document = json!({
+            "schema_version": "0.2",
+            "interface_id": "bad-position",
+            "name": "岗位写错的页面",
+            "org_unit_code": "IT",
+            "position_codes": ["NO_SUCH_POSITION"],
+            "modules": [],
+            "fields": [],
+            "status_map": {"完成": "done"},
+            "rules": {},
+            "meta": {"visibility": "department"}
+        });
+        let known = std::collections::HashSet::from(["IT_LEAD"]);
+        let problems = check_structure_with_context(
+            &document,
+            ValidationContext {
+                positions: Some(&known),
+                ..ValidationContext::default()
+            },
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem == &json!(["DATA_RULE_VIOLATION", "position_codes"]))
+        );
+    }
 }

@@ -34,7 +34,7 @@
 | `interface_id` | 是 | 界面唯一标识，部门内可用 slug |
 | `name` | 是 | 界面名称，给人看 |
 | `org_unit_code` | 是 | 所属部门代码 |
-| `position_codes` | 是 | 可填写此界面的岗位代码列表 |
+| `position_codes` | 否（v0.2） | 可填写此界面的岗位代码列表；空数组或省略都表示该部门没有专门岗位，页面照建 |
 | `based_on` | 否 | fork 自哪个模板，便于回溯与升级 |
 | `modules` | 是 | 模块数组，决定界面结构 |
 | `fields` | 是 | 字段数组，每个字段必须给映射 |
@@ -110,6 +110,11 @@
 
 **标准字段可选值：** work_item_id、title、org_unit_id、position_id、status、blocked_reason、needs_decision、progress_value、note、evidence、display_only。
 
+## 记录修改与跨部门指标（v0.2）
+
+- `entry_edit.fields` 可选，列出允许行内修改的字段 key。**省略时默认开放所有可写字段**（状态、`display_only`、文件类字段除外），保存必须填修改原因，写审计并把记录版本号 +1；显式写了就以清单为准。
+- `metrics` 的 `emit` 取部门前缀键，例如财务部页面声明 `dept.FIN.count`；别的页面用 `{"mode":"display","metric_key":"dept.FIN.count"}` 引用，渲染时按调用方权限从来源页实时计算，无权看时显示「—」。
+
 ## status_map
 
 ```json
@@ -152,7 +157,7 @@
 ## 底座校验清单（渲染前必须全部通过）
 
 1. schema_version 受支持。
-2. 必填顶层键齐全，org_unit_code 与 position_codes 都存在。
+2. 必填顶层键齐全，org_unit_code 存在；position_codes 可省略，写了才核对岗位代码。
 3. 每个 field 都有 map_to；map_to = display_only 时 aggregatable 必须为 false。
 4. status_map 的值全部是标准状态。
 5. 每个 module 的 source_fields 都在 fields 里存在。

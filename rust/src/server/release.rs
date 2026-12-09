@@ -1,6 +1,7 @@
 //! 发行版本、更新源与本机发布目录（站内更新）。
 //!
-//! 版本号来自构建时的 `OAMS_RELEASE_VERSION`，没有就用 `0.2.0`。更新源是
+//! 版本号来自构建时的 `OAMS_RELEASE_VERSION`；开发构建标记为 `0.0.0-dev`，
+//! 不要伪装成某个发行版，否则接入方会拿旧站当新版本核对。更新源是
 //! `OAMS_UPDATE_FEED` 指向的 JSON（本机路径或 http(s)），只描述「最新版本」：
 //!
 //! ```json
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant};
 
 pub const VERSION: &str = match option_env!("OAMS_RELEASE_VERSION") {
     Some(version) => version,
-    None => "0.2.0",
+    None => "0.0.0-dev",
 };
 pub const BUILD: &str = match option_env!("OAMS_BUILD_ID") {
     Some(build) => build,

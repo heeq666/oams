@@ -1312,13 +1312,38 @@ async fn load_edit_target(
     })
 }
 
-fn edit_fields(target: &EditTarget) -> Vec<&Value> {
-    let keys: HashSet<&str> = target.descriptor["entry_edit"]["fields"]
+/// 这条记录允许改哪些字段。
+///
+/// 页面显式声明 `entry_edit.fields` 时以它为准；没有声明时，默认把这张页面里所有
+/// 可写字段都开放（状态、只读展示字段除外）。早期页面和 AI 现写的页面往往没有
+/// `entry_edit`，如果按「没声明 = 不允许改」处理，页面上就永远看不到行内编辑。
+pub(crate) fn editable_field_keys(descriptor: &Value) -> HashSet<&str> {
+    let explicit = descriptor["entry_edit"]["fields"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .collect();
+        .collect::<HashSet<_>>();
+    if !explicit.is_empty() {
+        return explicit;
+    }
+    descriptor["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|field| field["key"].as_str().is_some_and(|key| !key.is_empty()))
+        .filter(|field| {
+            !matches!(
+                field["map_to"].as_str().unwrap_or(""),
+                "status" | "display_only" | "sample_status" | "approval_status"
+            ) && field["type"].as_str() != Some("file")
+        })
+        .filter_map(|field| field["key"].as_str())
+        .collect()
+}
+
+fn edit_fields(target: &EditTarget) -> Vec<&Value> {
+    let keys = editable_field_keys(&target.descriptor);
     target.descriptor["fields"]
         .as_array()
         .into_iter()
@@ -1413,7 +1438,7 @@ pub(super) async fn entry_edit_form(
     }
     let caps = super::shell::caps(&pool, token).await;
     let content = format!(
-        "<div class=\"pagehead\"><div><h1>编辑记录</h1><p class=\"sub\">只改这一页声明为可修改的字段；保存会写审计并递增版本号。</p></div><a class=\"btn ghost\" href=\"/departments/{org}/{page}\">← 返回</a></div>\
+        "<div class=\"pagehead\"><div><h1>编辑记录</h1><p class=\"sub\">只改这张页面允许修改的字段；保存会写审计并递增版本号。</p></div><a class=\"btn ghost\" href=\"/departments/{org}/{page}\">← 返回</a></div>\
          <form method=\"post\" action=\"/departments/{org}/{page}/entries/{entry}/edit\" class=\"card\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"revision\" value=\"{}\">\
          <div class=\"form-row\">{}</div>\
@@ -1975,11 +2000,8 @@ pub(super) async fn api_edit_entry(
         return error(StatusCode::CONFLICT, "记录已被其他人修改，请刷新后重试");
     }
     let descriptor: Value = serde_json::from_str(&descriptor_raw).unwrap_or(Value::Null);
-    let edit_keys: HashSet<String> = descriptor["entry_edit"]["fields"]
-        .as_array()
+    let edit_keys: HashSet<String> = editable_field_keys(&descriptor)
         .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
     if edit_keys.is_empty() {
@@ -3422,10 +3444,7 @@ pub(super) async fn published(
             let Ok(distribution) = serde_json::from_str::<Vec<StatusGroup>>(&distribution) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
-            let can_edit = can_write
-                && descriptor["entry_edit"]["fields"]
-                    .as_array()
-                    .is_some_and(|fields| !fields.is_empty());
+            let can_edit = can_write && !editable_field_keys(&descriptor).is_empty();
             let values = load_page_values(&pool, &page, &descriptor).await;
             let lookup_result = match params.get("lookup") {
                 Some(query) => load_lookup(&pool, &page, &descriptor, query).await,
@@ -8672,12 +8691,7 @@ fn row_edit_form(context: &RenderContext<'_>, row: &RecordRow, data: &RecordData
     let Some(descriptor) = context.descriptor else {
         return String::new();
     };
-    let editable: HashSet<&str> = descriptor["entry_edit"]["fields"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let editable = editable_field_keys(descriptor);
     if editable.is_empty() {
         return String::new();
     }
@@ -8899,13 +8913,47 @@ fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext
 mod tests {
     use super::{
         BoardColumn, BoardData, DetailState, FieldChoices, NoticeEntry, RenderContext,
-        board_column_name, civil_days, decimal_cents, embed_problem, money_text, notice_matches,
-        progress_count, render_board, render_embed, render_evidence_gallery, render_image_block,
-        render_modules, render_notice, render_rank_list, render_sub_list, render_table_module,
-        render_timeline, safe_image_url, safe_url, status_rows,
+        board_column_name, civil_days, decimal_cents, editable_field_keys, embed_problem,
+        money_text, notice_matches, progress_count, render_board, render_embed,
+        render_evidence_gallery, render_image_block, render_modules, render_notice,
+        render_rank_list, render_sub_list, render_table_module, render_timeline, safe_image_url,
+        safe_url, status_rows,
     };
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[test]
+    fn editable_keys_default_to_writable_fields_when_page_declares_none() {
+        let descriptor = json!({
+            "fields": [
+                {"key": "title", "map_to": "title", "type": "text"},
+                {"key": "count", "map_to": "count", "type": "number"},
+                {"key": "state", "map_to": "status", "type": "enum"},
+                {"key": "week", "map_to": "display_only", "type": "date"},
+                {"key": "upload", "map_to": "file", "type": "file"}
+            ]
+        });
+        let keys = editable_field_keys(&descriptor);
+        assert!(keys.contains("title"));
+        assert!(keys.contains("count"));
+        assert!(!keys.contains("state"));
+        assert!(!keys.contains("week"));
+        assert!(!keys.contains("upload"));
+    }
+
+    #[test]
+    fn explicit_entry_edit_fields_win() {
+        let descriptor = json!({
+            "entry_edit": {"fields": ["count"]},
+            "fields": [
+                {"key": "title", "map_to": "title", "type": "text"},
+                {"key": "count", "map_to": "count", "type": "number"}
+            ]
+        });
+        let keys = editable_field_keys(&descriptor);
+        assert_eq!(keys.len(), 1);
+        assert!(keys.contains("count"));
+    }
 
     #[test]
     fn money_follows_the_same_rounding_as_the_python_side() {
