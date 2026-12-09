@@ -168,8 +168,8 @@ pub(super) async fn list(
     let rows = fetch(&pool).await;
     mark_read(&pool, &member).await;
 
-    let system = section(&rows, "system");
-    let company = section(&rows, "company");
+    let system_count = rows.iter().filter(|row| row.kind == "system").count();
+    let company_count = rows.iter().filter(|row| row.kind == "company").count();
     let notice = if view.saved.is_some() {
         "<p role=\"status\" class=\"notice\">公司公告已发布。</p>".to_owned()
     } else if view.error.is_some() {
@@ -177,7 +177,16 @@ pub(super) async fn list(
     } else {
         String::new()
     };
-    let grid = format!("<div class=\"grid-12\">{system}{company}</div>");
+    let grid = format!(
+        "<div class=\"grid-12\"><div class=\"span-12\">{}</div></div>",
+        tabbed(
+            "ann-page",
+            section(&rows, "system"),
+            section(&rows, "company"),
+            system_count,
+            company_count
+        )
+    );
     let content = format!(
         "<div class=\"pagehead\"><div><h1>更新公告</h1>\
          <p class=\"sub\">系统更新与公司公告。</p></div></div>\
@@ -210,17 +219,19 @@ pub(super) async fn panel(State(pool): State<PgPool>, headers: HeaderMap) -> Res
     } else {
         ""
     };
+    let tabs = tabbed(
+        "ann-panel",
+        brief(&rows, "system"),
+        brief(&rows, "company"),
+        rows.iter().filter(|row| row.kind == "system").count(),
+        rows.iter().filter(|row| row.kind == "company").count(),
+    );
     private(Html(format!(
         "<div class=\"ann-panel-head\"><strong>更新公告</strong>\
          <span class=\"ann-panel-links\">{manage}<a href=\"/announcements\">全部</a>\
          <button type=\"button\" class=\"ann-panel-close\" aria-label=\"关闭\">×</button></span></div>\
-         <div class=\"ann-panel-body\">{}\
-         <h3 class=\"ann-group-title\">系统更新</h3>{}\
-         <h3 class=\"ann-group-title\">公司公告</h3>{}\
-         </div>",
+         <div class=\"ann-panel-body\">{}{tabs}</div>",
         reminder_section(&pool, &member).await,
-        brief(&rows, "system"),
-        brief(&rows, "company"),
     )))
 }
 
@@ -272,6 +283,27 @@ pub(super) async fn settings(
         &content,
         &caps,
     )))
+}
+
+fn tabbed(
+    prefix: &str,
+    system: String,
+    company: String,
+    system_count: usize,
+    company_count: usize,
+) -> String {
+    format!(
+        "<div class=\"ann-tabs-wrap\">\
+         <input class=\"ann-radio ann-radio-system\" type=\"radio\" name=\"{prefix}-tab\" id=\"{prefix}-tab-system\" checked>\
+         <input class=\"ann-radio ann-radio-company\" type=\"radio\" name=\"{prefix}-tab\" id=\"{prefix}-tab-company\">\
+         <div class=\"ann-tabs\" role=\"tablist\">\
+           <label class=\"ann-tab ann-label-system\" for=\"{prefix}-tab-system\">系统公告 <span class=\"ann-tab-count\">{system_count}</span></label>\
+           <label class=\"ann-tab ann-label-company\" for=\"{prefix}-tab-company\">公司公告 <span class=\"ann-tab-count\">{company_count}</span></label>\
+         </div>\
+         <div class=\"ann-pane ann-pane-system\">{system}</div>\
+         <div class=\"ann-pane ann-pane-company\">{company}</div>\
+         </div>"
+    )
 }
 
 fn brief(rows: &[Announcement], kind: &str) -> String {
