@@ -1208,6 +1208,245 @@ pub(super) async fn api_create_interface(
 }
 
 #[derive(Deserialize)]
+pub(super) struct ReviseInput {
+    name: Option<String>,
+    descriptor: Option<serde_json::Value>,
+}
+
+/// `POST /v1/interfaces/{id}/revisions`：对一张已启用页面提交改版草稿，走同一条送审链路。
+/// 版本号自动加一，`based_on` 指向当前在线版本；同一 slug 已有草稿或待审核时返回 409。
+pub(super) async fn api_revise_interface(
+    State(pool): State<PgPool>,
+    Path(page): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<ReviseInput>,
+) -> Response {
+    use axum::Json;
+    use serde_json::json;
+    let error = |status, detail| private((status, Json(json!({"error": detail}))));
+    let Some(token) = page_api_token(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail": "需要会话令牌"})),
+        ));
+    };
+    if !canonical_uuid(&page) {
+        return error(StatusCode::NOT_FOUND, "页面不存在");
+    }
+    let access_sql = format!(
+        "{API_MEMBER}{GRANT_CONTEXT} SELECT m.member_id::text, m.display_name, m.app_id::text, m.app_name,
+            EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read' GROUP BY resource HAVING NOT bool_or(effect='deny')),
+            EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit' GROUP BY resource HAVING NOT bool_or(effect='deny')),
+            (m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id AND g.member_id=m.member_id
+                AND g.revoked_at IS NULL AND g.valid_until>now() AND 'interfaces:draft'=ANY(g.scopes)))
+         FROM member m"
+    );
+    type Access = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        bool,
+        bool,
+        bool,
+    );
+    let access = match sqlx::query_as::<_, Access>(&access_sql)
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return error(StatusCode::UNAUTHORIZED, "票无效或已失效"),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let (member, display, app_id, app_name, can_read, can_submit, app_allowed) = access;
+    if !can_read || !can_submit {
+        return error(StatusCode::FORBIDDEN, "改版需要 workforce.reports 读写权限");
+    }
+    if !app_allowed {
+        return error(
+            StatusCode::FORBIDDEN,
+            "该接入方未获授权「新建草稿页面并送审」",
+        );
+    }
+    let target = match sqlx::query_as::<_, (String, String, String, String, Option<String>, String)>(
+        "SELECT org_unit_id::text, slug, name, status, position_id::text, descriptor::text FROM oams.interfaces WHERE interface_id=$1::text::uuid",
+    )
+    .bind(&page)
+    .fetch_optional(&pool)
+    .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "页面不存在"),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let (org, slug, current_name, status, position, current_descriptor) = target;
+    if status != "active" {
+        let word = match status.as_str() {
+            "draft" => "草稿",
+            "pending" => "待审核",
+            "archived" => "已归档",
+            other => other,
+        };
+        return error(
+            StatusCode::CONFLICT,
+            &format!("只有已启用的页面可以改版，当前状态为 {word}"),
+        );
+    }
+    let Some(descriptor) = input.descriptor else {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "descriptor 要是一个 JSON 对象",
+        );
+    };
+    if !descriptor.is_object() {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "descriptor 要是一个 JSON 对象",
+        );
+    }
+    let inside = match sqlx::query_as::<_, (bool,)>(
+        &format!("{API_MEMBER}{GRANT_CONTEXT} SELECT $2::text::uuid IN (SELECT org_unit_id FROM department_scope) OR EXISTS (SELECT 1 FROM company_admin)"),
+    )
+    .bind(digest(token))
+    .bind(&org)
+    .fetch_optional(&pool)
+    .await
+    {
+        Ok(Some(row)) => row.0,
+        Ok(None) => return error(StatusCode::UNAUTHORIZED, "票无效或已失效"),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    if !inside {
+        return error(StatusCode::FORBIDDEN, "不在该部门范围内");
+    }
+    let (departments, positions, pages) = match sqlx::query_as::<_, (Vec<String>, Vec<String>, Vec<String>)>(
+        "SELECT ARRAY(SELECT org_code FROM oams.org_units WHERE status='active'),
+                ARRAY(SELECT position_code FROM oams.positions WHERE status='active'),
+                ARRAY(SELECT slug FROM oams.interfaces WHERE status='active' AND org_unit_id=$1::text::uuid AND slug<>$2)",
+    )
+    .bind(&org)
+    .bind(&slug)
+    .fetch_one(&pool)
+    .await
+    {
+        Ok(row) => row,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let departments = departments.iter().map(String::as_str).collect();
+    let positions = positions.iter().map(String::as_str).collect();
+    let pages = pages.iter().map(String::as_str).collect();
+    let problems = oams_descriptor::check_structure_with_context(
+        &descriptor,
+        oams_descriptor::ValidationContext {
+            departments: Some(&departments),
+            positions: Some(&positions),
+            pages: Some(&pages),
+            ..Default::default()
+        },
+    );
+    if !problems.is_empty() {
+        return private((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error": "描述符没通过校验", "problems": problems})),
+        ));
+    }
+    let open = sqlx::query_as::<_, (String,)>(
+        "SELECT interface_id::text FROM oams.interfaces WHERE org_unit_id=$1::text::uuid AND slug=$2 AND status IN ('draft','pending') ORDER BY version_no DESC LIMIT 1",
+    )
+    .bind(&org)
+    .bind(&slug)
+    .fetch_optional(&pool)
+    .await;
+    match open {
+        Ok(Some(row)) => {
+            return private((
+                StatusCode::CONFLICT,
+                Json(json!({"error": "该页面已有一版在修改或待审核", "interface_id": row.0})),
+            ));
+        }
+        Ok(None) => {}
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+    let name = input
+        .name
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(current_name);
+    let created: Result<(String, i32), sqlx::Error> = sqlx::query_as(
+        "INSERT INTO oams.interfaces
+             (org_unit_id, slug, name, status, visibility, schema_version, descriptor,
+              position_id, version_no, based_on, created_by, updated_by)
+         VALUES ($1::text::uuid, $2, $3, 'draft', 'department', $4, $5::text::jsonb,
+                 $6::text::uuid,
+                 (SELECT COALESCE(max(version_no),0)+1 FROM oams.interfaces WHERE org_unit_id=$1::text::uuid AND slug=$2),
+                 $7::text::uuid, $8::text::uuid, $8::text::uuid)
+         RETURNING interface_id::text, version_no",
+    )
+    .bind(&org)
+    .bind(&slug)
+    .bind(&name)
+    .bind(
+        descriptor
+            .get("schema_version")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("0.1"),
+    )
+    .bind(descriptor.to_string())
+    .bind(position.as_deref())
+    .bind(&page)
+    .bind(&member)
+    .fetch_one(&pool)
+    .await;
+    let _ = current_descriptor;
+    let (interface_id, version) = match created {
+        Ok((interface_id, version)) => (interface_id, version),
+        Err(error) => {
+            eprintln!("Rust interface revision failed: {error}");
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    let reason = format!(
+        "通过 {} 代表 {} 提交了改版草稿「{name}」",
+        app_name.unwrap_or_else(|| "接入方".to_owned()),
+        display
+    );
+    if let Err(error) = sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+             (actor_member_id, event_type, subject_type, subject_id, reason, after_state, metadata)
+         VALUES ($1::text::uuid, 'interface.created', 'interface', $2::text::uuid, $3,
+                 jsonb_build_object('slug', $4, 'version_no', $5, 'based_on', $6::text, 'app_id', $7::text),
+                 jsonb_build_object('app_id', $7::text, 'slug', $4, 'based_on', $6::text))",
+    )
+    .bind(&member)
+    .bind(&interface_id)
+    .bind(&reason)
+    .bind(&slug)
+    .bind(version)
+    .bind(&page)
+    .bind(app_id.as_deref())
+    .execute(&pool)
+    .await
+    {
+        eprintln!("Rust interface revision audit failed: {error}");
+    }
+    private((
+        StatusCode::CREATED,
+        Json(json!({
+            "interface_id": interface_id,
+            "org_unit_id": org,
+            "slug": slug,
+            "name": name,
+            "status": "draft",
+            "version_no": version,
+            "based_on": page,
+            "url": format!("/departments/{org}/{interface_id}")
+        })),
+    ))
+}
+
+#[derive(Deserialize)]
 pub(super) struct ReviewSubmission {
     review_csrf: String,
 }
@@ -1815,33 +2054,38 @@ pub(super) async fn api_delete_interface(
         );
     }
     if !author {
-        return error(StatusCode::FORBIDDEN, "只能删除自己创建的草稿");
+        return error(StatusCode::FORBIDDEN, "只能删除自己创建的页面");
     }
     if !in_scope {
-        return error(StatusCode::FORBIDDEN, "没有删除该部门页面草稿的权限");
+        return error(StatusCode::FORBIDDEN, "没有删除该部门页面的权限");
     }
-    if status != "draft" {
+    if !matches!(status.as_str(), "draft" | "pending") {
         let current = match status.as_str() {
-            "pending" => "待审核",
             "active" => "已启用",
             "archived" => "已归档",
             other => other,
         };
-        let message = format!("只有草稿可以删除，当前状态为 {current}");
+        let message = format!("只有草稿或待审核的页面可以删除，当前状态为 {current}");
         return error(StatusCode::CONFLICT, &message);
     }
+    let from = status.clone();
+    let reason = if status == "pending" {
+        "通过 API 撤回了送审并删除了页面".to_owned()
+    } else {
+        "通过 API 删除了页面草稿".to_owned()
+    };
     let query = format!(
         "WITH archived AS (
              UPDATE oams.interfaces SET status='archived', updated_at=now()
-             WHERE interface_id=$1::text::uuid AND status='draft'
+             WHERE interface_id=$1::text::uuid AND status IN ('draft','pending')
                AND (created_by IS NULL OR created_by=$2::text::uuid)
              RETURNING interface_id, name, slug
          )
          INSERT INTO oams.workforce_audit_events
              (actor_member_id, event_type, subject_type, subject_id, reason, after_state, metadata)
          SELECT $2::text::uuid, 'interface.archived', 'interface', interface_id,
-                '通过 API 删除了页面草稿「' || name || '」',
-                jsonb_build_object('slug', slug, 'from', 'draft', 'to', 'archived'),
+                $4 || '「' || name || '」',
+                jsonb_build_object('slug', slug, 'from', $5, 'to', 'archived'),
                 jsonb_build_object('app_id', $3::text, 'slug', slug)
          FROM archived"
     );
@@ -1849,6 +2093,8 @@ pub(super) async fn api_delete_interface(
         .bind(&page)
         .bind(&member)
         .bind(app_id.as_deref())
+        .bind(&reason)
+        .bind(&from)
         .execute(&pool)
         .await
     {
@@ -1861,7 +2107,114 @@ pub(super) async fn api_delete_interface(
                 "status": "archived"
             })),
         )),
-        Ok(_) => error(StatusCode::CONFLICT, "草稿状态已变化，请刷新后再试"),
+        Ok(_) => error(StatusCode::CONFLICT, "页面状态已变化，请刷新后再试"),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+/// `POST /v1/interfaces/{id}/withdraw`：作者把待审核页面撤回成草稿，之后可改可删。
+pub(super) async fn api_withdraw_interface(
+    State(pool): State<PgPool>,
+    Path(page): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    use axum::Json;
+    use serde_json::json;
+    let error = |status, detail| private((status, Json(json!({"error": detail}))));
+    let Some(token) = page_api_token(&headers) else {
+        return private((
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+            Json(json!({"detail": "需要会话令牌"})),
+        ));
+    };
+    if !canonical_uuid(&page) {
+        return error(StatusCode::NOT_FOUND, "页面不存在");
+    }
+    let sql = format!(
+        "{API_MEMBER}{GRANT_CONTEXT}
+         SELECT m.member_id::text, m.app_id::text, i.name, i.slug, i.status,
+                (i.created_by IS NULL OR i.created_by = m.member_id),
+                EXISTS (SELECT 1 FROM report_writer),
+                (EXISTS (SELECT 1 FROM company_admin)
+                 OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope)),
+                (m.app_id IS NULL OR EXISTS (
+                    SELECT 1 FROM oams.app_authorizations g
+                    WHERE g.app_id = m.app_id AND g.member_id = m.member_id
+                      AND g.revoked_at IS NULL AND g.valid_until > now()
+                      AND 'interfaces:draft' = ANY(g.scopes)))
+           FROM member m JOIN oams.interfaces i ON i.interface_id = $2::text::uuid"
+    );
+    type Target = (
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        bool,
+        bool,
+    );
+    let row = match sqlx::query_as::<_, Target>(&sql)
+        .bind(digest(token))
+        .bind(&page)
+        .fetch_optional(&pool)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "页面不存在"),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let (member, app_id, name, slug, status, author, writer, in_scope, app_allowed) = row;
+    if !writer || !in_scope {
+        return error(StatusCode::FORBIDDEN, "没有撤回该部门页面的权限");
+    }
+    if !app_allowed {
+        return error(
+            StatusCode::FORBIDDEN,
+            "该接入方未获授权「新建草稿页面并送审」",
+        );
+    }
+    if !author {
+        return error(StatusCode::FORBIDDEN, "只能撤回自己提交的页面");
+    }
+    if status != "pending" {
+        return error(StatusCode::CONFLICT, "只有待审核的页面可以撤回");
+    }
+    let reason = format!("通过 API 撤回了页面「{name}」的送审");
+    let query = format!(
+        "WITH withdrawn AS (
+             UPDATE oams.interfaces SET status='draft', updated_at=now()
+             WHERE interface_id=$1::text::uuid AND status='pending'
+               AND (created_by IS NULL OR created_by=$2::text::uuid)
+             RETURNING interface_id, slug
+         )
+         INSERT INTO oams.workforce_audit_events
+             (actor_member_id, event_type, subject_type, subject_id, reason, after_state, metadata)
+         SELECT $2::text::uuid, 'interface.review_withdrawn', 'interface', interface_id, $3,
+                jsonb_build_object('from', 'pending', 'to', 'draft'),
+                jsonb_build_object('app_id', $4::text, 'slug', slug)
+         FROM withdrawn"
+    );
+    match sqlx::query(&query)
+        .bind(&page)
+        .bind(&member)
+        .bind(&reason)
+        .bind(app_id.as_deref())
+        .execute(&pool)
+        .await
+    {
+        Ok(result) if result.rows_affected() == 1 => private((
+            StatusCode::OK,
+            Json(json!({
+                "interface_id": page,
+                "slug": slug,
+                "name": name,
+                "status": "draft"
+            })),
+        )),
+        Ok(_) => error(StatusCode::CONFLICT, "页面状态已变化，请刷新后再试"),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
 }

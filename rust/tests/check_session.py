@@ -1163,11 +1163,11 @@ def verify(db, address, member, uploads):
     assert remove(target="not-a-uuid")[0] == 404
     assert remove(bearer=None, target=doomed_id)[0] == 401
     assert remove(bearer=outsider_token, target=doomed_id)[0] == 403
-    assert json.loads(remove(bearer=outsider_token, target=doomed_id)[2])["error"] == "只能删除自己创建的草稿"
+    assert json.loads(remove(bearer=outsider_token, target=doomed_id)[2])["error"] == "只能删除自己创建的页面"
     assert json.loads(remove(bearer=read_only_token, target=doomed_id)[2])["error"] == "删除草稿需要 workforce.reports 读写权限"
     active = remove(target=page_id)
     assert active[0] == 409, active[2].decode()
-    assert json.loads(active[2])["error"] == "只有草稿可以删除，当前状态为 已启用"
+    assert json.loads(active[2])["error"] == "只有草稿或待审核的页面可以删除，当前状态为 已启用"
     missing = remove(target=str(uuid.uuid4()))
     assert missing[0] == 404
     gone = remove(target=doomed_id)
@@ -1185,13 +1185,18 @@ def verify(db, address, member, uploads):
         {"slug": "api-delete", "from": "draft", "to": "archived"},
         {"app_id": str(submit_app), "slug": "api-delete"},
     )
-    assert json.loads(remove(target=doomed_id)[2])["error"] == "只有草稿可以删除，当前状态为 已归档"
+    assert json.loads(remove(target=doomed_id)[2])["error"] == "只有草稿或待审核的页面可以删除，当前状态为 已归档"
     second = json.loads(create({**base, "descriptor": {**descriptor, "name": "接口建页示例"}})[2])
     assert second["version_no"] == 2
     assert json.loads(submit(bearer=submit_token, target=second["interface_id"])[2])["status"] == "pending"
-    pending = remove(target=second["interface_id"])
-    assert pending[0] == 409, pending[2].decode()
-    assert json.loads(pending[2])["error"] == "只有草稿可以删除，当前状态为 待审核"
+    doomed_pending = json.loads(create({**base, "slug": "api-pending-del", "name": "待审撤回删除"})[2])
+    submit(bearer=submit_token, target=doomed_pending["interface_id"])
+    removed_pending = remove(target=doomed_pending["interface_id"])
+    assert removed_pending[0] == 200, removed_pending[2].decode()
+    assert json.loads(removed_pending[2])["status"] == "archived"
+    assert db.execute(
+        "SELECT status FROM oams.interfaces WHERE interface_id = %s", (doomed_pending["interface_id"],),
+    ).fetchone() == ("archived",)
     rejected = json.loads(review({"decision": "reject", "note": "字段口径不清", "reason_code": "DATA_RULE_VIOLATION"},
                                  target=second["interface_id"])[2])
     assert (rejected["saved"], rejected["status"], rejected["review_stage"]) == (None, "draft", "department")
@@ -1206,6 +1211,33 @@ def verify(db, address, member, uploads):
     review({"decision": "approve"}, target=third["interface_id"])
     archived = json.loads(submit(bearer=submit_token, target=page_id)[2])
     assert archived["error"] == "这一版已归档，不能送审。要改就改现在的版本。" and archived["current_interface_id"] == third["interface_id"]
+
+    def revise(target, body=None, bearer=submit_token):
+        return request(address, "POST", f"/v1/interfaces/{target}/revisions", bearer=bearer,
+                       payload=body or {"descriptor": descriptor, "name": "改版草稿"})
+    def withdraw(target, bearer=submit_token):
+        return request(address, "POST", f"/v1/interfaces/{target}/withdraw", bearer=bearer)
+
+    assert revise(page_id)[0] == 409
+    assert revise(str(uuid.uuid4()))[0] == 404
+    assert revise(third["interface_id"], bearer=outsider_token)[0] == 403
+    revision = revise(third["interface_id"])
+    assert revision[0] == 201, revision[2].decode()
+    revision_body = json.loads(revision[2])
+    assert (revision_body["status"], revision_body["version_no"], revision_body["based_on"]) == (
+        "draft", 4, third["interface_id"])
+    revision_id = revision_body["interface_id"]
+    assert json.loads(revise(revision_id)[2])["error"] == "只有已启用的页面可以改版，当前状态为 草稿"
+    assert withdraw(revision_id)[0] == 409
+    assert json.loads(submit(bearer=submit_token, target=revision_id)[2])["status"] == "pending"
+    withdrawn = withdraw(revision_id)
+    assert withdrawn[0] == 200, withdrawn[2].decode()
+    assert json.loads(withdrawn[2])["status"] == "draft"
+    assert json.loads(withdraw(revision_id)[2])["error"] == "只有待审核的页面可以撤回"
+    assert db.execute(
+        "SELECT status FROM oams.interfaces WHERE interface_id = %s", (revision_id,),
+    ).fetchone() == ("draft",)
+    assert remove(target=revision_id)[0] == 200
     db.execute("""UPDATE oams.interfaces SET descriptor = jsonb_set(descriptor, '{modules}',
                    (descriptor->'modules') || %s::jsonb) WHERE interface_id = %s""",
                (psycopg.types.json.Jsonb([{"key": "list", "type": "record_list",

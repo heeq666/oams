@@ -483,6 +483,14 @@ fn router(pool: PgPool) -> Router {
             get(pages::api_definition).delete(reviews::api_delete_interface),
         )
         .route(
+            "/v1/interfaces/{id}/revisions",
+            axum::routing::post(reviews::api_revise_interface),
+        )
+        .route(
+            "/v1/interfaces/{id}/withdraw",
+            axum::routing::post(reviews::api_withdraw_interface),
+        )
+        .route(
             "/v1/interfaces",
             axum::routing::post(reviews::api_create_interface),
         )

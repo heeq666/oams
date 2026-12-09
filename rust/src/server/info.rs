@@ -226,9 +226,11 @@ curl -sS {base}/v1/interfaces \\\n\
 所有 `/v1/*` 请求都带 `Authorization: Bearer <票>`，不要用 cookie 冒充网页登录（那会 403）。\n\n\
 ## 建页与删草稿\n\n\
 - 建草稿：`POST {base}/v1/interfaces`，需要 `interfaces:draft` 范围，以及成员本人的页面填报读写权限。\n\
-- 删草稿：`DELETE {base}/v1/interfaces/{{id}}`，只删**自己创建**的草稿，同样用 `interfaces:draft`。\n\
-- 删除是归档：成功返回 `200`，`status` 为 `archived`，审计仍可查；同一 `slug` 随后可以重新建草稿。\n\
-- 别人的草稿返回 `403`；页面不存在返回 `404`；已送审、已启用、已归档的页面返回 `409`，`error` 里写明当前状态。\n\n\
+- 改版：`POST {base}/v1/interfaces/{{id}}/revisions`，请求体传 `descriptor`（JSON 对象）和可选的 `name`。自动版本号 +1、`based_on` 指向当前在线版本，之后走同一套送审与审核；只能对已启用页面改版。\n\
+- 撤回送审：`POST {base}/v1/interfaces/{{id}}/withdraw`，把自己送审中的页面退回草稿，之后可改可删。\n\
+- 删草稿或待审核页：`DELETE {base}/v1/interfaces/{{id}}`，只处理自己创建的草稿和待审核页面，同样用 `interfaces:draft`。\n\
+- 删除是归档：成功返回 `200`，`status` 为 `archived`，审计仍可查；同一 `slug` 随后可以重新建草稿。待审核页面删除等于「撤回并删除」。\n\
+- 别人的页面返回 `403`；页面不存在返回 `404`；已启用、已归档的页面返回 `409`，`error` 里写明当前状态。\n\n\
 ## 错误码对照\n\n\
 | 状态 | 原文要点 | 含义 | 怎么办 |\n\
 | --- | --- | --- | --- |\n\
@@ -240,8 +242,10 @@ curl -sS {base}/v1/interfaces \\\n\
 | 403 | 授权被撤销或到期 | 范围不在了 | 重新连接并勾选范围 |\n\
 | 403 | 这张票没有被允许做这件事 | 打了管理面 | 请成员自己在工作台操作 |\n\
 | 404 | 页面不存在 | 编号写错，或页面已不存在 | 核对 `interface_id` |\n\
-| 403 | 只能删除自己创建的草稿 | 想删别人的草稿 | 让对方自己删 |\n\
-| 409 | 只有草稿可以删除 | 已送审、已启用或已归档 | 先撤回送审，或改用新版本 |\n\n\
+| 403 | 只能删除自己创建的页面 | 想动别人的页面 | 让对方自己操作 |\n\
+| 409 | 只有草稿或待审核的页面可以删除 | 已启用或已归档 | 启用页请提交改版；已归档不用再删 |\n\
+| 409 | 只有已启用的页面可以改版 | 拿草稿或待审核页去改版 | 先送审并通过，或直接改当前草稿 |\n\
+| 409 | 只有待审核的页面可以撤回 | 页面不在待审核状态 | 刷新后确认当前状态 |\n\n\
 ## 断开\n\n\
 成员在「连接 AI → 我的授权」点断开；断开后票立即失效，正在跑的任务会拿到 401。\
 应用侧不要重试或换接口绕过，回到第 1 步请成员重新授权。\n\n\
@@ -284,12 +288,25 @@ pub(super) async fn guide_json(headers: HeaderMap) -> Response {
             "exchange_token": {"method": "POST", "path": "/api/apps/token"},
             "me": {"method": "GET", "path": "/v1/me"},
             "create_interface": {"method": "POST", "path": "/v1/interfaces", "scope": "interfaces:draft"},
+            "revise_interface": {
+                "method": "POST",
+                "path": "/v1/interfaces/{id}/revisions",
+                "scope": "interfaces:draft",
+                "body": {"descriptor": "JSON", "name": "optional"},
+                "rule": "只对已启用页面改版；版本号自动 +1，based_on 指向当前版本，走同一审核"
+            },
+            "withdraw_interface": {
+                "method": "POST",
+                "path": "/v1/interfaces/{id}/withdraw",
+                "scope": "interfaces:draft",
+                "rule": "仅作者；待审核退回草稿"
+            },
             "delete_interface": {
                 "method": "DELETE",
                 "path": "/v1/interfaces/{id}",
                 "scope": "interfaces:draft",
-                "rule": "只删自己创建的草稿；删除是归档，审计保留",
-                "statuses": {"200": "archived", "403": "不是自己的草稿或没有范围", "404": "页面不存在", "409": "不是草稿，error 里带当前状态"}
+                "rule": "只删自己创建的草稿或待审核页面；删除是归档，待审核删除等于撤回并删除，审计保留",
+                "statuses": {"200": "archived", "403": "不是自己的页面或没有范围", "404": "页面不存在", "409": "不是草稿或待审核，error 里带当前状态"}
             }
         },
         "notes": [

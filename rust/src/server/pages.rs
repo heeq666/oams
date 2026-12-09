@@ -4690,6 +4690,7 @@ pub(super) fn render_review_modules(descriptor: &Value, path: &str, tab: &str) -
                 })
                 .filter(|label| !label.is_empty())
                 .unwrap_or(key);
+            let label = format!("{label}（示例）");
             let unit = binding["unit"].as_str().unwrap_or_default().trim();
             Some(PageMetric(
                 key.to_owned(),
