@@ -27,6 +27,7 @@ const UPDATE_PURPOSE: &[u8] = b"oams:system-update:v1";
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
         .route("/system/update", get(page).post(start_update))
+        .route("/system/update/panel", get(panel))
         .route("/api/version", get(api_version))
 }
 
@@ -240,6 +241,64 @@ async fn page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
         &content,
         &caps,
     )))
+}
+
+/// `GET /system/update/panel`：底栏「发现新版本」弹窗的内容，不整页跳转。
+async fn panel(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private((StatusCode::UNAUTHORIZED, "请先登录"));
+    };
+    let caps = shell::caps(&pool, token).await;
+    if !caps.company {
+        return private((StatusCode::FORBIDDEN, "只有公司管理员能执行更新"));
+    }
+    let close = "<button type=\"button\" class=\"update-panel-close\" data-update-close aria-label=\"关闭\">×</button>";
+    let body = match release::latest(false).await {
+        Ok(Some(manifest)) if release::newer(&manifest.version, release::VERSION) => {
+            let notes = if manifest.notes.trim().is_empty() {
+                "<p class=\"update-notes\">更新源没有附变更说明。</p>".to_owned()
+            } else {
+                manifest
+                    .notes
+                    .split("\n\n")
+                    .map(|paragraph| {
+                        format!(
+                            "<p class=\"update-notes\">{}</p>",
+                            escape_text(paragraph).replace('\n', "<br>")
+                        )
+                    })
+                    .collect::<String>()
+            };
+            let action = if release::managed() {
+                format!(
+                    "<form method=\"post\" action=\"/system/update\" data-update-form><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">更新到 {} 并重启</button><p class=\"update-hint\">下载并校验完成后自动重启，页面会自己刷新。</p></form>",
+                    csrf(token, UPDATE_PURPOSE),
+                    escape_text(&manifest.version)
+                )
+            } else {
+                "<p class=\"update-hint\">这个部署不是受管布局，请按文档手动更新。</p>".to_owned()
+            };
+            format!(
+                "<div class=\"update-panel\" data-to=\"{}\"><div class=\"update-panel-head\"><h2>{} → {}</h2>{close}</div>{}<p class=\"update-progress\" data-update-progress hidden></p>{action}</div>",
+                escape_text(&manifest.version),
+                escape_text(release::VERSION),
+                escape_text(&manifest.version),
+                notes
+            )
+        }
+        Ok(Some(_)) => format!(
+            "<div class=\"update-panel\"><div class=\"update-panel-head\"><h2>已是最新版本 {}</h2>{close}</div></div>",
+            escape_text(release::VERSION)
+        ),
+        Ok(None) => format!(
+            "<div class=\"update-panel\"><div class=\"update-panel-head\"><h2>没有配置更新源</h2>{close}</div><p class=\"update-hint\">这个部署配置更新源之后才能在这里检查新版本。</p></div>"
+        ),
+        Err(message) => format!(
+            "<div class=\"update-panel\"><div class=\"update-panel-head\"><h2>更新源打不开</h2>{close}</div><p class=\"update-hint\">{}</p></div>",
+            escape_text(&message)
+        ),
+    };
+    private(Html(body))
 }
 
 async fn start_update(

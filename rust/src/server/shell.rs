@@ -481,7 +481,7 @@ fn statusbar(
         ""
     };
     format!(
-        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><span class=\"statusbar-slot\" id=\"update-slot\"></span><button type=\"button\" class=\"statusbar-roster{announce_on}\" id=\"announce-entry\" title=\"更新公告\" aria-label=\"更新公告\" aria-haspopup=\"dialog\" aria-controls=\"announce-panel\" aria-expanded=\"false\"><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9\"></path><path d=\"M13.73 21a2 2 0 0 1-3.46 0\"></path></svg><span class=\"label\">公告</span><span class=\"statusbar-dot\" id=\"announce-dot\" hidden></span></button><a class=\"statusbar-roster{roster_on}\" id=\"roster-entry\" href=\"/roster\" title=\"花名册\" aria-label=\"花名册\"{roster_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg><span class=\"label\">花名册</span></a></div></div><div class=\"wh-popover announce-panel\" id=\"announce-panel\" role=\"dialog\" aria-label=\"更新公告\" hidden></div>"
+        "<div class=\"statusbar\" id=\"statusbar\">{start}<div class=\"statusbar-tabs\" id=\"statusbar-tabs\" aria-label=\"本栏目的页面\">{tab_links}</div>{tail}<div class=\"statusbar-right\"><span class=\"statusbar-slot\" id=\"update-slot\"></span><button type=\"button\" class=\"statusbar-roster{announce_on}\" id=\"announce-entry\" title=\"更新公告\" aria-label=\"更新公告\" aria-haspopup=\"dialog\" aria-controls=\"announce-panel\" aria-expanded=\"false\"><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9\"></path><path d=\"M13.73 21a2 2 0 0 1-3.46 0\"></path></svg><span class=\"label\">公告</span><span class=\"statusbar-dot\" id=\"announce-dot\" hidden></span></button><a class=\"statusbar-roster{roster_on}\" id=\"roster-entry\" href=\"/roster\" title=\"花名册\" aria-label=\"花名册\"{roster_current}><svg class=\"roster-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 13a3 3 0 1 0-6 0\"></path><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20\"></path></svg><span class=\"label\">花名册</span></a></div></div><div class=\"wh-popover announce-panel\" id=\"announce-panel\" role=\"dialog\" aria-label=\"更新公告\" hidden></div><dialog class=\"update-dialog\" id=\"update-dialog\" aria-label=\"版本更新\"><div id=\"update-dialog-body\"></div></dialog>"
     )
 }
 
@@ -855,13 +855,20 @@ const VERSION_SCRIPT: &str = r#"<script>
     if (!slot) return;
     slot.textContent = '';
     if (!view.latest || !view.update_available) return;
-    var link = document.createElement('a');
-    link.className = 'update-chip';
-    link.href = '/system/update';
-    link.textContent = view.can_update
+    var chip;
+    if (view.can_update) {
+      chip = document.createElement('button');
+      chip.type = 'button';
+      chip.setAttribute('aria-haspopup', 'dialog');
+    } else {
+      chip = document.createElement('a');
+      chip.href = '/system/update';
+    }
+    chip.className = 'update-chip';
+    chip.textContent = view.can_update
       ? '发现新版本 ' + view.version + ' → ' + view.latest.version
       : '新版本 ' + view.latest.version;
-    slot.appendChild(link);
+    slot.appendChild(chip);
   }
   function poll() {
     fetch('/api/version', { cache: 'no-store', headers: { Accept: 'application/json' } })
@@ -923,6 +930,84 @@ const ANNOUNCE_SCRIPT: &str = r#"<script>
 })();
 </script>"#;
 
+/// 底栏「发现新版本」弹窗：读一次版本信息，点更新后原地轮询，新版本起来自动刷新。
+const UPDATE_SCRIPT: &str = r#"<script>
+(function () {
+  var dialog = document.getElementById('update-dialog');
+  var body = document.getElementById('update-dialog-body');
+  var slot = document.getElementById('update-slot');
+  if (!dialog || !body || !slot || !dialog.showModal) return;
+  var loaded = false;
+  var polling = null;
+  function close() { if (dialog.open) dialog.close(); }
+  function stopPolling() { if (polling) { clearInterval(polling); polling = null; } }
+  function open() {
+    if (!dialog.open) dialog.showModal();
+    if (loaded) return;
+    loaded = true;
+    body.innerHTML = '<p class="update-hint">正在读取版本信息…</p>';
+    fetch('/system/update/panel', { headers: { Accept: 'text/html' } })
+      .then(function (response) {
+        return response.text().then(function (text) {
+          if (!response.ok) throw new Error(text || 'bad');
+          return text;
+        });
+      })
+      .then(function (html) { body.innerHTML = html; wire(); })
+      .catch(function () {
+        loaded = false;
+        body.innerHTML = '<p class="update-hint">版本信息加载失败，刷新后再试。</p>';
+      });
+  }
+  function wire() {
+    var form = body.querySelector('[data-update-form]');
+    if (!form) return;
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var button = form.querySelector('button[type="submit"]');
+      var progress = body.querySelector('[data-update-progress]');
+      if (button) { button.disabled = true; button.textContent = '正在更新…'; }
+      if (progress) { progress.hidden = false; progress.textContent = '正在下载并校验新版本…'; }
+      fetch('/system/update', {
+        method: 'POST',
+        body: new URLSearchParams(new FormData(form)),
+        headers: { Accept: 'text/html' }
+      }).catch(function () {});
+      startPolling();
+    });
+  }
+  function startPolling() {
+    if (polling) return;
+    var panel = body.querySelector('.update-panel');
+    var target = panel ? panel.getAttribute('data-to') : '';
+    polling = setInterval(function () {
+      fetch('/api/version', { cache: 'no-store' })
+        .then(function (response) { return response.json(); })
+        .then(function (view) {
+          var progress = body.querySelector('[data-update-progress]');
+          if (progress && view.rolling && view.rolling.message) progress.textContent = view.rolling.message;
+          if ((target && view.version === target) ||
+              (view.rolling && view.rolling.status === 'failed')) {
+            stopPolling();
+            location.reload();
+          }
+        })
+        .catch(function () {});
+    }, 2000);
+  }
+  slot.addEventListener('click', function (event) {
+    var chip = event.target.closest ? event.target.closest('.update-chip') : null;
+    if (!chip || chip.tagName !== 'BUTTON') return;
+    event.preventDefault();
+    open();
+  });
+  dialog.addEventListener('click', function (event) {
+    if (event.target === dialog || event.target.closest('[data-update-close]')) close();
+  });
+  dialog.addEventListener('close', stopPolling);
+})();
+</script>"#;
+
 /// 登录页：不带顶栏与底栏，居中的一张卡（与 Python 的 login.html 同一套标记）。
 pub fn auth_page(content: &str) -> String {
     auth_page_titled("登录", content)
@@ -931,7 +1016,7 @@ pub fn auth_page(content: &str) -> String {
 /// 和登录页同一套外壳，只换浏览器标题（初始化页用）。
 pub fn auth_page_titled(title: &str, content: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=26\"></head><body class=\"auth\">{content}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=27\"></head><body class=\"auth\">{content}</body></html>"
     )
 }
 
@@ -975,7 +1060,7 @@ pub fn page_at(
         " data-rail-dockable=\"1\""
     };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=26\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=27\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps),
         start_panel(rails),
@@ -984,7 +1069,8 @@ pub fn page_at(
         account_menu(caps),
         SHELL_SCRIPT,
         VERSION_SCRIPT,
-        ANNOUNCE_SCRIPT
+        ANNOUNCE_SCRIPT,
+        UPDATE_SCRIPT
     )
 }
 

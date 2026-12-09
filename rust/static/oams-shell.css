@@ -1534,3 +1534,19 @@ button.statusbar-roster { background: none; border: 0; cursor: pointer; font-fam
   .members-table .member-row:has(.member-open:checked) + .member-panel { display: block; }
   .members-table .member-panel > td { display: block; width: 100%; }
 }
+
+/* ---- 底栏「发现新版本」弹窗（2026-12-09） ------------------------------ */
+button.update-chip { border: 0; font-family: inherit; cursor: pointer; }
+.update-dialog { border: 1px solid var(--line); border-radius: var(--r-card); padding: 0;
+                 background: var(--card); color: var(--ink);
+                 width: min(520px, calc(100vw - 32px)); }
+.update-dialog::backdrop { background: rgba(0, 0, 0, .28); }
+#update-dialog-body { padding: 18px 18px 16px; }
+.update-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.update-panel-head h2 { margin: 0; font-size: 16px; }
+.update-panel-close { border: 0; background: transparent; color: var(--muted); font-size: 22px;
+                      line-height: 1; padding: 0 2px; cursor: pointer; }
+.update-notes { color: var(--muted); font-size: 13px; line-height: 1.55; margin: 10px 0; }
+.update-panel form { display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+                     margin-top: 12px; }
+.update-hint, .update-progress { font-size: 12px; color: var(--muted); margin: 0; }
