@@ -113,7 +113,8 @@
 ## 记录修改与跨部门指标（v0.2）
 
 - `entry_edit.fields` 可选，列出允许行内修改的字段 key。**省略时默认开放所有可写字段**（状态、`display_only`、文件类字段除外），保存必须填修改原因，写审计并把记录版本号 +1；显式写了就以清单为准。
-- `metrics` 的 `emit` 取部门前缀键，例如财务部页面声明 `dept.FIN.count`；别的页面用 `{"mode":"display","metric_key":"dept.FIN.count"}` 引用，渲染时按调用方权限从来源页实时计算，无权看时显示「—」。
+- `record_table` 模块把「填报」和「展示」合成一块：表格列出已有记录，最后一列可展开修改，表格下方「＋ 新增一条」直接补记录。页面若另有 `table`、`progress_row` 等填报模块，新增控件会并入外层表单，不会表单套表单。
+- `metrics` 的 `emit` 取部门前缀键，例如财务部页面声明 `dept.FIN.count`；别的页面用 `{"mode":"display","metric_key":"dept.FIN.count"}` 引用，渲染时按调用方权限从来源页实时计算，无权看时显示「—」；有指标但没有记录时显示「暂无记录」。
 
 ## status_map
 

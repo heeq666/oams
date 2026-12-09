@@ -428,7 +428,7 @@ pub(super) async fn thumb(
         super::pages::render_review_modules(&definition, &format!("/reviews/{page}/preview"), "");
     private(Html(format!(
         "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{} · 预览</title>\
-         <link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=12\">\
+         <link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\">\
          <link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=26\">\
          <body class=\"review-thumb-body\"><main class=\"review-thumb-canvas\">\
          <p class=\"sub\">第 {version} 版 · 页面预览</p>{modules}</main></body></html>",

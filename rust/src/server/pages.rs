@@ -2773,7 +2773,7 @@ fn find_node(descriptor: &Value, key: &str) -> Option<Value> {
         if candidate.get("key").and_then(Value::as_str) == Some(key)
             && matches!(
                 candidate.get("type").and_then(Value::as_str),
-                Some("external_lookup") | Some("record_list")
+                Some("external_lookup") | Some("record_list") | Some("record_table")
             )
         {
             return Some(candidate);
@@ -2786,7 +2786,7 @@ fn find_node(descriptor: &Value, key: &str) -> Option<Value> {
 }
 
 fn find_record_list(descriptor: &Value) -> Option<Value> {
-    find_module(descriptor, "record_list")
+    find_module(descriptor, "record_list").or_else(|| find_module(descriptor, "record_table"))
 }
 
 fn find_module(descriptor: &Value, kind: &str) -> Option<Value> {
@@ -3732,7 +3732,12 @@ async fn resolve_display_metrics(
                 .fetch_optional(pool)
                 .await
         else {
-            metrics.push(PageMetric(key, fallback_label, String::new(), None));
+            metrics.push(PageMetric(
+                key,
+                fallback_label,
+                String::new(),
+                Some("—".to_owned()),
+            ));
             continue;
         };
         let source: Value = serde_json::from_str(&source_descriptor).unwrap_or(Value::Null);
@@ -3744,7 +3749,12 @@ async fn resolve_display_metrics(
                 binding["mode"] == "emit" && binding["metric_key"].as_str() == Some(key.as_str())
             })
         else {
-            metrics.push(PageMetric(key, fallback_label, String::new(), None));
+            metrics.push(PageMetric(
+                key,
+                fallback_label,
+                String::new(),
+                Some("—".to_owned()),
+            ));
             continue;
         };
         let field_key = binding["from_field"].as_str().unwrap_or_default();
@@ -3834,13 +3844,13 @@ fn render_metrics(metrics: &[PageMetric]) -> String {
             format!(" {}", escape_text(unit))
         };
         let value = match value.as_deref() {
-            Some(raw) => format_metric_value(metric_key, raw),
-            None => "—".to_owned(),
+            Some(raw) => escape_text(&format!("{}{suffix}", format_metric_value(metric_key, raw))),
+            None => "<span class=\"wh-num-empty\">暂无记录</span>".to_owned(),
         };
         html.push_str(&format!(
             "<dt>{}</dt><dd>{}</dd>",
             escape_text(label),
-            escape_text(&format!("{value}{suffix}"))
+            value
         ));
     }
     html.push_str("</dl></section>");
@@ -4278,7 +4288,11 @@ fn render_modules(
             "record_list" if context.records.is_some() => {
                 render_record_list(context.records.as_ref().unwrap(), params, context)
             }
+            "record_table" if context.records.is_some() => {
+                render_record_table(context.records.as_ref().unwrap(), params, context)
+            }
             "record_list" if context.sample => render_empty_record_list(params),
+            "record_table" if context.sample => render_empty_record_table(params),
             "board" if context.board.is_some() => {
                 render_board(params, context.board.as_ref().unwrap(), context)
             }
@@ -6545,6 +6559,132 @@ fn render_empty_record_list(params: &Value) -> String {
     )
 }
 
+fn render_empty_record_table(params: &Value) -> String {
+    let title = params["title"]
+        .as_str()
+        .filter(|title| !title.is_empty())
+        .map(|title| format!("<h4 class=\"wh-module-title\">{}</h4>", escape_text(title)))
+        .unwrap_or_default();
+    format!(
+        "<section class=\"wh-m wh-display wh-record-table\" data-type=\"record_table\">{title}<p class=\"wh-empty\">这一页还没有记录，填第一条后会出现在这张表里。</p></section>"
+    )
+}
+
+/// 可编辑记录表格：一张表里既看记录、又能改，还能直接补一条。
+/// 表格行是记录，最后一列是行内修改；行下面是新增表单。页面如果已有别的填报模块
+/// （外层已经是 form），新增控件就并入外层表单，避免表单套表单。
+fn render_record_table(data: &RecordData, params: &Value, context: &RenderContext<'_>) -> String {
+    let title = params["title"]
+        .as_str()
+        .filter(|title| !title.is_empty())
+        .map(|title| format!("<h4 class=\"wh-module-title\">{}</h4>", escape_text(title)))
+        .unwrap_or_default();
+    let mut html = format!(
+        "<section class=\"wh-m wh-display wh-record-table\" data-type=\"record_table\">{title}"
+    );
+    if data.rows.is_empty() {
+        html.push_str("<p class=\"wh-empty\">这一页还没有记录，填第一条后会出现在这张表里。</p>");
+    } else {
+        let first = data.rows.first();
+        let headers = first
+            .map(|row| {
+                row.values
+                    .iter()
+                    .filter(|(key, _, _)| key != &row.title_key)
+                    .map(|(_, label, _)| escape_text(label))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        html.push_str("<div class=\"wh-table-controls\"><table class=\"wh-table wh-record-table-grid\"><thead><tr><th>标题</th>");
+        for label in &headers {
+            html.push_str(&format!("<th>{label}</th>"));
+        }
+        html.push_str("<th>修改</th></tr></thead><tbody>");
+        for row in &data.rows {
+            html.push_str("<tr>");
+            html.push_str(&format!(
+                "<td data-label=\"标题\"><a class=\"wh-record-link\" href=\"{}\">{}</a></td>",
+                escape_text(&record_href(context, &row.entry_id)),
+                escape_text(if row.title.is_empty() {
+                    "—"
+                } else {
+                    &row.title
+                })
+            ));
+            for (key, label, text) in &row.values {
+                if key == &row.title_key {
+                    continue;
+                }
+                html.push_str(&format!(
+                    "<td data-label=\"{}\">{}</td>",
+                    escape_text(label),
+                    escape_text(if text.is_empty() { "—" } else { text })
+                ));
+            }
+            html.push_str(&format!(
+                "<td data-label=\"修改\">{}</td></tr>",
+                row_edit_form(context, row, data)
+            ));
+        }
+        html.push_str("</tbody></table></div>");
+    }
+    html.push_str(&record_add_form(context));
+    html.push_str("</section>");
+    html
+}
+
+/// 表格底部的新增表单：只收还没被别的模块画过的可写字段。
+fn record_add_form(context: &RenderContext<'_>) -> String {
+    if !context.can_write {
+        return String::new();
+    }
+    let Some(descriptor) = context.descriptor else {
+        return String::new();
+    };
+    let Some(fields) = descriptor["fields"].as_array() else {
+        return String::new();
+    };
+    let pending: Vec<Value> = {
+        let seen = context.seen.borrow();
+        fields
+            .iter()
+            .filter(|field| {
+                let key = field["key"].as_str().unwrap_or_default();
+                !key.is_empty()
+                    && !seen.contains(key)
+                    && !matches!(
+                        field["map_to"].as_str().unwrap_or(""),
+                        "status" | "display_only" | "sample_status" | "approval_status"
+                    )
+                    && field["type"].as_str() != Some("file")
+            })
+            .cloned()
+            .collect()
+    };
+    if pending.is_empty() {
+        return String::new();
+    }
+    let mut inputs = String::new();
+    for field in &pending {
+        let Some(key) = field["key"].as_str() else {
+            continue;
+        };
+        let textarea = matches!(field["map_to"].as_str(), Some("note" | "blocked_reason"));
+        inputs.push_str(&field_input(context, field, key, textarea, ""));
+    }
+    if context.form_active {
+        format!(
+            "<details class=\"wh-record-add\"><summary>＋ 新增一条</summary><div class=\"wh-record-add-fields\">{inputs}</div><p class=\"wh-table-hint\">填好后用页尾的「提交」按钮保存。</p></details>"
+        )
+    } else {
+        format!(
+            "<details class=\"wh-record-add\"><summary>＋ 新增一条</summary><form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"wh-record-add-fields\">{inputs}</div><button class=\"wh-btn-sm\" type=\"submit\">保存这条</button></form></details>",
+            path = escape_text(context.path),
+            csrf = escape_text(&csrf(context.token, b"oams:interface-form:v1")),
+        )
+    }
+}
+
 /// 审批预览用的看板：按声明算出列，卡片为空——看的是「这一页长什么样」。
 fn sample_board(descriptor: &Value, params: &Value) -> BoardData {
     let mut columns = Vec::new();
@@ -7232,7 +7372,7 @@ fn render_table_input(params: &Value, context: &RenderContext<'_>) -> String {
             escape_text(title)
         ));
     }
-    html.push_str("<table class=\"wh-table\"><thead><tr>");
+    html.push_str("<div class=\"wh-table-controls\"><table class=\"wh-table\"><thead><tr>");
     for column in &columns {
         html.push_str(&format!("<th>{}</th>", escape_text(&field_label(column))));
     }
@@ -7255,7 +7395,7 @@ fn render_table_input(params: &Value, context: &RenderContext<'_>) -> String {
         }
         html.push_str("</tr>");
     }
-    html.push_str("</tbody></table></section>");
+    html.push_str("</tbody></table></div></section>");
     html
 }
 
@@ -8912,15 +9052,36 @@ fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext
 #[cfg(test)]
 mod tests {
     use super::{
-        BoardColumn, BoardData, DetailState, FieldChoices, NoticeEntry, RenderContext,
+        BoardColumn, BoardData, DetailState, FieldChoices, NoticeEntry, PageMetric, RenderContext,
         board_column_name, civil_days, decimal_cents, editable_field_keys, embed_problem,
         money_text, notice_matches, progress_count, render_board, render_embed,
-        render_evidence_gallery, render_image_block, render_modules, render_notice,
+        render_evidence_gallery, render_image_block, render_metrics, render_modules, render_notice,
         render_rank_list, render_sub_list, render_table_module, render_timeline, safe_image_url,
         safe_url, status_rows,
     };
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[test]
+    fn metrics_without_rows_say_no_records_not_a_dash() {
+        let metrics = vec![
+            PageMetric(
+                "dept.FIN.amount".to_owned(),
+                "金额".to_owned(),
+                "元".to_owned(),
+                None,
+            ),
+            PageMetric(
+                "dept.FIN.count".to_owned(),
+                "数量".to_owned(),
+                "条".to_owned(),
+                Some("0".to_owned()),
+            ),
+        ];
+        let html = render_metrics(&metrics);
+        assert!(html.contains("暂无记录"), "{html}");
+        assert!(html.contains("<dt>数量</dt><dd>0 条</dd>"), "{html}");
+    }
 
     #[test]
     fn editable_keys_default_to_writable_fields_when_page_declares_none() {

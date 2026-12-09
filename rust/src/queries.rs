@@ -97,7 +97,7 @@ fn check_references(
         let path = module_path(prefix, node, index);
         if matches!(
             node.get("type").and_then(Value::as_str),
-            Some("record_list" | "board")
+            Some("record_list" | "record_table" | "board")
         ) && let Some(key) = node
             .get("params")
             .and_then(|params| params.get("query_key"))

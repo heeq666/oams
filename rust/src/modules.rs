@@ -485,7 +485,7 @@ fn check_record_modules(
         if kind == "record_detail" {
             details += 1;
         }
-        if matches!(kind, "record_list" | "record_detail") {
+        if matches!(kind, "record_list" | "record_table" | "record_detail") {
             for name in ["fields", "filter"] {
                 let Some(value) = node
                     .get("params")
