@@ -1448,103 +1448,46 @@ pub(super) async fn members_list(
         };
         content.push_str(&format!("<div class=\"flash error\">{message}</div>"));
     }
+    // 成员操作全部收进表格每一行：不再为「安排任职／设密码／发令牌／改状态／结束任职」
+    // 各摆一张卡、各放一个成员下拉。面板按行展开，成员由行决定。
+    let mut position_options = String::new();
+    let mut assignments: Vec<(String, String, String, String, String)> = Vec::new();
+    let mut form_token = String::new();
     if can_manage {
         content.push_str(&format!(
-            "<form method=\"post\" action=\"/admin/members\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建成员</h2><label>账号<input name=\"username\" maxlength=\"40\" autocomplete=\"off\" required></label><label>姓名<input name=\"display_name\" maxlength=\"80\" required></label><label>状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"pending\">待启用</option><option value=\"suspended\">停用</option></select></label><button type=\"submit\">新建</button></form>",
+            "<details class=\"member-create\"><summary>＋ 新建成员</summary><form method=\"post\" action=\"/admin/members\" class=\"member-create-form\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label>账号<input name=\"username\" maxlength=\"40\" autocomplete=\"off\" required></label><label>姓名<input name=\"display_name\" maxlength=\"80\" required></label><label>状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"pending\">待启用</option><option value=\"suspended\">停用</option></select></label><button type=\"submit\">新建</button></form></details>",
             csrf(token, MEMBER_FORM)
         ));
-        let assignments: Vec<(String, String, String, String, String)> = sqlx::query_as(
-            "SELECT a.assignment_id::text, m.display_name, p.title, o.name,
+        assignments = sqlx::query_as(
+            "SELECT a.assignment_id::text, a.member_id::text, p.title, o.name,
                     to_char(a.starts_at, 'YYYY-MM-DD')
                FROM oams.position_assignments a
-               JOIN oams.workforce_members m USING (member_id)
                JOIN oams.positions p USING (position_id)
                JOIN oams.org_units o USING (org_unit_id)
               WHERE a.status IN ('active', 'scheduled')
-              ORDER BY m.display_name, a.starts_at",
+              ORDER BY a.starts_at",
         )
         .fetch_all(&pool)
         .await
         .unwrap_or_default();
-        let mut options = String::new();
         for (id, code, title) in &positions {
-            options.push_str(&format!(
-                "<option value=\"{}\" data-member=\"\">{code} · {title}</option>",
-                escape_text(id)
-            ));
-        }
-        let mut people = String::new();
-        for (id, _, name, status, _, _) in &rows {
-            if status == "active" {
-                people.push_str(&format!(
-                    "<option value=\"{}\">{}</option>",
-                    escape_text(id),
-                    escape_text(name)
-                ));
-            }
-        }
-        content.push_str(&format!(
-            "<form method=\"post\" action=\"/admin/assignments\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>安排任职</h2><label>成员<select name=\"member_id\">{people}</select></label><label>岗位<select name=\"position_id\">{options}</select></label><label>原因<input name=\"reason\" value=\"组织管理页面安排\" maxlength=\"120\"></label><button type=\"submit\">安排</button></form>",
-            csrf(token, MEMBER_FORM)
-        ));
-        let mut password_people = String::new();
-        for (id, _, name, status, _, _) in &rows {
-            if status == "active" {
-                password_people.push_str(&format!(
-                    "<option value=\"{}\">{}</option>",
-                    escape_text(id),
-                    escape_text(name)
-                ));
-            }
-        }
-        content.push_str(&format!(
-            "<form method=\"post\" action=\"/admin/members/password\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>设置登录密码</h2><label>成员<select name=\"member_id\">{password_people}</select></label><label>密码<input name=\"password\" type=\"password\" minlength=\"8\" placeholder=\"留空则随机生成，只显示一次\"></label><button type=\"submit\">设置密码</button></form>",
-            csrf(token, MEMBER_FORM)
-        ));
-        content.push_str(&format!(
-            "<form method=\"post\" action=\"/admin/members/token\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>签发应急登录令牌</h2><p class=\"sub\">只给还没设密码、或密码登录出问题时用。令牌 8 小时有效、只显示一次；日常请用密码登录。</p><label>成员<select name=\"member_id\">{password_people}</select></label><button type=\"submit\">签发令牌</button></form>",
-            csrf(token, MEMBER_FORM)
-        ));
-        let mut status_people = String::new();
-        for (id, _, name, status, _, _) in &rows {
-            let state = match status.as_str() {
-                "active" => "在职",
-                "pending" => "待启用",
-                "suspended" => "停用",
-                "departed" => "离职",
-                other => other,
-            };
-            status_people.push_str(&format!(
-                "<option value=\"{}\">{}（{state}）</option>",
+            position_options.push_str(&format!(
+                "<option value=\"{}\">{} · {}</option>",
                 escape_text(id),
-                escape_text(name)
+                escape_text(code),
+                escape_text(title)
             ));
         }
-        content.push_str(&format!(
-            "<form method=\"post\" action=\"/admin/members/status\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>成员状态</h2><p class=\"sub\">停用会立即吊销该成员的登录会话，保留岗位与授权；离职还会结束任职并收回授权。两种情况都会让旧 Cookie 当场失效。</p><label>成员<select name=\"member_id\">{status_people}</select></label><label>新状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"suspended\">停用</option><option value=\"departed\">离职</option></select></label><label>原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：离职交接完成\"></label><button type=\"submit\">更新状态</button></form>",
-            csrf(token, MEMBER_FORM)
-        ));
-        let mut assignment_options = String::new();
-        for (id, name, title, org, starts) in &assignments {
-            assignment_options.push_str(&format!(
-                "<option value=\"{}\">{} · {} · {}（{} 起）</option>",
-                escape_text(id),
-                escape_text(name),
-                escape_text(title),
-                escape_text(org),
-                escape_text(starts)
-            ));
-        }
-        if assignments.is_empty() {
-            content.push_str("<section class=\"card\"><h2>结束任职</h2><p class=\"sub\">当前没有在职或待生效的任职。</p></section>");
-        } else {
-            content.push_str(&format!(
-                "<form method=\"post\" action=\"/admin/members/assignment/end\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>结束任职</h2><p class=\"sub\">结束在职任职会释放岗位座位，并让该成员旧会话失效；尚未开始的任职会直接取消。历史任职记录保留。</p><label>任职<select name=\"assignment_id\">{assignment_options}</select></label><label>原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：调岗到财务部\"></label><button type=\"submit\">结束任职</button></form>",
-                csrf(token, MEMBER_FORM)
-            ));
-        }
+        form_token = csrf(token, MEMBER_FORM);
     }
-    content.push_str("<table class=\"wh-table\"><thead><tr><th>姓名</th><th>账号</th><th>岗位</th><th>部门</th><th>状态</th></tr></thead><tbody>");
+    let ops_head = if can_manage {
+        "<th class=\"member-ops-head\">操作</th>"
+    } else {
+        ""
+    };
+    content.push_str(&format!(
+        "<table class=\"wh-table members-table\"><thead><tr><th>成员</th><th>岗位</th><th>部门</th><th>状态</th>{ops_head}</tr></thead><tbody>"
+    ));
     for (member_id, code, name, status, title, org) in &rows {
         let state = match status.as_str() {
             "active" => "在职",
@@ -1553,13 +1496,63 @@ pub(super) async fn members_list(
             "departed" => "离职",
             other => other,
         };
-        let _ = member_id;
+        let mut ops = String::new();
+        let mut panel = String::new();
+        if can_manage {
+            let toggle_id = format!("member-open-{}", escape_text(member_id));
+            let display_name = escape_text(name);
+            ops.push_str(&format!(
+                "<input type=\"checkbox\" class=\"member-open\" id=\"{toggle_id}\" aria-label=\"管理 {display_name}\"><label class=\"member-open-btn\" for=\"{toggle_id}\">管理</label>"
+            ));
+            let member = escape_text(member_id);
+            let mut blocks = String::new();
+            if status == "active" {
+                blocks.push_str(&format!(
+                    "<section class=\"member-block\"><h3>安排任职</h3><form method=\"post\" action=\"/admin/assignments\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{member}\"><label>岗位<select name=\"position_id\">{position_options}</select></label><label>原因<input name=\"reason\" value=\"组织管理页面安排\" maxlength=\"120\"></label><button type=\"submit\">安排</button></form></section>"
+                ));
+                blocks.push_str(&format!(
+                    "<section class=\"member-block\"><h3>设置登录密码</h3><form method=\"post\" action=\"/admin/members/password\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{member}\"><label>新密码<input name=\"password\" type=\"password\" minlength=\"8\" placeholder=\"留空则随机生成，只显示一次\"></label><button type=\"submit\">设置密码</button></form></section>"
+                ));
+                blocks.push_str(&format!(
+                    "<section class=\"member-block\"><h3>应急登录令牌</h3><p class=\"meta\">8 小时有效、只显示一次；日常请用密码登录。</p><form method=\"post\" action=\"/admin/members/token\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{member}\"><button type=\"submit\">签发令牌</button></form></section>"
+                ));
+            }
+            let selected = |value: &str| {
+                if status.as_str() == value {
+                    " selected"
+                } else {
+                    ""
+                }
+            };
+            blocks.push_str(&format!(
+                "<section class=\"member-block\"><h3>成员状态</h3><form method=\"post\" action=\"/admin/members/status\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{member}\"><label>新状态<select name=\"employment_status\"><option value=\"active\"{}>在职</option><option value=\"suspended\"{}>停用</option><option value=\"departed\"{}>离职</option></select></label><label>原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：离职交接完成\"></label><button type=\"submit\">更新状态</button></form></section>",
+                selected("active"),
+                selected("suspended"),
+                selected("departed")
+            ));
+            for (assignment_id, _, position, unit, starts) in
+                assignments.iter().filter(|a| a.1 == *member_id)
+            {
+                blocks.push_str(&format!(
+                    "<section class=\"member-block\"><h3>结束任职</h3><form method=\"post\" action=\"/admin/members/assignment/end\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"assignment_id\" value=\"{assignment}\"><p class=\"meta\">{} · {}（{} 起）</p><label>原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：调岗到财务部\"></label><button type=\"submit\">结束任职</button></form></section>",
+                    escape_text(position),
+                    escape_text(unit),
+                    escape_text(starts),
+                    assignment = escape_text(assignment_id)
+                ));
+            }
+            panel = format!(
+                "<tr class=\"member-panel\"><td colspan=\"5\"><div class=\"member-panel-body\">{blocks}</div></td></tr>"
+            );
+        }
         content.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{state}</td></tr>",
-            escape_text(name),
-            escape_text(code.as_deref().unwrap_or("—")),
-            escape_text(if title.is_empty() { "—" } else { title }),
-            escape_text(org)
+            "<tr class=\"member-row\"><td><span class=\"member-who\"><strong>{name}</strong><span class=\"member-code\">{code}</span></span></td><td>{title}</td><td>{org}</td><td><span class=\"member-state is-{status}\">{state}</span></td>{ops_wrap}</tr>{panel}",
+            name = escape_text(name),
+            code = escape_text(code.as_deref().unwrap_or("—")),
+            title = escape_text(if title.is_empty() { "未安排" } else { title.as_str() }),
+            org = escape_text(if org.is_empty() { "—" } else { org.as_str() }),
+            status = escape_text(status),
+            ops_wrap = if can_manage { format!("<td class=\"member-ops\">{ops}</td>") } else { String::new() }
         ));
     }
     content.push_str("</tbody></table>");

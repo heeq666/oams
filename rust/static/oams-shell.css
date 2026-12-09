@@ -1479,3 +1479,58 @@ button.statusbar-roster { background: none; border: 0; cursor: pointer; font-fam
 .review-thumb-body::before, .review-thumb-body::after { display: none; }
 .review-thumb-canvas { width: 100%; min-height: 100vh; box-sizing: border-box; padding: 32px;
                        margin: 0; background: var(--bg); }
+
+/* ---- 成员设置：操作收进每一行（2026-12-09） ---------------------------- */
+.members-table { width: 100%; }
+.members-table td { vertical-align: top; }
+.member-who { display: flex; flex-direction: column; gap: 1px; line-height: 1.35; }
+.member-who strong { font-weight: 600; }
+.member-code { color: var(--muted); font-size: 12px; }
+.member-state { white-space: nowrap; }
+.member-state.is-active { color: #15803d; }
+.member-state.is-suspended { color: #b45309; }
+.member-state.is-departed { color: var(--muted); }
+.member-ops { width: 1%; white-space: nowrap; }
+/* 复选框只做开关：视觉上是一颗「管理」小按钮，键盘也能聚焦。 */
+.member-open { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+               border: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); }
+.member-open-btn { display: inline-flex; align-items: center; height: 28px; padding: 0 12px;
+                   border: 1px solid var(--line); border-radius: 999px; background: var(--card);
+                   color: var(--ink); font-size: 13px; cursor: pointer; user-select: none; white-space: nowrap; }
+.member-open-btn:hover { border-color: var(--ink); }
+.member-open:focus-visible + .member-open-btn { outline: 2px solid var(--accent); outline-offset: 2px; }
+.member-open:checked + .member-open-btn { background: var(--ink); border-color: var(--ink); color: var(--card); }
+.member-panel { display: none; }
+.member-row:has(.member-open:checked) + .member-panel { display: table-row; }
+.member-panel > td { background: var(--subtle, rgba(23, 23, 23, .035)); padding: 14px 12px 16px;
+                     max-width: none; white-space: normal; overflow: visible; text-overflow: clip; }
+.member-panel-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+                     gap: 12px; align-items: start; }
+.member-block { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+                padding: 12px; min-width: 0; }
+.member-block h3 { margin: 0 0 8px; font-size: 13px; }
+.member-block .meta { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+.member-block form { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.member-block label { display: flex; flex-direction: column; gap: 4px; width: 100%;
+                      font-size: 12px; color: var(--muted); }
+.member-block label input, .member-block label select { width: 100%; min-width: 0; }
+.member-block button { align-self: flex-start; }
+.member-create { margin: 0 0 16px; }
+.member-create > summary { cursor: pointer; font-size: 14px; padding: 8px 0; }
+.member-create-form { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end;
+                      background: var(--card); border: 1px solid var(--line);
+                      border-radius: var(--r-card); padding: 16px; }
+.member-create-form label { display: flex; flex-direction: column; gap: 6px;
+                            font-size: 13px; color: var(--muted); }
+.member-create-form label input, .member-create-form label select { width: 220px; max-width: 100%; }
+@media (max-width: 720px) {
+  .members-table thead { display: none; }
+  .members-table, .members-table tbody { display: block; width: 100%; }
+  .members-table .member-row { display: block; border-bottom: 1px solid var(--line); padding: 10px 0; }
+  .members-table .member-row td { display: block; width: 100%; border: 0; padding: 2px 0;
+                                  max-width: none; white-space: normal; overflow: visible;
+                                  text-overflow: clip; }
+  .members-table .member-panel { display: none; }
+  .members-table .member-row:has(.member-open:checked) + .member-panel { display: block; }
+  .members-table .member-panel > td { display: block; width: 100%; }
+}
