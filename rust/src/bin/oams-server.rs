@@ -731,6 +731,7 @@ fn router(pool: PgPool) -> Router {
         .route("/roster", get(info::roster))
         .route("/settings/help", get(info::help))
         .route("/connect-guide", get(info::guide))
+        .route("/connect-guide.json", get(info::guide_json))
         .route("/progress", get(progress::center))
         .route("/progress/{org}", get(progress::detail))
         .route("/reports", get(reports::page))
@@ -744,6 +745,10 @@ fn router(pool: PgPool) -> Router {
             get(reviews::new_draft_form).post(reviews::create_draft),
         )
         .route("/departments/{org}/{page}/draft", get(reviews::draft_page))
+        .route(
+            "/departments/{org}/{page}/archive-draft",
+            axum::routing::post(reviews::archive_draft),
+        )
         .route("/reviews", get(reviews::queue))
         .route("/reviews/decided", get(reviews::decided))
         .route("/reviews/settings", get(page_access::list))

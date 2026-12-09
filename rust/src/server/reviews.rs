@@ -427,7 +427,7 @@ pub(super) async fn thumb(
         super::pages::render_review_modules(&definition, &format!("/reviews/{page}/preview"), "");
     private(Html(format!(
         "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{} · 预览</title>\
-         <link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=7\">\
+         <link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=10\">\
          <link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=26\">\
          <body class=\"review-thumb-body\"><main class=\"review-thumb-canvas\">\
          <p class=\"sub\">第 {version} 版 · 页面预览</p>{modules}</main></body></html>",
@@ -664,6 +664,14 @@ pub(super) async fn draft_page(
     let name = super::pages::escape_text(&name);
     let csrf = csrf(token, b"oams:page-form:v1");
     let form = action.map_or_else(String::new, |(path, button)| format!("<form action=\"/departments/{org}/{page}/{path}\" method=\"post\"><input type=\"hidden\" name=\"review_csrf\" value=\"{csrf}\"><button>{button}</button></form>"));
+    // 草稿可以删掉；送审中的先撤回再删。归档而不是物理删除，审计里还查得到。
+    let form = if status == "draft" && author {
+        format!(
+            "{form} <form action=\"/departments/{org}/{page}/archive-draft\" method=\"post\" class=\"inline\" onsubmit=\"return confirm('删除后这张草稿会归档，列表里不再显示，审计仍可查。确定删除？')\"><input type=\"hidden\" name=\"review_csrf\" value=\"{csrf}\"><button class=\"ghost\" type=\"submit\">删除草稿</button></form>"
+        )
+    } else {
+        form
+    };
     let caps = super::shell::caps(&pool, token).await;
     let rails = super::shell::main_rails(&pool, token, &format!("/departments/{org}")).await;
     let tabs = super::pages::department_tabs(&pool, token, &org, &page).await;
@@ -1666,6 +1674,59 @@ async fn change_request(
             Ok(()) => private(Redirect::to(&format!("/departments/{org}/{page}/draft"))),
             Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
         },
+        Ok(_) => private(StatusCode::NOT_FOUND),
+        Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+const ARCHIVE_DRAFT: &str = "
+, archived AS (
+    UPDATE oams.interfaces i SET status='archived', updated_at=now()
+    FROM oams.workforce_members m, oams.org_units o
+    WHERE i.interface_id=$2::text::uuid AND i.org_unit_id=$3::text::uuid
+      AND o.org_unit_id=i.org_unit_id AND o.status='active'
+      AND i.status='draft' AND (i.created_by IS NULL OR i.created_by=m.member_id)
+      AND EXISTS (SELECT 1 FROM report_writer)
+      AND (EXISTS (SELECT 1 FROM company_admin)
+           OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+    RETURNING i.interface_id, i.name, i.slug, m.member_id
+)
+INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+SELECT member_id, 'interface.archived', 'interface', interface_id, '删除了页面草稿「' || name || '」',
+       jsonb_build_object('slug', slug, 'from', 'draft', 'to', 'archived')
+FROM archived";
+
+/// 删除（归档）自己的草稿：列表和底栏不再显示，审计保留。
+pub(super) async fn archive_draft(
+    State(pool): State<PgPool>,
+    Path((org, page)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(input): Form<ReviewSubmission>,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login?next=/departments"));
+    };
+    if !canonical_uuid(&org) || !canonical_uuid(&page) {
+        return private(StatusCode::NOT_FOUND);
+    }
+    if !bool::from(
+        csrf(token, b"oams:page-form:v1")
+            .as_bytes()
+            .ct_eq(input.review_csrf.as_bytes()),
+    ) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let query = format!("{HUMAN_MEMBER}{GRANT_CONTEXT}{ARCHIVE_DRAFT}");
+    match sqlx::query(&query)
+        .bind(digest(token))
+        .bind(&page)
+        .bind(&org)
+        .execute(&pool)
+        .await
+    {
+        Ok(result) if result.rows_affected() == 1 => {
+            private(Redirect::to(&format!("/departments/{org}")))
+        }
         Ok(_) => private(StatusCode::NOT_FOUND),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }

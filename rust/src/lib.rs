@@ -75,8 +75,11 @@ pub fn check_structure_with_context(
     {
         problems.push(json!(["DATA_RULE_VIOLATION", "org_unit_code"]));
     }
+    // position_codes 是页面的适用岗位说明，不参与权限判断。空数组表示「这个部门里
+    // 没有专门岗位」，页面照建；这样没有岗位的部门不会卡在建页这一步。公司级岗位
+    // （挂在公司根节点下的岗位）同样可以写进来，校验时和部门岗位一视同仁。
     match object.get("position_codes").and_then(Value::as_array) {
-        Some(positions) if !positions.is_empty() => {
+        Some(positions) => {
             if let Some(known) = context.positions {
                 for position in positions {
                     if !position.as_str().is_some_and(|code| known.contains(code)) {
@@ -85,7 +88,7 @@ pub fn check_structure_with_context(
                 }
             }
         }
-        _ => problems.push(json!(["DATA_RULE_VIOLATION", "position_codes"])),
+        None => problems.push(json!(["DATA_RULE_VIOLATION", "position_codes"])),
     }
     fields::check(
         object,

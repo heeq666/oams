@@ -5074,7 +5074,7 @@ pub(super) fn escape_text(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-type RecordSqlRow = (String, String, String, String, String, String, String);
+type RecordSqlRow = (String, String, String, String, String, String, String, i32);
 
 struct RecordRow {
     entry_id: String,
@@ -5086,6 +5086,8 @@ struct RecordRow {
     word: String,
     values: Vec<(String, String, String)>,
     actions: Vec<(String, String)>,
+    revision: i32,
+    raw: Value,
 }
 
 struct FilterField {
@@ -5488,7 +5490,7 @@ async fn load_records(
                         WHEN 'note' THEN e.note WHEN 'evidence' THEN e.evidence END,
                     e.extra->>(f->>'key')))
                     FROM jsonb_array_elements(${fields}::jsonb) f
-                    WHERE f ? 'key'), '{{}}')::text
+                    WHERE f ? 'key'), '{{}}')::text, e.revision
          FROM oams.interface_entries e
          LEFT JOIN oams.workforce_members m ON m.member_id = e.reported_by
          LEFT JOIN LATERAL (SELECT field->>'key' AS key FROM jsonb_array_elements(
@@ -5548,7 +5550,7 @@ async fn load_records(
     let record_rows = rows
         .into_iter()
         .map(
-            |(entry_id, reporter_by, reporter, reported_at, title, word, values)| {
+            |(entry_id, reporter_by, reporter, reported_at, title, word, values, revision)| {
                 let parsed = serde_json::from_str::<Value>(&values).unwrap_or(Value::Null);
                 let status_key = fields
                     .iter()
@@ -5589,6 +5591,8 @@ async fn load_records(
                     word,
                     values: cells,
                     actions: buttons,
+                    revision,
+                    raw: parsed,
                 }
             },
         )
@@ -8162,6 +8166,81 @@ fn record_href(context: &RenderContext<'_>, entry_id: &str) -> String {
     format!("{}?{}", context.path, serializer.finish())
 }
 
+/// 记录列表里的行内编辑：只列这一页声明为可改的字段，保存走同一条编辑接口。
+fn row_edit_form(context: &RenderContext<'_>, row: &RecordRow, data: &RecordData) -> String {
+    if !(row.mine || data.can_retract) {
+        return String::new();
+    }
+    let Some(descriptor) = context.descriptor else {
+        return String::new();
+    };
+    let editable: HashSet<&str> = descriptor["entry_edit"]["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if editable.is_empty() {
+        return String::new();
+    }
+    let mut fields = String::new();
+    for field in descriptor["fields"].as_array().into_iter().flatten() {
+        let Some(key) = field["key"].as_str() else {
+            continue;
+        };
+        if !editable.contains(key) {
+            continue;
+        }
+        let label = escape_text(field["label"].as_str().unwrap_or(key));
+        let map_to = field["map_to"].as_str().unwrap_or("");
+        let current = row
+            .raw
+            .get(key)
+            .map_or_else(String::new, |value| match value {
+                Value::Null => String::new(),
+                Value::String(text) => text.clone(),
+                Value::Bool(true) => "true".to_owned(),
+                Value::Bool(false) => "false".to_owned(),
+                other => other.to_string(),
+            });
+        let current = escape_text(&current);
+        let name = format!("value_{}", escape_text(key));
+        let control = if map_to == "needs_decision" {
+            format!(
+                "<select name=\"{name}\"><option value=\"false\"{}>否</option><option value=\"true\"{}>是</option></select>",
+                if current == "true" { "" } else { " selected" },
+                if current == "true" { " selected" } else { "" }
+            )
+        } else if map_to == "progress_value" {
+            format!(
+                "<input name=\"{name}\" type=\"number\" min=\"0\" max=\"100\" value=\"{current}\">"
+            )
+        } else if matches!(field["type"].as_str(), Some("long_text"))
+            || matches!(map_to, "note" | "evidence" | "blocked_reason")
+        {
+            format!("<textarea name=\"{name}\" rows=\"2\" maxlength=\"4000\">{current}</textarea>")
+        } else {
+            format!("<input name=\"{name}\" type=\"text\" value=\"{current}\" maxlength=\"4000\">")
+        };
+        fields.push_str(&format!("<label>{label}{control}</label>"));
+    }
+    format!(
+        "<details class=\"wh-row-edit\"><summary>编辑这条</summary>\
+         <form method=\"post\" action=\"/departments/{org}/{page}/entries/{entry}/edit\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+         <input type=\"hidden\" name=\"revision\" value=\"{revision}\">\
+         <div class=\"wh-row-edit-fields\">{fields}</div>\
+         <label>修改原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：金额录错，按发票更正\"></label>\
+         <button class=\"wh-btn-sm\" type=\"submit\">保存修改</button>\
+         <span class=\"wh-row-edit-hint\">保存后版本号 +1，并写审计。</span></form></details>",
+        org = escape_text(context.org),
+        page = escape_text(context.page),
+        entry = escape_text(&row.entry_id),
+        csrf = escape_text(&csrf(context.token, ENTRY_EDIT_PURPOSE)),
+        revision = row.revision,
+    )
+}
+
 fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext) -> String {
     let title = params["title"]
         .as_str()
@@ -8270,8 +8349,9 @@ fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext
                     action_base, row.entry_id, data.csrf
                 ));
             }
+            let edit = row_edit_form(context, row, data);
             format!(
-                "<li class=\"wh-record-item{}\"><a class=\"wh-record-row\" href=\"{}\"><span class=\"wh-record-main\"><span class=\"wh-record-title\">{}</span><span class=\"wh-record-fields\">{}</span></span><span class=\"wh-record-side\"><span class=\"wh-badge\">{}</span><span class=\"wh-record-meta\"><span>{}</span><span>{}</span></span></span></a><span class=\"wh-record-acts\">{}</span></li>",
+                "<li class=\"wh-record-item{}\"><a class=\"wh-record-row\" href=\"{}\"><span class=\"wh-record-main\"><span class=\"wh-record-title\">{}</span><span class=\"wh-record-fields\">{}</span></span><span class=\"wh-record-side\"><span class=\"wh-badge\">{}</span><span class=\"wh-record-meta\"><span>{}</span><span>{}</span></span></span></a><span class=\"wh-record-acts\">{}</span>{}</li>",
                 if row.mine { " is-mine" } else { "" },
                 escape_text(&record_href(context, &row.entry_id)),
                 escape_text(&row.title),
@@ -8279,7 +8359,8 @@ fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext
                 escape_text(&row.word),
                 escape_text(&row.reporter),
                 escape_text(&row.reported_at),
-                buttons
+                buttons,
+                edit
             )
         })
         .collect::<Vec<_>>()

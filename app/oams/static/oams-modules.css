@@ -169,63 +169,71 @@
   grid-column: span var(--m-span, 12);
   min-width: 0;
 }
-/* 可写页面把模块包在 <form> 里：表单本身也要铺满 12 栏，否则整页会缩成第一栏。 */
-.wh-interface-body > form {
+/* 可写页面把模块包在 <form> 里：表单本身既占满 12 栏，也继续用同一套 12 栅格，
+   否则表单里的模块会退化成从上到下一列。 */
+.wh-interface-body > form,
+.wh-interface-form {
   grid-column: 1 / -1;
   min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--oams-gap);
+  align-items: start;
 }
 .wh-interface-body > form > .wh-m {
   grid-column: span var(--m-span, 12);
   min-width: 0;
 }
+.wh-interface-body > form > button,
+.wh-interface-body > form > .wh-btn { grid-column: 1 / -1; justify-self: start; }
 
 /* 一个数 / 一块数：够放下单位和一位小数就行，它该跟同伴并排。 */
-.wh-interface-body > .wh-m[data-type="metric_input"],
-.wh-interface-body > .wh-m[data-type="metric_card"] { --m-span: 3; }
+.wh-interface-body .wh-m[data-type="metric_input"],
+.wh-interface-body .wh-m[data-type="metric_card"] { --m-span: 3; }
 
 /* 一个单号 + 一行结果，比一个数多一截。 */
-.wh-interface-body > .wh-m[data-type="lookup_box"] { --m-span: 4; }
+.wh-interface-body .wh-m[data-type="lookup_box"] { --m-span: 4; }
 
 /* 一句话+状态 / 进度行 / 一段话 / 动态 / 排行 / 时间线 / 状态图 / 缩略图：半行。
    两个并排正好；单独一个时也不至于把一句话拉成一条长带。 */
-.wh-interface-body > .wh-m[data-type="blocker_list"],
-.wh-interface-body > .wh-m[data-type="progress_row"],
-.wh-interface-body > .wh-m[data-type="note_block"],
-.wh-interface-body > .wh-m[data-type="activity_feed"],
-.wh-interface-body > .wh-m[data-type="rank_list"],
-.wh-interface-body > .wh-m[data-type="timeline"],
-.wh-interface-body > .wh-m[data-type="status_chart"],
-.wh-interface-body > .wh-m[data-type="evidence_gallery"],
-.wh-interface-body > .wh-m[data-type="image_block"] { --m-span: 6; }
+.wh-interface-body .wh-m[data-type="blocker_list"],
+.wh-interface-body .wh-m[data-type="progress_row"],
+.wh-interface-body .wh-m[data-type="note_block"],
+.wh-interface-body .wh-m[data-type="activity_feed"],
+.wh-interface-body .wh-m[data-type="rank_list"],
+.wh-interface-body .wh-m[data-type="timeline"],
+.wh-interface-body .wh-m[data-type="status_chart"],
+.wh-interface-body .wh-m[data-type="evidence_gallery"],
+.wh-interface-body .wh-m[data-type="image_block"] { --m-span: 6; }
 
 /* 明细表列多、容器自带列数、流程条是一排阶段、分隔线要横着断开、留白是整行：
    这些不能跟别人挤，独占一行。 */
-.wh-interface-body > .wh-m[data-type="table"],
-.wh-interface-body > .wh-m[data-type="columns"],
-.wh-interface-body > .wh-m[data-type="rows"],
-.wh-interface-body > .wh-m[data-type="grid"],
-.wh-interface-body > .wh-m[data-type="card"],
-.wh-interface-body > .wh-m[data-type="tabs"],
-.wh-interface-body > .wh-m[data-type="metric_grid"],
-.wh-interface-body > .wh-m[data-type="flow_strip"],
-.wh-interface-body > .wh-m[data-type="divider"],
-.wh-interface-body > .wh-m[data-type="spacer"],
-.wh-interface-body > .wh-m[data-type="record_list"],
-.wh-interface-body > .wh-m[data-type="record_detail"] { --m-span: 12; }
+.wh-interface-body .wh-m[data-type="table"],
+.wh-interface-body .wh-m[data-type="columns"],
+.wh-interface-body .wh-m[data-type="rows"],
+.wh-interface-body .wh-m[data-type="grid"],
+.wh-interface-body .wh-m[data-type="card"],
+.wh-interface-body .wh-m[data-type="tabs"],
+.wh-interface-body .wh-m[data-type="metric_grid"],
+.wh-interface-body .wh-m[data-type="flow_strip"],
+.wh-interface-body .wh-m[data-type="divider"],
+.wh-interface-body .wh-m[data-type="spacer"],
+.wh-interface-body .wh-m[data-type="record_list"],
+.wh-interface-body .wh-m[data-type="record_detail"] { --m-span: 12; }
 
 /* 1200 以下：半行只剩 400 出头、一个字段 170 宽，已经装不下；中件与查件框
    独占一行，小件仍然两两并排。 */
 @media (max-width: 1200px) {
-  .wh-interface-body > .wh-m[data-type="blocker_list"],
-  .wh-interface-body > .wh-m[data-type="progress_row"],
-  .wh-interface-body > .wh-m[data-type="note_block"],
-  .wh-interface-body > .wh-m[data-type="activity_feed"],
-  .wh-interface-body > .wh-m[data-type="rank_list"],
-  .wh-interface-body > .wh-m[data-type="timeline"],
-  .wh-interface-body > .wh-m[data-type="status_chart"],
-  .wh-interface-body > .wh-m[data-type="evidence_gallery"],
-  .wh-interface-body > .wh-m[data-type="image_block"],
-  .wh-interface-body > .wh-m[data-type="lookup_box"] { --m-span: 12; }
+  .wh-interface-body .wh-m[data-type="blocker_list"],
+  .wh-interface-body .wh-m[data-type="progress_row"],
+  .wh-interface-body .wh-m[data-type="note_block"],
+  .wh-interface-body .wh-m[data-type="activity_feed"],
+  .wh-interface-body .wh-m[data-type="rank_list"],
+  .wh-interface-body .wh-m[data-type="timeline"],
+  .wh-interface-body .wh-m[data-type="status_chart"],
+  .wh-interface-body .wh-m[data-type="evidence_gallery"],
+  .wh-interface-body .wh-m[data-type="image_block"],
+  .wh-interface-body .wh-m[data-type="lookup_box"] { --m-span: 12; }
 }
 
 /* 760 以下：一格只剩几十像素，全部独占一行。 */
@@ -1411,6 +1419,30 @@
   height: 30px;
 }
 
+/* 行内编辑：默认收起，展开后才铺开字段，列表还是列表。 */
+.wh-row-edit { flex: 0 0 100%; order: 3; margin: 0 0 12px; font-size: 13px; }
+.wh-row-edit > summary {
+  cursor: pointer; color: var(--oams-muted, #6b7280); font-size: 13px;
+  list-style: none; display: inline-flex; align-items: center; gap: 4px;
+}
+.wh-row-edit > summary::-webkit-details-marker { display: none; }
+.wh-row-edit > summary::before { content: "✎"; font-size: 12px; }
+.wh-row-edit[open] > summary { color: var(--oams-ink, #111827); }
+.wh-row-edit form {
+  margin-top: 10px; padding: 12px; border: 1px solid var(--oams-line, #e5e7eb);
+  border-radius: 12px; background: var(--oams-surface, #fafafa);
+  display: flex; flex-direction: column; gap: 10px;
+  grid-column: 1 / -1;
+}
+.wh-row-edit-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.wh-row-edit label { display: flex; flex-direction: column; gap: 4px; color: var(--oams-muted, #6b7280); font-size: 12px; }
+.wh-row-edit input, .wh-row-edit select, .wh-row-edit textarea {
+  width: 100%; font: inherit; color: var(--oams-ink, #111827);
+  border: 1px solid var(--oams-line, #e5e7eb); border-radius: 8px; padding: 6px 8px; background: #fff;
+}
+.wh-row-edit .wh-btn-sm { align-self: flex-start; height: 30px; }
+.wh-row-edit-hint { color: var(--oams-muted, #6b7280); font-size: 12px; }
+
 /* 筛选表单若带一颗提交按钮：走同一条 30 的基准线，并顶到这一行的右端
    （窄屏换行后它自成一行，也仍然靠右，不会孤零零落在左边）。 */
 .wh-record-toolbar .wh-btn-sm {
@@ -1445,6 +1477,7 @@
   /* 行尾可能有自己的动作表单：`<a>` 里不能放 `<form>`（点了会整页跳走），
      所以可在的那一整行与动作并排，动作不进链接里。 */
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   border-bottom: 1px solid var(--oams-line);

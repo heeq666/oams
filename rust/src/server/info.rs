@@ -149,17 +149,99 @@ const SCOPES: [(&str, &str); 9] = [
     ("queries:execute", "运行页面声明的查询"),
 ];
 
+/// 从请求头推站点根地址：反代传 X-Forwarded-Proto，否则按 http。
+/// 端口会随部署变化，指南里绝不写死。
+fn base_url(headers: &HeaderMap) -> String {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("127.0.0.1");
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| matches!(*value, "http" | "https"))
+        .unwrap_or("http");
+    format!("{scheme}://{host}")
+}
+
 /// AI 接入指南：给还没拿到授权的 AI 看，不含组织数据。
-pub(super) async fn guide() -> Response {
-    let mut text = String::from(
-        "# OAMS AI 接入指南\n\nOAMS 是组织应用中台。各部门用页面录入、查询和处理业务记录，也可用工作项汇报进度、在协作室交流。AI 代表当前成员工作，操作范围同时受授权项、成员权限、部门和页面规则限制。\n\n## 可用范围\n\n",
+/// 纯文本是给人也能读的版本，`/connect-guide.json` 是给 Agent 直接解析的版本。
+pub(super) async fn guide(headers: HeaderMap) -> Response {
+    let base = base_url(&headers);
+    let version = super::release::VERSION;
+    let mut text = format!(
+        "# OAMS AI 接入指南（OAMS {version}）\n\n\
+站点地址：{base}\n\
+> 这个地址是按你打开本指南的请求推出来的。换成别的域名或端口打开，这里就会跟着变；\
+客户端配置请以你实际打开指南的地址为准，不要照抄本文里的示例端口。\n\n\
+OAMS 是组织应用中台。AI 代表当前成员工作，操作范围同时受授权项、成员权限、部门和页面规则限制。\n\n\
+## 硬规矩\n\n\
+- 票是成员本人点「允许」才有的，不要向成员要密码，也不要替成员点允许。\n\
+- 连接码一次性、十分钟有效，只能换一次票。\n\
+- 管理面（建部门、加人、发授权、改工作项、读审计）对票一律 403，请成员自己在工作台操作。\n\n\
+## 可用范围\n\n"
     );
     for (scope, label) in SCOPES {
-        text.push_str(&format!("- {scope}：{label}\n"));
+        text.push_str(&format!("- `{scope}`：{label}\n"));
     }
-    text.push_str(
-        "\n## 连接步骤\n\n1. 向同一站点 POST /api/apps/codes 申请连接码，正文为 JSON：{\"name\":\"客户端名称\",\"scopes\":[上面九项],\"purpose\":\"连接 AI\"}。申请本身不授予权限。\n2. 把返回的 code 和 connect_url 交给成员：连接码十分钟内有效，打开确认页点「允许连接」。\n3. 确认后 POST /api/apps/token，正文 {\"code\":\"该连接码\"}，拿到短期票；票的有效期不超过成员授权时限。\n4. 之后所有请求带 Authorization: Bearer <票>。可在 GET /v1/me 核对身份与范围。\n\n## 约束\n\n- 组织管理、成员与权限调整不向 AI 授权。\n- 断开在「连接 AI → 我的授权」；断开后票立即失效。\n- 页面制作只能产出草稿并送审，启用由人决定。\n",
-    );
+    text.push_str(&format!(
+        "\n申请时只报你真正需要的范围。成员可以在确认页少勾，实际拿到的以 `GET {base}/v1/me` 为准。\n\n\
+## 连接步骤\n\n\
+1. 申请连接码。\n\n\
+```bash\n\
+curl -sS -X POST {base}/api/apps/codes \\\n\
+  -H 'Content-Type: application/json' \\\n\
+  -d '{{\"name\":\"你的客户端名称\",\"scopes\":[\"entries:read:dept\"],\"purpose\":\"替成员查看本部门记录\"}}'\n\
+```\n\n\
+返回里有 `code`（6 位）、`connect_url`、`expires_at`。\n\n\
+2. 把 `code` 和 `connect_url` 交给成员：打开确认页核对名称、范围与有效期后点「允许连接」。\
+**十分钟从成员点「允许」开始算**，超时要重新申请；实例重启或换端口后旧码一并失效。\n\n\
+3. `connect_url` 可能是相对路径（例如 `/connect/621863`）；客户端要自己拼上站点前缀：\
+`{base}/connect/621863`。\n\n\
+4. 换取短期票。\n\n\
+```bash\n\
+curl -sS -X POST {base}/api/apps/token \\\n\
+  -H 'Content-Type: application/json' \\\n\
+  -d '{{\"code\":\"482913\"}}'\n\
+```\n\n\
+5. 核对身份、范围和到期时间：\n\n\
+```bash\n\
+curl -sS {base}/v1/me -H 'Authorization: Bearer <票>'\n\
+```\n\n\
+`/v1/me` 里有 `scopes`（实际生效范围）和 `valid_until`（票的到期时间）。\
+换票返回里不一定带到期时间，以 `/v1/me` 为准。\n\n\
+## 票存到哪里\n\n\
+- 默认 `~/.config/oams/token.json`，文件权限 `600`，内容就是第 4 步返回的字段。\n\
+- 用环境变量 `OAMS_TOKEN_FILE` 可以指到别处，`OAMS_BASE_URL` 指向本指南顶部的站点地址。\n\
+- **票不要写进聊天、日志、命令行历史或仓库**；它是成员身份的凭据。\n\
+- 票到期或成员在「连接 AI → 我的授权」里断开后立即失效，重新走一遍第 1 步。\n\n\
+## 最小请求\n\n\
+```bash\n\
+curl -sS {base}/v1/interfaces \\\n\
+  -H 'Authorization: Bearer <票>'\n\
+```\n\n\
+所有 `/v1/*` 请求都带 `Authorization: Bearer <票>`，不要用 cookie 冒充网页登录（那会 403）。\n\n\
+## 错误码对照\n\n\
+| 状态 | 原文要点 | 含义 | 怎么办 |\n\
+| --- | --- | --- | --- |\n\
+| 404 | 此码不存在 | 码写错、已过期，或服务实例换了 | 重新申请 |\n\
+| 409 | 尚无成员授权 | 成员还没点「允许」 | 等成员确认后再换 |\n\
+| 409 | 已换取过授权 | 码只能用一次 | 重新申请 |\n\
+| 410 | 已过期 | 码过期，或授权后超时 | 重新申请 |\n\
+| 401 | 票无效或已失效 | 票过期、应用被停用、成员已断开 | 先问是否被停用，再重新连接 |\n\
+| 403 | 授权被撤销或到期 | 范围不在了 | 重新连接并勾选范围 |\n\
+| 403 | 这张票没有被允许做这件事 | 打了管理面 | 请成员自己在工作台操作 |\n\n\
+## 断开\n\n\
+成员在「连接 AI → 我的授权」点断开；断开后票立即失效，正在跑的任务会拿到 401。\
+应用侧不要重试或换接口绕过，回到第 1 步请成员重新授权。\n\n\
+## 约束\n\n\
+- 组织管理、成员与权限调整不向 AI 授权。\n\
+- 页面制作只能产出草稿并送审，启用由人决定。\n\
+- 回读到的才算数：写操作返回 200 不代表成功，改完再读一次。\n"
+    ));
     (
         [
             (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
@@ -168,4 +250,38 @@ pub(super) async fn guide() -> Response {
         text,
     )
         .into_response()
+}
+
+/// 机器可读版指南：Agent 不用从散文里抠参数。
+pub(super) async fn guide_json(headers: HeaderMap) -> Response {
+    let base = base_url(&headers);
+    let body = serde_json::json!({
+        "product": "OAMS",
+        "version": super::release::VERSION,
+        "build": super::release::BUILD,
+        "base_url": base,
+        "base_url_source": "request",
+        "token_file": "~/.config/oams/token.json",
+        "token_file_mode": "600",
+        "token_env": "OAMS_TOKEN_FILE",
+        "base_url_env": "OAMS_BASE_URL",
+        "auth_header": "Authorization: Bearer <token>",
+        "code_ttl_seconds": 600,
+        "code_single_use": true,
+        "scopes": SCOPES.iter().map(|(key, label)| serde_json::json!({
+            "key": key, "label": label
+        })).collect::<Vec<_>>(),
+        "endpoints": {
+            "request_code": {"method": "POST", "path": "/api/apps/codes"},
+            "exchange_token": {"method": "POST", "path": "/api/apps/token"},
+            "me": {"method": "GET", "path": "/v1/me"}
+        },
+        "notes": [
+            "connect_url 可能是相对路径，需要拼上 base_url",
+            "成员可少勾权限，实际范围以 /v1/me 为准",
+            "票的到期时间以 /v1/me 的 valid_until 为准",
+            "实例重启或换端口后旧码失效，需重新申请"
+        ]
+    });
+    ([(header::CACHE_CONTROL, "no-store")], axum::Json(body)).into_response()
 }
