@@ -51,6 +51,8 @@ mod release;
 mod reports;
 #[path = "../server/reviews.rs"]
 mod reviews;
+#[path = "../server/runner.rs"]
+mod runner;
 #[path = "../server/schedule.rs"]
 mod schedule;
 #[path = "../server/scim.rs"]
@@ -98,7 +100,15 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         return match env::args().nth(2).as_deref() {
             Some("register") => systems::register_cli(&pool, &args).await,
             Some("install") => systems::install_cli(&pool, &args).await,
-            _ => Err("用法：oams-server system <check|register|install> ...".into()),
+            Some("deploy") => runner::deploy_cli(&pool, &args).await,
+            Some("start") => runner::start_cli(&pool, &args).await,
+            Some("stop") => runner::stop_cli(&pool, &args).await,
+            Some("status") => runner::status_cli(&pool, &args).await,
+            Some("logs") => runner::logs_cli(&pool, &args).await,
+            _ => Err(
+                "用法：oams-server system <check|register|install|deploy|start|stop|status|logs> ..."
+                    .into(),
+            ),
         };
     }
     let address: SocketAddr = env::var("OAMS_RUST_BIND")
@@ -161,6 +171,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             .execute(&mut *conn)
             .await?;
         sqlx::raw_sql(include_str!("../../migrations/0015_systems.sql"))
+            .execute(&mut *conn)
+            .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0016_system_deployments.sql"))
             .execute(&mut *conn)
             .await?;
         eprintln!("身份提供商迁移已应用");

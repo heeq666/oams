@@ -755,7 +755,10 @@ fn list_or_none(items: &[String]) -> String {
     }
 }
 
-fn load_pages(manifest_path: &str, manifest: &Manifest) -> Result<Vec<LoadedPage>, String> {
+pub(super) fn load_pages(
+    manifest_path: &str,
+    manifest: &Manifest,
+) -> Result<Vec<LoadedPage>, String> {
     let base = std::path::Path::new(manifest_path)
         .parent()
         .unwrap_or(std::path::Path::new("."));
