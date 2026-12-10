@@ -147,7 +147,9 @@
 | **S5 运维** | 升级、回滚、备份、配额、审计页 | 升级不断档，坏了能退回去 |
 | **S6 自举** | 把 OAMS 部署进 OAMS 做验收 | 内层独立库、独立目录、独立升级 |
 
-> 进度：S1 地基与 S2 安装已实现并实测；S3 起待做。
+> 进度（2026-12-10）：S1 到 S6 的可移植进程运行时已实现并验收，其中 S6 把一整个 OAMS 作为系统部署进 OAMS，独立数据库、独立数据目录、升级后端口与数据不变。**Windows 服务适配器尚未在团队服务器上验证**，现在用的是跨平台进程运行时（独立进程、干净环境、PID 与健康检查），换适配器不改变部署记录。
+>
+> 两条实测经验：托管系统必须拿到**干净环境**，不能继承 OAMS 自己的数据库地址与密钥；Cookie 不按端口隔离，同一主机上的两个 OAMS 必须用不同主机名（例如外层 `127.0.0.1`、内层 `localhost`），否则会话互相覆盖。
 
 ## 10. 命令行
 
@@ -155,9 +157,18 @@
 oams-server system check    <oams-system.json>
 oams-server system register <oams-system.json> [--dry-run]
 oams-server system install  <oams-system.json> --as <账号> [--dry-run]
+oams-server system deploy   <oams-system.json> --as <账号>
+oams-server system status   <系统 key>
+oams-server system logs     <系统 key> [--lines N]
+oams-server system stop     <系统 key> [--as <账号>]
+oams-server system start    <系统 key> [--as <账号>]
+oams-server system rollback <系统 key> [--as <账号>]
+oams-server system backup   <系统 key> [--out <文件>]
 ```
 
-`check` 不碰数据库。`register` 只登记系统、版本和部门安装。`install` 在此基础上把清单页面建成草稿，写审计；任何一步失败整体回滚，`--dry-run` 在事务末尾回滚。
+`check` 不碰数据库。`register` 只登记系统、版本和部门安装。`install` 在此基础上把清单页面建成草稿，写审计；任何一步失败整体回滚，`--dry-run` 在事务末尾回滚。`deploy` 等于 `install` 加启动，端口和数据目录在升级时保持不变。`rollback` 换回上一个已登记的版本，`backup` 用 `tar` 打包数据目录。
+
+运行目录由 `OAMS_SYSTEMS_HOME` 指定（默认 `$OAMS_HOME/systems`）；系统公开地址模板由 `OAMS_SYSTEMS_PUBLIC_URL` 指定（默认 `http://127.0.0.1:{port}`，可用 `{key}` 和 `{port}`）；磁盘配额用 `OAMS_SYSTEMS_DISK_QUOTA_MB`。
 
 ## 11. 已定口径
 

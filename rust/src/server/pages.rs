@@ -3553,7 +3553,13 @@ pub(super) async fn published(
                 .get("host")
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
+            let embed_urls: Vec<String> = embed_endpoints(&descriptor, host.as_deref())
+                .into_iter()
+                .map(|(url, _)| url)
+                .collect();
             let embeds = probe_embeds(embed_targets(&descriptor, host.as_deref())).await;
+            let embed_tokens =
+                super::embed::tokens_for(&pool, &embed_urls, &member, &page, &org).await;
             let context = RenderContext {
                 org: &org,
                 page: &page,
@@ -3585,6 +3591,10 @@ pub(super) async fn published(
                 activities,
                 embeds,
                 external,
+                embed_tokens,
+                embed_member: member.clone(),
+                embed_org: org.clone(),
+                embed_page: page.clone(),
             };
             let modules = render_modules(
                 descriptor["modules"].as_array().map_or(&[], Vec::as_slice),
@@ -4142,6 +4152,10 @@ struct RenderContext<'a> {
     activities: Vec<(String, String, String)>,
     embeds: HashMap<String, bool>,
     external: HashMap<String, Value>,
+    embed_tokens: HashMap<String, String>,
+    embed_member: String,
+    embed_org: String,
+    embed_page: String,
 }
 
 type StatusGroup = (Option<String>, Option<String>, u64);
@@ -7228,7 +7242,9 @@ fn embed_problem(raw: &str) -> &'static str {
         .filter(|rest| !rest.starts_with('/'));
     match authority.map(|_| url::Url::parse(text)) {
         Some(Ok(url))
-            if url.scheme().eq_ignore_ascii_case("https")
+            if (url.scheme().eq_ignore_ascii_case("https")
+                || (url.scheme().eq_ignore_ascii_case("http")
+                    && url.host_str().is_some_and(is_loopback_host)))
                 && url.host_str().is_some_and(|host| !host.is_empty())
                 && url.username().is_empty()
                 && url.password().is_none() =>
@@ -7812,22 +7828,21 @@ fn render_rank_list(params: &Value, context: &RenderContext<'_>) -> String {
     html
 }
 
-/// 这一页要探活的嵌入地址：去重、跳过 `probe: false`、不合规与同源的都不白探。
-fn embed_targets(descriptor: &Value, host: Option<&str>) -> Vec<String> {
-    let mut urls: Vec<String> = Vec::new();
+/// 这一页所有合规、非同源的嵌入地址，第二个值表示要不要探活。
+fn embed_endpoints(descriptor: &Value, host: Option<&str>) -> Vec<(String, bool)> {
+    let mut urls: Vec<(String, bool)> = Vec::new();
     let mut pending: Vec<&Value> = descriptor["modules"]
         .as_array()
         .map(|items| items.iter().collect())
         .unwrap_or_default();
     while let Some(node) = pending.pop() {
         if node["type"].as_str() == Some("embed_frame")
-            && node["params"]["probe"].as_bool() != Some(false)
             && let Some(raw) = node["params"]["url"].as_str()
             && embed_problem(raw).is_empty()
         {
             let url = raw.trim().to_owned();
-            if !same_origin(&url, host) && !urls.contains(&url) {
-                urls.push(url);
+            if !same_origin(&url, host) && !urls.iter().any(|(seen, _)| seen == &url) {
+                urls.push((url, node["params"]["probe"].as_bool() != Some(false)));
             }
         }
         if let Some(children) = node["children"].as_array() {
@@ -7837,14 +7852,55 @@ fn embed_targets(descriptor: &Value, host: Option<&str>) -> Vec<String> {
     urls
 }
 
+/// 这一页要探活的嵌入地址：去重、跳过 `probe: false`、不合规与同源的都不白探。
+fn embed_targets(descriptor: &Value, host: Option<&str>) -> Vec<String> {
+    embed_endpoints(descriptor, host)
+        .into_iter()
+        .filter(|(_, probe)| *probe)
+        .map(|(url, _)| url)
+        .collect()
+}
+
+/// 本机调试地址允许 http：回环地址没有传输层风险，生产地址仍只收 https。
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+}
+
 fn same_origin(candidate: &str, host: Option<&str>) -> bool {
-    let Some(host) = host.map(|host| host.split(':').next().unwrap_or(host)) else {
+    let Some(host) = host else {
         return false;
     };
-    url::Url::parse(candidate)
-        .ok()
-        .and_then(|parsed| parsed.host_str().map(|name| name.to_owned()))
-        .is_some_and(|name| name.eq_ignore_ascii_case(host))
+    let (host_name, host_port) = split_host(host);
+    let Ok(parsed) = url::Url::parse(candidate) else {
+        return false;
+    };
+    parsed
+        .host_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case(host_name))
+        && parsed.port() == host_port
+}
+
+/// 同源是 scheme + host + port。只比主机名会把“同一台机器的另一个端口”误判成同源，
+/// 既拦掉正常嵌入，也不符合浏览器的判据。
+fn split_host(host: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = host.strip_prefix('[')
+        && let Some((name, tail)) = rest.split_once(']')
+    {
+        return (
+            name,
+            tail.strip_prefix(':').and_then(|port| port.parse().ok()),
+        );
+    }
+    match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            (name, port.parse().ok())
+        }
+        _ => (host, None),
+    }
 }
 
 /// 服务端探活：3 秒硬超时，HEAD 不认就退 GET；有回应且不是 5xx 算能打开。
@@ -7949,15 +8005,61 @@ fn render_embed(params: &Value, context: &RenderContext<'_>) -> String {
         }
         html.push_str("</div>");
     } else {
+        let frame_id = format!("oams-embed-{}", context.uid.get());
+        context.uid.set(context.uid.get() + 1);
+        let bootstrap = context
+            .embed_tokens
+            .get(&url)
+            .map(|token| {
+                embed_bootstrap(
+                    &frame_id,
+                    &url,
+                    token,
+                    &context.embed_member,
+                    &context.embed_org,
+                    &context.embed_page,
+                )
+            })
+            .unwrap_or_default();
         html.push_str(&format!(
-            "<iframe class=\"wh-embed-frame\" src=\"{}\" title=\"{}\" sandbox=\"allow-scripts allow-forms allow-same-origin allow-popups allow-downloads\" referrerpolicy=\"no-referrer\"></iframe><div hidden><div class=\"wh-embed-fallback\"><span>这个地址没能加载，可以单独打开查看</span><a class=\"wh-embed-open\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"在新标签页打开\" aria-label=\"在新标签页打开\">{open_icon}</a></div></div><div class=\"wh-embed-skeleton\" aria-hidden=\"true\"></div>",
+            "<iframe id=\"{}\" class=\"wh-embed-frame\" src=\"{}\" title=\"{}\" sandbox=\"allow-scripts allow-forms allow-same-origin allow-popups allow-downloads\" referrerpolicy=\"no-referrer\"></iframe>{}<div hidden><div class=\"wh-embed-fallback\"><span>这个地址没能加载，可以单独打开查看</span><a class=\"wh-embed-open\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"在新标签页打开\" aria-label=\"在新标签页打开\">{open_icon}</a></div></div><div class=\"wh-embed-skeleton\" aria-hidden=\"true\"></div>",
+            escape_text(&frame_id),
             escape_text(&url),
             escape_text(&title),
+            bootstrap,
             escape_text(&open_href)
         ));
     }
     html.push_str("</div></section>");
     html
+}
+
+fn embed_bootstrap(
+    id: &str,
+    url: &str,
+    token: &str,
+    member: &str,
+    org: &str,
+    page: &str,
+) -> String {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return String::new();
+    };
+    let origin = serde_json::to_string(&parsed.origin().ascii_serialization()).unwrap_or_default();
+    let id = serde_json::to_string(id).unwrap_or_default();
+    let payload = serde_json::json!({
+        "type": "oams.context",
+        "token": token,
+        "member": member,
+        "org": org,
+        "page": page,
+        "theme": {"mode": "light"}
+    })
+    .to_string()
+    .replace("</", "<\\/");
+    format!(
+        "<script>(function(){{var f=document.getElementById({id}),o={origin},d={payload};if(!f)return;function send(){{try{{f.contentWindow.postMessage(d,o);}}catch(e){{}}}}f.addEventListener('load',send);window.addEventListener('message',function(e){{if(e.origin!==o)return;var m=e.data||{{}};if(m.type==='oams.ready')send();if(m.type==='oams.title'&&m.title)document.title=m.title+' · OAMS';}});}})();</script>"
+    )
 }
 
 fn render_image_block(params: &Value, context: &RenderContext<'_>) -> String {
@@ -9054,11 +9156,11 @@ fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext
 mod tests {
     use super::{
         BoardColumn, BoardData, DetailState, FieldChoices, NoticeEntry, PageMetric, RenderContext,
-        board_column_name, civil_days, decimal_cents, editable_field_keys, embed_problem,
-        money_text, notice_matches, progress_count, render_board, render_embed,
+        board_column_name, civil_days, decimal_cents, editable_field_keys, embed_bootstrap,
+        embed_problem, money_text, notice_matches, progress_count, render_board, render_embed,
         render_evidence_gallery, render_image_block, render_metrics, render_modules, render_notice,
         render_rank_list, render_sub_list, render_table_module, render_timeline, safe_image_url,
-        safe_url, status_rows,
+        safe_url, same_origin, split_host, status_rows,
     };
     use serde_json::json;
     use std::collections::HashMap;
@@ -9571,5 +9673,45 @@ mod tests {
         assert!(
             html.contains("<div class=\"wh-cell\"><section class=\"wh-m wh-container wh-card\"")
         );
+    }
+
+    #[test]
+    fn same_origin_compares_host_and_port() {
+        assert!(same_origin(
+            "http://127.0.0.1:19080/page",
+            Some("127.0.0.1:19080")
+        ));
+        assert!(!same_origin(
+            "http://127.0.0.1:18100/page",
+            Some("127.0.0.1:19080")
+        ));
+        assert!(same_origin(
+            "https://team.example.com/page",
+            Some("team.example.com")
+        ));
+        assert_eq!(split_host("[::1]:19080"), ("::1", Some(19080)));
+        assert_eq!(split_host("team.example.com"), ("team.example.com", None));
+    }
+
+    #[test]
+    fn loopback_http_is_allowed_but_remote_http_is_not() {
+        assert!(embed_problem("http://127.0.0.1:18100/").is_empty());
+        assert!(embed_problem("http://localhost:18100/").is_empty());
+        assert!(!embed_problem("http://example.com/").is_empty());
+        assert!(embed_problem("https://example.com/").is_empty());
+    }
+
+    #[test]
+    fn bootstrap_keeps_one_closing_script_tag() {
+        let html = embed_bootstrap(
+            "frame",
+            "https://system.example.com",
+            "token",
+            "member",
+            "DESIGN",
+            "</script><script>alert(1)</script>",
+        );
+        assert_eq!(html.matches("</script>").count(), 1, "{html}");
+        assert!(html.contains("https://system.example.com"));
     }
 }

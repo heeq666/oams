@@ -23,6 +23,8 @@ mod apps;
 mod board;
 #[path = "../server/collab.rs"]
 mod collab;
+#[path = "../server/embed.rs"]
+mod embed;
 #[path = "../server/export.rs"]
 mod export;
 #[path = "../server/external.rs"]
@@ -105,8 +107,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             Some("stop") => runner::stop_cli(&pool, &args).await,
             Some("status") => runner::status_cli(&pool, &args).await,
             Some("logs") => runner::logs_cli(&pool, &args).await,
+            Some("rollback") => runner::rollback_cli(&pool, &args).await,
+            Some("backup") => runner::backup_cli(&pool, &args).await,
             _ => Err(
-                "用法：oams-server system <check|register|install|deploy|start|stop|status|logs> ..."
+                "用法：oams-server system <check|register|install|deploy|start|stop|status|logs|rollback|backup> ..."
                     .into(),
             ),
         };
@@ -174,6 +178,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             .execute(&mut *conn)
             .await?;
         sqlx::raw_sql(include_str!("../../migrations/0016_system_deployments.sql"))
+            .execute(&mut *conn)
+            .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0017_embed_tokens.sql"))
             .execute(&mut *conn)
             .await?;
         eprintln!("身份提供商迁移已应用");
@@ -378,6 +385,7 @@ fn router(pool: PgPool) -> Router {
         .merge(scim::routes())
         .merge(passwords::routes())
         .merge(join::routes())
+        .merge(embed::routes())
         .merge(announcements::routes())
         .merge(updates::routes())
         .route(
@@ -692,6 +700,18 @@ fn router(pool: PgPool) -> Router {
                 (
                     [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
                     include_str!("../../static/oams-shell.css"),
+                )
+            }),
+        )
+        .route(
+            "/static/oams-embed-sdk.js",
+            get(|| async {
+                (
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/javascript; charset=utf-8",
+                    )],
+                    include_str!("../../static/oams-embed-sdk.js"),
                 )
             }),
         )
