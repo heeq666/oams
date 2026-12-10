@@ -59,6 +59,8 @@ mod runner;
 mod schedule;
 #[path = "../server/scim.rs"]
 mod scim;
+#[path = "../server/service.rs"]
+mod service;
 #[path = "../server/session.rs"]
 mod session;
 #[path = "../server/shell.rs"]

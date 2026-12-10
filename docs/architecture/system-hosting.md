@@ -114,13 +114,21 @@
 
 ## 6. 运行时（v1：Windows 服务）
 
-- 每个系统一个独立本地服务账户，目录 ACL 只给它自己；
+清单声明 `runtime.kind: windows_service` 时，Windows 上由服务适配器托管；其他平台按进程运行时执行并明确提示。适配器在 `rust/src/server/service.rs`：
+
+- 服务名 `oams-<key>`，运行账户是虚拟账户 `NT SERVICE\oams-<key>`：Windows 自动提供，不需要密码，也不需要新建本地用户；
+- 用 NSSM 包装任意程序（OAMS 自己在 Windows 上也是 NSSM 服务）：`OAMS_NSSM` 指定路径，否则用 PATH 里的 `nssm.exe`；
+- 数据与日志目录给服务账户修改权限，程序目录只读执行，环境文件只读；ACL 用 `icacls`；
+- 开机自启、崩溃自动重启、日志轮转（10 MB），标准输出与错误都写 `<key>/logs/server.log`；
+- 起停和状态用 `sc.exe`，服务状态解析不依赖系统语言；
+- **建服务需要管理员权限**，所以 Windows 上的 `system deploy` 必须从管理员终端运行；
 - 每个系统一个端口，只监听 `127.0.0.1`；
-- 目录式发布：`D:\oams\systems\<key>\releases\<version>` 加 `current` 指针，回滚就是切指针；
-- Windows Job Objects 限制内存与 CPU；
-- Runner 负责建账户、装服务、起停、探健康、收日志，接口只有这几件事；
+- 目录式发布：`D:\oams\systems\<key>\releases\<version>` 加一个版本指针，回滚就是切指针；
+- Runner 负责装服务、起停、探健康、收日志，接口只有这几件事；
 - **Runner 必须独立于 OAMS 进程**，否则 OAMS 每次更新会把所有托管系统一起重启；
 - 反向代理统一入口，先过 OAMS 登录与部门判断，再转发。
+
+尚未接上的两项：Windows Job Objects 的内存与 CPU 限制，以及服务卸载命令（升级时原地更新配置，不重建服务）。
 
 ## 7. 数据、密钥与备份
 
@@ -147,7 +155,7 @@
 | **S5 运维** | 升级、回滚、备份、配额、审计页 | 升级不断档，坏了能退回去 |
 | **S6 自举** | 把 OAMS 部署进 OAMS 做验收 | 内层独立库、独立目录、独立升级 |
 
-> 进度（2026-12-10）：S1 到 S6 的可移植进程运行时已实现并验收，其中 S6 把一整个 OAMS 作为系统部署进 OAMS，独立数据库、独立数据目录、升级后端口与数据不变。**Windows 服务适配器尚未在团队服务器上验证**，现在用的是跨平台进程运行时（独立进程、干净环境、PID 与健康检查），换适配器不改变部署记录。
+> 进度（2026-12-10）：S1 到 S6 的可移植进程运行时已实现并验收，其中 S6 把一整个 OAMS 作为系统部署进 OAMS，独立数据库、独立数据目录、升级后端口与数据不变。Windows 服务适配器已实现（NSSM 包装、虚拟服务账户、目录 ACL、`sc.exe` 起停与状态、自启与崩溃重启、日志轮转），命令构造与状态解析有单元测试；**服务路径本身还没有在团队服务器上验证**，所以现在仍以进程运行时为准。部署记录不变，换适配器只换“怎么把进程交给操作系统”。
 >
 > 两条实测经验：托管系统必须拿到**干净环境**，不能继承 OAMS 自己的数据库地址与密钥；Cookie 不按端口隔离，同一主机上的两个 OAMS 必须用不同主机名（例如外层 `127.0.0.1`、内层 `localhost`），否则会话互相覆盖。
 
@@ -168,7 +176,7 @@ oams-server system backup   <系统 key> [--out <文件>]
 
 `check` 不碰数据库。`register` 只登记系统、版本和部门安装。`install` 在此基础上把清单页面建成草稿，写审计；任何一步失败整体回滚，`--dry-run` 在事务末尾回滚。`deploy` 等于 `install` 加启动，端口和数据目录在升级时保持不变。`rollback` 换回上一个已登记的版本，`backup` 用 `tar` 打包数据目录。
 
-运行目录由 `OAMS_SYSTEMS_HOME` 指定（默认 `$OAMS_HOME/systems`）；系统公开地址模板由 `OAMS_SYSTEMS_PUBLIC_URL` 指定（默认 `http://127.0.0.1:{port}`，可用 `{key}` 和 `{port}`）；磁盘配额用 `OAMS_SYSTEMS_DISK_QUOTA_MB`。
+运行目录由 `OAMS_SYSTEMS_HOME` 指定（默认 `$OAMS_HOME/systems`）；系统公开地址模板由 `OAMS_SYSTEMS_PUBLIC_URL` 指定（默认 `http://127.0.0.1:{port}`，可用 `{key}` 和 `{port}`）；磁盘配额用 `OAMS_SYSTEMS_DISK_QUOTA_MB`；Windows 服务用 `OAMS_NSSM` 指定 NSSM 路径（默认 PATH 里的 `nssm.exe`）。
 
 ## 11. 已定口径
 

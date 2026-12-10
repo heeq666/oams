@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::service;
 use super::systems::{Manifest, install, load, load_pages};
 
 const PORT_RANGE: std::ops::Range<u16> = 18100..18200;
@@ -30,6 +31,7 @@ struct Deployment {
     system_key: String,
     version: String,
     status: String,
+    runtime_kind: String,
     command: String,
     args: Vec<String>,
     port: u16,
@@ -137,16 +139,14 @@ async fn deploy(
     if let Some(current) = find_deployment(pool, key).await?
         && current.status == "running"
     {
-        if current.version == *version && current.pid.map(alive).unwrap_or(false) {
+        if current.version == *version && deployment_alive(&current) {
             println!(
                 "{} {} 已在运行，不重复启动",
                 current.system_key, current.version
             );
             return Ok(current);
         }
-        if let Some(pid) = current.pid.filter(|pid| alive(*pid)) {
-            terminate(pid)?;
-        }
+        stop_deployment(&current)?;
         mark_stopped(pool, key).await?;
     }
     let existing_port: Option<i32> =
@@ -245,7 +245,40 @@ async fn deploy(
     .bind(env_path.to_string_lossy().into_owned())
     .execute(pool)
     .await?;
-    let pid = spawn_process(&command, &resolved_args, &release_dir, &env, &log_path)?;
+    if runtime.kind == "windows_service" && !cfg!(windows) {
+        println!("当前不是 Windows，按进程运行时执行；Windows 服务适配器只在团队服务器上生效");
+    }
+    let pending = find_deployment(pool, key)
+        .await?
+        .ok_or("部署记录写入后读不回来")?;
+    let pid = match service_spec_for(&pending)? {
+        Some(spec) => {
+            // 先停再更新配置：记录和真实服务状态可能不一致，重启一次最稳。
+            if let Err(error) = service::stop(&spec.name)
+                .and_then(|()| service::install(&spec))
+                .and_then(|()| service::start(&spec.name))
+            {
+                sqlx::query(
+                    "UPDATE oams.system_deployments
+                        SET status = 'failed', last_error = $2, updated_at = now()
+                      WHERE system_id = $1::uuid",
+                )
+                .bind(&system_id)
+                .bind(&error)
+                .execute(pool)
+                .await?;
+                return Err(error.into());
+            }
+            None
+        }
+        None => Some(spawn_process(
+            &command,
+            &resolved_args,
+            &release_dir,
+            &env,
+            &log_path,
+        )?),
+    };
     match wait_healthy(port, runtime.health_path.as_deref()).await {
         Ok(()) => {
             sqlx::query(
@@ -254,12 +287,19 @@ async fn deploy(
                   WHERE system_id = $1::uuid",
             )
             .bind(&system_id)
-            .bind(pid as i32)
+            .bind(pid.map(|pid| pid as i32))
             .execute(pool)
             .await?;
         }
         Err(error) => {
-            let _ = terminate(pid);
+            match pid {
+                Some(pid) => {
+                    let _ = terminate(pid);
+                }
+                None => {
+                    let _ = stop_deployment(&pending);
+                }
+            }
             sqlx::query(
                 "UPDATE oams.system_deployments
                     SET status = 'failed', last_error = $2, updated_at = now()
@@ -284,19 +324,33 @@ pub async fn status_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn st
     let deployment = find_deployment(pool, key)
         .await?
         .ok_or_else(|| format!("系统 {key} 没有部署记录"))?;
-    let running = deployment.pid.map(alive).unwrap_or(false);
-    println!(
-        "系统 {} {}：记录 {}，进程 {}，pid {}，端口 {}",
-        deployment.system_key,
-        deployment.version,
-        deployment.status,
-        if running { "在" } else { "不在" },
-        deployment
-            .pid
-            .map(|pid| pid.to_string())
-            .unwrap_or_else(|| "无".to_owned()),
-        deployment.port
-    );
+    let running = deployment_alive(&deployment);
+    if uses_service(&deployment) {
+        let state = service::state(&service::service_name(&deployment.system_key))
+            .map(|state| {
+                state
+                    .map(|state| state.as_str().to_owned())
+                    .unwrap_or_else(|| "未安装".to_owned())
+            })
+            .unwrap_or_else(|error| error);
+        println!(
+            "系统 {} {}：记录 {}，服务 {}，端口 {}",
+            deployment.system_key, deployment.version, deployment.status, state, deployment.port
+        );
+    } else {
+        println!(
+            "系统 {} {}：记录 {}，进程 {}，pid {}，端口 {}",
+            deployment.system_key,
+            deployment.version,
+            deployment.status,
+            if running { "在" } else { "不在" },
+            deployment
+                .pid
+                .map(|pid| pid.to_string())
+                .unwrap_or_else(|| "无".to_owned()),
+            deployment.port
+        );
+    }
     println!(
         "数据目录：{}（已用 {:.1} MB）",
         deployment.data_dir.display(),
@@ -314,23 +368,28 @@ pub async fn start_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std
     let deployment = find_deployment(pool, &key)
         .await?
         .ok_or_else(|| format!("系统 {key} 没有部署记录，先 system deploy"))?;
-    if deployment.pid.map(alive).unwrap_or(false) {
-        println!(
-            "{} 已在运行（pid {}）",
-            deployment.system_key,
-            deployment.pid.unwrap_or(0)
-        );
+    if deployment_alive(&deployment) {
+        println!("{} 已在运行", deployment.system_key);
         return Ok(());
     }
-    let env = read_env(&deployment.env_path)?;
     let health_path = health_path_of(pool, &key).await?;
-    let pid = spawn_process(
-        &deployment.command,
-        &deployment.args,
-        &deployment.release_dir,
-        &env,
-        &deployment.log_path,
-    )?;
+    let pid = match service_spec_for(&deployment)? {
+        Some(spec) => {
+            service::install(&spec)?;
+            service::start(&spec.name)?;
+            None
+        }
+        None => {
+            let env = read_env(&deployment.env_path)?;
+            Some(spawn_process(
+                &deployment.command,
+                &deployment.args,
+                &deployment.release_dir,
+                &env,
+                &deployment.log_path,
+            )?)
+        }
+    };
     match wait_healthy(deployment.port, health_path.as_deref()).await {
         Ok(()) => {
             sqlx::query(
@@ -339,7 +398,7 @@ pub async fn start_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std
                   WHERE system_id = (SELECT system_id FROM oams.systems WHERE system_key = $1)",
             )
             .bind(&key)
-            .bind(pid as i32)
+            .bind(pid.map(|pid| pid as i32))
             .execute(pool)
             .await?;
             let actor_id = match &actor {
@@ -355,14 +414,27 @@ pub async fn start_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std
                 serde_json::json!({"pid": pid, "port": deployment.port}),
             )
             .await;
-            println!(
-                "{} 已启动（pid {pid}，端口 {}）",
-                deployment.system_key, deployment.port
-            );
+            match pid {
+                Some(pid) => println!(
+                    "{} 已启动（pid {pid}，端口 {}）",
+                    deployment.system_key, deployment.port
+                ),
+                None => println!(
+                    "{} 服务已启动（端口 {}）",
+                    deployment.system_key, deployment.port
+                ),
+            }
             Ok(())
         }
         Err(error) => {
-            let _ = terminate(pid);
+            match pid {
+                Some(pid) => {
+                    let _ = terminate(pid);
+                }
+                None => {
+                    let _ = stop_deployment(&deployment);
+                }
+            }
             sqlx::query(
                 "UPDATE oams.system_deployments SET status = 'failed', last_error = $2, updated_at = now()
                   WHERE system_id = (SELECT system_id FROM oams.systems WHERE system_key = $1)",
@@ -381,16 +453,13 @@ pub async fn stop_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std:
     let deployment = find_deployment(pool, &key)
         .await?
         .ok_or_else(|| format!("系统 {key} 没有部署记录"))?;
-    match deployment.pid.filter(|pid| alive(*pid)) {
-        Some(pid) => {
-            terminate(pid)?;
-            mark_stopped(pool, &key).await?;
-            println!("{} 已停止（pid {pid}）", deployment.system_key);
-        }
-        None => {
-            mark_stopped(pool, &key).await?;
-            println!("{} 的进程本来就不在，记录已标为停止", deployment.system_key);
-        }
+    if deployment_alive(&deployment) {
+        stop_deployment(&deployment)?;
+        mark_stopped(pool, &key).await?;
+        println!("{} 已停止", deployment.system_key);
+    } else {
+        mark_stopped(pool, &key).await?;
+        println!("{} 本来就不在运行，记录已标为停止", deployment.system_key);
     }
     let actor_id = match &actor {
         Some(username) => member_id(pool, username).await?,
@@ -562,6 +631,7 @@ type DeploymentRow = (
     String,
     String,
     String,
+    String,
     i32,
     String,
     String,
@@ -572,7 +642,7 @@ type DeploymentRow = (
 
 async fn find_deployment(pool: &PgPool, key: &str) -> Result<Option<Deployment>, sqlx::Error> {
     let row: Option<DeploymentRow> = sqlx::query_as(
-        "SELECT s.system_key, v.version, d.status, d.command, d.args::text,
+        "SELECT s.system_key, v.version, d.status, d.runtime_kind, d.command, d.args::text,
                 d.port, d.release_dir, d.data_dir, d.log_path, d.env_path, d.pid
            FROM oams.system_deployments d
            JOIN oams.systems s USING (system_id)
@@ -586,14 +656,15 @@ async fn find_deployment(pool: &PgPool, key: &str) -> Result<Option<Deployment>,
         system_key: row.0,
         version: row.1,
         status: row.2,
-        command: row.3,
-        args: serde_json::from_str(&row.4).unwrap_or_default(),
-        port: row.5 as u16,
-        release_dir: PathBuf::from(row.6),
-        data_dir: PathBuf::from(row.7),
-        log_path: PathBuf::from(row.8),
-        env_path: PathBuf::from(row.9),
-        pid: row.10.map(|pid| pid as u32),
+        runtime_kind: row.3,
+        command: row.4,
+        args: serde_json::from_str(&row.5).unwrap_or_default(),
+        port: row.6 as u16,
+        release_dir: PathBuf::from(row.7),
+        data_dir: PathBuf::from(row.8),
+        log_path: PathBuf::from(row.9),
+        env_path: PathBuf::from(row.10),
+        pid: row.11.map(|pid| pid as u32),
     }))
 }
 
@@ -669,6 +740,62 @@ async fn audit(
     .bind(after)
     .execute(pool)
     .await;
+}
+
+/// 只有 Windows 上的 `windows_service` 清单才走服务适配器；其他地方按进程运行时。
+fn uses_service_kind(kind: &str) -> bool {
+    cfg!(windows) && kind == "windows_service"
+}
+
+fn uses_service(deployment: &Deployment) -> bool {
+    uses_service_kind(&deployment.runtime_kind)
+}
+
+fn service_spec_for(deployment: &Deployment) -> Result<Option<service::ServiceSpec>, String> {
+    if !uses_service(deployment) {
+        return Ok(None);
+    }
+    let name = service::service_name(&deployment.system_key);
+    Ok(Some(service::ServiceSpec {
+        name: name.clone(),
+        display_name: format!("OAMS 系统 {}", deployment.system_key),
+        command: deployment.release_dir.join(&deployment.command),
+        args: deployment.args.clone(),
+        cwd: deployment.release_dir.clone(),
+        env: read_env(&deployment.env_path)?,
+        log_path: deployment.log_path.clone(),
+        data_dir: deployment.data_dir.clone(),
+        release_dir: deployment.release_dir.clone(),
+        env_path: deployment.env_path.clone(),
+        account: service::account_for(&name),
+    }))
+}
+
+fn deployment_alive(deployment: &Deployment) -> bool {
+    if uses_service(deployment) {
+        service::state(&service::service_name(&deployment.system_key))
+            .ok()
+            .flatten()
+            .map(|state| {
+                matches!(
+                    state,
+                    service::ServiceState::Running | service::ServiceState::StartPending
+                )
+            })
+            .unwrap_or(false)
+    } else {
+        deployment.pid.map(alive).unwrap_or(false)
+    }
+}
+
+fn stop_deployment(deployment: &Deployment) -> Result<(), String> {
+    if uses_service(deployment) {
+        service::stop(&service::service_name(&deployment.system_key))
+    } else if let Some(pid) = deployment.pid.filter(|pid| alive(*pid)) {
+        terminate(pid)
+    } else {
+        Ok(())
+    }
 }
 
 fn data_size(path: &Path) -> u64 {
