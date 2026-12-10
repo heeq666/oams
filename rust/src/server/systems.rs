@@ -474,9 +474,9 @@ fn is_page_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     (2..=64).contains(&bytes.len())
         && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+        && bytes.iter().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.')
+        })
 }
 
 fn is_capability(value: &str) -> bool {
@@ -584,13 +584,28 @@ pub async fn register(
     manifest: &Manifest,
     dry_run: bool,
 ) -> Result<RegisterReport, Box<dyn std::error::Error>> {
-    let digest = manifest.digest();
     let mut report = RegisterReport {
         system_key: manifest.system.key.clone(),
         version: manifest.system.version.clone(),
         ..RegisterReport::default()
     };
     let mut tx = pool.begin().await?;
+    register_in_tx(&mut tx, manifest, &mut report).await?;
+    if dry_run {
+        tx.rollback().await?;
+    } else {
+        tx.commit().await?;
+    }
+    Ok(report)
+}
+
+/// 在同一事务里登记系统、版本与部门安装；安装器复用它，避免嵌套事务。
+async fn register_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    manifest: &Manifest,
+    report: &mut RegisterReport,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let digest = manifest.digest();
     let system_id: String = sqlx::query_scalar(
         "INSERT INTO oams.systems (system_key, name, vendor, description)
          VALUES ($1, $2, $3, $4)
@@ -605,7 +620,7 @@ pub async fn register(
     .bind(manifest.system.name.trim())
     .bind(manifest.system.vendor.trim())
     .bind(manifest.system.description.trim())
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     let inserted: Option<String> = sqlx::query_scalar(
         "INSERT INTO oams.system_versions (system_id, version, manifest, manifest_sha256)
@@ -617,7 +632,7 @@ pub async fn register(
     .bind(&manifest.system.version)
     .bind(serde_json::to_value(manifest)?)
     .bind(&digest)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     if inserted.is_none() {
         let existing: String = sqlx::query_scalar(
@@ -626,7 +641,7 @@ pub async fn register(
         )
         .bind(&system_id)
         .bind(&manifest.system.version)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         if existing != digest {
             return Err(format!(
@@ -637,7 +652,7 @@ pub async fn register(
         }
     }
     for department in &manifest.departments {
-        ensure_department(&mut tx, department, &mut report).await?;
+        ensure_department(tx, department, report).await?;
     }
     for code in &manifest.owner_departments {
         let found: Option<(String, String)> = sqlx::query_as(
@@ -646,7 +661,7 @@ pub async fn register(
               WHERE org_code = $1 AND status = 'active'",
         )
         .bind(code)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         let Some((org_unit_id, unit_type)) = found else {
             return Err(format!(
@@ -665,13 +680,267 @@ pub async fn register(
         )
         .bind(&system_id)
         .bind(&org_unit_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         if installed.is_some() {
             report.installed_departments.push(code.clone());
         } else {
             report.already_installed.push(code.clone());
         }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+pub struct InstallReport {
+    pub system_key: String,
+    pub version: String,
+    pub created_departments: Vec<String>,
+    pub installed_departments: Vec<String>,
+    pub already_installed: Vec<String>,
+    pub created_pages: Vec<String>,
+    pub existing_pages: Vec<String>,
+}
+
+pub struct LoadedPage {
+    key: String,
+    name: String,
+    org_code: String,
+    descriptor: Value,
+}
+
+pub async fn install_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut dry_run = false;
+    let mut actor = None;
+    let mut path = None;
+    let mut words = args.iter();
+    while let Some(arg) = words.next() {
+        match arg.as_str() {
+            "--dry-run" => dry_run = true,
+            "--as" => actor = Some(words.next().ok_or("--as 需要一个账号")?.clone()),
+            other if other.starts_with("--") => return Err(format!("未知选项 {other}").into()),
+            other => path = Some(other.to_owned()),
+        }
+    }
+    let path =
+        path.ok_or("用法：oams-server system install <oams-system.json> --as <账号> [--dry-run]")?;
+    let actor = actor.ok_or("安装要写明操作人：--as <账号>")?;
+    let manifest = load(&path)?;
+    let pages = load_pages(&path, &manifest)?;
+    let report = install(pool, &manifest, &pages, &actor, dry_run).await?;
+    if dry_run {
+        println!("试运行，未写入数据库。");
+    }
+    println!(
+        "系统 {} {}：新建部门 {}，新装部门 {}，已装部门 {}",
+        report.system_key,
+        report.version,
+        list_or_none(&report.created_departments),
+        list_or_none(&report.installed_departments),
+        list_or_none(&report.already_installed)
+    );
+    println!(
+        "页面：新建 {}，已存在 {}",
+        list_or_none(&report.created_pages),
+        list_or_none(&report.existing_pages)
+    );
+    Ok(())
+}
+
+fn list_or_none(items: &[String]) -> String {
+    if items.is_empty() {
+        "无".to_owned()
+    } else {
+        items.join(", ")
+    }
+}
+
+fn load_pages(manifest_path: &str, manifest: &Manifest) -> Result<Vec<LoadedPage>, String> {
+    let base = std::path::Path::new(manifest_path)
+        .parent()
+        .unwrap_or(std::path::Path::new("."));
+    let allowed: std::collections::HashSet<&str> = manifest
+        .owner_departments
+        .iter()
+        .chain(
+            manifest
+                .departments
+                .iter()
+                .map(|department| &department.code),
+        )
+        .map(String::as_str)
+        .collect();
+    let mut pages = Vec::new();
+    for page in &manifest.pages {
+        let full = base.join(&page.descriptor);
+        let text = std::fs::read_to_string(&full)
+            .map_err(|error| format!("读不了页面描述 {}：{error}", full.display()))?;
+        let descriptor: Value = serde_json::from_str(&text)
+            .map_err(|error| format!("{} 不是合法 JSON：{error}", full.display()))?;
+        if descriptor.get("interface_id").and_then(Value::as_str)
+            != Some(page.interface_id.as_str())
+        {
+            return Err(format!(
+                "清单页面 {} 与描述里的 interface_id 不一致",
+                page.interface_id
+            ));
+        }
+        let org_code = descriptor
+            .get("org_unit_code")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !allowed.contains(org_code) {
+            return Err(format!(
+                "页面 {} 的部门 {org_code} 不在系统清单声明的部门里",
+                page.interface_id
+            ));
+        }
+        let problems = oams_descriptor::check_structure(&descriptor);
+        if !problems.is_empty() {
+            return Err(format!(
+                "页面 {} 描述不合法：{}",
+                page.interface_id,
+                problems
+                    .iter()
+                    .map(format_descriptor_problem)
+                    .collect::<Vec<_>>()
+                    .join("；")
+            ));
+        }
+        pages.push(LoadedPage {
+            key: page.interface_id.clone(),
+            name: page.name.clone(),
+            org_code: org_code.to_owned(),
+            descriptor,
+        });
+    }
+    Ok(pages)
+}
+
+fn format_descriptor_problem(problem: &Value) -> String {
+    match problem {
+        Value::Array(parts) => parts
+            .iter()
+            .map(|part| part.as_str().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join(" "),
+        other => other.to_string(),
+    }
+}
+
+/// 安装：登记系统与部门，再把清单里的页面建成草稿。任何一步失败整体回滚。
+pub async fn install(
+    pool: &PgPool,
+    manifest: &Manifest,
+    pages: &[LoadedPage],
+    actor_username: &str,
+    dry_run: bool,
+) -> Result<InstallReport, Box<dyn std::error::Error>> {
+    let mut report = InstallReport {
+        system_key: manifest.system.key.clone(),
+        version: manifest.system.version.clone(),
+        ..InstallReport::default()
+    };
+    let mut tx = pool.begin().await?;
+    let actor: Option<String> = sqlx::query_scalar(
+        "SELECT member_id::text
+           FROM oams.workforce_members
+          WHERE username = $1 AND employment_status = 'active'",
+    )
+    .bind(actor_username)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let actor = actor.ok_or_else(|| format!("账号 {actor_username} 不存在或已离职"))?;
+    let mut registry = RegisterReport::default();
+    register_in_tx(&mut tx, manifest, &mut registry).await?;
+    report.created_departments = registry.created_departments;
+    report.installed_departments = registry.installed_departments;
+    report.already_installed = registry.already_installed;
+    for page in pages {
+        let org_unit_id: String = sqlx::query_scalar(
+            "SELECT org_unit_id::text
+               FROM oams.org_units
+              WHERE org_code = $1 AND status = 'active'",
+        )
+        .bind(&page.org_code)
+        .fetch_one(&mut *tx)
+        .await?;
+        let existing: Option<(String, String, bool)> = sqlx::query_as(
+            "SELECT interface_id::text, status, descriptor = $3::jsonb
+               FROM oams.interfaces
+              WHERE org_unit_id = $1::uuid AND slug = $2
+              ORDER BY version_no DESC
+              LIMIT 1",
+        )
+        .bind(&org_unit_id)
+        .bind(&page.key)
+        .bind(page.descriptor.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((_, status, same)) = existing {
+            if !same {
+                return Err(format!(
+                    "页面 {} 已存在且内容不同（{status}）；改版请走 revisions，安装器不会覆盖",
+                    page.key
+                )
+                .into());
+            }
+            report.existing_pages.push(page.key.clone());
+            continue;
+        }
+        let version_no: i32 = sqlx::query_scalar(
+            "SELECT COALESCE(max(version_no), 0) + 1
+               FROM oams.interfaces
+              WHERE org_unit_id = $1::uuid AND slug = $2",
+        )
+        .bind(&org_unit_id)
+        .bind(&page.key)
+        .fetch_one(&mut *tx)
+        .await?;
+        let interface_id: String = sqlx::query_scalar(
+            "INSERT INTO oams.interfaces
+                 (org_unit_id, slug, name, schema_version, descriptor, version_no, created_by, updated_by)
+             VALUES ($1::uuid, $2, $3, $4, $5::jsonb, $6, $7::uuid, $7::uuid)
+             RETURNING interface_id::text",
+        )
+        .bind(&org_unit_id)
+        .bind(&page.key)
+        .bind(&page.name)
+        .bind(
+            page.descriptor
+                .get("schema_version")
+                .and_then(Value::as_str)
+                .unwrap_or("0.1"),
+        )
+        .bind(page.descriptor.to_string())
+        .bind(version_no)
+        .bind(&actor)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO oams.workforce_audit_events
+                 (actor_member_id, event_type, subject_type, subject_id, reason, after_state, metadata)
+             VALUES ($1::uuid, 'interface.created', 'interface', $2::uuid, $3, $4, $5)",
+        )
+        .bind(&actor)
+        .bind(&interface_id)
+        .bind(format!(
+            "系统 {} {} 安装页面草稿「{}」",
+            manifest.system.key, manifest.system.version, page.name
+        ))
+        .bind(serde_json::json!({
+            "system_key": manifest.system.key,
+            "system_version": manifest.system.version,
+            "slug": page.key,
+            "version_no": version_no,
+        }))
+        .bind(serde_json::json!({
+            "system_key": manifest.system.key,
+            "system_version": manifest.system.version,
+        }))
+        .execute(&mut *tx)
+        .await?;
+        report.created_pages.push(page.key.clone());
     }
     if dry_run {
         tx.rollback().await?;

@@ -147,7 +147,19 @@
 | **S5 运维** | 升级、回滚、备份、配额、审计页 | 升级不断档，坏了能退回去 |
 | **S6 自举** | 把 OAMS 部署进 OAMS 做验收 | 内层独立库、独立目录、独立升级 |
 
-## 10. 已定口径
+> 进度：S1 地基与 S2 安装已实现并实测；S3 起待做。
+
+## 10. 命令行
+
+```bash
+oams-server system check    <oams-system.json>
+oams-server system register <oams-system.json> [--dry-run]
+oams-server system install  <oams-system.json> --as <账号> [--dry-run]
+```
+
+`check` 不碰数据库。`register` 只登记系统、版本和部门安装。`install` 在此基础上把清单页面建成草稿，写审计；任何一步失败整体回滚，`--dry-run` 在事务末尾回滚。
+
+## 11. 已定口径
 
 1. 框架感优先：外壳由 OAMS 给，系统只占内容区。
 2. 运行时是手段，契约才是产品；容器与 Windows 服务可替换。

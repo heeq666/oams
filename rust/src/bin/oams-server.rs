@@ -94,11 +94,12 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .connect_lazy(&database_url)
         .map_err(|_| "PostgreSQL 连接配置无效")?;
     if env::args().nth(1).as_deref() == Some("system") {
-        if env::args().nth(2).as_deref() == Some("register") {
-            let args: Vec<String> = env::args().skip(3).collect();
-            return systems::register_cli(&pool, &args).await;
-        }
-        return Err("用法：oams-server system <check|register> ...".into());
+        let args: Vec<String> = env::args().skip(3).collect();
+        return match env::args().nth(2).as_deref() {
+            Some("register") => systems::register_cli(&pool, &args).await,
+            Some("install") => systems::install_cli(&pool, &args).await,
+            _ => Err("用法：oams-server system <check|register|install> ...".into()),
+        };
     }
     let address: SocketAddr = env::var("OAMS_RUST_BIND")
         .unwrap_or_else(|_| "127.0.0.1:19080".to_owned())
