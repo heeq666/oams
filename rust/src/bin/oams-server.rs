@@ -59,6 +59,8 @@ mod scim;
 mod session;
 #[path = "../server/shell.rs"]
 mod shell;
+#[path = "../server/systems.rs"]
+mod systems;
 #[path = "../server/updates.rs"]
 mod updates;
 #[path = "../server/work_items.rs"]
@@ -74,6 +76,13 @@ async fn main() -> ExitCode {
 }
 
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    // 清单校验不碰数据库，放在取连接之前。
+    if env::args().nth(1).as_deref() == Some("system")
+        && env::args().nth(2).as_deref() == Some("check")
+    {
+        let args: Vec<String> = env::args().skip(3).collect();
+        return systems::check_cli(&args).map_err(Into::into);
+    }
     let database_url = env::var("OAMS_RUNTIME_DATABASE_URL")
         .ok()
         .filter(|url| !url.is_empty())
@@ -84,6 +93,13 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .acquire_timeout(Duration::from_secs(2))
         .connect_lazy(&database_url)
         .map_err(|_| "PostgreSQL 连接配置无效")?;
+    if env::args().nth(1).as_deref() == Some("system") {
+        if env::args().nth(2).as_deref() == Some("register") {
+            let args: Vec<String> = env::args().skip(3).collect();
+            return systems::register_cli(&pool, &args).await;
+        }
+        return Err("用法：oams-server system <check|register> ...".into());
+    }
     let address: SocketAddr = env::var("OAMS_RUST_BIND")
         .unwrap_or_else(|_| "127.0.0.1:19080".to_owned())
         .parse()?;
@@ -141,6 +157,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             .execute(&mut *conn)
             .await?;
         sqlx::raw_sql(include_str!("../../migrations/0014_saved_views.sql"))
+            .execute(&mut *conn)
+            .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0015_systems.sql"))
             .execute(&mut *conn)
             .await?;
         eprintln!("身份提供商迁移已应用");

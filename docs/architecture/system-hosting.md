@@ -1,0 +1,157 @@
+# 系统托管：在 OAMS 里部署、运行、嵌入一个系统
+
+状态：**方向已定，分片实现中**（2026-12-10）。
+定位一句话：**开发者交付一个能跑的系统，OAMS 交付它运行的地方、进去的门、看见的人、留下的数据和事后能查的记录。**
+
+## 1. 范围
+
+第一版（v1）只做这三件事：
+
+- 团队服务器是 **Windows**，开发者是**内部可信同事**；
+- 运行时优先 **Windows 服务托管**：独立本地账户、独立目录、独立端口、反向代理、备份与审计；
+- 呈现**嵌入优先**：OAMS 顶栏、侧栏、底栏、协作台保留，系统只占内容区，用一次性启动令牌拿到身份。
+
+明确不做：
+
+- 容器与 WSL2（等开发者或技术栈逼过来再换，运行时接口要可替换）；
+- 外部不可信开发者与系统市场；
+- 在 OAMS 进程里执行第三方代码。
+
+## 2. 概念模型
+
+| 名词 | 是什么 | 谁拥有 |
+|---|---|---|
+| **系统（system）** | 一个可安装的单元，有稳定 `system_key`、显示名、厂商、归属部门 | 开发者提交，公司管理员安装 |
+| **系统版本（system version）** | 一次不可变的清单快照，semver | 开发者 |
+| **安装（installation）** | 系统在某个部门下一次安装，一个系统可装到多个部门 | 公司管理员 |
+| **部署（deployment）** | 一次真实运行：账户、目录、端口、服务名、程序版本、数据目录 | OAMS Runner |
+| **页面（page）** | 沿用现有 interface descriptor 与审核状态机 | 部门 |
+| **记录（entry）** | 部门填报的数据，归部门，不随系统卸载而删除 | 部门 |
+
+关键边界：**系统是安装单元，页面是审核单元，记录是部门的数据。** 不要用一个“系统版本”盖住三者的生命周期。
+
+## 3. 系统清单 `oams-system.json`（schema 0.1）
+
+清单是纯数据，OAMS 不执行其中任何逻辑。未知键一律拒绝，避免旧版本静默忽略新配置。
+
+```json
+{
+  "schema_version": "0.1",
+  "system": {
+    "key": "sampling-tracker",
+    "name": "打样追踪",
+    "vendor": "设计部",
+    "description": "打样进度与核价",
+    "version": "1.0.0"
+  },
+  "owner_departments": ["DESIGN"],
+  "departments": [
+    { "code": "DESIGN", "name": "设计部", "parent_code": "COMPANY" }
+  ],
+  "presentation": { "entry": "embedded", "path": "/", "height": 720 },
+  "runtime": {
+    "kind": "windows_service",
+    "command": "app\\server.exe",
+    "args": ["--port", "{port}"],
+    "port": 18081,
+    "health_path": "/health",
+    "env": { "APP_ENV": "production" }
+  },
+  "pages": [
+    { "interface_id": "sampling-home", "name": "打样看板", "descriptor": "pages/home.json" }
+  ],
+  "capabilities": ["entries:read:dept", "entries:write"]
+}
+```
+
+| 键 | 必填 | 规则 |
+|---|---|---|
+| `schema_version` | 是 | 目前只认 `0.1` |
+| `system.key` | 是 | 小写字母开头，字母数字连字符，2 到 40 位，安装后不可改 |
+| `system.name` | 是 | 1 到 60 字，显示名可改 |
+| `system.version` | 是 | semver，如 `1.0.0` |
+| `system.vendor` / `description` | 否 | 厂商与一句话说明 |
+| `owner_departments` | 是 | 至少一个部门代码，去重 |
+| `departments` | 否 | 需要登记或复用的部门；只允许部门类型，不允许公司级 |
+| `presentation.entry` | 否 | `embedded` / `standalone` / `both`，默认 `embedded` |
+| `presentation.path` | 否 | 系统内入口路径，以 `/` 开头 |
+| `presentation.height` | 否 | 嵌入高度 320 到 4000，省略则铺满 |
+| `runtime.kind` | 否 | `windows_service` / `process` / `container` |
+| `runtime.command` | 运行时必填 | 包内相对路径，不许绝对路径或 `..` |
+| `runtime.port` | 否 | 1 到 65535；0 表示由 OAMS 分配 |
+| `runtime.health_path` | 否 | 以 `/` 开头 |
+| `runtime.env` | 否 | 键名大写环境变量风格，值不许换行 |
+| `pages[]` | 否 | `interface_id` 唯一，描述文件是包内相对 `.json` |
+| `capabilities[]` | 否 | 去重的能力名，语义由运行时能力目录核对 |
+
+摘要：清单按规范化 JSON 序列化后取 SHA-256，写进 `system_versions.manifest_sha256`。同版本不同摘要一律拒绝。
+
+## 4. 部门登记规则
+
+安装器可以登记部门，但这是整件事里最危险的权限，规则写死在代码里：
+
+- `org_code` 是稳定标识，名字只是显示；
+- 已存在且类型、上级一致就复用；
+- 名字或上级不同就**拒绝安装并列出差异**，绝不自动改名或搬动；
+- 不存在才创建；
+- **不许创建公司级单位**；
+- 岗位同理，且**不自动授予任何权限**；
+- 卸载只停用系统、归档页面，不删部门、不删记录、不删附件。
+
+## 5. 嵌入契约
+
+目标：系统在独立源上运行，但用户感觉它就是 OAMS 的一页。
+
+- **源**：OAMS 在 `team.example.com`，系统在 `xxx.systems.example.com`，必须跨源；
+- **响应头**：系统路由不设 `X-Frame-Options: SAMEORIGIN`，改用 `Content-Security-Policy: frame-ancestors https://team.example.com`；
+- **Cookie 不共享**：外层会话 host-only，系统的会话只在它自己的子域；
+- **启动令牌**：OAMS 签发短期、一次性、绑定系统与用户的一次性令牌，通过 `postMessage` 交给 iframe，系统验证签名后换成自己的会话；
+- **消息协议**：双方校验 `event.origin`，不用 `*`；消息包含 `ready`、`context`、`title`、`dirty`、`notify`、`navigate`；
+- **沙箱**：沿用现有 iframe sandbox，不给顶层导航与模态框；
+- **兜底**：“单独打开”永远可用。
+
+不配合的系统不硬掰，按清单声明降级为 `standalone`，功能不丢，只是没有框架感。
+
+## 6. 运行时（v1：Windows 服务）
+
+- 每个系统一个独立本地服务账户，目录 ACL 只给它自己；
+- 每个系统一个端口，只监听 `127.0.0.1`；
+- 目录式发布：`D:\oams\systems\<key>\releases\<version>` 加 `current` 指针，回滚就是切指针；
+- Windows Job Objects 限制内存与 CPU；
+- Runner 负责建账户、装服务、起停、探健康、收日志，接口只有这几件事；
+- **Runner 必须独立于 OAMS 进程**，否则 OAMS 每次更新会把所有托管系统一起重启；
+- 反向代理统一入口，先过 OAMS 登录与部门判断，再转发。
+
+## 7. 数据、密钥与备份
+
+- 默认每个系统一个数据目录，权限只给它的服务账户；OAMS 备份时一起打包；
+- 不把 OAMS 自己的 PostgreSQL 运行时角色发给托管系统；需要数据库的系统单独申请独立库与独立角色；
+- 密钥走 OAMS 密钥存储或 600 权限的环境文件，不进清单、不进聊天、不进日志；
+- 卸载不删数据，只停服务和归档页面。
+
+## 8. 权限与审核
+
+- 安装、升级、停用：公司管理员；
+- 页面内容与部门范围：部门管理员；
+- 托管系统在服务器上落地属于公司级资源，不能由开发者自批；
+- 每一步写审计：谁部署、谁升级、谁打开过、谁改过密钥。
+
+## 9. 分期与验收
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| **S1 地基** | 清单格式、校验、系统注册表、CLI 检查与登记 | 清单错误能指到字段；重复注册幂等 |
+| **S2 安装** | 部门登记、页面草稿、安装事务与回滚 | 一个系统装进临时库，部门与页面都对 |
+| **S3 运行** | Runner、Windows 服务、端口、目录、健康、日志 | 真实起一个内部小系统 |
+| **S4 入口** | 反向代理、子域、启动令牌、嵌入 SDK | 从 OAMS 打开，不用二次登录 |
+| **S5 运维** | 升级、回滚、备份、配额、审计页 | 升级不断档，坏了能退回去 |
+| **S6 自举** | 把 OAMS 部署进 OAMS 做验收 | 内层独立库、独立目录、独立升级 |
+
+## 10. 已定口径
+
+1. 框架感优先：外壳由 OAMS 给，系统只占内容区。
+2. 运行时是手段，契约才是产品；容器与 Windows 服务可替换。
+3. Windows 团队服务器加内部可信开发者，v1 先服务托管。
+4. 部门登记只增不改不删，能力不自动授权。
+5. 数据归部门，卸载不删数据。
+6. 不配合嵌入的系统降级为单独打开，不硬掰。
