@@ -2,7 +2,7 @@
 
 OAMS（Organizational App Management System，组织应用中台）是一个**可自行部署的内部应用平台**。它适合新品上市、采购交付、项目推进这类多人协作的工作。团队可以用 AI 搭建自己的表单、列表和看板，OAMS 负责运行这些应用，并统一管理身份、权限、审核和汇总。
 
-[下载 v0.2.0 Beta](https://github.com/heeq666/oams/releases/tag/v0.2.0) · [快速开始](#快速开始) · [系统架构](#系统架构)
+[公开试用版](https://github.com/heeq666/oams/releases) · [快速开始](#快速开始) · [系统架构](#系统架构) · [系统托管](#托管内部系统)
 
 ![样品确认工作台按状态展示新品，并提供进度、依据和阻塞原因的填报表单](docs/assets/readme/launch-workbench.png)
 
@@ -37,6 +37,7 @@ OAMS 适合**反复发生、需要多人交接、进度和结果需要追溯**�
 
 - **应用框架和模块库**。组合表单、明细子表、记录列表、看板和条件提醒等模块，配置查询、记录操作和附件。页面也可使用管理员登记的外部数据源执行只读查询。
 - **组织管理与应用治理**。提供成员和岗位管理、按部门授权、页面审核与版本管理、操作审计和公司汇总。
+- **系统托管**。把团队自己的小系统登记为 OAMS 里的一个系统，由 OAMS 负责运行、入口、身份、数据目录、备份和升级回滚；页面可以嵌在外壳里，保留顶栏、侧栏、底栏和协作室。
 - **AI 接入与协作**。用户从「设置 → 连接 AI」授权客户端。AI 可以在授权范围内查页面、填报、执行查询或处理记录。成员和 AI 也能在协作室发送文字和图片，AI 代发有身份标识。
 
 ## 连接 AI 和协作室
@@ -50,6 +51,40 @@ OAMS 适合**反复发生、需要多人交接、进度和结果需要追溯**�
 ![OAMS 部门进度看板与协作室，显示会话列表、图片消息和 AI 代发标识](docs/assets/readme/collaboration.png)
 
 *协作室示例。成员和 AI 在同一个会话中交换图片。*
+
+## 托管内部系统
+
+不是每个需求都适合做成一张页面。比如一个自带后台任务的打样追踪程序，或者一个要用特定语言写的工具，可以作为一个「系统」交给 OAMS 托管。
+
+开发者提交一份系统清单，写清归属部门、入口、运行命令、端口和健康检查。OAMS 负责登记、安装页面草稿、启动和停止进程、生成入口地址、签发嵌入令牌，并在升级时保留端口和数据目录。
+
+```json
+{
+  "schema_version": "0.1",
+  "system": { "key": "sampling-tracker", "name": "打样追踪", "version": "1.0.0" },
+  "owner_departments": ["DESIGN"],
+  "departments": [{ "code": "DESIGN", "name": "设计部", "parent_code": "COMPANY" }],
+  "presentation": { "entry": "embedded", "path": "/" },
+  "runtime": { "kind": "process", "command": "app/server", "port": 18081, "health_path": "/health" },
+  "pages": [{ "interface_id": "sampling-home", "name": "打样看板", "descriptor": "pages/home.json" }]
+}
+```
+
+用命令行管理（Windows 上部署服务需要管理员终端）：
+
+```sh
+oams-server system check    oams-system.json
+oams-server system install  oams-system.json --as admin
+oams-server system deploy   oams-system.json --as admin
+oams-server system status   sampling-tracker
+oams-server system logs     sampling-tracker --lines 100
+oams-server system rollback sampling-tracker --as admin
+oams-server system backup   sampling-tracker --out sampling-tracker.tar
+```
+
+`presentation.entry` 为 `embedded` 时，系统内容嵌在 OAMS 外壳里：外层通过一次性启动令牌告诉它当前成员和部门，系统用 `oams-embed-sdk.js` 握手并收起自己的导航。不能嵌入的系统可以声明 `standalone` 单独打开，功能不丢；`both` 表示两种入口都保留。
+
+运行目录、公开地址模板和磁盘配额分别由 `OAMS_SYSTEMS_HOME`、`OAMS_SYSTEMS_PUBLIC_URL`、`OAMS_SYSTEMS_DISK_QUOTA_MB` 配置。Windows 服务运行时用 NSSM，服务账户和目录权限由 OAMS 设置。清单字段和完整命令见[系统托管说明](docs/architecture/system-hosting.md)。
 
 ## 系统架构
 
@@ -65,7 +100,10 @@ flowchart TB
         Access["身份与权限"] --> Runtime["运行页面 · 处理记录 · 生成汇总"]
         Definition["页面定义 · 字段、状态和操作"] --> Runtime
         Modules["模块库 · 表单、列表和看板"] --> Runtime
+        Runtime --> Hosting["系统托管 · 部署、启停、嵌入令牌"]
     end
+    Hosting --> Hosted["托管系统 · 独立进程或 Windows 服务"]
+    Hosted -->|"兑换启动令牌"| Access
     Runtime --> DB[("PostgreSQL · 记录、配置和审计")]
     Runtime --> Files["附件存储"]
     Runtime -.->|"只读查询"| External["已登记的外部数据源"]
@@ -114,28 +152,25 @@ AI 建页和送审需要对应的应用授权。页面设为公开、基于其�
 
 ## 快速开始
 
-准备 Python 3.11 或更新版本，以及一个可连接的空 PostgreSQL 数据库。无需 Node.js。下面的命令在源码根目录执行，数据库连接串须替换为自己的值。
+需要 Rust 工具链和一个可连接的空 PostgreSQL 数据库。下面的命令在源码根目录执行，数据库连接串须替换为自己的值。
 
 ```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install .
+cargo build --locked --manifest-path rust/Cargo.toml
 export OAMS_DATABASE_URL='postgresql://user:pass@127.0.0.1:5432/oams'
-oams db init
-oams bootstrap-admin --name 管理员 --employee-code ADMIN001 --org-code COMPANY --org-name 示例组织
-oams issue-token --employee-code ADMIN001 --base-url http://127.0.0.1:8000
-oams serve
+./rust/target/debug/oams-server migrate
+./rust/target/debug/oams-server
 ```
 
-Windows PowerShell 中用 `py -3.11 -m venv .venv` 创建环境，用 `.venv\Scripts\python.exe` 和 `.venv\Scripts\oams.exe` 运行对应命令，并用 `$env:OAMS_DATABASE_URL = '…'` 设置数据库地址。
+Windows PowerShell 中把环境变量写成 `$env:OAMS_DATABASE_URL = '…'`，程序路径是 `.\rust\target\debug\oams-server.exe`。
 
-打开 `issue-token` 输出的登录链接。该链接相当于临时登录凭证，请勿分享。新数据库不预装试用记录；登录后可在设置里建立部门、岗位和成员，再制作第一张页面。
+打开 http://127.0.0.1:19080 。首次访问会进入初始化页：填姓名和组织名称，并当场设置管理员密码。新数据库不预装试用记录；登录后可在设置里建立部门、岗位和成员，再制作第一张页面。无浏览器的部署也可以先用 `oams-server bootstrap-admin` 建管理员，它会打印一次性初始密码。
 
-连接 AI 时，AI 客户端也必须能访问 OAMS 的站点地址。本机地址通常不能被云端 AI 访问。
+服务默认只监听本机，可以用 `OAMS_RUST_BIND` 改地址和端口。连接 AI 时，AI 客户端也必须能访问 OAMS 的站点地址；本机地址通常不能被云端 AI 访问。
 
 ## 文档
 
 - [部门页面：制作、试填、审核和启用](docs/runbooks/department-page-lifecycle.md)
+- [系统托管：清单、运行时与嵌入契约](docs/architecture/system-hosting.md)
 - [AI 接入与协作](skills/oams-connect/SKILL.md)
 - [版本记录与规划](CHANGELOG.md)
 
