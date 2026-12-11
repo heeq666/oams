@@ -609,7 +609,7 @@ fn router(pool: PgPool) -> Router {
             get(|| async {
                 (
                     [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../../../app/oams/static/oams-modules.css"),
+                    include_str!("../../static/oams-modules.css"),
                 )
             }),
         )
@@ -618,7 +618,7 @@ fn router(pool: PgPool) -> Router {
             get(|| async {
                 (
                     [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../../../app/oams/static/oams-collab.css"),
+                    include_str!("../../static/oams-collab.css"),
                 )
             }),
         )
@@ -630,7 +630,7 @@ fn router(pool: PgPool) -> Router {
                         axum::http::header::CONTENT_TYPE,
                         "text/javascript; charset=utf-8",
                     )],
-                    include_str!("../../../app/oams/static/vendor/htmx.min.js"),
+                    include_str!("../../static/vendor/htmx.min.js"),
                 )
             }),
         )
@@ -639,7 +639,7 @@ fn router(pool: PgPool) -> Router {
             get(|| async {
                 (
                     [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../../../app/oams/static/oams-roster.css"),
+                    include_str!("../../static/oams-roster.css"),
                 )
             }),
         )
@@ -648,7 +648,7 @@ fn router(pool: PgPool) -> Router {
             get(|| async {
                 (
                     [(axum::http::header::CONTENT_TYPE, "image/png")],
-                    include_bytes!("../../../app/oams/static/brand/logo.png").as_slice(),
+                    include_bytes!("../../static/brand/logo.png").as_slice(),
                 )
             }),
         )
@@ -657,7 +657,7 @@ fn router(pool: PgPool) -> Router {
             get(|| async {
                 (
                     [(axum::http::header::CONTENT_TYPE, "image/png")],
-                    include_bytes!("../../../app/oams/static/brand/logo-login.png").as_slice(),
+                    include_bytes!("../../static/brand/logo-login.png").as_slice(),
                 )
             }),
         )
@@ -669,7 +669,7 @@ fn router(pool: PgPool) -> Router {
                         axum::http::header::CONTENT_TYPE,
                         "text/javascript; charset=utf-8",
                     )],
-                    include_str!("../../../app/oams/static/wh-popover.js"),
+                    include_str!("../../static/wh-popover.js"),
                 )
             }),
         )
@@ -681,7 +681,7 @@ fn router(pool: PgPool) -> Router {
                         axum::http::header::CONTENT_TYPE,
                         "text/javascript; charset=utf-8",
                     )],
-                    include_str!("../../../app/oams/static/wh-select.js"),
+                    include_str!("../../static/wh-select.js"),
                 )
             }),
         )
@@ -693,7 +693,7 @@ fn router(pool: PgPool) -> Router {
                         axum::http::header::CONTENT_TYPE,
                         "text/javascript; charset=utf-8",
                     )],
-                    include_str!("../../../app/oams/static/oams-table.js"),
+                    include_str!("../../static/oams-table.js"),
                 )
             }),
         )

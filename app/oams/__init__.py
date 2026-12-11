@@ -1,1 +1,0 @@
-"""Company OAMS workforce service."""
