@@ -429,7 +429,7 @@ pub(super) async fn thumb(
     private(Html(format!(
         "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{} · 预览</title>\
          <link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\">\
-         <link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=26\">\
+         <link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=29\">\
          <body class=\"review-thumb-body\"><main class=\"review-thumb-canvas\">\
          <p class=\"sub\">第 {version} 版 · 页面预览</p>{modules}</main></body></html>",
         super::pages::escape_text(&name),
