@@ -232,9 +232,10 @@ pub fn install(manifest: &Manifest, bytes: &[u8]) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&releases).map_err(|error| format!("建发布目录失败：{error}"))?;
     let dir = releases.join(&manifest.version);
     std::fs::create_dir_all(&dir).map_err(|error| format!("建版本目录失败：{error}"))?;
-    let target = dir.join("oams-server");
+    let target = dir.join(format!("oams-server{}", std::env::consts::EXE_SUFFIX));
     let temp = dir.join(".oams-server.new");
     std::fs::write(&temp, bytes).map_err(|error| format!("写二进制失败：{error}"))?;
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))
@@ -244,9 +245,28 @@ pub fn install(manifest: &Manifest, bytes: &[u8]) -> Result<PathBuf, String> {
     let link = home.join("current");
     let staging = home.join(".current.new");
     let _ = std::fs::remove_file(&staging);
-    std::os::unix::fs::symlink(Path::new("releases").join(&manifest.version), &staging)
-        .map_err(|error| format!("切换版本失败：{error}"))?;
-    std::fs::rename(&staging, &link).map_err(|error| format!("切换版本失败：{error}"))?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(Path::new("releases").join(&manifest.version), &staging)
+            .map_err(|error| format!("切换版本失败：{error}"))?;
+        std::fs::rename(&staging, &link).map_err(|error| format!("切换版本失败：{error}"))?;
+    }
+    #[cfg(windows)]
+    {
+        // Windows 用目录符号链接，需要开发者模式或管理员权限；rename 不能覆盖
+        // 已有目录，所以先移除旧指针。
+        std::os::windows::fs::symlink_dir(Path::new("releases").join(&manifest.version), &staging)
+            .map_err(|error| format!("切换版本失败（需要符号链接权限）：{error}"))?;
+        if std::fs::symlink_metadata(&link).is_ok() {
+            std::fs::remove_dir(&link).map_err(|error| format!("移除旧版本指针失败：{error}"))?;
+        }
+        std::fs::rename(&staging, &link).map_err(|error| format!("切换版本失败：{error}"))?;
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (&link, &staging);
+        return Err("这个平台不支持站内更新".to_owned());
+    }
     Ok(target)
 }
 

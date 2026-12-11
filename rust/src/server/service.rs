@@ -169,7 +169,17 @@ pub fn configure_steps(nssm: &str, spec: &ServiceSpec) -> Vec<Step> {
     set(&mut steps, nssm, name, "AppRotateBytes", "10485760");
     set(&mut steps, nssm, name, "ObjectName", &spec.account);
     set(&mut steps, nssm, name, "Start", "SERVICE_AUTO_START");
-    set(&mut steps, nssm, name, "AppExit", "Default Restart");
+    // AppExit 是多值设置：nssm set <服务> AppExit <退出码> <动作>。
+    steps.push(Step {
+        program: nssm.to_owned(),
+        args: vec![
+            "set".to_owned(),
+            name.to_owned(),
+            "AppExit".to_owned(),
+            "Default".to_owned(),
+            "Restart".to_owned(),
+        ],
+    });
     set(&mut steps, nssm, name, "AppThrottle", "1500");
     set(&mut steps, nssm, name, "Description", &spec.display_name);
     steps
@@ -286,7 +296,37 @@ pub fn stop(name: &str) -> Result<(), String> {
     if !output.status.success() && output.status.code() != Some(1062) {
         return Err(command_error("sc stop", &output));
     }
-    wait_for(name, ServiceState::Stopped, Duration::from_secs(25))
+    if wait_for(name, ServiceState::Stopped, Duration::from_secs(12)).is_ok() {
+        return Ok(());
+    }
+    // 应用不响应停止请求：结束服务进程树，再等一次。托管系统可能是任意程序，
+    // 不能让它把整个停止流程挂住。
+    if let Some(pid) = service_pid(name)? {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .output();
+    }
+    wait_for(name, ServiceState::Stopped, Duration::from_secs(10))
+}
+
+/// 服务进程的 PID（`sc queryex` 里的 PID 行）；没在运行就是 `None`。
+fn service_pid(name: &str) -> Result<Option<u32>, String> {
+    let output = Command::new("sc.exe")
+        .args(["queryex", name])
+        .output()
+        .map_err(|error| format!("查询服务 {name} 的进程失败：{error}"))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("PID") {
+            return Ok(value.trim().parse().ok().filter(|pid| *pid != 0));
+        }
+    }
+    Ok(None)
 }
 
 /// 服务状态；服务没安装时返回 `None`。
@@ -460,6 +500,62 @@ mod tests {
             r"NT SERVICE\oams-sampling-tracker:(OI)(CI)RX"
         );
         assert_eq!(steps[3].args[2], r"NT SERVICE\oams-sampling-tracker:R");
+    }
+
+    /// 真实的 Windows 服务往返：安装、启动、查询、停止、卸载。
+    /// 会短时间创建一个名为 `oams-selftest-<pid>` 的服务，结束时删除。
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "需要管理员权限、NSSM 和 Windows 服务管理器"]
+    fn windows_service_roundtrip() {
+        struct Cleanup(String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = Command::new("sc.exe").args(["stop", &self.0]).output();
+                if let Ok(Some(pid)) = service_pid(&self.0) {
+                    let _ = Command::new("taskkill")
+                        .args(["/PID", &pid.to_string(), "/T", "/F"])
+                        .output();
+                }
+                let _ = Command::new(nssm())
+                    .args(["remove", &self.0, "confirm"])
+                    .output();
+                let _ = Command::new("sc.exe").args(["delete", &self.0]).output();
+                let _ = std::fs::remove_dir_all(std::env::temp_dir().join(&self.0));
+            }
+        }
+
+        let name = format!("oams-selftest-{}", std::process::id());
+        let _cleanup = Cleanup(name.clone());
+        let root = std::env::temp_dir().join(&name);
+        let release = root.join("release");
+        let data = root.join("data");
+        let logs = root.join("logs");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+        let env_path = data.join("env");
+        std::fs::write(&env_path, "PORT=1\n").unwrap();
+        let spec = ServiceSpec {
+            name: name.clone(),
+            display_name: "OAMS 自检服务".to_owned(),
+            command: PathBuf::from(r"C:\Windows\System32\cmd.exe"),
+            args: vec!["/c".to_owned(), "ping -n 120 127.0.0.1 > nul".to_owned()],
+            cwd: release.clone(),
+            env: BTreeMap::new(),
+            log_path: logs.join("server.log"),
+            data_dir: data,
+            release_dir: release,
+            env_path,
+            account: account_for(&name),
+        };
+        install(&spec).expect("安装服务");
+        assert_eq!(state(&name).unwrap(), Some(ServiceState::Stopped));
+        start(&name).expect("启动服务");
+        assert_eq!(state(&name).unwrap(), Some(ServiceState::Running));
+        stop(&name).expect("停止服务");
+        assert_eq!(state(&name).unwrap(), Some(ServiceState::Stopped));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
