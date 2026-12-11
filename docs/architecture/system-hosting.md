@@ -128,7 +128,9 @@
 - **Runner 必须独立于 OAMS 进程**，否则 OAMS 每次更新会把所有托管系统一起重启；
 - 反向代理统一入口，先过 OAMS 登录与部门判断，再转发。
 
-尚未接上的两项：Windows Job Objects 的内存与 CPU 限制，以及服务卸载命令（升级时原地更新配置，不重建服务）。
+`system uninstall` 停止并删除运行时（Windows 上删服务），保留数据目录、发布目录和部署记录，记录标为停止；升级时原地更新服务配置，不重建服务。
+
+尚未接上的一项：Windows Job Objects 的内存与 CPU 限制。服务由 NSSM 托管，限制需要在服务进程内由常驻的监督进程持有 Job 句柄才能生效，这需要额外的监督进程设计。
 
 ## 7. 数据、密钥与备份
 
@@ -169,6 +171,7 @@ oams-server system deploy   <oams-system.json> --as <账号>
 oams-server system status   <系统 key>
 oams-server system logs     <系统 key> [--lines N]
 oams-server system stop     <系统 key> [--as <账号>]
+oams-server system uninstall <系统 key> [--as <账号>]
 oams-server system start    <系统 key> [--as <账号>]
 oams-server system rollback <系统 key> [--as <账号>]
 oams-server system backup   <系统 key> [--out <文件>]

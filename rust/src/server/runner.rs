@@ -477,6 +477,44 @@ pub async fn stop_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std:
     Ok(())
 }
 
+/// 卸载运行时：停服务、删服务，保留数据与发布目录，部署记录标为停止。
+pub async fn uninstall_cli(
+    pool: &PgPool,
+    args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (key, actor) = key_and_actor(args, "uninstall")?;
+    let deployment = find_deployment(pool, &key)
+        .await?
+        .ok_or_else(|| format!("系统 {key} 没有部署记录"))?;
+    stop_deployment(&deployment)?;
+    if uses_service(&deployment) {
+        service::uninstall(&service::service_name(&key))?;
+    }
+    mark_stopped(pool, &key).await?;
+    let actor_id = match &actor {
+        Some(username) => member_id(pool, username).await?,
+        None => None,
+    };
+    audit(
+        pool,
+        actor_id.as_deref(),
+        "system.uninstalled",
+        &key,
+        format!("卸载了系统 {key} 的运行时，数据和发布目录保留"),
+        serde_json::json!({
+            "data_dir": deployment.data_dir.to_string_lossy(),
+            "release_dir": deployment.release_dir.to_string_lossy()
+        }),
+    )
+    .await;
+    println!(
+        "{} 已卸载；数据目录保留：{}",
+        key,
+        deployment.data_dir.display()
+    );
+    Ok(())
+}
+
 pub async fn logs_cli(_pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let key = args
         .first()

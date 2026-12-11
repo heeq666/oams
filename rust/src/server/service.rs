@@ -329,6 +329,30 @@ fn service_pid(name: &str) -> Result<Option<u32>, String> {
     Ok(None)
 }
 
+/// 停止并删除服务；数据目录和发布目录不动。
+pub fn uninstall(name: &str) -> Result<(), String> {
+    ensure_windows()?;
+    if state(name)?.is_none() {
+        return Ok(());
+    }
+    stop(name)?;
+    let output = Command::new("sc.exe")
+        .args(["delete", name])
+        .output()
+        .map_err(|error| format!("删除服务 {name} 失败：{error}"))?;
+    if !output.status.success() {
+        return Err(command_error("sc delete", &output));
+    }
+    // 删除是异步的：等 SCM 真正把服务移掉。
+    for _ in 0..20 {
+        if state(name)?.is_none() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Err(format!("服务 {name} 已请求删除，但还没从服务管理器消失"))
+}
+
 /// 服务状态；服务没安装时返回 `None`。
 pub fn state(name: &str) -> Result<Option<ServiceState>, String> {
     let output = Command::new("sc.exe")
@@ -555,6 +579,8 @@ mod tests {
         assert_eq!(state(&name).unwrap(), Some(ServiceState::Running));
         stop(&name).expect("停止服务");
         assert_eq!(state(&name).unwrap(), Some(ServiceState::Stopped));
+        uninstall(&name).expect("卸载服务");
+        assert_eq!(state(&name).unwrap(), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

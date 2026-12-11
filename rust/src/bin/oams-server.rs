@@ -107,12 +107,13 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             Some("deploy") => runner::deploy_cli(&pool, &args).await,
             Some("start") => runner::start_cli(&pool, &args).await,
             Some("stop") => runner::stop_cli(&pool, &args).await,
+            Some("uninstall") => runner::uninstall_cli(&pool, &args).await,
             Some("status") => runner::status_cli(&pool, &args).await,
             Some("logs") => runner::logs_cli(&pool, &args).await,
             Some("rollback") => runner::rollback_cli(&pool, &args).await,
             Some("backup") => runner::backup_cli(&pool, &args).await,
             _ => Err(
-                "用法：oams-server system <check|register|install|deploy|start|stop|status|logs|rollback|backup> ..."
+                "用法：oams-server system <check|register|install|deploy|start|stop|uninstall|status|logs|rollback|backup> ..."
                     .into(),
             ),
         };
