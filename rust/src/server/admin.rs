@@ -81,11 +81,11 @@ SELECT jsonb_build_object(
     })
 }
 
-fn login_redirect(next: &str) -> Response {
+pub(super) fn login_redirect(next: &str) -> Response {
     private(Redirect::to(&format!("/login?next={next}")))
 }
 
-fn denied(message: &str) -> Response {
+pub(super) fn denied(message: &str) -> Response {
     private((
         StatusCode::FORBIDDEN,
         Html(format!(

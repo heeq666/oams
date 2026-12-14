@@ -65,8 +65,12 @@ mod service;
 mod session;
 #[path = "../server/shell.rs"]
 mod shell;
+#[path = "../server/supervise.rs"]
+mod supervise;
 #[path = "../server/systems.rs"]
 mod systems;
+#[path = "../server/systems_ui.rs"]
+mod systems_ui;
 #[path = "../server/updates.rs"]
 mod updates;
 #[path = "../server/work_items.rs"]
@@ -74,6 +78,11 @@ mod work_items;
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // 监督进程不碰数据库，也不起 HTTP 服务；它只是替托管系统持有 Job 句柄。
+    let words: Vec<String> = env::args().skip(1).collect();
+    if words.first().map(String::as_str) == Some("supervise") {
+        std::process::exit(supervise::run_cli(&words[1..]));
+    }
     if let Err(error) = serve().await {
         eprintln!("{error}");
         return ExitCode::FAILURE;
@@ -823,6 +832,29 @@ fn router(pool: PgPool) -> Router {
         )
         .route("/admin/audit", get(admin::audit_list))
         .route("/settings", get(admin::settings))
+        .route("/systems", get(systems_ui::list))
+        .route("/systems/{key}", get(systems_ui::detail))
+        .route(
+            "/systems/{key}/start",
+            axum::routing::post(systems_ui::start),
+        )
+        .route("/systems/{key}/stop", axum::routing::post(systems_ui::stop))
+        .route(
+            "/systems/{key}/uninstall",
+            axum::routing::post(systems_ui::uninstall),
+        )
+        .route(
+            "/systems/{key}/rollback",
+            axum::routing::post(systems_ui::rollback),
+        )
+        .route(
+            "/systems/{key}/backup",
+            axum::routing::post(systems_ui::backup),
+        )
+        .route(
+            "/systems/{key}/backups/{file}",
+            get(systems_ui::download_backup),
+        )
         .route("/board", get(board::board))
         .route("/roster", get(info::roster))
         .route("/settings/help", get(info::help))

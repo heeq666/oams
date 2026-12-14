@@ -21,6 +21,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::service;
+use super::supervise::{self, Limits};
 use super::systems::{Manifest, install, load, load_pages};
 
 const PORT_RANGE: std::ops::Range<u16> = 18100..18200;
@@ -40,6 +41,7 @@ struct Deployment {
     log_path: PathBuf,
     env_path: PathBuf,
     pid: Option<u32>,
+    limits: Limits,
 }
 
 /// 系统运行目录。显式配置优先，否则跟着受管部署的 `OAMS_HOME`。
@@ -248,6 +250,9 @@ async fn deploy(
     if runtime.kind == "windows_service" && !cfg!(windows) {
         println!("当前不是 Windows，按进程运行时执行；Windows 服务适配器只在团队服务器上生效");
     }
+    if runtime.has_limits() && !cfg!(windows) {
+        println!("内存/CPU 限额只在 Windows 服务运行时生效，这里按普通进程运行");
+    }
     let pending = find_deployment(pool, key)
         .await?
         .ok_or("部署记录写入后读不回来")?;
@@ -365,14 +370,21 @@ pub async fn status_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn st
 
 pub async fn start_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (key, actor) = key_and_actor(args, "start")?;
-    let deployment = find_deployment(pool, &key)
-        .await?
+    let actor_id = actor_id_of(pool, actor.as_deref()).await?;
+    println!("{}", start(pool, &key, actor_id.as_deref()).await?);
+    Ok(())
+}
+
+/// 启动一个已部署的系统。返回给人看的一句话。
+pub async fn start(pool: &PgPool, key: &str, actor: Option<&str>) -> Result<String, String> {
+    let deployment = find_deployment(pool, key)
+        .await
+        .map_err(db)?
         .ok_or_else(|| format!("系统 {key} 没有部署记录，先 system deploy"))?;
     if deployment_alive(&deployment) {
-        println!("{} 已在运行", deployment.system_key);
-        return Ok(());
+        return Ok(format!("{} 已在运行", deployment.system_key));
     }
-    let health_path = health_path_of(pool, &key).await?;
+    let health_path = health_path_of(pool, key).await.map_err(db)?;
     let pid = match service_spec_for(&deployment)? {
         Some(spec) => {
             service::install(&spec)?;
@@ -397,34 +409,30 @@ pub async fn start_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std
                     SET status = 'running', pid = $2, started_at = now(), last_error = NULL, updated_at = now()
                   WHERE system_id = (SELECT system_id FROM oams.systems WHERE system_key = $1)",
             )
-            .bind(&key)
+            .bind(key)
             .bind(pid.map(|pid| pid as i32))
             .execute(pool)
-            .await?;
-            let actor_id = match &actor {
-                Some(username) => member_id(pool, username).await?,
-                None => None,
-            };
+            .await
+            .map_err(db)?;
             audit(
                 pool,
-                actor_id.as_deref(),
+                actor,
                 "system.started",
-                &key,
-                format!("启动了系统 {}，端口 {}", key, deployment.port),
+                key,
+                format!("启动了系统 {key}，端口 {}", deployment.port),
                 serde_json::json!({"pid": pid, "port": deployment.port}),
             )
             .await;
-            match pid {
-                Some(pid) => println!(
+            Ok(match pid {
+                Some(pid) => format!(
                     "{} 已启动（pid {pid}，端口 {}）",
                     deployment.system_key, deployment.port
                 ),
-                None => println!(
+                None => format!(
                     "{} 服务已启动（端口 {}）",
                     deployment.system_key, deployment.port
                 ),
-            }
-            Ok(())
+            })
         }
         Err(error) => {
             match pid {
@@ -439,42 +447,47 @@ pub async fn start_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std
                 "UPDATE oams.system_deployments SET status = 'failed', last_error = $2, updated_at = now()
                   WHERE system_id = (SELECT system_id FROM oams.systems WHERE system_key = $1)",
             )
-            .bind(&key)
+            .bind(key)
             .bind(&error)
             .execute(pool)
-            .await?;
-            Err(error.into())
+            .await
+            .map_err(db)?;
+            Err(error)
         }
     }
 }
 
 pub async fn stop_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (key, actor) = key_and_actor(args, "stop")?;
-    let deployment = find_deployment(pool, &key)
-        .await?
+    let actor_id = actor_id_of(pool, actor.as_deref()).await?;
+    println!("{}", stop(pool, &key, actor_id.as_deref()).await?);
+    Ok(())
+}
+
+/// 停止一个系统，并把部署记录标为停止。
+pub async fn stop(pool: &PgPool, key: &str, actor: Option<&str>) -> Result<String, String> {
+    let deployment = find_deployment(pool, key)
+        .await
+        .map_err(db)?
         .ok_or_else(|| format!("系统 {key} 没有部署记录"))?;
-    if deployment_alive(&deployment) {
+    let message = if deployment_alive(&deployment) {
         stop_deployment(&deployment)?;
-        mark_stopped(pool, &key).await?;
-        println!("{} 已停止", deployment.system_key);
+        mark_stopped(pool, key).await.map_err(db)?;
+        format!("{} 已停止", deployment.system_key)
     } else {
-        mark_stopped(pool, &key).await?;
-        println!("{} 本来就不在运行，记录已标为停止", deployment.system_key);
-    }
-    let actor_id = match &actor {
-        Some(username) => member_id(pool, username).await?,
-        None => None,
+        mark_stopped(pool, key).await.map_err(db)?;
+        format!("{} 本来就不在运行，记录已标为停止", deployment.system_key)
     };
     audit(
         pool,
-        actor_id.as_deref(),
+        actor,
         "system.stopped",
-        &key,
+        key,
         format!("停止了系统 {key}"),
         serde_json::json!({}),
     )
     .await;
-    Ok(())
+    Ok(message)
 }
 
 /// 卸载运行时：停服务、删服务，保留数据与发布目录，部署记录标为停止。
@@ -483,23 +496,27 @@ pub async fn uninstall_cli(
     args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (key, actor) = key_and_actor(args, "uninstall")?;
-    let deployment = find_deployment(pool, &key)
-        .await?
+    let actor_id = actor_id_of(pool, actor.as_deref()).await?;
+    println!("{}", uninstall(pool, &key, actor_id.as_deref()).await?);
+    Ok(())
+}
+
+/// 卸载运行时：停服务、删服务，保留数据与发布目录，部署记录标为停止。
+pub async fn uninstall(pool: &PgPool, key: &str, actor: Option<&str>) -> Result<String, String> {
+    let deployment = find_deployment(pool, key)
+        .await
+        .map_err(db)?
         .ok_or_else(|| format!("系统 {key} 没有部署记录"))?;
     stop_deployment(&deployment)?;
     if uses_service(&deployment) {
-        service::uninstall(&service::service_name(&key))?;
+        service::uninstall(&service::service_name(key))?;
     }
-    mark_stopped(pool, &key).await?;
-    let actor_id = match &actor {
-        Some(username) => member_id(pool, username).await?,
-        None => None,
-    };
+    mark_stopped(pool, key).await.map_err(db)?;
     audit(
         pool,
-        actor_id.as_deref(),
+        actor,
         "system.uninstalled",
-        &key,
+        key,
         format!("卸载了系统 {key} 的运行时，数据和发布目录保留"),
         serde_json::json!({
             "data_dir": deployment.data_dir.to_string_lossy(),
@@ -507,12 +524,10 @@ pub async fn uninstall_cli(
         }),
     )
     .await;
-    println!(
-        "{} 已卸载；数据目录保留：{}",
-        key,
+    Ok(format!(
+        "{key} 已卸载；数据目录保留：{}",
         deployment.data_dir.display()
-    );
-    Ok(())
+    ))
 }
 
 pub async fn logs_cli(_pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -547,6 +562,13 @@ pub async fn rollback_cli(
     args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (key, actor) = key_and_actor(args, "rollback")?;
+    let actor_id = actor_id_of(pool, actor.as_deref()).await?;
+    println!("{}", rollback(pool, &key, actor_id.as_deref()).await?);
+    Ok(())
+}
+
+/// 回到上一个已登记的版本。端口与数据目录不变。
+pub async fn rollback(pool: &PgPool, key: &str, actor: Option<&str>) -> Result<String, String> {
     let current: Option<String> = sqlx::query_scalar(
         "SELECT v.version
            FROM oams.system_deployments d
@@ -554,9 +576,10 @@ pub async fn rollback_cli(
            JOIN oams.systems s ON s.system_id = d.system_id
           WHERE s.system_key = $1",
     )
-    .bind(&key)
+    .bind(key)
     .fetch_optional(pool)
-    .await?;
+    .await
+    .map_err(db)?;
     let current = current.ok_or_else(|| format!("系统 {key} 还没有部署，不能回滚"))?;
     let previous: Option<(String, Value)> = sqlx::query_as(
         "SELECT v.version, v.manifest
@@ -566,28 +589,30 @@ pub async fn rollback_cli(
           ORDER BY v.created_at DESC
           LIMIT 1",
     )
-    .bind(&key)
+    .bind(key)
     .bind(&current)
     .fetch_optional(pool)
-    .await?;
+    .await
+    .map_err(db)?;
     let (version, manifest) = previous.ok_or("没有更早的版本可以回滚")?;
-    let manifest: Manifest = serde_json::from_value(manifest)?;
-    let deployment = deploy(pool, &manifest, None).await?;
-    let actor_id = match &actor {
-        Some(username) => member_id(pool, username).await?,
-        None => None,
-    };
+    let manifest: Manifest =
+        serde_json::from_value(manifest).map_err(|error| format!("版本清单读不出来：{error}"))?;
+    let deployment = deploy(pool, &manifest, None)
+        .await
+        .map_err(|error| error.to_string())?;
     audit(
         pool,
-        actor_id.as_deref(),
+        actor,
         "system.rolled_back",
-        &key,
+        key,
         format!("把系统 {key} 从 {current} 回滚到 {version}"),
         serde_json::json!({"from": current, "to": version, "port": deployment.port}),
     )
     .await;
-    println!("{key} 已回滚到 {version}（端口 {}）", deployment.port);
-    Ok(())
+    Ok(format!(
+        "{key} 已回滚到 {version}（端口 {}）",
+        deployment.port
+    ))
 }
 
 pub async fn backup_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -602,10 +627,18 @@ pub async fn backup_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn st
         }
     }
     let key = key.ok_or("用法：oams-server system backup <系统 key> [--out <文件>]")?;
-    let deployment = find_deployment(pool, &key)
-        .await?
+    let path = backup(pool, &key, out.as_deref()).await?;
+    println!("已备份 {key} 的数据目录到 {}", path.display());
+    Ok(())
+}
+
+/// 用 tar 打包系统数据目录（含 600 权限的 env 文件），返回备份文件路径。
+pub async fn backup(pool: &PgPool, key: &str, out: Option<&Path>) -> Result<PathBuf, String> {
+    let deployment = find_deployment(pool, key)
+        .await
+        .map_err(db)?
         .ok_or_else(|| format!("系统 {key} 没有部署记录"))?;
-    let out = out.unwrap_or_else(|| {
+    let out = out.map(Path::to_path_buf).unwrap_or_else(|| {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
@@ -618,7 +651,7 @@ pub async fn backup_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn st
             .join(format!("system-data-{stamp}.tar.gz"))
     });
     if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let base = deployment.data_dir.parent().ok_or("数据目录没有上级")?;
     let name = deployment.data_dir.file_name().ok_or("数据目录没有名字")?;
@@ -628,21 +661,21 @@ pub async fn backup_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn st
         .arg("-C")
         .arg(base)
         .arg(name)
-        .status()?;
+        .status()
+        .map_err(|error| error.to_string())?;
     if !status.success() {
-        return Err("打包失败".into());
+        return Err("打包失败".to_owned());
     }
     audit(
         pool,
         None,
         "system.backed_up",
-        &key,
+        key,
         format!("备份了系统 {key} 的数据目录到 {}", out.display()),
         serde_json::json!({"path": out.to_string_lossy()}),
     )
     .await;
-    println!("已备份 {key} 的数据目录到 {}", out.display());
-    Ok(())
+    Ok(out)
 }
 
 async fn health_path_of(pool: &PgPool, key: &str) -> Result<Option<String>, sqlx::Error> {
@@ -676,12 +709,13 @@ type DeploymentRow = (
     String,
     String,
     Option<i32>,
+    Value,
 );
 
 async fn find_deployment(pool: &PgPool, key: &str) -> Result<Option<Deployment>, sqlx::Error> {
     let row: Option<DeploymentRow> = sqlx::query_as(
         "SELECT s.system_key, v.version, d.status, d.runtime_kind, d.command, d.args::text,
-                d.port, d.release_dir, d.data_dir, d.log_path, d.env_path, d.pid
+                d.port, d.release_dir, d.data_dir, d.log_path, d.env_path, d.pid, v.manifest
            FROM oams.system_deployments d
            JOIN oams.systems s USING (system_id)
            JOIN oams.system_versions v USING (system_version_id)
@@ -690,19 +724,30 @@ async fn find_deployment(pool: &PgPool, key: &str) -> Result<Option<Deployment>,
     .bind(key)
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|row| Deployment {
-        system_key: row.0,
-        version: row.1,
-        status: row.2,
-        runtime_kind: row.3,
-        command: row.4,
-        args: serde_json::from_str(&row.5).unwrap_or_default(),
-        port: row.6 as u16,
-        release_dir: PathBuf::from(row.7),
-        data_dir: PathBuf::from(row.8),
-        log_path: PathBuf::from(row.9),
-        env_path: PathBuf::from(row.10),
-        pid: row.11.map(|pid| pid as u32),
+    Ok(row.map(|row| {
+        let limits = serde_json::from_value::<Manifest>(row.12)
+            .ok()
+            .and_then(|manifest| manifest.runtime)
+            .map(|runtime| Limits {
+                memory_mb: runtime.memory_mb,
+                cpu_percent: runtime.cpu_percent,
+            })
+            .unwrap_or_default();
+        Deployment {
+            system_key: row.0,
+            version: row.1,
+            status: row.2,
+            runtime_kind: row.3,
+            command: row.4,
+            args: serde_json::from_str(&row.5).unwrap_or_default(),
+            port: row.6 as u16,
+            release_dir: PathBuf::from(row.7),
+            data_dir: PathBuf::from(row.8),
+            log_path: PathBuf::from(row.9),
+            env_path: PathBuf::from(row.10),
+            pid: row.11.map(|pid| pid as u32),
+            limits,
+        }
     }))
 }
 
@@ -749,6 +794,17 @@ async fn member_id(pool: &PgPool, username: &str) -> Result<Option<String>, sqlx
     .await
 }
 
+fn db(error: sqlx::Error) -> String {
+    error.to_string()
+}
+
+async fn actor_id_of(pool: &PgPool, actor: Option<&str>) -> Result<Option<String>, sqlx::Error> {
+    match actor {
+        Some(username) => member_id(pool, username).await,
+        None => Ok(None),
+    }
+}
+
 async fn audit(
     pool: &PgPool,
     actor: Option<&str>,
@@ -769,7 +825,7 @@ async fn audit(
     let _ = sqlx::query(
         "INSERT INTO oams.workforce_audit_events
              (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
-         VALUES ($1, $2, 'system', $3::uuid, $4, $5)",
+         VALUES ($1::text::uuid, $2, 'system', $3::uuid, $4, $5::jsonb)",
     )
     .bind(actor.map(str::to_owned))
     .bind(event)
@@ -794,11 +850,22 @@ fn service_spec_for(deployment: &Deployment) -> Result<Option<service::ServiceSp
         return Ok(None);
     }
     let name = service::service_name(&deployment.system_key);
+    let mut command = deployment.release_dir.join(&deployment.command);
+    let mut args = deployment.args.clone();
+    if deployment.limits.any() {
+        // 限额要有人一直持有 Job 句柄：服务启动的是监督进程，不是系统本身。
+        command = place_supervisor(&deployment.release_dir)?;
+        args = supervise::command_args(
+            deployment.limits,
+            &deployment.release_dir.join(&deployment.command),
+            &deployment.args,
+        );
+    }
     Ok(Some(service::ServiceSpec {
         name: name.clone(),
         display_name: format!("OAMS 系统 {}", deployment.system_key),
-        command: deployment.release_dir.join(&deployment.command),
-        args: deployment.args.clone(),
+        command,
+        args,
         cwd: deployment.release_dir.clone(),
         env: read_env(&deployment.env_path)?,
         log_path: deployment.log_path.clone(),
@@ -807,6 +874,22 @@ fn service_spec_for(deployment: &Deployment) -> Result<Option<service::ServiceSp
         env_path: deployment.env_path.clone(),
         account: service::account_for(&name),
     }))
+}
+
+/// 把当前 OAMS 程序复制进发布目录，作为监督进程。
+///
+/// 服务账户对发布目录只有只读执行权限，放在这里就不用再单独授权；发布目录按版本
+/// 不可变，回滚到旧版本时用的是当时那份副本。
+fn place_supervisor(release_dir: &Path) -> Result<PathBuf, String> {
+    let target = release_dir.join("oams-supervisor.exe");
+    let source =
+        std::env::current_exe().map_err(|error| format!("找不到 OAMS 程序路径：{error}"))?;
+    if source == target {
+        return Ok(target);
+    }
+    std::fs::copy(&source, &target)
+        .map_err(|error| format!("复制监督进程到 {} 失败：{error}", target.display()))?;
+    Ok(target)
 }
 
 fn deployment_alive(deployment: &Deployment) -> bool {
@@ -1102,7 +1185,7 @@ async fn wait_healthy(port: u16, health_path: Option<&str>) -> Result<(), String
     }
 }
 
-fn tail(path: &Path, lines: usize) -> Result<Vec<String>, String> {
+pub(super) fn tail(path: &Path, lines: usize) -> Result<Vec<String>, String> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let all: Vec<&str> = text.lines().collect();
     let start = all.len().saturating_sub(lines);
@@ -1141,6 +1224,47 @@ mod tests {
         std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
         assert_eq!(tail(&path, 2).unwrap(), vec!["two", "three"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 带限额的 windows_service 部署:服务跑的是监督进程,原程序作为它的参数。
+    #[cfg(windows)]
+    #[test]
+    fn service_spec_wraps_limited_deployments() {
+        let root = std::env::temp_dir().join(format!("oams-wrap-test-{}", std::process::id()));
+        let release = root.join("release");
+        let data = root.join("data");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let env_path = data.join("env");
+        std::fs::write(&env_path, "PORT=18100\n").unwrap();
+        let deployment = Deployment {
+            system_key: "demo".to_owned(),
+            version: "1.0.0".to_owned(),
+            status: "stopped".to_owned(),
+            runtime_kind: "windows_service".to_owned(),
+            command: "app\\server.exe".to_owned(),
+            args: vec!["--port".to_owned(), "18100".to_owned()],
+            port: 18100,
+            release_dir: release.clone(),
+            data_dir: data,
+            log_path: root.join("logs/server.log"),
+            env_path,
+            pid: None,
+            limits: Limits {
+                memory_mb: Some(256),
+                cpu_percent: Some(50),
+            },
+        };
+        let spec = service_spec_for(&deployment).unwrap().expect("服务配置");
+        assert!(spec.command.ends_with("oams-supervisor.exe"));
+        assert!(spec.command.exists(), "监督进程应已复制到发布目录");
+        assert_eq!(spec.args[0], "supervise");
+        let joined = spec.args.join(" ");
+        assert!(joined.contains("--memory-mb 256"));
+        assert!(joined.contains("--cpu-percent 50"));
+        let program = spec.args.iter().position(|arg| arg == "--").unwrap() + 1;
+        assert!(spec.args[program].ends_with("app\\server.exe"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

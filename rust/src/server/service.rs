@@ -133,7 +133,25 @@ pub fn configure_steps(nssm: &str, spec: &ServiceSpec) -> Vec<Step> {
     }
     let mut steps = Vec::new();
     let name = spec.name.as_str();
-    if !spec.args.is_empty() {
+    // 升级会换发布目录，服务的可执行文件路径也必须跟着更新。
+    set(
+        &mut steps,
+        nssm,
+        name,
+        "Application",
+        &spec.command.to_string_lossy(),
+    );
+    // 参数和环境每次都整体重设：升级到一个没有参数或变量的版本时，旧的不能残留。
+    if spec.args.is_empty() {
+        steps.push(Step {
+            program: nssm.to_owned(),
+            args: vec![
+                "set".to_owned(),
+                name.to_owned(),
+                "AppParameters".to_owned(),
+            ],
+        });
+    } else {
         let parameters = spec
             .args
             .iter()
@@ -149,18 +167,16 @@ pub fn configure_steps(nssm: &str, spec: &ServiceSpec) -> Vec<Step> {
         "AppDirectory",
         &spec.cwd.to_string_lossy(),
     );
-    if !spec.env.is_empty() {
-        let mut args = vec![
-            "set".to_owned(),
-            spec.name.clone(),
-            "AppEnvironmentExtra".to_owned(),
-        ];
-        args.extend(spec.env.iter().map(|(key, value)| format!("{key}={value}")));
-        steps.push(Step {
-            program: nssm.to_owned(),
-            args,
-        });
-    }
+    let mut env_args = vec![
+        "set".to_owned(),
+        spec.name.clone(),
+        "AppEnvironmentExtra".to_owned(),
+    ];
+    env_args.extend(spec.env.iter().map(|(key, value)| format!("{key}={value}")));
+    steps.push(Step {
+        program: nssm.to_owned(),
+        args: env_args,
+    });
     let log = spec.log_path.to_string_lossy().into_owned();
     set(&mut steps, nssm, name, "AppStdout", &log);
     set(&mut steps, nssm, name, "AppStderr", &log);
@@ -500,6 +516,14 @@ mod tests {
             .find(|step| step.args.get(2).map(String::as_str) == Some("AppParameters"))
             .expect("参数步骤");
         assert_eq!(parameters.args[3], r#"--port 18100 --data "D:\oams data""#);
+        let application = steps
+            .iter()
+            .find(|step| step.args.get(2).map(String::as_str) == Some("Application"))
+            .expect("程序路径步骤");
+        assert_eq!(
+            application.args[3],
+            r"D:\oams\systems\sampling-tracker\releases\1.0.0\app\server.exe"
+        );
         let account = steps
             .iter()
             .find(|step| step.args.get(2).map(String::as_str) == Some("ObjectName"))
@@ -510,6 +534,22 @@ mod tests {
             .find(|step| step.args.get(2).map(String::as_str) == Some("Start"))
             .expect("自启步骤");
         assert_eq!(start.args[3], "SERVICE_AUTO_START");
+    }
+
+    #[test]
+    fn configure_steps_reset_parameters_and_environment() {
+        let mut spec = spec();
+        spec.args.clear();
+        spec.env.clear();
+        let steps = configure_steps("nssm.exe", &spec);
+        let reset = |key: &str| {
+            steps.iter().any(|step| {
+                step.args.iter().map(String::as_str).collect::<Vec<_>>()
+                    == ["set", "oams-sampling-tracker", key]
+            })
+        };
+        assert!(reset("AppParameters"), "没有参数时要显式清空");
+        assert!(reset("AppEnvironmentExtra"), "没有环境变量时要显式清空");
     }
 
     #[test]

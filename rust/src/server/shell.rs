@@ -40,6 +40,7 @@ impl Caps {
             "权限" => self.grants,
             "登录与身份" => self.identity,
             "审计" => self.audit,
+            "系统托管" => self.company,
             "连接 AI" => false,
             "公告管理" => self.company,
             _ => true,
@@ -145,6 +146,9 @@ fn rail_icon(key: &str) -> &'static str {
         "megaphone" => {
             "<path d=\"m3 11 18-5v12L3 14v-3z\" /><path d=\"M11.6 16.8a3 3 0 1 1-5.8-1.6\" />"
         }
+        "server" => {
+            "<rect width=\"20\" height=\"8\" x=\"2\" y=\"2\" rx=\"2\" ry=\"2\" /><rect width=\"20\" height=\"8\" x=\"2\" y=\"14\" rx=\"2\" ry=\"2\" /><line x1=\"6\" x2=\"6.01\" y1=\"6\" y2=\"6\" /><line x1=\"6\" x2=\"6.01\" y1=\"18\" y2=\"18\" />"
+        }
         "shield-check" => {
             "<path d=\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\" /><path d=\"m9 12 2 2 4-4\" />"
         }
@@ -190,6 +194,7 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
             ("/settings/identity", "登录与身份", "user-round"),
             ("/admin/audit", "审计", "history"),
             ("/apps", "连接 AI", "monitor"),
+            ("/systems", "系统托管", "server"),
             ("/settings/announcements", "公告管理", "megaphone"),
             ("/settings/external", "外部数据源", "database"),
         ],
@@ -368,6 +373,7 @@ fn topbar(current: &str, caps: &Caps) -> String {
             current.starts_with("/settings")
                 || current.starts_with("/admin")
                 || current.starts_with("/setup")
+                || current.starts_with("/systems")
                 || current == "/apps"
         } else if *prefix == "/progress" {
             // 部门页面和公司总览、工作项管理同属「主页」这一栏的二级项。

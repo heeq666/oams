@@ -55,7 +55,9 @@
     "args": ["--port", "{port}"],
     "port": 18081,
     "health_path": "/health",
-    "env": { "APP_ENV": "production" }
+    "env": { "APP_ENV": "production" },
+    "memory_mb": 512,
+    "cpu_percent": 50
   },
   "pages": [
     { "interface_id": "sampling-home", "name": "打样看板", "descriptor": "pages/home.json" }
@@ -81,6 +83,8 @@
 | `runtime.port` | 否 | 1 到 65535；0 表示由 OAMS 分配 |
 | `runtime.health_path` | 否 | 以 `/` 开头 |
 | `runtime.env` | 否 | 键名大写环境变量风格，值不许换行 |
+| `runtime.memory_mb` | 否 | Job Object 内存上限（MB），16 到 262144；只用于 `windows_service` |
+| `runtime.cpu_percent` | 否 | Job Object CPU 硬上限（1 到 100 的百分比）；只用于 `windows_service` |
 | `pages[]` | 否 | `interface_id` 唯一，描述文件是包内相对 `.json` |
 | `capabilities[]` | 否 | 去重的能力名，语义由运行时能力目录核对 |
 
@@ -130,7 +134,17 @@
 
 `system uninstall` 停止并删除运行时（Windows 上删服务），保留数据目录、发布目录和部署记录，记录标为停止；升级时原地更新服务配置，不重建服务。
 
-尚未接上的一项：Windows Job Objects 的内存与 CPU 限制。服务由 NSSM 托管，限制需要在服务进程内由常驻的监督进程持有 Job 句柄才能生效，这需要额外的监督进程设计。
+### 6.1 内存与 CPU 限额（Job Objects）
+
+Windows 的 Job 限额只在有进程一直持有 Job 句柄时有效，命令设完就退出等于没设。所以清单写了 `memory_mb` 或 `cpu_percent` 时，服务启动的不是系统本身，而是 OAMS 自带的**监督进程**（`oams-server supervise`）：
+
+- 部署时把当前 OAMS 程序复制成 `<发布目录>/oams-supervisor.exe`，服务账户对发布目录本来就有只读执行权限；
+- 监督进程先建 Job、设内存上限（整个 Job 合计）和 CPU 硬上限，再启动系统进程并把它放进 Job；
+- Job 带 `KILL_ON_JOB_CLOSE`：停止服务、崩溃重启或强杀监督进程时，系统进程树一起结束，不留孤儿；
+- 监督进程一直等到系统进程结束，并转交退出码，NSSM 的崩溃重启规则照常生效；
+- 非 Windows 平台按普通进程运行并提示限额不生效；限额字段也只允许出现在 `windows_service` 清单里。
+
+在团队服务器（Windows 11）上实测过：200 MB 限额下，500 MB 的分配直接失败；1% CPU 硬上限把同一段循环从 4.6 秒拖到 39 秒；NSSM 服务停止后，监督进程和它拉起的子进程都不在了。
 
 ## 7. 数据、密钥与备份
 
@@ -176,6 +190,10 @@ oams-server system start    <系统 key> [--as <账号>]
 oams-server system rollback <系统 key> [--as <账号>]
 oams-server system backup   <系统 key> [--out <文件>]
 ```
+
+站内还有 `/systems` 管理页（设置 → 系统托管，仅公司管理员）：列出已登记系统、版本、部门安装、运行状态、端口、日志尾部、备份与最近审计，并提供启动、停止、回滚、备份、下载备份、卸载运行时的按钮。安装和升级仍走命令行，因为要读清单和程序包。
+
+另有一条内部命令 `oams-server supervise [--memory-mb N] [--cpu-percent P] -- <程序> [参数...]`，由 Runner 生成服务参数时使用，不面向人。
 
 `check` 不碰数据库。`register` 只登记系统、版本和部门安装。`install` 在此基础上把清单页面建成草稿，写审计；任何一步失败整体回滚，`--dry-run` 在事务末尾回滚。`deploy` 等于 `install` 加启动，端口和数据目录在升级时保持不变。`rollback` 换回上一个已登记的版本，`backup` 用 `tar` 打包数据目录。
 

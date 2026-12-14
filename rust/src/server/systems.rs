@@ -89,6 +89,18 @@ pub struct Runtime {
     pub health_path: Option<String>,
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
+    /// Windows Job Objects 的内存上限（MB），只用于 windows_service。
+    #[serde(default)]
+    pub memory_mb: Option<u64>,
+    /// Windows Job Objects 的 CPU 硬上限（百分比 1 到 100）。
+    #[serde(default)]
+    pub cpu_percent: Option<u8>,
+}
+
+impl Runtime {
+    pub fn has_limits(&self) -> bool {
+        self.memory_mb.is_some() || self.cpu_percent.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -365,6 +377,31 @@ pub fn validate(value: &Value) -> Vec<Problem> {
                     "值不能换行",
                 ));
             }
+        }
+        if let Some(memory) = runtime.memory_mb
+            && !(16..=262_144).contains(&memory)
+        {
+            problems.push(Problem::new(
+                "RUNTIME_MEMORY_LIMIT_INVALID",
+                "runtime.memory_mb",
+                "内存上限 16 到 262144 MB",
+            ));
+        }
+        if let Some(cpu) = runtime.cpu_percent
+            && !(1..=100).contains(&cpu)
+        {
+            problems.push(Problem::new(
+                "RUNTIME_CPU_LIMIT_INVALID",
+                "runtime.cpu_percent",
+                "CPU 上限 1 到 100 的百分比",
+            ));
+        }
+        if runtime.has_limits() && runtime.kind != "windows_service" {
+            problems.push(Problem::new(
+                "RUNTIME_LIMITS_REQUIRE_SERVICE",
+                "runtime",
+                "内存与 CPU 限额只用于 windows_service 运行时",
+            ));
         }
     }
     let mut page_ids = std::collections::HashSet::new();
@@ -1036,7 +1073,9 @@ mod tests {
                 "args": ["--port", "{port}"],
                 "port": 18081,
                 "health_path": "/health",
-                "env": { "APP_ENV": "production" }
+                "env": { "APP_ENV": "production" },
+                "memory_mb": 512,
+                "cpu_percent": 50
             },
             "pages": [
                 { "interface_id": "sampling-home", "name": "打样看板", "descriptor": "pages/home.json" }
@@ -1079,6 +1118,21 @@ mod tests {
         let codes: Vec<_> = validate(&value).into_iter().map(|p| p.code).collect();
         assert!(codes.contains(&"RUNTIME_COMMAND_INVALID"));
         assert!(codes.contains(&"RUNTIME_PORT_INVALID"));
+    }
+
+    #[test]
+    fn rejects_limits_outside_range_or_non_service_runtime() {
+        let mut value = sample();
+        value["runtime"]["memory_mb"] = json!(8);
+        value["runtime"]["cpu_percent"] = json!(101);
+        let codes: Vec<_> = validate(&value).into_iter().map(|p| p.code).collect();
+        assert!(codes.contains(&"RUNTIME_MEMORY_LIMIT_INVALID"));
+        assert!(codes.contains(&"RUNTIME_CPU_LIMIT_INVALID"));
+
+        let mut value = sample();
+        value["runtime"]["kind"] = json!("process");
+        let codes: Vec<_> = validate(&value).into_iter().map(|p| p.code).collect();
+        assert!(codes.contains(&"RUNTIME_LIMITS_REQUIRE_SERVICE"));
     }
 
     #[test]
