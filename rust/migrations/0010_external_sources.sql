@@ -1,5 +1,5 @@
 -- 外部只读数据源：管理员在工作台登记，页面只能引用。
-CREATE TABLE oams.external_sources (
+CREATE TABLE IF NOT EXISTS oams.external_sources (
     name         text PRIMARY KEY,
     endpoint     text NOT NULL,
     tool         text NOT NULL,

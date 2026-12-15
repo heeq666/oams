@@ -173,8 +173,10 @@ Rust 协作网页可向尚未发言的群发送第一条文字消息。读取会
 
 ```sh
 oams db init
-./target/debug/oams-server migrate
+./target/debug/oams-server migrate          # 可选：服务启动时也会自动补齐迁移
 ./target/debug/oams-server bootstrap-admin   # 打印一次性初始密码
 ```
+
+迁移的执行记录在 `oams.schema_migrations`：服务每次启动都会补齐还没执行的迁移，站内更新换完程序重启后也会自动补，不再需要手动跑 `migrate`。
 
 命令行建出来的管理员带 `must_change_password`：用初始密码登录后先跳到 `/account/password?first=1` 设置新密码，保存后才放行。早期库已有 `ADMIN001` 且没设过密码时，用 `bootstrap-admin --adopt` 接管成 `admin`；已有密码的管理员不会被覆盖。

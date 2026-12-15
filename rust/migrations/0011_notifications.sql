@@ -1,5 +1,5 @@
 -- 定时提醒与周报：站内推送（底栏公告弹窗里的「提醒」）与运行记录。
-CREATE TABLE oams.notifications (
+CREATE TABLE IF NOT EXISTS oams.notifications (
     notification_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     member_id       uuid NOT NULL REFERENCES oams.workforce_members (member_id) ON DELETE CASCADE,
     kind            text NOT NULL DEFAULT 'reminder',
@@ -13,9 +13,9 @@ CREATE TABLE oams.notifications (
     CHECK (kind IN ('reminder', 'weekly'))
 );
 
-CREATE INDEX notifications_member_idx ON oams.notifications (member_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS notifications_member_idx ON oams.notifications (member_id, created_at DESC);
 
-CREATE TABLE oams.scheduled_jobs (
+CREATE TABLE IF NOT EXISTS oams.scheduled_jobs (
     job           text PRIMARY KEY,
     last_run_key  text NOT NULL,
     last_run_at   timestamptz NOT NULL DEFAULT now()

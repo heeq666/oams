@@ -39,6 +39,8 @@ mod info;
 mod init;
 #[path = "../server/join.rs"]
 mod join;
+#[path = "../server/migrations.rs"]
+mod migrations;
 #[path = "../server/page_access.rs"]
 mod page_access;
 #[path = "../server/pages.rs"]
@@ -134,69 +136,19 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Rust 试验服务只支持本机监听".into());
     }
     if env::args().nth(1).as_deref() == Some("migrate") {
-        let mut conn = pool
-            .acquire()
-            .await
-            .map_err(|_| "连不上数据库，无法执行迁移")?;
-        sqlx::raw_sql(include_str!("../../migrations/0001_identity_providers.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0002_local_passwords.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0003_member_invitations.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0004_usernames.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0005_saml_scim.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0006_saml_signing_slo.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!(
-            "../../migrations/0007_first_login_password.sql"
-        ))
-        .execute(&mut *conn)
-        .await?;
-        sqlx::raw_sql(include_str!(
-            "../../migrations/0008_announcements_updates.sql"
-        ))
-        .execute(&mut *conn)
-        .await?;
-        sqlx::raw_sql(include_str!(
-            "../../migrations/0009_entry_file_versions.sql"
-        ))
-        .execute(&mut *conn)
-        .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0010_external_sources.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0011_notifications.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0012_review_settings.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0013_parent_entries.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0014_saved_views.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0015_systems.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0016_system_deployments.sql"))
-            .execute(&mut *conn)
-            .await?;
-        sqlx::raw_sql(include_str!("../../migrations/0017_embed_tokens.sql"))
-            .execute(&mut *conn)
-            .await?;
-        eprintln!("身份提供商迁移已应用");
+        let applied = migrations::apply(&pool).await?;
+        if applied == 0 {
+            eprintln!("数据库已是最新，没有待执行的迁移");
+        } else {
+            eprintln!("已应用 {applied} 条迁移");
+        }
         return Ok(());
+    }
+    // 站内更新只换程序、不跑迁移；每次启动先补齐，新页面才不会因缺表报错。
+    match migrations::apply(&pool).await {
+        Ok(0) => {}
+        Ok(applied) => eprintln!("启动迁移：已应用 {applied} 条"),
+        Err(message) => eprintln!("启动迁移失败：{message}"),
     }
     if env::args().nth(1).as_deref() == Some("bootstrap-admin") {
         bootstrap_admin(&pool, env::args().skip(2).collect()).await?;
