@@ -2789,6 +2789,72 @@ fn find_record_list(descriptor: &Value) -> Option<Value> {
     find_module(descriptor, "record_list").or_else(|| find_module(descriptor, "record_table"))
 }
 
+/// 铺满页：正文正好只有一块嵌入系统时，内容区整块让给对方。
+///
+/// 见 docs/architecture/p0-interface-contract.md 的「铺满页」：作者靠增减模块决定形态，
+/// 多摆一块（说明、清单、表格）就还是普通页面。
+fn bare_page(descriptor: &Value) -> bool {
+    // 单子节点的容器（rows / stack 之类）只是排版，拆开看里面真正摆的是什么。
+    fn only_embed(node: &Value) -> bool {
+        if node.get("type").and_then(Value::as_str) == Some("embed_frame") {
+            return true;
+        }
+        match node
+            .get("children")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+        {
+            Some([child]) => only_embed(child),
+            _ => false,
+        }
+    }
+    match descriptor
+        .get("modules")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    {
+        Some([module]) => only_embed(module),
+        _ => false,
+    }
+}
+
+/// 页面级区块的显示开关，写在描述符顶层的 `display` 里。
+///
+/// 不写就全显示，旧页面不变；作者写 `false` 才收掉。铺满页四项全关。
+struct Display {
+    views: bool,
+    summary: bool,
+    metrics: bool,
+    recent: bool,
+}
+
+impl Display {
+    fn from_descriptor(descriptor: &Value) -> Self {
+        let flag = |key: &str| {
+            descriptor
+                .get("display")
+                .and_then(|display| display.get(key))
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+        };
+        Self {
+            views: flag("views"),
+            summary: flag("summary"),
+            metrics: flag("metrics"),
+            recent: flag("recent"),
+        }
+    }
+
+    fn bare() -> Self {
+        Self {
+            views: false,
+            summary: false,
+            metrics: false,
+            recent: false,
+        }
+    }
+}
+
 fn find_module(descriptor: &Value, kind: &str) -> Option<Value> {
     use std::collections::VecDeque;
     let mut pending: VecDeque<Value> = descriptor
@@ -3440,7 +3506,17 @@ pub(super) async fn published(
             let Ok(descriptor) = serde_json::from_str::<Value>(&descriptor) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
-            metrics = resolve_display_metrics(&pool, &digest(token), &descriptor, metrics).await;
+            let bare = bare_page(&descriptor);
+            // 铺满页什么都不画；普通页按描述符的 display 开关，不写就照旧全显示。
+            let display = if bare {
+                Display::bare()
+            } else {
+                Display::from_descriptor(&descriptor)
+            };
+            if display.metrics {
+                metrics =
+                    resolve_display_metrics(&pool, &digest(token), &descriptor, metrics).await;
+            }
             let Ok(distribution) = serde_json::from_str::<Vec<StatusGroup>>(&distribution) else {
                 return private(StatusCode::INTERNAL_SERVER_ERROR);
             };
@@ -3654,35 +3730,57 @@ pub(super) async fn published(
             } else {
                 Vec::new()
             };
-            let views = saved_views(&pool, &token, &page, &path, &params).await;
+            let views = if display.views {
+                saved_views(&pool, &token, &page, &path, &params).await
+            } else {
+                String::new()
+            };
             let caps = super::shell::caps(&pool, token).await;
             let rails =
                 super::shell::main_rails(&pool, token, &format!("/departments/{org}")).await;
-            private(Html(super::shell::page_caps(
-                &name,
-                &rails,
-                &tabs,
-                &actions,
-                &format!(
-                    "<h1>{}</h1>{notice}{views}<div class=\"wh-interface\"><div class=\"wh-interface-body\">{modules}</div></div>{}{}{}",
+            let summary = if display.summary {
+                counts.render()
+            } else {
+                String::new()
+            };
+            let metric_sections = if display.metrics {
+                render_metrics(&metrics)
+            } else {
+                String::new()
+            };
+            let recent = if display.recent {
+                render_recent_records(
+                    &records,
+                    &descriptor,
+                    token,
+                    &org,
+                    &page,
+                    Some(tab.as_str()),
+                    can_retract,
+                    can_write,
+                    can_edit,
+                    &linkable_items,
+                )
+            } else {
+                String::new()
+            };
+            // 铺满页：外壳照旧，内容区只有那一块嵌入系统，页名、视图筛选与三段统计都不画。
+            let content = if bare {
+                format!(
+                    "<div class=\"card is-bare\"><div class=\"wh-interface\"><div class=\"wh-interface-body\">{modules}</div></div></div>"
+                )
+            } else {
+                format!(
+                    "<h1>{}</h1>{notice}{views}<div class=\"wh-interface\"><div class=\"wh-interface-body\">{modules}</div></div>{summary}{metric_sections}{recent}",
                     escape_text(&name),
-                    counts.render(),
-                    render_metrics(&metrics),
-                    render_recent_records(
-                        &records,
-                        &descriptor,
-                        token,
-                        &org,
-                        &page,
-                        Some(tab.as_str()),
-                        can_retract,
-                        can_write,
-                        can_edit,
-                        &linkable_items,
-                    )
-                ),
-                &caps,
-            )))
+                )
+            };
+            let html = if bare {
+                super::shell::page_caps_bare(&name, &rails, &tabs, &actions, &content, &caps)
+            } else {
+                super::shell::page_caps(&name, &rails, &tabs, &actions, &content, &caps)
+            };
+            private(Html(html))
         }
         Ok(None) => private(StatusCode::NOT_FOUND),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
@@ -9155,15 +9253,46 @@ fn render_record_list(data: &RecordData, params: &Value, context: &RenderContext
 #[cfg(test)]
 mod tests {
     use super::{
-        BoardColumn, BoardData, DetailState, FieldChoices, NoticeEntry, PageMetric, RenderContext,
-        board_column_name, civil_days, decimal_cents, editable_field_keys, embed_bootstrap,
-        embed_problem, money_text, notice_matches, progress_count, render_board, render_embed,
-        render_evidence_gallery, render_image_block, render_metrics, render_modules, render_notice,
-        render_rank_list, render_sub_list, render_table_module, render_timeline, safe_image_url,
-        safe_url, same_origin, split_host, status_rows,
+        BoardColumn, BoardData, DetailState, Display, FieldChoices, NoticeEntry, PageMetric,
+        RenderContext, bare_page, board_column_name, civil_days, decimal_cents,
+        editable_field_keys, embed_bootstrap, embed_problem, money_text, notice_matches,
+        progress_count, render_board, render_embed, render_evidence_gallery, render_image_block,
+        render_metrics, render_modules, render_notice, render_rank_list, render_sub_list,
+        render_table_module, render_timeline, safe_image_url, safe_url, same_origin, split_host,
+        status_rows,
     };
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_single_embed_module_makes_a_bare_page() {
+        let embed = json!({"type": "embed_frame", "url": "https://example.com"});
+        assert!(bare_page(&json!({"modules": [embed.clone()]})));
+        // 单子节点的排版容器只是外壳，里面还是那一块。
+        assert!(bare_page(&json!({
+            "modules": [{"type": "rows", "children": [embed.clone()]}]
+        })));
+        // 多摆一块就不是铺满页：白卡的边和内距正是把两块分开的东西。
+        assert!(!bare_page(
+            &json!({"modules": [embed, {"type": "note_block"}]})
+        ));
+        assert!(!bare_page(&json!({"modules": [{"type": "record_list"}]})));
+        assert!(!bare_page(&json!({})));
+    }
+
+    #[test]
+    fn display_flags_default_to_showing_everything() {
+        let all = Display::from_descriptor(&json!({}));
+        assert!(all.views && all.summary && all.metrics && all.recent);
+        // 只关一项，其余照旧。
+        let some = Display::from_descriptor(&json!({"display": {"recent": false}}));
+        assert!(some.views && some.summary && some.metrics && !some.recent);
+        // 四项都关：作者要纯内容区。
+        let none = Display::from_descriptor(&json!({
+            "display": {"views": false, "summary": false, "metrics": false, "recent": false}
+        }));
+        assert!(!none.views && !none.summary && !none.metrics && !none.recent);
+    }
 
     #[test]
     fn metrics_without_rows_say_no_records_not_a_dash() {

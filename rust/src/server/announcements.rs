@@ -476,11 +476,14 @@ pub(super) async fn ensure_system(pool: &PgPool) {
     if !matches!(exists, Ok(false)) {
         return;
     }
-    let notes = std::env::var("OAMS_RELEASE_NOTES")
+    // 没有说明就不写公告：占位公告会挡住真正的更新说明（更新流程见到同版本已存在就跳过）。
+    let Some(notes) = std::env::var("OAMS_RELEASE_NOTES")
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "当前运行的版本。之后每次更新都会在这里留一条系统公告。".to_owned());
+    else {
+        return;
+    };
     let _ = sqlx::query(
         "INSERT INTO oams.announcements (kind, version, title, body)
          VALUES ('system', $1, $2, $3)",
@@ -492,6 +495,9 @@ pub(super) async fn ensure_system(pool: &PgPool) {
     .await;
 }
 
+/// 没有发布说明时，启动兜底写下的占位正文；真正的说明到了要能盖掉它。
+const NO_NOTES_PLACEHOLDER: &str = "当前运行的版本。之后每次更新都会在这里留一条系统公告。";
+
 /// 升级时把更新源里的变更说明留成系统公告（在重启前写，重启后立刻能看到）。
 pub(super) async fn record_release(
     pool: &PgPool,
@@ -499,13 +505,24 @@ pub(super) async fn record_release(
     notes: &str,
     actor: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM oams.announcements WHERE kind = 'system' AND version = $1)",
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT body FROM oams.announcements WHERE kind = 'system' AND version = $1 LIMIT 1",
     )
     .bind(version)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await?;
-    if exists {
+    if let Some(body) = existing {
+        // 占位公告是启动兜底写的，不是人写的说明：有真正的变更说明就替换掉。
+        if body == NO_NOTES_PLACEHOLDER && !notes.trim().is_empty() {
+            sqlx::query(
+                "UPDATE oams.announcements SET body = $2
+                  WHERE kind = 'system' AND version = $1",
+            )
+            .bind(version)
+            .bind(notes.trim())
+            .execute(pool)
+            .await?;
+        }
         return Ok(());
     }
     let body = if notes.trim().is_empty() {

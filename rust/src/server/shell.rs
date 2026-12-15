@@ -186,7 +186,7 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         ],
         "activities" => &[("/activities", "活动", "megaphone")],
         "collab" => &[("/collab", "协作室", "megaphone")],
-        "settings" | "admin" | "setup" | "apps" => &[
+        "settings" | "admin" | "setup" | "apps" | "systems" => &[
             // 人、组织、权限分开：成员目录与邀请是一组，部门与岗位是一组。
             ("/admin/members", "成员与邀请", "users"),
             ("/setup", "组织架构", "briefcase"),
@@ -1044,6 +1044,23 @@ pub fn page_caps(
     page_at(current, title, rails, tabs, actions, content, caps)
 }
 
+/// 同 `page_caps`，但主区按铺满页渲染：内容区不留白卡与内距，整块让给嵌入的外部系统。
+pub fn page_caps_bare(
+    title: &str,
+    rails: &[(String, String, bool)],
+    tabs: &[(String, String, bool)],
+    actions: &[(String, String)],
+    content: &str,
+    caps: &Caps,
+) -> String {
+    let current = rails
+        .iter()
+        .find(|(_, _, on)| *on)
+        .map(|(href, _, _)| href.split('|').next().unwrap_or(href.as_str()))
+        .unwrap_or("");
+    page_with(current, title, rails, tabs, actions, content, caps, true)
+}
+
 /// 同上，但高亮用调用方给的真实路径（左栏一项都不出的页面也能标出自己在哪儿）。
 pub fn page_at(
     current: &str,
@@ -1053,6 +1070,19 @@ pub fn page_at(
     actions: &[(String, String)],
     content: &str,
     caps: &Caps,
+) -> String {
+    page_with(current, title, rails, tabs, actions, content, caps, false)
+}
+
+fn page_with(
+    current: &str,
+    title: &str,
+    rails: &[(String, String, bool)],
+    tabs: &[(String, String, bool)],
+    actions: &[(String, String)],
+    content: &str,
+    caps: &Caps,
+    bare: bool,
 ) -> String {
     let rails: Vec<(String, String, bool)> = rails
         .iter()
@@ -1066,8 +1096,14 @@ pub fn page_at(
     } else {
         " data-rail-dockable=\"1\""
     };
+    // 铺满页：主区去掉内距、钉在顶栏与底栏之间，内容区整块交给嵌入系统。
+    let main_class = if bare {
+        "page-body is-bare"
+    } else {
+        "page-body"
+    };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=29\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"page-body\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=29\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps),
         start_panel(rails),
@@ -1105,4 +1141,28 @@ pub fn upgrade_caps_rails(
         _ => html,
     };
     page_caps(title, rails, &[], &[], content, caps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rails;
+
+    /// 设置这一栏的每一页都必须带侧栏：新增页面时忘了归组，/systems 就是这样漏过一次。
+    #[test]
+    fn every_settings_page_keeps_its_sidebar() {
+        for path in [
+            "/settings",
+            "/admin/members",
+            "/admin/grants",
+            "/settings/identity",
+            "/admin/audit",
+            "/apps",
+            "/systems",
+            "/systems/demo",
+            "/settings/announcements",
+            "/settings/external",
+        ] {
+            assert!(!rails(path).is_empty(), "{path} 没有侧栏");
+        }
+    }
 }
