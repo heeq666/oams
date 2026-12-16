@@ -409,7 +409,7 @@ pub(super) async fn connect_page(
         String::new()
     };
     let action = if reason.is_some() {
-        "<p><a class=\"btn btn-ghost\" href=\"/apps\">返回连接 AI</a></p>".to_owned()
+        String::new()
     } else if approved {
         "<p class=\"notice\">已允许。回到 AI 那侧换取授权。</p>\
          <p><a class=\"btn btn-ghost\" href=\"/apps\">查看授权</a></p>"
@@ -432,6 +432,7 @@ pub(super) async fn connect_page(
         None if approved => "<p class=\"meta\">已确认，同一个码不会再重复授权。</p>".to_owned(),
         None => "<p class=\"meta\">连接码 10 分钟内有效，确认后可随时断开。</p>".to_owned(),
     };
+    let heading = super::shell::back_title("连接 AI 应用", "/apps", "返回连接 AI");
     private((
         if row.is_some() {
             StatusCode::OK
@@ -441,7 +442,7 @@ pub(super) async fn connect_page(
         Html(super::shell::upgrade_caps(
             &format!(
                 "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>连接 AI 应用 · OAMS</title>\
-                 <div class=\"pagehead\"><div><h1>连接 AI 应用</h1>\
+                 <div class=\"pagehead\"><div>{heading}\
                  <p class=\"sub\">应用 <strong>{app}</strong> 请求代表这个账号操作。</p></div>\
                  <span class=\"pill {pill_class}\">{pill_text}</span></div>\
                  <div class=\"grid-12\">\

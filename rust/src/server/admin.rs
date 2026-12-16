@@ -1825,13 +1825,14 @@ async fn issue_token(
     let login = format!("{}/login?token={issued}", base.trim_end_matches('/'));
     // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
     let caps = super::shell::caps(pool, token).await;
+    let heading = super::shell::back_title("已签发应急登录令牌", "/admin/members", "回到成员");
     private(Html(super::shell::page_caps(
         "登录令牌",
         &super::shell::rails("/admin/members"),
         &super::shell::member_tabs("/admin/members"),
         &[],
         &format!(
-            "<h1>已签发应急登录令牌</h1><p class=\"sub\">这串令牌只显示这一次；8 小时后失效。日常登录请让成员用密码。</p><p><a href=\"{0}\">打开登录链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{0}</textarea><p><a href=\"/admin/members\">回到成员</a></p>",
+            "{heading}<p class=\"sub\">这串令牌只显示这一次；8 小时后失效。日常登录请让成员用密码。</p><p><a href=\"{0}\">打开登录链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{0}</textarea>",
             escape_text(&login)
         ),
         &caps,
@@ -1880,9 +1881,20 @@ pub(super) async fn invitations_create(
     .ok()
     .flatten();
     if vacant != Some(true) {
+        let caps = super::shell::caps(&pool, token).await;
+        let heading = super::shell::back_title("没有生成邀请", "/admin/invitations", "回到邀请");
         return private((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Html("<h1>没有生成邀请</h1><section class=\"card\"><p>这个岗位已经有在职的人，或者不存在。请先在「岗位」页新建一个空缺岗位。</p><p><a class=\"page-link\" href=\"/admin/invitations\">回到邀请</a></p></section>".to_owned()),
+            Html(super::shell::page_caps(
+                "邀请成员",
+                &super::shell::rails("/admin/members"),
+                &super::shell::member_tabs("/admin/members"),
+                &[],
+                &format!(
+                    "{heading}<section class=\"card\"><p>这个岗位已经有在职的人，或者不存在。请先在「岗位」页新建一个空缺岗位。</p></section>"
+                ),
+                &caps,
+            )),
         ));
     }
     use rand::RngCore;
@@ -1924,13 +1936,14 @@ pub(super) async fn invitations_create(
     let link = format!("{}/join/{code}", base.trim_end_matches('/'));
     // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
     let caps = super::shell::caps(&pool, token).await;
+    let heading = super::shell::back_title("已生成邀请", "/admin/invitations", "回到邀请");
     private(Html(super::shell::page_caps(
         "邀请成员",
         &super::shell::rails("/admin/members"),
         &super::shell::member_tabs("/admin/members"),
         &[],
         &format!(
-            "<h1>已生成邀请</h1><p class=\"sub\">把链接或邀请码发给对方，只能使用一次；{days} 天后过期。这串内容只显示这一次。</p><p><a href=\"{link}\">打开邀请链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{link}</textarea><p class=\"sub\">邀请码：<strong>{code}</strong></p><p><a class=\"page-link\" href=\"/admin/invitations\">回到邀请</a></p>",
+            "{heading}<p class=\"sub\">把链接或邀请码发给对方，只能使用一次；{days} 天后过期。这串内容只显示这一次。</p><p><a href=\"{link}\">打开邀请链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{link}</textarea><p class=\"sub\">邀请码：<strong>{code}</strong></p>",
             link = escape_text(&link),
             code = escape_text(&code)
         ),
@@ -2072,9 +2085,13 @@ pub(super) async fn org_icon_page(
             super::shell::icon_svg(key)
         ));
     }
+    let heading = super::shell::back_title(
+        &format!("换图标 · {}", escape_text(&name)),
+        "/setup",
+        "返回组织",
+    );
     let content = format!(
-        "<div class=\"pagehead\"><div><h1>换图标 · {}</h1><p class=\"sub\">图标显示在「部门页面」的分组上，也用于区分各部门。</p></div><a class=\"btn\" href=\"/setup\">返回组织</a></div><div class=\"card\"><div class=\"icon-groups\">{cells}</div></div>",
-        escape_text(&name)
+        "<div class=\"pagehead\"><div>{heading}<p class=\"sub\">图标显示在「部门页面」的分组上，也用于区分各部门。</p></div></div><div class=\"card\"><div class=\"icon-groups\">{cells}</div></div>"
     );
     // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
     let caps = super::shell::caps(&pool, token).await;

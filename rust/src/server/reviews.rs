@@ -355,9 +355,9 @@ pub(super) async fn preview(
     } else {
         "<p class=\"notice\">这个页面已经启用，没有待处理的决定。</p>".to_owned()
     };
+    let heading = super::shell::back_title(&name, "/reviews", "返回待审核");
     let content = format!(
-        "<p class=\"sub\"><a class=\"page-link\" href=\"/reviews\">← 返回待审核</a></p>\
-         <div class=\"pagehead\"><div><h1>{name}</h1>\
+        "<div class=\"pagehead\"><div>{heading}\
          <p class=\"sub\">{department} · {stage} · 第 {version} 版</p></div>\
          <span class=\"pill {pill}\">{pill_text}</span></div>\
          <div class=\"grid-12 review-layout\">\
@@ -429,7 +429,7 @@ pub(super) async fn thumb(
     private(Html(format!(
         "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{} · 预览</title>\
          <link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\">\
-         <link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=29\">\
+         <link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=30\">\
          <body class=\"review-thumb-body\"><main class=\"review-thumb-canvas\">\
          <p class=\"sub\">第 {version} 版 · 页面预览</p>{modules}</main></body></html>",
         super::pages::escape_text(&name),
@@ -571,9 +571,13 @@ fn new_draft_page(
             "<section class=\"card\"><h2>页面定义还有这些问题</h2><ul class=\"sub\">{items}</ul></section>"
         )
     };
+    let heading = super::shell::back_title(
+        &format!("{} · 新建页面", super::pages::escape_text(department)),
+        "/departments",
+        "返回部门",
+    );
     let content = format!(
-        "<p class=\"sub\"><a class=\"page-link\" href=\"/departments\">← 返回部门</a></p><h1>{department} · 新建页面</h1><p class=\"sub\">先建草稿，再试填、送审。</p>{error_block}{problems_block}<form method=\"post\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"form-row\"><div class=\"field\"><label for=\"name\">页面名称</label><input id=\"name\" name=\"name\" maxlength=\"120\" value=\"{name}\" required></div><div class=\"field\"><label for=\"slug\">页面标识</label><input id=\"slug\" name=\"slug\" maxlength=\"64\" pattern=\"[a-z0-9_\\-]+\" value=\"{slug}\" required><p class=\"field-help\">小写字母、数字、- 或 _，创建后不随名称变化。</p></div></div><div class=\"field\"><label for=\"descriptor_text\">页面定义（JSON）</label><textarea id=\"descriptor_text\" name=\"descriptor_text\" rows=\"14\" spellcheck=\"false\" required>{descriptor}</textarea></div><button type=\"submit\">创建草稿</button></form>",
-        department = super::pages::escape_text(department),
+        "{heading}<p class=\"sub\">先建草稿，再试填、送审。</p>{error_block}{problems_block}<form method=\"post\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"form-row\"><div class=\"field\"><label for=\"name\">页面名称</label><input id=\"name\" name=\"name\" maxlength=\"120\" value=\"{name}\" required></div><div class=\"field\"><label for=\"slug\">页面标识</label><input id=\"slug\" name=\"slug\" maxlength=\"64\" pattern=\"[a-z0-9_\\-]+\" value=\"{slug}\" required><p class=\"field-help\">小写字母、数字、- 或 _，创建后不随名称变化。</p></div></div><div class=\"field\"><label for=\"descriptor_text\">页面定义（JSON）</label><textarea id=\"descriptor_text\" name=\"descriptor_text\" rows=\"14\" spellcheck=\"false\" required>{descriptor}</textarea></div><button type=\"submit\">创建草稿</button></form>",
         csrf = super::pages::escape_text(csrf),
         name = super::pages::escape_text(name),
         slug = super::pages::escape_text(slug),
@@ -676,10 +680,8 @@ pub(super) async fn draft_page(
     let caps = super::shell::caps(&pool, token).await;
     let rails = super::shell::main_rails(&pool, token, &format!("/departments/{org}")).await;
     let tabs = super::pages::department_tabs(&pool, token, &org, &page).await;
-    let content = format!(
-        "<p class=\"sub\"><a class=\"page-link\" href=\"/departments/{org}\">← 返回部门</a></p>\
-         <h1>{name}</h1><p class=\"sub\">第 {version} 版 · {state}</p>{form}"
-    );
+    let heading = super::shell::back_title(&name, &format!("/departments/{org}"), "返回部门");
+    let content = format!("{heading}<p class=\"sub\">第 {version} 版 · {state}</p>{form}");
     private(Html(super::shell::page_caps(
         "页面草稿",
         &rails,

@@ -302,11 +302,15 @@ pub(super) async fn detail(
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let name = escape_text(&name);
+    let heading = super::shell::back_title(
+        &format!("{name} · 未完成工作项"),
+        "/progress",
+        "返回进度中心",
+    );
     let mut html = format!(
         "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{name} · OAMS</title><main>\
-         <div class=\"pagehead\"><div><h1>{name} · 未完成工作项</h1>\
-         <p class=\"sub\">按风险排序；阻塞和待决策排在前面。</p></div>\
-         <a class=\"btn ghost\" href=\"/progress\">← 返回进度中心</a></div>"
+         <div class=\"pagehead\"><div>{heading}\
+         <p class=\"sub\">按风险排序；阻塞和待决策排在前面。</p></div></div>"
     );
     if items.is_empty() {
         html.push_str("<div class=\"card\"><p class=\"empty\">暂无未完成工作项。</p></div>");

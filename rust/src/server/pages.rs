@@ -1450,14 +1450,32 @@ pub(super) async fn entry_edit_form(
     }
     let fields = edit_fields(&target);
     if fields.is_empty() {
+        let caps = super::shell::caps(&pool, token).await;
+        let heading = super::shell::back_title("无法编辑这条记录", "/departments", "回到部门");
+        let rails = super::shell::main_rails(&pool, token, &format!("/departments/{org}")).await;
+        let content = format!(
+            "<div class=\"pagehead\"><div>{heading}<p class=\"sub\">这个页面没有开放记录修改。</p></div></div>"
+        );
         return private((
             StatusCode::BAD_REQUEST,
-            Html("<main><p>这个页面没有开放记录修改。</p><p><a href=\"/departments\">回到部门</a></p></main>".to_owned()),
+            Html(super::shell::page_caps(
+                "编辑记录",
+                &rails,
+                &[],
+                &[],
+                &content,
+                &caps,
+            )),
         ));
     }
     let caps = super::shell::caps(&pool, token).await;
+    let heading = super::shell::back_title(
+        "编辑记录",
+        &format!("/departments/{org}/{page}"),
+        "返回页面",
+    );
     let content = format!(
-        "<div class=\"pagehead\"><div><h1>编辑记录</h1><p class=\"sub\">只改这张页面允许修改的字段；保存会写审计并递增版本号。</p></div><a class=\"btn ghost\" href=\"/departments/{org}/{page}\">← 返回</a></div>\
+        "<div class=\"pagehead\"><div>{heading}<p class=\"sub\">只改这张页面允许修改的字段；保存会写审计并递增版本号。</p></div></div>\
          <form method=\"post\" action=\"/departments/{org}/{page}/entries/{entry}/edit\" class=\"card\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"revision\" value=\"{}\">\
          <div class=\"form-row\">{}</div>\
@@ -4999,13 +5017,21 @@ pub(super) async fn submit(
             )))
         }
         Ok(SaveOutcome::Status(status)) => private(status),
-        Ok(SaveOutcome::Refused(message)) => private((
-            StatusCode::BAD_REQUEST,
-            Html(format!(
-                "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main><h1>没有交上</h1><p>{}</p><p><a href=\"/departments/{org}/{page}\">回到页面</a></p></main></html>",
+        Ok(SaveOutcome::Refused(message)) => {
+            let heading = super::shell::back_title(
+                "没有交上",
+                &format!("/departments/{org}/{page}"),
+                "回到页面",
+            );
+            let card = format!(
+                "<div class=\"auth-wrap\"><div class=\"auth-col\"><div class=\"auth-card\">{heading}<section class=\"card\"><p>{}</p></section></div></div></div>",
                 escape_text(&message)
-            )),
-        )),
+            );
+            private((
+                StatusCode::BAD_REQUEST,
+                Html(super::shell::auth_page_titled("保存未完成", &card)),
+            ))
+        }
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
 }

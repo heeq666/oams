@@ -148,7 +148,7 @@ shadcn 的语义色 + **白底 / hairline 分界 / 五档圆角 / 一个强调�
 - **颜色靠变量**：规范里描边用 `text/muted`（需要深色时用 `text/primary` / `accent/on`）；代码里 `stroke="currentColor"`，颜色由父级 `color` 决定。
 - **两处同源**：本节记的这份图标集与模板里的内联 `<svg>` 用同一份 path，改一处必须改另一处。
 
-现在库里有十六枚（2026-10-30 补 `plus` / `trash-2` / `external-link` / `arrow-right`；2026-11-05 补 `share-2`）：
+现在库里有十七枚（2026-10-30 补 `plus` / `trash-2` / `external-link` / `arrow-right`；2026-11-05 补 `share-2`；2026-12-16 补 `arrow-left`）：
 
 | 语义 | Lucide | 用在哪 |
 | --- | --- | --- |
@@ -157,7 +157,8 @@ shadcn 的语义色 + **白底 / hairline 分界 / 五档圆角 / 一个强调�
 | 展开到顶 / 还原 | `chevrons-up-down` / `chevrons-down-up` | 面板右上角同一按钮两态 |
 | 通讯录 | `users` | 左栏搜索带子右侧，切到通讯录之前 |
 | 会话 | `message-square` | 同上，切到通讯录之后（两态换图形，不只换底色） |
-| 返回 | `chevron-left` | 窄屏对话头 |
+| 返回 | `chevron-left` | 窄屏对话头（面板内部） |
+| 页面返回 | `arrow-left` | 全站页面主标题左侧的圆形返回按钮（直径等于标题字号，见 app-shell.md §4.1） |
 | 搜索 | `search` | 搜索框（替掉了原来当图标用的 `⌕` 字符） |
 | 关闭 | `x` | 群头右侧 |
 | 账号 | `user` | 顶栏账号入口类场景（16 见方） |

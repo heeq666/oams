@@ -1021,6 +1021,23 @@ const UPDATE_SCRIPT: &str = r#"<script>
 })();
 </script>"#;
 
+/// 框架返回规则：页面上的返回入口一律放在主标题文字左侧，做成圆形按钮，里面一颗向左箭头，
+/// 直径等于标题字号。`href` 是返回目标，`label` 是悬停提示与读屏名称（如「返回系统列表」）。
+/// `title_html` 为已转义的标题 HTML 文本。外观和尺寸由 `static/oams-shell.css` 的
+/// `h1.has-back` / `.page-back` 统一负责：按钮宽高取 `1em`，随所在 h1 的字号缩放。
+pub(super) fn back_title(title_html: &str, href: &str, label: &str) -> String {
+    let escape_attr = |value: &str| {
+        escape_text(value)
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;")
+    };
+    let href = escape_attr(href);
+    let label = escape_attr(label);
+    format!(
+        "<h1 class=\"has-back\"><a class=\"page-back\" href=\"{href}\" aria-label=\"{label}\" title=\"{label}\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M19 12H5\"/><path d=\"m12 19-7-7 7-7\"/></svg></a><span class=\"page-title-text\">{title_html}</span></h1>"
+    )
+}
+
 /// 登录页：不带顶栏与底栏，居中的一张卡（与 Python 的 login.html 同一套标记）。
 pub fn auth_page(content: &str) -> String {
     auth_page_titled("登录", content)
@@ -1029,7 +1046,7 @@ pub fn auth_page(content: &str) -> String {
 /// 和登录页同一套外壳，只换浏览器标题（初始化页用）。
 pub fn auth_page_titled(title: &str, content: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=29\"></head><body class=\"auth\">{content}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=30\"></head><body class=\"auth\">{content}</body></html>"
     )
 }
 
@@ -1109,7 +1126,7 @@ fn page_with(
         "page-body"
     };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=29\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=30\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps),
         start_panel(rails),
@@ -1163,6 +1180,28 @@ mod tests {
         assert_eq!(home_path(&caps), "/reviews");
         caps.work_items = true;
         assert_eq!(home_path(&caps), "/progress");
+    }
+
+    #[test]
+    fn back_title_puts_round_arrow_link_before_title_text() {
+        let html = super::back_title("系统托管", "/systems", "返回系统列表");
+        assert!(
+            html.starts_with("<h1 class=\"has-back\"><a class=\"page-back\" href=\"/systems\"")
+        );
+        assert!(html.contains("aria-label=\"返回系统列表\" title=\"返回系统列表\""));
+        let link_end = html.find("</a>").expect("link closes");
+        let title = html
+            .find("<span class=\"page-title-text\">系统托管</span>")
+            .expect("title span");
+        assert!(link_end < title, "返回按钮必须在标题文字左侧");
+        assert!(html.contains("stroke-width=\"2\"") && html.contains("M19 12H5"));
+    }
+
+    #[test]
+    fn back_title_escapes_link_attributes() {
+        let html = super::back_title("标题", "/x?a=1&b=\"2\"", "回到\"上一页\"");
+        assert!(html.contains("href=\"/x?a=1&amp;b=&quot;2&quot;\""));
+        assert!(html.contains("title=\"回到&quot;上一页&quot;\""));
     }
 
     /// 设置这一栏的每一页都必须带侧栏：新增页面时忘了归组，/systems 就是这样漏过一次。

@@ -676,9 +676,9 @@ pub(super) async fn detail(
         "<div class=\"sys-table-scroll\"><table class=\"wh-table\"><thead><tr><th>文件</th><th>大小</th></tr></thead><tbody>{backup_rows}</tbody></table></div>"
     );
 
+    let heading = super::shell::back_title(&escape_text(&name), "/systems", "返回系统列表");
     let content = format!(
-        "{LAUNCH_STYLE}{HEAD_ACTIONS_STYLE}{DETAIL_STYLE}<div class=\"pagehead\"><div><h1>{}</h1><p class=\"sub\">{} · {} · {}</p></div><div class=\"sys-head-actions\"><a class=\"btn\" href=\"/systems\">返回系统列表</a><a class=\"btn-ghost\" href=\"/systems/install\">安装或升级</a></div></div>{}{}<div class=\"card\"><h2>运行</h2><div class=\"sys-table-scroll\"><table class=\"wh-table\"><tbody>{}</tbody></table></div></div><div class=\"card\"><h2>部门安装</h2><div class=\"sys-table-scroll\"><table class=\"wh-table\"><thead><tr><th>部门</th><th>名称</th><th>状态</th><th>安装时间</th></tr></thead><tbody>{}</tbody></table></div></div><div class=\"card\"><h2>版本</h2><div class=\"sys-table-scroll\"><table class=\"wh-table\"><thead><tr><th>版本</th><th>登记时间</th></tr></thead><tbody>{}</tbody></table></div></div><div class=\"card\"><h2>备份</h2>{}</div><div class=\"card\"><h2>最近审计</h2><div class=\"sys-table-scroll\"><table class=\"wh-table\"><thead><tr><th>时间</th><th>事件</th><th>说明</th></tr></thead><tbody>{}</tbody></table></div></div><div class=\"card\"><h2>日志（最后 60 行）</h2>{}</div>{}{LAUNCH_SCRIPT}",
-        escape_text(&name),
+        "{LAUNCH_STYLE}{DETAIL_STYLE}<div class=\"pagehead\"><div>{heading}<p class=\"sub\">{} · {} · {}</p></div><a class=\"btn-ghost\" href=\"/systems/install\">安装或升级</a></div>{}{}<div class=\"card\"><h2>运行</h2><div class=\"sys-table-scroll\"><table class=\"wh-table\"><tbody>{}</tbody></table></div></div><div class=\"card\"><h2>部门安装</h2><div class=\"sys-table-scroll\"><table class=\"wh-table\"><thead><tr><th>部门</th><th>名称</th><th>状态</th><th>安装时间</th></tr></thead><tbody>{}</tbody></table></div></div><div class=\"card\"><h2>版本</h2><div class=\"sys-table-scroll\"><table class=\"wh-table\"><thead><tr><th>版本</th><th>登记时间</th></tr></thead><tbody>{}</tbody></table></div></div><div class=\"card\"><h2>备份</h2>{}</div><div class=\"card\"><h2>最近审计</h2><div class=\"sys-table-scroll\"><table class=\"wh-table\"><thead><tr><th>时间</th><th>事件</th><th>说明</th></tr></thead><tbody>{}</tbody></table></div></div><div class=\"card\"><h2>日志（最后 60 行）</h2>{}</div>{}{LAUNCH_SCRIPT}",
         escape_text(&key),
         escape_text(&vendor),
         escape_text(&description),
@@ -1013,9 +1013,6 @@ const LAUNCH_STYLE: &str = r#"<style>
 @media (prefers-reduced-motion:reduce){.sys-launch,.sys-launch-card,.sys-launch-ring,.sys-launch-track span{animation:none}.sys-launch-track span{width:100%;opacity:.45}}
 </style>"#;
 
-/// 系统页头右侧的操作组：返回列表与主操作并排，窄屏自动换行。
-const HEAD_ACTIONS_STYLE: &str = "<style>.sys-head-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}.sys-head-actions a{white-space:nowrap}</style>";
-
 /// 详情页的长路径和宽表格不撑破页面：单元格允许折行，超宽表格在卡片内横向滚动。
 const DETAIL_STYLE: &str = r#"<style>
 .sys-table-scroll{overflow-x:auto;max-width:100%}
@@ -1230,11 +1227,11 @@ pub(super) async fn install_page(
     if !admin.company {
         return denied("系统托管需要公司管理员权限。");
     }
+    let heading = super::shell::back_title("安装或升级系统", "/systems", "返回系统列表");
     let content = format!(
         "{INSTALL_STYLE}\
-         <div class=\"pagehead\"><div><h1>安装或升级系统</h1>\
-         <p class=\"sub\">上传系统包后先解析校验并暂存，核对变更内容后再确认部署。</p></div>\
-         <a class=\"btn-ghost\" href=\"/systems\">返回系统列表</a></div>{}{}\
+         <div class=\"pagehead\"><div>{heading}\
+         <p class=\"sub\">上传系统包后先解析校验并暂存，核对变更内容后再确认部署。</p></div></div>{}{}\
          <div class=\"card\">\
          <form method=\"post\" action=\"/systems/install\" enctype=\"multipart/form-data\" id=\"sys-form\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
@@ -1741,11 +1738,12 @@ pub(super) async fn install_staged_page(
         attr(launch_steps),
         attr(launch_hint)
     );
+    let heading = super::shell::back_title("核对系统包", "/systems", "返回系统列表");
     let content = format!(
-        "{INSTALL_STYLE}{LAUNCH_STYLE}{HEAD_ACTIONS_STYLE}\
-         <div class=\"pagehead\"><div><h1>核对系统包</h1>\
+        "{INSTALL_STYLE}{LAUNCH_STYLE}\
+         <div class=\"pagehead\"><div>{heading}\
          <p class=\"sub\">{} · {} · 已暂存并通过校验</p></div>\
-         <div class=\"sys-head-actions\"><a class=\"btn-ghost\" href=\"/systems\">返回系统列表</a><a class=\"btn-ghost\" href=\"/systems/install\">重新选择</a></div></div>{}{}\
+         <a class=\"btn-ghost\" href=\"/systems/install\">重新选择</a></div>{}{}\
          <section class=\"card sys-hero\">\
          <div class=\"sys-hero-top\"><h2>{}</h2><span class=\"pill neutral\">v{}</span><span class=\"pill {}\">{}</span></div>\
          <div class=\"sys-hero-meta\">{}</div>{}\

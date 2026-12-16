@@ -295,7 +295,10 @@ async fn admin_set(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) 
                 &super::shell::rails("/admin/members"),
                 &[],
                 &[],
-                "<h1>没有保存</h1><section class=\"card\"><p>密码至少 8 个字符。</p><p><a class=\"page-link\" href=\"/admin/members\">回到成员</a></p></section>",
+                &format!(
+                    "{}<section class=\"card\"><p>密码至少 8 个字符。</p></section>",
+                    super::shell::back_title("没有保存", "/admin/members", "回到成员")
+                ),
                 &caps,
             )),
         ));
@@ -337,13 +340,16 @@ async fn admin_set(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) 
         },
     )
     .await;
+    let heading = super::shell::back_title("已设置登录密码", "/admin/members", "回到成员");
     let body = if generated {
         format!(
-            "<h1>已设置登录密码</h1><section class=\"card\"><p class=\"sub\">这串密码只显示这一次，请通过安全渠道交给本人；对方登录后可在账号菜单里修改。</p><textarea readonly rows=\"2\" style=\"width:100%\">{}</textarea><p><a class=\"page-link\" href=\"/admin/members\">回到成员</a></p></section>",
+            "{heading}<section class=\"card\"><p class=\"sub\">这串密码只显示这一次，请通过安全渠道交给本人；对方登录后可在账号菜单里修改。</p><textarea readonly rows=\"2\" style=\"width:100%\">{}</textarea></section>",
             escape_text(&password)
         )
     } else {
-        "<h1>已设置登录密码</h1><section class=\"card\"><p class=\"sub\">密码已保存，不会再次显示。</p><p><a class=\"page-link\" href=\"/admin/members\">回到成员</a></p></section>".to_owned()
+        format!(
+            "{heading}<section class=\"card\"><p class=\"sub\">密码已保存，不会再次显示。</p></section>"
+        )
     };
     private(Html(super::shell::page_caps(
         "设置密码",

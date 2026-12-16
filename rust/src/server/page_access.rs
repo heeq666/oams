@@ -281,9 +281,13 @@ FROM powers"
             checked(can_base)
         ));
     }
+    let heading = super::shell::back_title(
+        &format!("「{}」的可见范围", escape_text(&name)),
+        "/reviews/settings",
+        "返回页面设置",
+    );
     let mut content = format!(
-        "<div class=\"pagehead\"><div><h1>「{}」的可见范围</h1><p class=\"sub\">{}</p></div><a class=\"btn\" href=\"/reviews/settings\">返回页面设置</a></div>",
-        escape_text(&name),
+        "<div class=\"pagehead\"><div>{heading}<p class=\"sub\">{}</p></div></div>",
         escape_text(&org_name)
     );
     if let Some(message) = query.error.as_deref().filter(|value| !value.is_empty()) {

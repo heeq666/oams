@@ -100,13 +100,17 @@ async fn scim_page(
         }
         list.push_str("</tbody></table>");
     }
+    let heading = super::shell::back_title(
+        &format!("SCIM 2.0 · {}", escape_text(&row.name)),
+        "/settings/identity",
+        "返回身份提供商",
+    );
     let content = format!(
-        "<div class=\"wh-page-head\"><div><h1>SCIM 2.0 · {}</h1><p class=\"sub\">把下面这个 Base URL 和令牌填到 HR 或身份目录的 SCIM 连接里。</p></div><div class=\"wh-page-actions\"><a class=\"page-link\" href=\"/settings/identity\">返回身份提供商</a></div></div>
+        "<div class=\"wh-page-head\"><div>{heading}<p class=\"sub\">把下面这个 Base URL 和令牌填到 HR 或身份目录的 SCIM 连接里。</p></div></div>
         <section class=\"card\"><h2>连接信息</h2><div class=\"form-row\"><div class=\"field wide\"><label>Base URL</label><input value=\"{base}\" readonly></div></div><p class=\"sub\">支持 <code>GET/POST /Users</code>、<code>GET/PUT/PATCH/DELETE /Users/{{id}}</code>、<code>GET /Groups</code>、<code>GET /Groups/{{id}}</code>、<code>GET /ServiceProviderConfig</code>。鉴权方式：HTTP Bearer 令牌。</p></section>
         <section class=\"card\"><h2>生成令牌</h2><form method=\"post\" action=\"/settings/identity/{id}/scim-token\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><div class=\"form-row\"><div class=\"field\"><label for=\"label\">用途</label><input id=\"label\" name=\"label\" maxlength=\"80\" placeholder=\"例如：HR 系统同步\"></div></div><div class=\"wh-page-actions\"><button type=\"submit\">生成</button></div></form></section>
         <section class=\"card\"><h2>有效令牌</h2>{list}</section>
         <section class=\"card\"><h2>边界</h2><p class=\"sub\">SCIM 只维护成员本身：账号、姓名、在职/停用。岗位、部门与权限仍要在 OAMS 里安排；组只读，来自部门和在职岗位。停用成员会立即吊销其登录会话。</p></section>",
-        escape_text(&row.name),
         id = escape_text(&id),
         csrf = csrf(&token, FORM),
     );
@@ -164,11 +168,15 @@ async fn create_token(
         json!({"label": label}),
     )
     .await;
+    let heading = super::shell::back_title(
+        "SCIM 令牌已生成",
+        &format!("/settings/identity/{}/scim", row.provider_id),
+        "返回 SCIM 设置",
+    );
     let content = format!(
-        "<div class=\"wh-page-head\"><div><h1>SCIM 令牌已生成</h1><p class=\"sub\">只显示这一次，请现在复制到 HR 或身份目录里。</p></div></div>
-        <section class=\"card\"><div class=\"field wide\"><label>Bearer 令牌</label><input value=\"{plain}\" readonly autocomplete=\"off\"></div><p class=\"sub\">关闭页面后无法再次查看；丢失就撤销后重新生成。</p><p><a class=\"page-link\" href=\"/settings/identity/{id}/scim\">返回 SCIM 设置</a></p></section>",
+        "<div class=\"wh-page-head\"><div>{heading}<p class=\"sub\">只显示这一次，请现在复制到 HR 或身份目录里。</p></div></div>
+        <section class=\"card\"><div class=\"field wide\"><label>Bearer 令牌</label><input value=\"{plain}\" readonly autocomplete=\"off\"></div><p class=\"sub\">关闭页面后无法再次查看；丢失就撤销后重新生成。</p></section>",
         plain = escape_text(&plain),
-        id = escape_text(&row.provider_id),
     );
     let caps = super::shell::caps(&pool, &token).await;
     private(Html(super::shell::page_caps(

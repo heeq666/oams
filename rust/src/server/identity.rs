@@ -477,7 +477,7 @@ fn provider_form(token: &str, row: Option<&Provider>) -> String {
         <div class=\"form-row\"><div class=\"field wide\"><label>ACS 地址（填给 IdP）</label><input value=\"{acs}\" readonly></div><div class=\"field wide\"><label>SP 元数据地址（填给 IdP）</label><input value=\"{sp_metadata}\" readonly></div></div>
         <div class=\"form-row\"><div class=\"field wide\"><label for=\"sp_certificate\">SP 签名证书（PEM）</label><textarea id=\"sp_certificate\" name=\"sp_certificate\" rows=\"4\" placeholder=\"可选。填了私钥和证书后，AuthnRequest 与登出响应会签名，SP 元数据也会带公钥\">{sp_cert}</textarea></div></div>
         <div class=\"field wide\"><label for=\"sp_private_key\">SP 签名私钥（PEM）</label><textarea id=\"sp_private_key\" name=\"sp_private_key\" rows=\"4\" placeholder=\"{sp_key_placeholder}\"></textarea><p class=\"field-help\">只写不回显，保存后加密存放。要与上面的证书配对；IdP 要求签名请求时才需要。</p></div>
-        <div class=\"wh-page-actions\"><button type=\"submit\">保存</button><a class=\"page-link\" href=\"/settings/identity\">返回</a></div>
+        <div class=\"wh-page-actions\"><button type=\"submit\">保存</button></div>
         </form>",
         action = row
             .map(|p| format!("/settings/identity/{}", escape_text(&p.provider_id)))
@@ -518,7 +518,8 @@ async fn new_form(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
         &[],
         &[],
         &format!(
-            "<h1>新建身份提供商</h1><p class=\"sub\">保存后先点「测试连接」，通过才能启用。客户端密钥只写不回显。</p>{}",
+            "{}<p class=\"sub\">保存后先点「测试连接」，通过才能启用。客户端密钥只写不回显。</p>{}",
+            super::shell::back_title("新建身份提供商", "/settings/identity", "返回身份提供商"),
             provider_form(&token, None)
         ),
         &caps,
@@ -544,8 +545,12 @@ async fn edit_form(
         &[],
         &[],
         &format!(
-            "<h1>{}</h1><p class=\"sub\">状态：{}。修改配置后需要重新测试并启用。</p>{}",
-            escape_text(&row.name),
+            "{}<p class=\"sub\">状态：{}。修改配置后需要重新测试并启用。</p>{}",
+            super::shell::back_title(
+                &escape_text(&row.name),
+                "/settings/identity",
+                "返回身份提供商",
+            ),
             status_label(&row.status),
             provider_form(&token, Some(&row))
         ),
@@ -952,15 +957,19 @@ async fn test_connection(
         Err(error) => error,
     };
     let caps = super::shell::caps(&pool, &token).await;
+    let heading = super::shell::back_title(
+        "测试连接",
+        &format!("/settings/identity/{}", escape_text(&id)),
+        "返回编辑",
+    );
     private(Html(super::shell::page_caps(
         "测试连接",
         &super::shell::rails("/settings/identity"),
         &[],
         &[],
         &format!(
-            "<h1>测试连接</h1><section class=\"card\"><p>{}</p><p><a class=\"page-link\" href=\"/settings/identity/{}\">返回编辑</a> · <a class=\"page-link\" href=\"/settings/identity\">身份提供商列表</a></p></section>",
+            "{heading}<section class=\"card\"><p>{}</p><p><a class=\"page-link\" href=\"/settings/identity\">身份提供商列表</a></p></section>",
             escape_text(&message),
-            escape_text(&id)
         ),
         &caps,
     )))
@@ -1156,10 +1165,12 @@ pub(super) fn base_url() -> String {
 }
 
 pub(super) fn shell_error(message: &str) -> String {
-    format!(
-        "<h1>操作未完成</h1><section class=\"card\"><p>{}</p><p><a class=\"page-link\" href=\"/settings/identity\">返回</a></p></section>",
+    let heading = super::shell::back_title("操作未完成", "/settings/identity", "返回身份提供商");
+    let card = format!(
+        "<div class=\"auth-wrap\"><div class=\"auth-col\"><div class=\"auth-card\">{heading}<section class=\"card\"><p>{}</p></section></div></div></div>",
         escape_text(message)
-    )
+    );
+    super::shell::auth_page_titled("操作未完成", &card)
 }
 
 pub(super) async fn audit(
