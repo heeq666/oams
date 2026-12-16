@@ -1061,7 +1061,8 @@ body { margin: 0; background: var(--bg); color: var(--ink);
     /* 展开时正文让出侧栏宽度。只动内距、不动 transform，滚动区里的 iframe
        跟着容器重排，不会出现被横向拉伸的预览。 */
     .app-frame > main { transition: padding-left 260ms cubic-bezier(.16, 1, .3, 1); }
-    .rail-docked.rail-shown .app-frame > main { padding-left: 240px; }
+    /* 停靠侧栏宽 208；展开时正文左内距 = 208 + 68，与右侧 68 对称，不再左窄右宽。 */
+    .rail-docked.rail-shown .app-frame > main { padding-left: calc(208px + 68px); }
   }
 
   /* 底栏那一排是我打开过的具体页面（三级）：按第一次打开的先后往后追加，点哪个都
@@ -1579,17 +1580,18 @@ button.update-chip { border: 0; font-family: inherit; cursor: pointer; }
 /* ---- 页头返回按钮（框架规则，2026-12-16 用户定） ------------------------------
    所有页面的返回入口只放在主标题文字左侧，不再在标题右侧或卡片里单摆文字「返回」。
    标记由 shell.rs 的 back_title() 统一输出：h1.has-back 里先是 a.page-back，再是标题文字。
-   按钮正圆、只用一颗 Lucide arrow-left 向左箭头；宽高取 1em，与所在 h1 的字号完全一致
-   （系统页 h1 为 24，按钮就是 24×24；模块页标题字号变了它也跟着变）。 */
-h1.has-back { display: flex; align-items: center; gap: 8px; }
+   按钮正圆、只用一颗 Lucide arrow-left 向左箭头；整个圆和所在 h1 的标题行一样高
+   （行高 1.5、按钮宽高 1.5em：系统页 h1 为 24 时两者都是 36；模块页字号变了跟着变）。
+   黑色描边、透明底，不垫白卡。 */
+h1.has-back { display: flex; align-items: center; gap: 10px; line-height: 1.5; }
 h1.has-back > .page-title-text { min-width: 0; }
 .page-back { flex: none; display: inline-flex; align-items: center; justify-content: center;
-             width: 1em; height: 1em; padding: 0; box-sizing: border-box;
-             border: 1px solid var(--line); border-radius: 50%;
-             background: var(--card); color: var(--ink); text-decoration: none;
+             width: 1.5em; height: 1.5em; padding: 0; box-sizing: border-box;
+             border: 1.5px solid var(--ink); border-radius: 50%;
+             background: transparent; color: var(--ink); text-decoration: none;
              font-weight: 400; line-height: 1; cursor: pointer;
              transition: background .15s ease, border-color .15s ease; }
-.page-back svg { width: .62em; height: .62em; display: block; }
-.page-back:hover { background: var(--subtle); border-color: var(--line); color: var(--ink); opacity: 1; text-decoration: none; }
+.page-back svg { width: 52%; height: 52%; display: block; }
+.page-back:hover { background: rgba(23, 23, 23, .06); border-color: var(--ink); color: var(--ink); opacity: 1; text-decoration: none; }
 .page-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 50%; }
 @media (prefers-reduced-motion: reduce) { .page-back { transition: none; } }
