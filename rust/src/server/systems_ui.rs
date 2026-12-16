@@ -667,23 +667,6 @@ async fn actor_username(pool: &PgPool, member_id: &str) -> Option<String> {
     .flatten()
 }
 
-fn list_or_none(items: &[String]) -> String {
-    if items.is_empty() {
-        "无".to_owned()
-    } else {
-        items.join("、")
-    }
-}
-
-fn optional_text(value: &str) -> String {
-    let value = value.trim();
-    if value.is_empty() {
-        "<span class=\"meta\">未填写</span>".to_owned()
-    } else {
-        escape_text(value)
-    }
-}
-
 fn kv(rows: &mut String, label: &str, value: String) {
     rows.push_str(&format!(
         "<tr><th>{}</th><td>{value}</td></tr>",
@@ -713,17 +696,26 @@ const INSTALL_STYLE: &str = "\
 .sys-picked.bad{color:var(--blocked)}\
 .sys-upload-foot{display:flex;align-items:center;gap:12px;margin-top:16px;flex-wrap:wrap}\
 .sys-upload-foot .meta{margin:0}\
-.sys-review{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:16px}\
-.sys-review .card{margin:0}\
-.sys-review .card h2{margin-top:0}\
-.sys-kv{width:100%;border-collapse:collapse;font-size:13px}\
-.sys-kv th{text-align:left;color:var(--muted);font-weight:500;white-space:nowrap;padding:6px 12px 6px 0;vertical-align:top;width:84px}\
-.sys-kv td{padding:6px 0;word-break:break-word}\
+.sys-review{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:16px;margin-bottom:16px;align-items:start}\
+.sys-review .card{margin:0;min-width:0}\
+.sys-review .card h2{margin:0 0 10px;font-size:15px}\
+.sys-hero{margin-bottom:16px}\
+.sys-hero-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px}\
+.sys-hero-top h2{margin:0;font-size:20px;line-height:1.35}\
+.sys-hero-meta{margin:0 0 8px;color:var(--muted);font-size:13px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}\
+.sys-hero-desc{margin:0 0 12px;color:var(--ink);font-size:13px;line-height:1.6;max-width:86ch}\
+.sys-hero .sys-note{margin:0}\
+.sys-kv{width:100%;border-collapse:collapse;font-size:13px;table-layout:auto}\
+.sys-kv th{text-align:left;color:var(--muted);font-weight:400;font-size:13px;background:transparent;border-bottom:0;white-space:nowrap;overflow:visible;max-width:none;padding:7px 16px 7px 0;vertical-align:top;width:92px}\
+.sys-kv td{padding:7px 0;line-height:1.55;word-break:break-word;white-space:normal;overflow:visible;max-width:none;vertical-align:top}\
 .sys-kv td code{word-break:break-all}\
-.sys-confirm{display:flex;align-items:center;gap:12px;flex-wrap:wrap}\
-.sys-confirm form{margin:0}\
-.sys-confirm .meta{margin:0}\
-.sys-note{background:var(--subtle);border-radius:var(--r-small);padding:10px 12px;font-size:13px;margin:0 0 8px}\
+.sys-kv .pill{margin-left:0;flex:none}\
+.sys-ver{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}\
+.sys-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}\
+.sys-actions form{margin:0}\
+.sys-actions .meta{margin:0;flex:1 1 240px;min-width:0;line-height:1.5}\
+.sys-note{background:var(--subtle);border-radius:var(--r-small);padding:10px 12px;font-size:13px;line-height:1.55;margin:0 0 8px}\
+@media (max-width:860px){.sys-review{grid-template-columns:minmax(0,1fr)}}\
 </style>";
 
 const UPLOAD_ICON: &str = "<svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 16V4\"/><path d=\"m7 9 5-5 5 5\"/><path d=\"M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3\"/></svg>";
@@ -733,14 +725,14 @@ const INSTALL_SCRIPT: &str = r#"<script>
   var drop=document.getElementById('sys-drop'),input=document.getElementById('sys-file'),picked=document.getElementById('sys-picked'),form=document.getElementById('sys-form'),status=document.getElementById('sys-status'),submit=document.getElementById('sys-submit');
   if(!drop||!input||!form)return;
   var allow=/\.(zip|tar\.gz|tgz)$/i;
-  var idle='上传后先暂存并校验，不会立即部署；核对信息后再点确认。';
+  var idle='上传后先暂存并校验，暂不部署；核对信息后再确认部署。';
   function sizeText(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB';}
   function show(){
     var f=input.files&&input.files[0];
     if(!f){picked.hidden=true;picked.classList.remove('bad');drop.classList.remove('has-file');status.textContent=idle;return;}
     if(!allow.test(f.name)){picked.hidden=false;picked.classList.add('bad');picked.textContent=f.name+'：只支持 .zip、.tar.gz、.tgz';drop.classList.remove('has-file');input.value='';status.textContent=idle;return;}
     picked.hidden=false;picked.classList.remove('bad');picked.textContent=f.name+' · '+sizeText(f.size);
-    drop.classList.add('has-file');status.textContent='点「上传并解析」后先暂存校验，不会立即部署。';
+    drop.classList.add('has-file');status.textContent='点「上传并解析」后先暂存校验，暂不部署。';
   }
   input.addEventListener('change',show);
   ['dragenter','dragover'].forEach(function(t){drop.addEventListener(t,function(e){e.preventDefault();drop.classList.add('over');});});
@@ -759,7 +751,7 @@ const INSTALL_SCRIPT: &str = r#"<script>
 
 fn steps_html(step: u8) -> String {
     let mut out = String::from("<ol class=\"sys-steps\">");
-    for (number, label) in [(1u8, "上传系统包"), (2, "解析校验"), (3, "部署上线")] {
+    for (number, label) in [(1u8, "上传系统包"), (2, "解析校验"), (3, "确认部署")] {
         let class = if number == step {
             " class=\"active\""
         } else if number < step {
@@ -795,7 +787,7 @@ pub(super) async fn install_page(
     let content = format!(
         "{INSTALL_STYLE}\
          <div class=\"pagehead\"><div><h1>安装或升级系统</h1>\
-         <p class=\"sub\">先上传系统包解析校验，核对清单无误后再部署上线。</p></div>\
+         <p class=\"sub\">上传系统包后先解析校验并暂存，核对变更内容后再确认部署。</p></div>\
          <a class=\"btn-ghost\" href=\"/systems\">返回系统列表</a></div>{}{}\
          <div class=\"card\">\
          <form method=\"post\" action=\"/systems/install\" enctype=\"multipart/form-data\" id=\"sys-form\">\
@@ -810,9 +802,9 @@ pub(super) async fn install_page(
          </label>\
          <div class=\"sys-upload-foot\">\
          <button type=\"submit\" class=\"btn\" id=\"sys-submit\">上传并解析</button>\
-         <span class=\"meta\" id=\"sys-status\">上传后先暂存并校验，不会立即部署；核对信息后再点确认。</span>\
+         <span class=\"meta\" id=\"sys-status\">上传后先暂存并校验，暂不部署；核对信息后再确认部署。</span>\
          </div></form></div>\
-         <p class=\"meta\">同一系统换一个更高的版本号再上传就是升级：端口和数据目录保留，旧版本留在版本列表里可回滚。首次安装会自动登记清单声明的部门，并把页面建成草稿。暂存包 24 小时未确认会自动清理。</p>\
+         <p class=\"meta\">同一系统上传更高的版本号即为升级：端口和数据目录保留，旧版本保留在版本列表中，可回滚。首次安装登记清单声明的部门，并创建页面草稿。暂存包 24 小时未确认自动清理。</p>\
          {INSTALL_SCRIPT}",
         flash(&query),
         steps_html(1),
@@ -976,7 +968,7 @@ async fn preview_action(pool: &PgPool, manifest: &Manifest) -> Result<Preview, S
     let has_runtime = manifest.runtime.is_some();
     if !has_runtime && current.is_some() {
         return Err(
-            "这个系统已有运行中的部署，但新版本的清单没有声明 runtime：网页上升级不允许去掉运行时，请保留 runtime 后重新上传。"
+            "系统已有部署，但新版本清单未声明 runtime。网页升级不允许去掉运行时，请保留 runtime 后重新上传。"
                 .to_owned(),
         );
     }
@@ -985,9 +977,10 @@ async fn preview_action(pool: &PgPool, manifest: &Manifest) -> Result<Preview, S
             action_label: "首次安装",
             action_class: "success",
             action_note: if has_runtime {
-                "这个系统还没有登记过：会新建系统、登记部门和页面草稿，然后启动。".to_owned()
+                "系统尚未登记。本次为首次安装：登记系统与部门，创建页面草稿，随后启动服务。"
+                    .to_owned()
             } else {
-                "这个系统还没有登记过：会新建系统、登记部门和页面草稿（清单没有 runtime，不启动程序）。"
+                "系统尚未登记。本次为首次安装：登记系统与部门，创建页面草稿；清单未声明 runtime，不启动服务。"
                     .to_owned()
             },
             current_port: None,
@@ -1003,11 +996,11 @@ async fn preview_action(pool: &PgPool, manifest: &Manifest) -> Result<Preview, S
             action_class: "neutral",
             action_note: if has_runtime {
                 format!(
-                    "版本 {version} 已经登记过且清单一致：确认后会重新部署这个版本，端口和数据目录保留。"
+                    "版本 {version} 已登记且清单一致。本次重新部署该版本，端口和数据目录保持不变。"
                 )
             } else {
                 format!(
-                    "版本 {version} 已经登记过且清单一致：确认后会重新登记这个版本，不启动程序。"
+                    "版本 {version} 已登记且清单一致。本次重新登记该版本；清单未声明 runtime，不启动服务。"
                 )
             },
             current_port,
@@ -1020,21 +1013,25 @@ async fn preview_action(pool: &PgPool, manifest: &Manifest) -> Result<Preview, S
                     action_label: "降级",
                     action_class: "warning",
                     action_note: format!(
-                        "当前部署的是 {running_version}，这个包是更低的 {version}：确认后会从 {running_version} 降级到 {version}，端口 {port} 和数据目录保留，旧版本留在版本列表里。"
+                        "当前运行版本为 {running_version}，此包版本更低（{version}）。本次从 {running_version} 降级到 {version}，端口 {port} 和数据目录保持不变，旧版本保留在版本列表中。"
                     ),
                     current_port,
                 })
-            } else {
-                let state = if status == "running" {
-                    "正在运行，确认后会先停止它再启动新版本；"
-                } else {
-                    "当前未运行，确认后会直接启动新版本；"
-                };
+            } else if status == "running" {
                 Ok(Preview {
                     action_label: "升级",
                     action_class: "success",
                     action_note: format!(
-                        "当前版本 {running_version} {state}端口 {port} 和数据目录保留，旧版本留在版本列表里可回滚。"
+                        "当前运行版本为 {running_version}。本次升级到 {version}：停止当前服务后启动新版本，端口 {port} 和数据目录保持不变；旧版本保留在版本列表中，可回滚。"
+                    ),
+                    current_port,
+                })
+            } else {
+                Ok(Preview {
+                    action_label: "升级",
+                    action_class: "success",
+                    action_note: format!(
+                        "当前版本为 {running_version}，服务未在运行。本次升级到 {version} 并启动新版本，端口 {port} 和数据目录保持不变；旧版本保留在版本列表中，可回滚。"
                     ),
                     current_port,
                 })
@@ -1045,12 +1042,12 @@ async fn preview_action(pool: &PgPool, manifest: &Manifest) -> Result<Preview, S
             action_class: "neutral",
             action_note: if has_runtime {
                 format!(
-                    "已有版本 {}，版本 {version} 还没有部署过：确认后会登记并部署它。",
+                    "已登记版本 {}，版本 {version} 尚未部署。本次登记并部署该版本。",
                     versions.join("、")
                 )
             } else {
                 format!(
-                    "已有版本 {}，版本 {version} 还未登记：确认后会登记它（清单没有 runtime，不启动程序）。",
+                    "已登记版本 {}，版本 {version} 尚未部署。本次登记该版本；清单未声明 runtime，不启动服务。",
                     versions.join("、")
                 )
             },
@@ -1092,65 +1089,81 @@ pub(super) async fn install_staged_page(
         Err(error) => return install_redirect(None, true, &error),
     };
     let manifest = &package.manifest;
-    let mut system_rows = String::new();
-    kv(&mut system_rows, "名称", escape_text(&manifest.system.name));
-    kv(
-        &mut system_rows,
-        "标识",
-        format!("<code>{}</code>", escape_text(&manifest.system.key)),
-    );
-    kv(
-        &mut system_rows,
-        "版本",
-        format!(
-            "{} <span class=\"pill {}\">{}</span>",
-            escape_text(&manifest.system.version),
-            preview.action_class,
-            escape_text(preview.action_label)
-        ),
-    );
-    kv(
-        &mut system_rows,
-        "厂商",
-        optional_text(&manifest.system.vendor),
-    );
-    kv(
-        &mut system_rows,
-        "说明",
-        optional_text(&manifest.system.description),
-    );
+    let dept_label = |code: &str| -> String {
+        match manifest
+            .departments
+            .iter()
+            .find(|department| department.code == code)
+        {
+            Some(department) => {
+                format!("{}（{}）", escape_text(code), escape_text(&department.name))
+            }
+            None => escape_text(code),
+        }
+    };
+    let dept_list = |codes: &[String]| -> String {
+        codes
+            .iter()
+            .map(|code| dept_label(code))
+            .collect::<Vec<_>>()
+            .join("、")
+    };
+    let page_label = |key: &str| -> String {
+        match manifest.pages.iter().find(|page| page.interface_id == key) {
+            Some(page) => format!("{}（{}）", escape_text(&page.name), escape_text(key)),
+            None => escape_text(key),
+        }
+    };
+    let page_list = |keys: &[String]| -> String {
+        keys.iter()
+            .map(|key| page_label(key))
+            .collect::<Vec<_>>()
+            .join("、")
+    };
 
+    let owner_text = manifest
+        .owner_departments
+        .iter()
+        .map(|code| dept_label(code))
+        .collect::<Vec<_>>()
+        .join("、");
     let mut plan_rows = String::new();
-    kv(
-        &mut plan_rows,
-        "归属部门",
-        escape_text(&manifest.owner_departments.join("、")),
-    );
-    kv(
-        &mut plan_rows,
-        "将新建部门",
-        escape_text(&list_or_none(&report.created_departments)),
-    );
-    kv(
-        &mut plan_rows,
-        "将安装到部门",
-        escape_text(&list_or_none(&report.installed_departments)),
-    );
-    kv(
-        &mut plan_rows,
-        "已经装过",
-        escape_text(&list_or_none(&report.already_installed)),
-    );
-    kv(
-        &mut plan_rows,
-        "新建页面草稿",
-        escape_text(&list_or_none(&report.created_pages)),
-    );
-    kv(
-        &mut plan_rows,
-        "已存在且一致",
-        escape_text(&list_or_none(&report.existing_pages)),
-    );
+    kv(&mut plan_rows, "归属部门", owner_text);
+    if !report.created_departments.is_empty() {
+        kv(
+            &mut plan_rows,
+            "新建部门",
+            dept_list(&report.created_departments),
+        );
+    }
+    if !report.installed_departments.is_empty() {
+        kv(
+            &mut plan_rows,
+            "安装到部门",
+            dept_list(&report.installed_departments),
+        );
+    }
+    if !report.already_installed.is_empty() {
+        kv(
+            &mut plan_rows,
+            "已安装部门",
+            dept_list(&report.already_installed),
+        );
+    }
+    if !report.created_pages.is_empty() {
+        kv(
+            &mut plan_rows,
+            "新建页面草稿",
+            page_list(&report.created_pages),
+        );
+    }
+    if !report.existing_pages.is_empty() {
+        kv(
+            &mut plan_rows,
+            "已存在页面",
+            page_list(&report.existing_pages),
+        );
+    }
     if !manifest.pages.is_empty() {
         let pages_text = manifest
             .pages
@@ -1165,6 +1178,8 @@ pub(super) async fn install_staged_page(
             .collect::<Vec<_>>()
             .join("、");
         kv(&mut plan_rows, "清单页面", pages_text);
+    } else {
+        kv(&mut plan_rows, "页面", "无（清单未声明页面）".to_owned());
     }
     if !manifest.capabilities.is_empty() {
         kv(
@@ -1173,6 +1188,22 @@ pub(super) async fn install_staged_page(
             escape_text(&manifest.capabilities.join("、")),
         );
     }
+
+    let mut hero_meta = format!("<code>{}</code>", escape_text(&manifest.system.key));
+    if !manifest.system.vendor.trim().is_empty() {
+        hero_meta.push_str(&format!(
+            "<span>·</span><span>{}</span>",
+            escape_text(&manifest.system.vendor)
+        ));
+    }
+    let hero_desc = if manifest.system.description.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<p class=\"sys-hero-desc\">{}</p>",
+            escape_text(&manifest.system.description)
+        )
+    };
 
     let runtime_html = if let Some(runtime) = &manifest.runtime {
         let kind = match runtime.kind.as_str() {
@@ -1248,20 +1279,29 @@ pub(super) async fn install_staged_page(
          <div class=\"pagehead\"><div><h1>核对系统包</h1>\
          <p class=\"sub\">{} · {} · 已暂存并通过校验</p></div>\
          <a class=\"btn-ghost\" href=\"/systems/install\">重新选择</a></div>{}{}\
+         <section class=\"card sys-hero\">\
+         <div class=\"sys-hero-top\"><h2>{}</h2><span class=\"pill neutral\">v{}</span><span class=\"pill {}\">{}</span></div>\
+         <div class=\"sys-hero-meta\">{}</div>{}\
+         <p class=\"sys-note\">{}</p></section>\
          <div class=\"sys-review\">\
-         <section class=\"card\"><h2>系统</h2><table class=\"sys-kv\">{system_rows}</table></section>\
-         <section class=\"card\"><h2>将要做的事</h2><p class=\"sys-note\">{}</p><table class=\"sys-kv\">{plan_rows}</table></section>\
+         <section class=\"card\"><h2>变更内容</h2><table class=\"sys-kv\">{plan_rows}</table></section>\
          <section class=\"card\"><h2>运行时</h2>{runtime_html}</section>\
          </div>\
-         <div class=\"card\"><div class=\"sys-confirm\">\
+         <div class=\"card sys-actions\">\
          <form method=\"post\" action=\"/systems/install/staged/{}/deploy\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><button type=\"submit\" class=\"btn\">{confirm_label}</button></form>\
          <form method=\"post\" action=\"/systems/install/staged/{}/discard\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><button type=\"submit\" class=\"btn btn-ghost\">取消</button></form>\
-         <span class=\"meta\">确认后才会写入数据库并启动；取消会删除暂存包。</span>\
-         </div></div>",
+         <span class=\"meta\">确认后写入数据库并启动服务；取消则删除暂存包。</span>\
+         </div>",
         escape_text(&package.meta.filename),
         human_size(package.meta.size),
         flash(&query),
         steps_html(2),
+        escape_text(&manifest.system.name),
+        escape_text(&manifest.system.version),
+        escape_text(preview.action_class),
+        escape_text(preview.action_label),
+        hero_meta,
+        hero_desc,
         escape_text(&preview.action_note),
         escape_text(&staged),
         escape_text(&staged),
