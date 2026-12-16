@@ -66,8 +66,9 @@ pub(super) async fn roster(State(pool): State<PgPool>, headers: HeaderMap) -> Re
             on,
         ));
     }
-    let mut table = String::from(
-        "<h1>花名册</h1><p class=\"sub\">全公司在册 <span id=\"roster-total\"></span> 人，按部门排。要找人先看部门，再顺着名字往下看。</p><div class=\"roster-search\"><input type=\"search\" id=\"roster-q\" class=\"roster-q\" autocomplete=\"off\" placeholder=\"搜姓名、账号、部门、岗位\" aria-label=\"在花名册里搜\"></div><table class=\"roster-table\"><colgroup><col class=\"roster-col-name\"><col class=\"roster-col-code\"><col class=\"roster-col-title\"><col class=\"roster-col-state\"></colgroup><thead><tr><th>姓名</th><th>账号</th><th>岗位</th><th>状态</th></tr></thead>",
+    let heading = super::shell::back_title("花名册", "/", "返回首页");
+    let mut table = format!(
+        "{heading}<p class=\"sub\">全公司在册 <span id=\"roster-total\"></span> 人，按部门排。要找人先看部门，再顺着名字往下看。</p><div class=\"roster-search\"><input type=\"search\" id=\"roster-q\" class=\"roster-q\" autocomplete=\"off\" placeholder=\"搜姓名、账号、部门、岗位\" aria-label=\"在花名册里搜\"></div><table class=\"roster-table\"><colgroup><col class=\"roster-col-name\"><col class=\"roster-col-code\"><col class=\"roster-col-title\"><col class=\"roster-col-state\"></colgroup><thead><tr><th>姓名</th><th>账号</th><th>岗位</th><th>状态</th></tr></thead>",
     );
     let mut total = 0usize;
     for (org, people) in groups {
@@ -109,8 +110,7 @@ pub(super) async fn roster(State(pool): State<PgPool>, headers: HeaderMap) -> Re
     )))
 }
 
-const HELP: &str = "<div class=\"pagehead\"><h1>使用文档</h1></div>\
-<section class=\"card\"><h2>日常使用</h2>\
+const HELP_BODY: &str = "<section class=\"card\"><h2>日常使用</h2>\
 <p>从「开始」选择部门，再从底栏打开要填报或查询的页面。汇报时写明进展和依据；标记阻塞时写清卡在哪、需要谁决定。</p>\
 <p>在「进度中心」查看部门进展；点进相应部门核对原始记录。找不到页面时，请向部门负责人确认查看权限。</p></section>\
 <section class=\"card\"><h2>部门建页与送审</h2><ol>\
@@ -127,12 +127,14 @@ pub(super) async fn help(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
         return private(Redirect::to("/login?next=/settings/help"));
     };
     let caps = super::shell::caps(&pool, token).await;
+    let heading = super::shell::back_title("使用文档", "/", "返回首页");
+    let content = format!("<div class=\"pagehead\"><div>{heading}</div></div>{HELP_BODY}");
     private(Html(super::shell::page_caps(
         "使用文档",
         &super::shell::rails("/settings/help"),
         &[],
         &[],
-        HELP,
+        &content,
         &caps,
     )))
 }

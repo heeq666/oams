@@ -375,8 +375,9 @@ pub(super) async fn list(
             "<tr><td colspan=\"6\" class=\"meta\">还没有登记的系统。点右上角「安装或升级系统」，上传系统压缩包完成安装。</td></tr>",
         );
     }
+    let heading = super::shell::back_title("系统托管", "/settings", "返回设置");
     let content = format!(
-        "{LIST_STYLE}{LAUNCH_STYLE}<div class=\"pagehead\"><div><h1>系统托管</h1><p class=\"sub\">在 OAMS 里运行、打开、备份内部系统。安装或升级请上传系统包。</p></div><a class=\"btn\" href=\"/systems/install\">安装或升级系统</a></div>{}<div class=\"card\"><div class=\"sys-list-wrap\"><table class=\"wh-table sys-list\"><thead><tr><th>系统</th><th>归属部门</th><th>当前版本</th><th>状态</th><th>运行时间</th><th>操作</th></tr></thead><tbody>{body}</tbody></table></div></div>{}{LAUNCH_SCRIPT}{LIST_SCRIPT}",
+        "{LIST_STYLE}{LAUNCH_STYLE}<div class=\"pagehead\"><div>{heading}<p class=\"sub\">在 OAMS 里运行、打开、备份内部系统。安装或升级请上传系统包。</p></div><a class=\"btn\" href=\"/systems/install\">安装或升级系统</a></div>{}<div class=\"card\"><div class=\"sys-list-wrap\"><table class=\"wh-table sys-list\"><thead><tr><th>系统</th><th>归属部门</th><th>当前版本</th><th>状态</th><th>运行时间</th><th>操作</th></tr></thead><tbody>{body}</tbody></table></div></div>{}{LAUNCH_SCRIPT}{LIST_SCRIPT}",
         flash(&query),
         launch_overlay(),
     );

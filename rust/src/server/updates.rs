@@ -114,6 +114,12 @@ async fn page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     let Some(token) = cookie(&headers) else {
         return redirect("/login?next=/system/update");
     };
+    if super::session::member_for_token(&pool, token)
+        .await
+        .is_none()
+    {
+        return redirect("/login?next=/system/update");
+    }
     let caps = shell::caps(&pool, token).await;
     let latest = release::latest(false).await;
     let rolling = rolling(&pool).await;
@@ -223,8 +229,9 @@ async fn page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
             _ => String::new(),
         },
     };
+    let heading = shell::back_title("版本与更新", "/settings", "返回设置");
     let content = format!(
-        "<div class=\"pagehead\"><div><h1>版本与更新</h1>\
+        "<div class=\"pagehead\"><div>{heading}\
          <p class=\"sub\">当前 {version}（构建 {build}）。</p></div>\
          <a class=\"btn-ghost\" href=\"/announcements\">更新公告</a></div>\
          {rolling_view}<div class=\"grid-12\">\

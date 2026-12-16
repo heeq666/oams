@@ -200,8 +200,9 @@ FROM powers"
     };
     type DecidedRow = (String, String, String, String, String, String, String);
     let rows: Vec<DecidedRow> = serde_json::from_str(&rows).unwrap_or_default();
-    let mut html = String::from(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>最近决定 · OAMS</title><main><h1>最近决定</h1><p class=\"sub\">最近十次审核的结果、理由和签字人。</p>",
+    let heading = super::shell::back_title("最近决定", "/reviews", "返回页面管理");
+    let mut html = format!(
+        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>最近决定 · OAMS</title><main>{heading}<p class=\"sub\">最近十次审核的结果、理由和签字人。</p>",
     );
     if rows.is_empty() {
         html.push_str("<div class=\"card\"><p class=\"empty\">还没有审核记录。</p></div>");

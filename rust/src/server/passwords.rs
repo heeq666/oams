@@ -117,8 +117,9 @@ fn form_html(
     } else {
         ""
     };
+    let heading = super::shell::back_title("修改密码", "/", "返回首页");
     format!(
-        "<h1>修改密码</h1>{notice}{error}<form method=\"post\" action=\"/account/password\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><div class=\"form-row\">{current}<div class=\"field\"><label for=\"new\">新密码</label><input id=\"new\" name=\"new\" type=\"password\" autocomplete=\"new-password\" required><p class=\"field-help\">至少 8 个字符。</p></div><div class=\"field\"><label for=\"confirm\">再输一次</label><input id=\"confirm\" name=\"confirm\" type=\"password\" autocomplete=\"new-password\" required></div></div><button type=\"submit\">保存新密码</button></form>",
+        "{heading}{notice}{error}<form method=\"post\" action=\"/account/password\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><div class=\"form-row\">{current}<div class=\"field\"><label for=\"new\">新密码</label><input id=\"new\" name=\"new\" type=\"password\" autocomplete=\"new-password\" required><p class=\"field-help\">至少 8 个字符。</p></div><div class=\"field\"><label for=\"confirm\">再输一次</label><input id=\"confirm\" name=\"confirm\" type=\"password\" autocomplete=\"new-password\" required></div></div><button type=\"submit\">保存新密码</button></form>",
         csrf(token, SELF_FORM)
     )
 }
@@ -263,12 +264,13 @@ async fn admin_set(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) 
         return login_redirect("/admin/members");
     };
     if !admin.company && !admin.can("workforce.members", "manage") {
+        let heading = super::shell::back_title("没有权限", "/admin/members", "返回成员");
+        let card = format!(
+            "<div class=\"auth-wrap\"><div class=\"auth-col\"><div class=\"auth-card\">{heading}<section class=\"card\"><p>设置成员密码需要 workforce.members/manage。</p></section></div></div></div>"
+        );
         return private((
             StatusCode::FORBIDDEN,
-            Html(
-                "<main><h1>没有权限</h1><p>设置成员密码需要 workforce.members/manage。</p></main>"
-                    .to_owned(),
-            ),
+            Html(super::shell::auth_page_titled("没有权限", &card)),
         ));
     }
     let caps = super::shell::caps(&pool, token).await;

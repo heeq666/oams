@@ -86,12 +86,14 @@ pub(super) fn login_redirect(next: &str) -> Response {
 }
 
 pub(super) fn denied(message: &str) -> Response {
+    let heading = super::shell::back_title("没有权限", "/", "返回首页");
+    let card = format!(
+        "<div class=\"auth-wrap\"><div class=\"auth-col\"><div class=\"auth-card\">{heading}<section class=\"card\"><p>{}</p></section></div></div></div>",
+        escape_text(message)
+    );
     private((
         StatusCode::FORBIDDEN,
-        Html(format!(
-            "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><main><h1>没有权限</h1><p>{}</p></main></html>",
-            escape_text(message)
-        )),
+        Html(super::shell::auth_page_titled("没有权限", &card)),
     ))
 }
 
@@ -888,8 +890,8 @@ WHERE p.status = 'active' AND EXISTS (SELECT 1 FROM member)
             Ok(Some(body)) => serde_json::from_str(&body).unwrap_or_default(),
             _ => Vec::new(),
         };
-    let mut content =
-        String::from("<h1>工作项</h1><p class=\"sub\">按状态排序；新建后立刻出现在看板上。</p>");
+    let heading = super::shell::back_title("工作项", "/progress", "返回公司总览");
+    let mut content = format!("{heading}<p class=\"sub\">按状态排序；新建后立刻出现在看板上。</p>");
     if admin.can("workforce.work_items", "manage") && !positions.is_empty() {
         let mut options = String::new();
         for (id, code, title, org) in &positions {
@@ -1040,8 +1042,9 @@ pub(super) async fn positions_list(State(pool): State<PgPool>, headers: HeaderMa
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
-    let mut content = String::from(
-        "<h1>岗位</h1><p class=\"sub\">岗位是工作项和权限的挂靠点。权限跟着岗位走，不跟着人走。</p>",
+    let heading = super::shell::back_title("岗位", "/setup", "返回组织");
+    let mut content = format!(
+        "{heading}<p class=\"sub\">岗位是工作项和权限的挂靠点。权限跟着岗位走，不跟着人走。</p>",
     );
     if admin.can("workforce.positions", "manage") {
         let mut options = String::new();
@@ -1154,8 +1157,9 @@ pub(super) async fn grants_list(State(pool): State<PgPool>, headers: HeaderMap) 
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
-    let mut content = String::from(
-        "<h1>权限</h1><p class=\"sub\">这里只做授权：谁能管理哪些部门。成员目录与邀请在「成员与邀请」，岗位在「组织架构」。收回后立刻生效。</p>",
+    let heading = super::shell::back_title("权限", "/settings", "返回设置");
+    let mut content = format!(
+        "{heading}<p class=\"sub\">这里只做授权：谁能管理哪些部门。成员目录与邀请在「成员与邀请」，岗位在「组织架构」。收回后立刻生效。</p>",
     );
     let mut member_options = String::new();
     for (id, name) in &members {
@@ -1351,8 +1355,9 @@ pub(super) async fn audit_list(State(pool): State<PgPool>, headers: HeaderMap) -
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
-    let mut content = String::from(
-        "<h1>审计</h1><p class=\"sub\">最近 200 条操作；事件名已换成中文。</p><table class=\"wh-table\"><thead><tr><th>时间</th><th>操作人</th><th>做了什么</th><th>说明</th></tr></thead><tbody>",
+    let heading = super::shell::back_title("审计", "/settings", "返回设置");
+    let mut content = format!(
+        "{heading}<p class=\"sub\">最近 200 条操作；事件名已换成中文。</p><table class=\"wh-table\"><thead><tr><th>时间</th><th>操作人</th><th>做了什么</th><th>说明</th></tr></thead><tbody>",
     );
     for (when, who, event, reason) in &rows {
         content.push_str(&format!(
@@ -1606,7 +1611,8 @@ pub(super) async fn invitations_page(State(pool): State<PgPool>, headers: Header
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
-    let mut content = String::from("<h1>邀请</h1>");
+    let heading = super::shell::back_title("邀请", "/admin/members", "返回成员");
+    let mut content = heading;
     let mut positions = String::new();
     for (id, code, title) in &vacancies {
         positions.push_str(&format!(
@@ -2030,8 +2036,9 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
             escape_text(id)
         ));
     }
+    let heading = super::shell::back_title("组织", "/settings", "返回设置");
     let content = format!(
-        "<h1>组织</h1><p class=\"sub\">新建部门后，再到「成员」「岗位」里安排人。</p><form method=\"post\" action=\"/setup/org-units\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建部门</h2><label>部门编号<input name=\"org_code\" maxlength=\"40\" required></label><label>名称<input name=\"name\" maxlength=\"80\" required></label><label>上级<select name=\"parent_org_unit_id\"><option value=\"\">（无）</option>{options}</select></label><label>类型<select name=\"unit_type\"><option value=\"department\">部门</option><option value=\"team\">小组</option></select></label><button type=\"submit\">新建</button></form><table class=\"wh-table\"><thead><tr><th>编号</th><th>名称</th><th>类型</th><th>图标</th></tr></thead><tbody>{rows}</tbody></table>",
+        "{heading}<p class=\"sub\">新建部门后，再到「成员」「岗位」里安排人。</p><form method=\"post\" action=\"/setup/org-units\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建部门</h2><label>部门编号<input name=\"org_code\" maxlength=\"40\" required></label><label>名称<input name=\"name\" maxlength=\"80\" required></label><label>上级<select name=\"parent_org_unit_id\"><option value=\"\">（无）</option>{options}</select></label><label>类型<select name=\"unit_type\"><option value=\"department\">部门</option><option value=\"team\">小组</option></select></label><button type=\"submit\">新建</button></form><table class=\"wh-table\"><thead><tr><th>编号</th><th>名称</th><th>类型</th><th>图标</th></tr></thead><tbody>{rows}</tbody></table>",
         csrf(token, ORG_FORM)
     );
     // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。

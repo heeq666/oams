@@ -17,6 +17,8 @@ use std::{
 };
 
 pub(super) const COOKIE: &str = "oams_session";
+/// 登录会话与浏览器 Cookie 一起保存 7 天；更新重启、浏览器重开都不掉登录。
+const SESSION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
 const SESSION_QUERY: &str = "
     SELECT s.session_id::text, m.member_id::text, m.display_name
       FROM oams.workforce_sessions s
@@ -48,6 +50,13 @@ struct Login {
     password: Option<String>,
 }
 
+/// 已登录后写入浏览器的会话 Cookie。`Max-Age` 让放在内存里的会话 Cookie 变成持久
+/// Cookie：站内更新重启进程、浏览器重开之后仍保持登录；服务端仍按会话表里的过期时间与
+/// 吊销状态校验。
+pub(super) fn session_cookie(token: &str) -> String {
+    format!("{COOKIE}={token}; Path=/; Max-Age={SESSION_TTL_SECONDS}; HttpOnly; SameSite=Lax")
+}
+
 pub(super) fn login_destination(next: Option<&str>) -> &str {
     if next == Some("/") {
         return "/";
@@ -60,6 +69,9 @@ pub(super) fn login_destination(next: Option<&str>) -> &str {
     }
     if next == Some("/reviews") {
         return "/reviews";
+    }
+    if next == Some("/system/update") {
+        return "/system/update";
     }
     if next == Some("/collab") {
         return "/collab";
@@ -347,13 +359,10 @@ async fn password_sign_in(
     .bind(&member)
     .execute(pool)
     .await;
-    redirect(
-        next,
-        format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax"),
-    )
+    redirect(next, session_cookie(&token))
 }
 
-/// 用现有成员签发一条 8 小时会话；密码登录与统一登录共用。
+/// 用现有成员签发一条 7 天会话；密码登录与统一登录共用。
 pub(super) async fn issue_session(
     pool: &PgPool,
     member: &str,
@@ -365,7 +374,7 @@ pub(super) async fn issue_session(
     let issue = sqlx::query_scalar::<_, String>(
         "INSERT INTO oams.workforce_sessions
             (member_id, token_digest, token_version, expires_at, auth_provider)
-         SELECT m.member_id, $2, m.token_version, now() + interval '8 hours', $3
+         SELECT m.member_id, $2, m.token_version, now() + interval '7 days', $3
            FROM oams.workforce_members m
           WHERE m.member_id = $1::text::uuid AND m.employment_status = 'active'
           RETURNING session_id::text",
@@ -429,10 +438,7 @@ async fn sign_in(pool: &PgPool, token: &str, next: &str, break_glass: bool) -> R
                 .execute(pool)
                 .await;
             }
-            redirect(
-                next,
-                format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax"),
-            )
+            redirect(next, session_cookie(token))
         }
         Ok(None) => form(
             Some("令牌无效、已过期或已被吊销。"),
@@ -547,4 +553,20 @@ async fn revoke(pool: &PgPool, token: &str) -> Result<(), sqlx::Error> {
         .await?;
     }
     tx.commit().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COOKIE, session_cookie};
+
+    #[test]
+    fn session_cookie_is_persistent_and_http_only() {
+        let value = session_cookie("abc-_123");
+        assert!(value.starts_with(&format!("{COOKIE}=abc-_123; Path=/;")));
+        assert!(
+            value.contains("Max-Age=604800"),
+            "cookie 需要跨重启保留：{value}"
+        );
+        assert!(value.contains("HttpOnly") && value.contains("SameSite=Lax"));
+    }
 }

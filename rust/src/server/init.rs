@@ -3,7 +3,7 @@
 //! 初始化完成后这个入口自动关闭；已有管理员的库访问 `/init` 会回到登录页。
 
 use super::pages::escape_text;
-use super::session::{COOKIE, private, redirect};
+use super::session::{private, redirect};
 use axum::{
     Router,
     body::Bytes,
@@ -289,10 +289,7 @@ async fn init_submit(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
         Ok(token) => token,
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
-    let mut response = redirect(
-        "/",
-        format!("{COOKIE}={session}; Path=/; HttpOnly; SameSite=Lax"),
-    );
+    let mut response = redirect("/", super::session::session_cookie(&session));
     clear_init_cookie(&mut response);
     private(response)
 }

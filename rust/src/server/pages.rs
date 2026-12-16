@@ -142,9 +142,9 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
     let Ok(rows) = serde_json::from_str::<Vec<DirectoryRow>>(&rows) else {
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let mut content = String::from(
-        "<h1>部门页面</h1><p class=\"sub\">选择部门里的页面开始填报、查看或新建。</p>",
-    );
+    let heading = super::shell::back_title("部门页面", "/", "返回首页");
+    let mut content =
+        format!("{heading}<p class=\"sub\">选择部门里的页面开始填报、查看或新建。</p>",);
     if rows.is_empty() {
         content.push_str("<p class=\"sub\">暂无可访问的发布页。</p>");
     } else {

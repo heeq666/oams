@@ -72,8 +72,9 @@ FROM powers"
     };
     type Row = (String, String, String, String, String, i64, i64, bool);
     let rows: Vec<Row> = serde_json::from_str(&rows).unwrap_or_default();
-    let mut content = String::from(
-        "<h1>页面设置</h1><p class=\"sub\">管得到的每一页，连它现在开给了哪些部门。点「设置权限」改查看、编辑与参考范围。</p>",
+    let heading = super::shell::back_title("页面设置", "/reviews", "返回页面管理");
+    let mut content = format!(
+        "{heading}<p class=\"sub\">管得到的每一页，连它现在开给了哪些部门。点「设置权限」改查看、编辑与参考范围。</p>",
     );
     if let Some(message) = query.saved.as_deref().filter(|value| !value.is_empty()) {
         content.push_str(&format!(
@@ -503,10 +504,8 @@ FROM member LIMIT 1"
 }
 
 fn denied(caps: &super::shell::Caps, message: &str) -> Response {
-    let body = format!(
-        "<h1>没有权限</h1><p class=\"sub\">{}</p>",
-        escape_text(message)
-    );
+    let heading = super::shell::back_title("没有权限", "/reviews/settings", "返回页面设置");
+    let body = format!("{heading}<p class=\"sub\">{}</p>", escape_text(message));
     private(Html(super::shell::page_caps(
         "没有权限",
         &super::shell::rails("/reviews/settings"),

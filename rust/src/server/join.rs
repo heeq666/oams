@@ -295,17 +295,12 @@ async fn submit(State(pool): State<PgPool>, Path(code): Path<String>, body: Byte
         Ok(token) => token,
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
+    let cookie = super::session::session_cookie(&token);
     private((
         StatusCode::FOUND,
         [
             (axum::http::header::LOCATION, "/"),
-            (
-                axum::http::header::SET_COOKIE,
-                &format!(
-                    "{}={token}; Path=/; HttpOnly; SameSite=Lax",
-                    super::session::COOKIE
-                ),
-            ),
+            (axum::http::header::SET_COOKIE, cookie.as_str()),
         ],
     ))
     .into_response()

@@ -187,8 +187,9 @@ pub(super) async fn list(
             company_count
         )
     );
+    let heading = shell::back_title("更新公告", "/", "返回首页");
     let content = format!(
-        "<div class=\"pagehead\"><div><h1>更新公告</h1>\
+        "<div class=\"pagehead\"><div>{heading}\
          <p class=\"sub\">系统更新与公司公告。</p></div></div>\
          {notice}{grid}"
     );
@@ -258,8 +259,9 @@ pub(super) async fn settings(
     };
     let form_token = csrf(token, ANN_PURPOSE);
     let run_token = csrf(token, b"oams:schedule-run:v1");
+    let heading = shell::back_title("公告管理", "/settings", "返回设置");
     let content = format!(
-        "<div class=\"pagehead\"><div><h1>公告管理</h1>\
+        "<div class=\"pagehead\"><div>{heading}\
          <p class=\"sub\">发布公司层面的页面、流程和制度变化。</p></div></div>{notice}\
          <div class=\"grid-12\"><section class=\"card span-6\">\
          <h2>发布公司公告</h2>\

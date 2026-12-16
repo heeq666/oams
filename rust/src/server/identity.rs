@@ -154,12 +154,14 @@ fn login_redirect(next: &str) -> Response {
 }
 
 fn denied(message: &str) -> Response {
+    let heading = super::shell::back_title("没有权限", "/settings/identity", "返回身份提供商");
+    let card = format!(
+        "<div class=\"auth-wrap\"><div class=\"auth-col\"><div class=\"auth-card\">{heading}<section class=\"card\"><p>{}</p></section></div></div></div>",
+        escape_text(message)
+    );
     private((
         StatusCode::FORBIDDEN,
-        Html(format!(
-            "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><main><h1>没有权限</h1><p>{}</p></main></html>",
-            escape_text(message)
-        )),
+        Html(super::shell::auth_page_titled("没有权限", &card)),
     ))
 }
 
@@ -268,8 +270,9 @@ async fn list(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
         Ok(rows) => rows,
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
-    let mut content = String::from(
-        "<div class=\"wh-page-head\"><div><h1>登录与身份</h1><p class=\"sub\">接入公司统一登录（OIDC 或 SAML 2.0），并可用 SCIM 2.0 同步成员。不配置时继续使用账号密码登录；成员与权限始终在本地管理。</p></div><div class=\"wh-page-actions\"><a class=\"page-link\" href=\"/settings/identity/new\">＋ 新建身份提供商</a></div></div>",
+    let heading = super::shell::back_title("登录与身份", "/settings", "返回设置");
+    let mut content = format!(
+        "<div class=\"wh-page-head\"><div>{heading}<p class=\"sub\">接入公司统一登录（OIDC 或 SAML 2.0），并可用 SCIM 2.0 同步成员。不配置时继续使用账号密码登录；成员与权限始终在本地管理。</p></div><div class=\"wh-page-actions\"><a class=\"page-link\" href=\"/settings/identity/new\">＋ 新建身份提供商</a></div></div>",
     );
     if rows.is_empty() {
         content.push_str("<section class=\"card\"><p class=\"sub\">还没有配置身份提供商。没有它时，登录页只显示令牌登录。</p></section>");
@@ -1634,13 +1637,7 @@ async fn saml_acs(State(pool): State<PgPool>, Path(id): Path<String>, body: Byte
                 json!({"subject": subject}),
             )
             .await;
-            super::session::redirect(
-                &next,
-                format!(
-                    "{}={token}; Path=/; HttpOnly; SameSite=Lax",
-                    super::session::COOKIE
-                ),
-            )
+            super::session::redirect(&next, super::session::session_cookie(&token))
         }
         Ok(Resolved::Unlinked) => {
             let _ = audit(
@@ -2131,13 +2128,7 @@ async fn callback(
                 json!({"subject": subject}),
             )
             .await;
-            super::session::redirect(
-                &pending.next,
-                format!(
-                    "{}={token}; Path=/; HttpOnly; SameSite=Lax",
-                    super::session::COOKIE
-                ),
-            )
+            super::session::redirect(&pending.next, super::session::session_cookie(&token))
         }
         Ok(Resolved::Unlinked) => {
             let _ = audit(

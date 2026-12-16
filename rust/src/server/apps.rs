@@ -1002,10 +1002,11 @@ pub(super) async fn apps_page(
             (None, false) => String::new(),
         }
     };
+    let heading = super::shell::back_title("连接 AI", "/settings", "返回设置");
     private(Html(super::shell::upgrade_caps(
         &format!(
             "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main>\
-         <div class=\"pagehead\"><div><h1>连接 AI</h1>\
+         <div class=\"pagehead\"><div>{heading}\
          <p class=\"sub\">把 AI 接到这个账号；它只能代表你做你允许它做的事，随时可以断开。</p></div>\
          <a class=\"btn btn-ghost\" href=\"/settings/help#ai\">接入指南</a></div>{notice}\
          <div class=\"grid-12\">\

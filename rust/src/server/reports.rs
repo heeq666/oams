@@ -99,12 +99,14 @@ FROM allowed a"
     };
     if can != "true" {
         let rails = super::shell::main_rails(&pool, token, "/reports").await;
+        let heading = super::shell::back_title("部门进度汇报", "/progress", "返回进度中心");
+        let body = format!("{heading}<p class=\"sub\">汇报需要工作项查看和进度提交权限。</p>");
         return private(Html(super::shell::page_caps(
             "部门进度汇报",
             &rails,
             &[],
             &[],
-            "<h1>部门进度汇报</h1><p class=\"sub\">汇报需要工作项查看和进度提交权限。</p>",
+            &body,
             &super::shell::caps(&pool, token).await,
         )));
     }
@@ -125,8 +127,9 @@ FROM allowed a"
         .or_else(|| departments.first().map(|(id, _)| id.clone()))
         .unwrap_or_default();
 
-    let mut content = String::from(
-        "<div class=\"pagehead\"><div><h1>部门进度汇报</h1>\
+    let heading = super::shell::back_title("部门进度汇报", "/progress", "返回进度中心");
+    let mut content = format!(
+        "<div class=\"pagehead\"><div>{heading}\
          <p class=\"sub\">选择负责的事项，填写进展与依据；提交后可在进度中心查看。</p></div>\
          <a class=\"btn ghost\" href=\"/progress\">查看进度中心 →</a></div>",
     );

@@ -133,8 +133,9 @@ WHERE a.org_unit_id IN (SELECT org_unit_id FROM department_scope)
     .fetch_all(&mut *tx)
     .await
     .unwrap_or_default();
+    let heading = super::shell::back_title("活动", "/", "返回首页");
     let mut content = format!(
-        "<div class=\"pagehead\"><div><h1>活动</h1><p class=\"sub\">一屏一项，点一个档就投出去；主持人可以加项、开始和结束。</p></div><span class=\"pill neutral\">共 {} 场</span></div>",
+        "<div class=\"pagehead\"><div>{heading}<p class=\"sub\">一屏一项，点一个档就投出去；主持人可以加项、开始和结束。</p></div><span class=\"pill neutral\">共 {} 场</span></div>",
         rows.len()
     );
     if !orgs.is_empty() {
@@ -342,9 +343,9 @@ SELECT a.title, a.status, o.name, a.options::text,
     .await
     .unwrap_or_default();
     let choices: Vec<String> = serde_json::from_str(&options).unwrap_or_default();
+    let heading = super::shell::back_title(&escape_text(&title), "/activities", "返回活动列表");
     let mut content = format!(
-        "<h1>{}</h1><p class=\"sub\">{} · {}</p>",
-        escape_text(&title),
+        "{heading}<p class=\"sub\">{} · {}</p>",
         escape_text(&org),
         match status.as_str() {
             "live" => "进行中",

@@ -82,8 +82,9 @@ pub(super) async fn page(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
         table.push_str("<tr><td colspan=\"6\">还没有登记数据源。</td></tr>");
     }
     table.push_str("</tbody></table>");
+    let heading = super::shell::back_title("外部数据源", "/settings", "返回设置");
     let content = format!(
-        "<div class=\"pagehead\"><div><h1>外部数据源</h1><p class=\"sub\">登记只读日志接口；页面只能按名字引用，不能自己带地址、工具或字段。</p></div></div>\
+        "<div class=\"pagehead\"><div>{heading}<p class=\"sub\">登记只读日志接口；页面只能按名字引用，不能自己带地址、工具或字段。</p></div></div>\
          <section class=\"card\">{table}</section>\
          <form method=\"post\" action=\"/settings/external\" class=\"card\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{token}\">\

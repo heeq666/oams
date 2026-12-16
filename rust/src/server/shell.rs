@@ -186,7 +186,7 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         ],
         "activities" => &[("/activities", "活动", "megaphone")],
         "collab" => &[("/collab", "协作室", "megaphone")],
-        "settings" | "admin" | "setup" | "apps" | "systems" => &[
+        "settings" | "admin" | "setup" | "apps" | "systems" | "system" => &[
             // 人、组织、权限分开：成员目录与邀请是一组，部门与岗位是一组。
             ("/admin/members", "成员与邀请", "users"),
             ("/setup", "组织架构", "briefcase"),
@@ -380,6 +380,7 @@ fn topbar(current: &str, caps: &Caps) -> String {
                 || current.starts_with("/admin")
                 || current.starts_with("/setup")
                 || current.starts_with("/systems")
+                || current.starts_with("/system/update")
                 || current == "/apps"
         } else if *prefix == "/progress" {
             // 部门页面和公司总览、工作项管理同属「主页」这一栏的二级项。
@@ -1216,6 +1217,7 @@ mod tests {
             "/admin/audit",
             "/apps",
             "/systems",
+            "/system/update",
             "/systems/install",
             "/systems/install/staged/0123456789abcdef0123456789abcdef",
             "/systems/demo",
