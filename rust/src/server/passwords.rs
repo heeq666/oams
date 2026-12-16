@@ -98,7 +98,7 @@ fn form_html(
     error: Option<&str>,
 ) -> String {
     let notice = if saved {
-        "<p class=\"sub\" role=\"status\">密码已更新。<a class=\"page-link\" href=\"/departments\">进入首页</a></p>"
+        "<p class=\"sub\" role=\"status\">密码已更新。<a class=\"page-link\" href=\"/\">进入首页</a></p>"
     } else if must_change {
         "<p class=\"sub\">首次登录，请先设置你自己的登录密码。</p>"
     } else {

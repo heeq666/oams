@@ -331,7 +331,7 @@ def verify(db, address, member, uploads):
     assert request(address, "GET", "/session")[0] == 401
     token, session = issue()
     status, headers, _ = request(address, "POST", "/login", form={"token": token})
-    assert status == 302 and headers["location"] == "/departments"
+    assert status == 302 and headers["location"] == "/"
     assert headers["cache-control"] == "no-store"
     assert "HttpOnly" in headers["set-cookie"] and "SameSite=Lax" in headers["set-cookie"]
     cookie = headers["set-cookie"].split(";", 1)[0]
@@ -362,14 +362,14 @@ def verify(db, address, member, uploads):
     assert f'value="{stable_path}"'.encode() in request(address, "GET", headers["location"])[2]
     assert request(address, "POST", "/login", form={"token": token, "next": stable_path})[1]["location"] == stable_path
     assert request(address, "GET", stable_path, cookie=cookie)[1]["location"] == page_path
-    assert request(address, "POST", "/login", form={"token": token, "next": "/pages/%2e./other"})[1]["location"] == "/departments"
+    assert request(address, "POST", "/login", form={"token": token, "next": "/pages/%2e./other"})[1]["location"] == "/"
     status, headers, _ = request(address, "GET", page_path)
     assert status == 303 and headers["location"] == f"/login?next={page_path}"
     status, _, login = request(address, "GET", headers["location"])
     assert status == 200 and f'name="next" value="{page_path}"'.encode() in login
     status, headers, _ = request(address, "POST", "/login", form={"token": token, "next": page_path})
     assert status == 302 and headers["location"] == page_path
-    assert request(address, "POST", "/login", form={"token": token, "next": "//example.com"})[1]["location"] == "/departments"
+    assert request(address, "POST", "/login", form={"token": token, "next": "//example.com"})[1]["location"] == "/"
     assert request(address, "GET", "/departments")[1]["location"] == "/login?next=/departments"
     status, headers, _ = request(address, "GET", "/departments", cookie=cookie)
     assert status == 303 and headers["location"].startswith(f"/departments/{org}")

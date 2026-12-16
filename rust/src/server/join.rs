@@ -298,7 +298,7 @@ async fn submit(State(pool): State<PgPool>, Path(code): Path<String>, body: Byte
     private((
         StatusCode::FOUND,
         [
-            (axum::http::header::LOCATION, "/departments"),
+            (axum::http::header::LOCATION, "/"),
             (
                 axum::http::header::SET_COOKIE,
                 &format!(

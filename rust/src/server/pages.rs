@@ -82,6 +82,25 @@ WHERE i.status = 'active' AND o.status = 'active'
                AND a.slug = i.slug AND a.can_read AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors))
   )";
 
+/// 根地址按当前账号权限落到首页，不再固定走旧的部门入口。
+pub(super) async fn home(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return private(Redirect::to("/login"));
+    };
+    let sql = format!("{HUMAN_MEMBER} SELECT 1 FROM member LIMIT 1");
+    let signed_in: Option<i32> = sqlx::query_scalar(&sql)
+        .bind(digest(token))
+        .fetch_optional(&pool)
+        .await
+        .ok()
+        .flatten();
+    if signed_in.is_none() {
+        return private(Redirect::to("/login"));
+    }
+    let caps = super::shell::caps(&pool, &token).await;
+    private(Redirect::to(super::shell::home_path(&caps)))
+}
+
 pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
     let Some(token) = cookie(&headers) else {
         return private(Redirect::to("/login?next=/departments"));

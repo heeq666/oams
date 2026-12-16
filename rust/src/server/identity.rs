@@ -1588,7 +1588,7 @@ async fn saml_acs(State(pool): State<PgPool>, Path(id): Path<String>, body: Byte
         .unwrap_or_default();
     let next = pending
         .map(|item| item.next)
-        .unwrap_or_else(|| "/departments".to_owned());
+        .unwrap_or_else(|| "/".to_owned());
     match resolve_member(&pool, &row, &subject, employee.as_deref()).await {
         Ok(Resolved::Member(member)) => {
             let token = match super::session::issue_session(

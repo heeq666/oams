@@ -290,7 +290,7 @@ async fn init_submit(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
     let mut response = redirect(
-        "/departments",
+        "/",
         format!("{COOKIE}={session}; Path=/; HttpOnly; SameSite=Lax"),
     );
     clear_init_cookie(&mut response);

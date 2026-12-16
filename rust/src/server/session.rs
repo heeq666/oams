@@ -49,8 +49,14 @@ struct Login {
 }
 
 pub(super) fn login_destination(next: Option<&str>) -> &str {
+    if next == Some("/") {
+        return "/";
+    }
     if next == Some("/progress") {
         return "/progress";
+    }
+    if next == Some("/departments") {
+        return "/departments";
     }
     if next == Some("/reviews") {
         return "/reviews";
@@ -74,7 +80,7 @@ pub(super) fn login_destination(next: Option<&str>) -> &str {
     {
         return path;
     }
-    "/departments"
+    "/"
 }
 
 fn safe_page_segment(value: &str) -> bool {

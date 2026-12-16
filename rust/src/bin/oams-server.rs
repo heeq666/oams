@@ -358,10 +358,7 @@ fn router(pool: PgPool) -> Router {
             "/system/run-schedule",
             axum::routing::post(schedule::run_once),
         )
-        .route(
-            "/",
-            get(|| async { axum::response::Redirect::to("/departments") }),
-        )
+        .route("/", get(pages::home))
         .route(
             "/favicon.ico",
             get(|| async { axum::http::StatusCode::NO_CONTENT }),
@@ -824,6 +821,14 @@ fn router(pool: PgPool) -> Router {
         .route(
             "/systems/{key}/backup",
             axum::routing::post(systems_ui::backup),
+        )
+        .route(
+            "/systems/{key}/version",
+            axum::routing::post(systems_ui::switch_version),
+        )
+        .route(
+            "/systems/{key}/department",
+            axum::routing::post(systems_ui::switch_department),
         )
         .route(
             "/systems/{key}/backups/{file}",

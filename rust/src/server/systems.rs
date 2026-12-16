@@ -5,7 +5,7 @@
 //! 运行托管系统（Windows 服务、入口代理、嵌入令牌）是后续分片，不在这里。
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
@@ -1045,6 +1045,104 @@ async fn ensure_department(
     .await?;
     report.created_departments.push(department.code.clone());
     Ok(())
+}
+
+/// 把系统切换到另一个归属部门：撤掉原来的部门安装，启用目标部门安装。
+/// 只改安装关系与审计，不改任何版本清单快照。
+pub async fn switch_department(
+    pool: &PgPool,
+    key: &str,
+    org_code: &str,
+    actor: Option<&str>,
+) -> Result<String, String> {
+    let system: Option<(String, String)> =
+        sqlx::query_as("SELECT system_id::text, name FROM oams.systems WHERE system_key = $1")
+            .bind(key)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+    let Some((system_id, name)) = system else {
+        return Err(format!("系统 {key} 不存在"));
+    };
+    let target: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT org_unit_id::text, name, unit_type
+           FROM oams.org_units
+          WHERE org_code = $1 AND status = 'active'",
+    )
+    .bind(org_code)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some((target_id, target_name, unit_type)) = target else {
+        return Err(format!("部门 {org_code} 不存在或已停用"));
+    };
+    if unit_type == "company" {
+        return Err("公司级单位不能作为系统的归属部门".to_owned());
+    }
+    let current: Vec<(String, String)> = sqlx::query_as(
+        "SELECT o.org_code, o.name
+           FROM oams.system_installations i
+           JOIN oams.org_units o USING (org_unit_id)
+          WHERE i.system_id = $1::text::uuid AND i.status = 'active'
+          ORDER BY o.org_code",
+    )
+    .bind(&system_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    if current.len() == 1 && current[0].0 == org_code {
+        return Ok(format!(
+            "系统 {name} 的归属部门已经是 {target_name}（{org_code}）"
+        ));
+    }
+
+    let from_codes: Vec<String> = current.iter().map(|(code, _)| code.clone()).collect();
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    sqlx::query(
+        "UPDATE oams.system_installations
+            SET status = 'removed', updated_at = now()
+          WHERE system_id = $1::text::uuid AND status = 'active'
+            AND org_unit_id <> $2::text::uuid",
+    )
+    .bind(&system_id)
+    .bind(&target_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    sqlx::query(
+        "INSERT INTO oams.system_installations (system_id, org_unit_id, status)
+         VALUES ($1::text::uuid, $2::text::uuid, 'active')
+         ON CONFLICT (system_id, org_unit_id) DO UPDATE
+            SET status = 'active', updated_at = now()",
+    )
+    .bind(&system_id)
+    .bind(&target_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    sqlx::query(
+        "INSERT INTO oams.workforce_audit_events
+             (actor_member_id, event_type, subject_type, subject_id, reason, after_state)
+         VALUES ($1::text::uuid, 'system.department_switched', 'system', $2::text::uuid, $3, $4::jsonb)",
+    )
+    .bind(actor.map(str::to_owned))
+    .bind(&system_id)
+    .bind(format!(
+        "把系统 {key} 的归属部门从 {} 切换到 {org_code}",
+        if from_codes.is_empty() {
+            "未归属".to_owned()
+        } else {
+            from_codes.join("、")
+        }
+    ))
+    .bind(json!({"from": from_codes, "to": org_code}).to_string())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(format!(
+        "系统 {name} 的归属部门已切换到 {target_name}（{org_code}）"
+    ))
 }
 
 #[cfg(test)]

@@ -645,6 +645,64 @@ pub async fn rollback(pool: &PgPool, key: &str, actor: Option<&str>) -> Result<S
     ))
 }
 
+/// 切换到任意一个已登记版本。端口与数据目录不变，旧版本仍留在版本列表里。
+pub async fn switch_version(
+    pool: &PgPool,
+    key: &str,
+    target: &str,
+    actor: Option<&str>,
+) -> Result<String, String> {
+    let current: Option<String> = sqlx::query_scalar(
+        "SELECT v.version
+           FROM oams.system_deployments d
+           JOIN oams.system_versions v ON v.system_version_id = d.system_version_id
+           JOIN oams.systems s ON s.system_id = d.system_id
+          WHERE s.system_key = $1",
+    )
+    .bind(key)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    let Some(current) = current else {
+        return Err(format!("系统 {key} 还没有部署，不能切换版本"));
+    };
+    if current == target {
+        return Ok(format!("{key} 当前已经是版本 {target}"));
+    }
+    let found: Option<(String, Value)> = sqlx::query_as(
+        "SELECT v.version, v.manifest
+           FROM oams.system_versions v
+           JOIN oams.systems s ON s.system_id = v.system_id
+          WHERE s.system_key = $1 AND v.version = $2",
+    )
+    .bind(key)
+    .bind(target)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    let Some((version, manifest)) = found else {
+        return Err(format!("系统 {key} 没有登记版本 {target}"));
+    };
+    let manifest: Manifest =
+        serde_json::from_value(manifest).map_err(|error| format!("版本清单读不出来：{error}"))?;
+    let deployment = deploy(pool, &manifest, None)
+        .await
+        .map_err(|error| format!("切换到版本 {version} 失败：{error}"))?;
+    audit(
+        pool,
+        actor,
+        "system.version_switched",
+        key,
+        format!("把系统 {key} 从版本 {current} 切换到 {version}"),
+        serde_json::json!({"from": current, "to": version, "port": deployment.port}),
+    )
+    .await;
+    Ok(format!(
+        "{key} 已切换到版本 {version}（端口 {}）",
+        deployment.port
+    ))
+}
+
 pub async fn backup_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut key = None;
     let mut out = None;

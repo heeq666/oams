@@ -347,8 +347,10 @@ pub fn org_tabs(current: &str) -> Vec<(String, String, bool)> {
         .collect()
 }
 
-fn topbar(current: &str, caps: &Caps) -> String {
-    let home = if caps.work_items {
+/// 当前账号的首页：有公司总览权限进主页，其次页面管理、设置，其余进部门页面。
+/// 顶栏品牌链接、根地址 `/` 与登录后的默认落点共用这一份口径。
+pub fn home_path(caps: &Caps) -> &'static str {
+    if caps.work_items {
         "/progress"
     } else if caps.review {
         "/reviews"
@@ -356,7 +358,11 @@ fn topbar(current: &str, caps: &Caps) -> String {
         "/settings"
     } else {
         "/departments"
-    };
+    }
+}
+
+fn topbar(current: &str, caps: &Caps) -> String {
+    let home = home_path(caps);
     let mut links = String::new();
     for (href, label, prefix) in NAV_SECTIONS.iter() {
         // 主页与汇报中心都读工作项：没有工作项查看权的人进去只会看到空页面。
@@ -1145,7 +1151,19 @@ pub fn upgrade_caps_rails(
 
 #[cfg(test)]
 mod tests {
-    use super::rails;
+    use super::{Caps, home_path, rails};
+
+    #[test]
+    fn home_path_follows_permissions() {
+        let mut caps = Caps::default();
+        assert_eq!(home_path(&caps), "/departments");
+        caps.company = true;
+        assert_eq!(home_path(&caps), "/settings");
+        caps.review = true;
+        assert_eq!(home_path(&caps), "/reviews");
+        caps.work_items = true;
+        assert_eq!(home_path(&caps), "/progress");
+    }
 
     /// 设置这一栏的每一页都必须带侧栏：新增页面时忘了归组，/systems 就是这样漏过一次。
     #[test]

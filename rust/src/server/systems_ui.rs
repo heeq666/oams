@@ -10,6 +10,7 @@ use axum::{
 };
 use serde::Deserialize;
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use tokio::io::AsyncWriteExt;
 
 use super::admin::{admin, denied, login_redirect};
@@ -72,9 +73,44 @@ fn tabs(current: &str) -> Vec<(String, String, bool)> {
     )]
 }
 
-fn action_form(key: &str, token: &str, action: &str, label: &str, class: &str) -> String {
+fn attr(value: &str) -> String {
+    escape_text(value)
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn action_form(
+    key: &str,
+    token: &str,
+    action: &str,
+    label: &str,
+    class: &str,
+    display_name: &str,
+    next: Option<&str>,
+) -> String {
+    let next_field = next
+        .map(|path| {
+            format!(
+                "<input type=\"hidden\" name=\"next\" value=\"{}\">",
+                attr(path)
+            )
+        })
+        .unwrap_or_default();
+    let launch = if action == "start" {
+        let hint = if next.is_some() {
+            "启动完成后会自动返回系统列表，请不要关闭页面。"
+        } else {
+            "启动完成后会自动返回系统详情，请不要关闭页面。"
+        };
+        format!(
+            " data-launch-title=\"正在启动系统\" data-launch-name=\"{}\" data-launch-steps=\"启动服务并等待健康检查…\" data-launch-hint=\"{hint}\"",
+            attr(display_name)
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "<form method=\"post\" action=\"/systems/{}/{action}\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\" class=\"{class}\">{label}</button></form>",
+        "<form method=\"post\" action=\"/systems/{}/{action}\" class=\"inline\"{launch}><input type=\"hidden\" name=\"csrf\" value=\"{}\">{next_field}<button type=\"submit\" class=\"{class}\">{label}</button></form>",
         escape_text(key),
         escape_text(&csrf(token, SYSTEMS_FORM)),
     )
@@ -88,7 +124,11 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-pub(super) async fn list(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+pub(super) async fn list(
+    State(pool): State<PgPool>,
+    Query(query): Query<Notice>,
+    headers: HeaderMap,
+) -> Response {
     let Some(token) = cookie(&headers) else {
         return login_redirect("/systems");
     };
@@ -102,12 +142,13 @@ pub(super) async fn list(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
         "SELECT s.system_key, s.name, s.vendor, s.description, s.status AS system_status,
                 COALESCE(d.status, 'none') AS deployment_status,
                 v.version, d.runtime_kind, d.port, d.last_error,
-                (SELECT count(*) FROM oams.system_versions sv
-                  WHERE sv.system_id = s.system_id) AS versions,
-                (SELECT string_agg(o.org_code, ', ' ORDER BY o.org_code)
+                COALESCE((SELECT jsonb_agg(jsonb_build_array(o.org_code, o.name) ORDER BY o.org_code)
                    FROM oams.system_installations i
                    JOIN oams.org_units o USING (org_unit_id)
-                  WHERE i.system_id = s.system_id AND i.status = 'active') AS departments
+                  WHERE i.system_id = s.system_id AND i.status = 'active'), '[]'::jsonb)::text AS departments_json,
+                CASE WHEN d.status = 'running' AND d.started_at IS NOT NULL
+                     THEN EXTRACT(EPOCH FROM (now() - d.started_at))::bigint
+                     ELSE NULL END AS uptime_seconds
            FROM oams.systems s
            LEFT JOIN oams.system_deployments d USING (system_id)
            LEFT JOIN oams.system_versions v ON v.system_version_id = d.system_version_id
@@ -119,6 +160,35 @@ pub(super) async fn list(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
         Ok(rows) => rows,
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
+    let version_rows = sqlx::query(
+        "SELECT s.system_key, v.version
+           FROM oams.system_versions v
+           JOIN oams.systems s USING (system_id)
+          ORDER BY v.created_at DESC",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default();
+    let mut versions_by_key: HashMap<String, Vec<String>> = HashMap::new();
+    for row in &version_rows {
+        let key: String = row.get("system_key");
+        let version: String = row.get("version");
+        versions_by_key.entry(key).or_default().push(version);
+    }
+    let department_rows = sqlx::query(
+        "SELECT org_code, name FROM oams.org_units
+          WHERE status = 'active' AND unit_type <> 'company'
+          ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default();
+    let departments: Vec<(String, String)> = department_rows
+        .iter()
+        .map(|row| (row.get("org_code"), row.get("name")))
+        .collect();
+
+    let form_token = escape_text(&csrf(token, SYSTEMS_FORM));
     let mut body = String::new();
     for row in &rows {
         let key: String = row.get("system_key");
@@ -127,19 +197,177 @@ pub(super) async fn list(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
         let deployment: String = row.get("deployment_status");
         let version: Option<String> = row.get("version");
         let port: Option<i32> = row.get("port");
-        let departments: Option<String> = row.get("departments");
-        let versions: i64 = row.get("versions");
+        let uptime: Option<i64> = row.get("uptime_seconds");
+        let key_url = escape_text(&key);
+        let name_attr = attr(&name);
+        let dept_json: String = row.get("departments_json");
+        let current_depts: Vec<(String, String)> =
+            serde_json::from_str(&dept_json).unwrap_or_default();
+        let single_dept = if current_depts.len() == 1 {
+            Some(current_depts[0].0.as_str())
+        } else {
+            None
+        };
+
+        let placeholder = if current_depts.is_empty() {
+            "未归属（请选择）"
+        } else if current_depts.len() > 1 {
+            "多个部门（请选择）"
+        } else {
+            "请选择部门"
+        };
+        let mut dept_options = format!(
+            "<option value=\"\" disabled{}>{placeholder}</option>",
+            if single_dept.is_none() {
+                " selected"
+            } else {
+                ""
+            }
+        );
+        if let Some(code) = single_dept
+            && !departments.iter().any(|(known, _)| known == code)
+            && let Some((_, dept_name)) = current_depts.first()
+        {
+            dept_options.push_str(&format!(
+                "<option value=\"{}\" selected>{}</option>",
+                attr(code),
+                escape_text(dept_name)
+            ));
+        }
+        for (code, dept_name) in &departments {
+            let selected = if single_dept == Some(code.as_str()) {
+                " selected"
+            } else {
+                ""
+            };
+            dept_options.push_str(&format!(
+                "<option value=\"{}\"{selected}>{}</option>",
+                attr(code),
+                escape_text(dept_name)
+            ));
+        }
+        let dept_disabled = if departments.is_empty() {
+            " disabled"
+        } else {
+            ""
+        };
+        let dept_form = format!(
+            "<form method=\"post\" action=\"/systems/{key_url}/department\" class=\"sys-switch\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><select name=\"department\" aria-label=\"切换归属部门\">{dept_options}</select><button type=\"submit\" class=\"btn btn-ghost btn-sm\"{dept_disabled}>切换</button></form>"
+        );
+
+        let all_versions = versions_by_key.get(&key).cloned().unwrap_or_default();
+        let current_version = version.as_deref();
+        let mut version_options = String::new();
+        if current_version.is_none() {
+            version_options.push_str("<option value=\"\" disabled selected>未部署</option>");
+        }
+        for known in &all_versions {
+            let selected = if current_version == Some(known.as_str()) {
+                " selected"
+            } else {
+                ""
+            };
+            let label = if selected.is_empty() {
+                known.clone()
+            } else {
+                format!("{known}（当前）")
+            };
+            version_options.push_str(&format!(
+                "<option value=\"{}\"{selected}>{}</option>",
+                attr(known),
+                escape_text(&label)
+            ));
+        }
+        if all_versions.is_empty() {
+            version_options.push_str("<option value=\"\" disabled selected>无已登记版本</option>");
+        }
+        let version_form = if all_versions.is_empty() {
+            format!(
+                "<div class=\"sys-switch\"><select name=\"version\" aria-label=\"切换版本\" disabled>{version_options}</select></div>"
+            )
+        } else {
+            format!(
+                "<form method=\"post\" action=\"/systems/{key_url}/version\" class=\"sys-switch\" data-launch-title=\"正在切换版本\" data-launch-name=\"{name_attr}\" data-launch-steps=\"停止当前服务…|准备所选版本的程序文件…|启动服务并等待健康检查…\" data-launch-hint=\"切换完成后会自动返回系统列表，端口和数据目录保持不变。\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><select name=\"version\" aria-label=\"切换版本\">{version_options}</select><button type=\"submit\" class=\"btn btn-ghost btn-sm\">切换</button></form>"
+            )
+        };
+
+        let mut status_cell = status_pill(&deployment);
+        if let Some(port) = port {
+            status_cell.push_str(&format!("<div class=\"meta\">端口 {port}</div>"));
+        }
+        let uptime_cell = if deployment == "running" {
+            match uptime {
+                Some(seconds) => format!(
+                    "<span class=\"sys-uptime\">{}</span>",
+                    escape_text(&uptime_text(seconds))
+                ),
+                None => "<span class=\"meta\">—</span>".to_owned(),
+            }
+        } else {
+            "<span class=\"meta\">—</span>".to_owned()
+        };
+
+        let mut menu = format!("<a href=\"/systems/{key_url}\">查看详情</a>");
+        if deployment != "none" {
+            if deployment == "running" {
+                menu.push_str(&action_form(
+                    &key,
+                    token,
+                    "stop",
+                    "停止",
+                    "",
+                    &name,
+                    Some("/systems"),
+                ));
+            } else {
+                menu.push_str(&action_form(
+                    &key,
+                    token,
+                    "start",
+                    "启动",
+                    "",
+                    &name,
+                    Some("/systems"),
+                ));
+            }
+            menu.push_str(&action_form(
+                &key,
+                token,
+                "backup",
+                "备份数据",
+                "",
+                &name,
+                Some("/systems"),
+            ));
+            if all_versions.len() > 1 {
+                menu.push_str(&action_form(
+                    &key,
+                    token,
+                    "rollback",
+                    "回滚上一版",
+                    "",
+                    &name,
+                    Some("/systems"),
+                ));
+            }
+            menu.push_str(&action_form(
+                &key,
+                token,
+                "uninstall",
+                "卸载运行时",
+                "danger",
+                &name,
+                Some("/systems"),
+            ));
+        }
+        let ops = format!(
+            "<div class=\"sys-ops\"><a class=\"btn btn-ghost btn-sm\" href=\"/systems/{key_url}\">详情</a><details class=\"sys-more\"><summary class=\"btn btn-ghost btn-sm\">更多</summary><div class=\"sys-more-menu\">{menu}</div></details></div>"
+        );
         body.push_str(&format!(
-            "<tr><td><a class=\"link\" href=\"/systems/{key_url}\">{name}</a><div class=\"meta\">{key} · {vendor}</div></td><td>{departments}</td><td>{versions}</td><td>{version}</td><td>{state}</td><td>{port}</td></tr>",
-            key_url = escape_text(&key),
+            "<tr><td><a class=\"link sys-cell-name\" href=\"/systems/{key_url}\">{name}</a><div class=\"meta\">{key} · {vendor}</div></td><td>{dept_form}</td><td>{version_form}</td><td>{status_cell}</td><td>{uptime_cell}</td><td>{ops}</td></tr>",
             name = escape_text(&name),
             key = escape_text(&key),
             vendor = escape_text(&vendor),
-            departments = escape_text(departments.as_deref().unwrap_or("无")),
-            versions = versions,
-            version = escape_text(version.as_deref().unwrap_or("未部署")),
-            state = status_pill(&deployment),
-            port = port.map(|port| port.to_string()).unwrap_or_else(|| "无".to_owned()),
         ));
     }
     if body.is_empty() {
@@ -148,7 +376,9 @@ pub(super) async fn list(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
         );
     }
     let content = format!(
-        "<div class=\"pagehead\"><div><h1>系统托管</h1><p class=\"sub\">在 OAMS 里运行、打开、备份内部系统。安装或升级请上传系统包。</p></div><a class=\"btn\" href=\"/systems/install\">安装或升级系统</a></div><div class=\"card\"><table class=\"wh-table\"><thead><tr><th>系统</th><th>归属部门</th><th>版本数</th><th>当前版本</th><th>运行状态</th><th>端口</th></tr></thead><tbody>{body}</tbody></table></div>"
+        "{LIST_STYLE}{LAUNCH_STYLE}<div class=\"pagehead\"><div><h1>系统托管</h1><p class=\"sub\">在 OAMS 里运行、打开、备份内部系统。安装或升级请上传系统包。</p></div><a class=\"btn\" href=\"/systems/install\">安装或升级系统</a></div>{}<div class=\"card\"><table class=\"wh-table sys-list\"><thead><tr><th>系统</th><th>归属部门</th><th>当前版本</th><th>状态</th><th>运行时间</th><th>操作</th></tr></thead><tbody>{body}</tbody></table></div>{}{LAUNCH_SCRIPT}",
+        flash(&query),
+        launch_overlay(),
     );
     let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_caps(
@@ -327,9 +557,19 @@ pub(super) async fn detail(
     let mut actions = String::new();
     if has_deployment {
         if running {
-            actions.push_str(&action_form(&key, token, "stop", "停止", "btn btn-ghost"));
+            actions.push_str(&action_form(
+                &key,
+                token,
+                "stop",
+                "停止",
+                "btn btn-ghost",
+                &name,
+                None,
+            ));
         } else {
-            actions.push_str(&action_form(&key, token, "start", "启动", "btn"));
+            actions.push_str(&action_form(
+                &key, token, "start", "启动", "btn", &name, None,
+            ));
         }
         actions.push_str(&action_form(
             &key,
@@ -337,6 +577,8 @@ pub(super) async fn detail(
             "backup",
             "备份数据",
             "btn btn-ghost",
+            &name,
+            None,
         ));
         actions.push_str(&action_form(
             &key,
@@ -344,6 +586,8 @@ pub(super) async fn detail(
             "rollback",
             "回滚上一版",
             "btn btn-ghost",
+            &name,
+            None,
         ));
         actions.push_str(&action_form(
             &key,
@@ -351,6 +595,8 @@ pub(super) async fn detail(
             "uninstall",
             "卸载运行时",
             "btn btn-danger",
+            &name,
+            None,
         ));
     }
 
@@ -432,7 +678,7 @@ pub(super) async fn detail(
     }
 
     let content = format!(
-        "<div class=\"pagehead\"><div><h1>{}</h1><p class=\"sub\">{} · {} · {}</p></div><a class=\"btn-ghost\" href=\"/systems/install\">安装或升级</a></div>{}{}<div class=\"card\"><h2>运行</h2><table class=\"wh-table\"><tbody>{}</tbody></table></div><div class=\"card\"><h2>部门安装</h2><table class=\"wh-table\"><thead><tr><th>部门</th><th>名称</th><th>状态</th><th>安装时间</th></tr></thead><tbody>{}</tbody></table></div><div class=\"card\"><h2>版本</h2><table class=\"wh-table\"><thead><tr><th>版本</th><th>登记时间</th></tr></thead><tbody>{}</tbody></table></div><div class=\"card\"><h2>备份</h2>{}</div><div class=\"card\"><h2>最近审计</h2><table class=\"wh-table\"><thead><tr><th>时间</th><th>事件</th><th>说明</th></tr></thead><tbody>{}</tbody></table></div><div class=\"card\"><h2>日志（最后 60 行）</h2>{}</div>",
+        "{LAUNCH_STYLE}<div class=\"pagehead\"><div><h1>{}</h1><p class=\"sub\">{} · {} · {}</p></div><a class=\"btn-ghost\" href=\"/systems/install\">安装或升级</a></div>{}{}<div class=\"card\"><h2>运行</h2><table class=\"wh-table\"><tbody>{}</tbody></table></div><div class=\"card\"><h2>部门安装</h2><table class=\"wh-table\"><thead><tr><th>部门</th><th>名称</th><th>状态</th><th>安装时间</th></tr></thead><tbody>{}</tbody></table></div><div class=\"card\"><h2>版本</h2><table class=\"wh-table\"><thead><tr><th>版本</th><th>登记时间</th></tr></thead><tbody>{}</tbody></table></div><div class=\"card\"><h2>备份</h2>{}</div><div class=\"card\"><h2>最近审计</h2><table class=\"wh-table\"><thead><tr><th>时间</th><th>事件</th><th>说明</th></tr></thead><tbody>{}</tbody></table></div><div class=\"card\"><h2>日志（最后 60 行）</h2>{}</div>{}{LAUNCH_SCRIPT}",
         escape_text(&name),
         escape_text(&key),
         escape_text(&vendor),
@@ -449,6 +695,7 @@ pub(super) async fn detail(
         backup_rows,
         event_rows,
         log_text,
+        launch_overlay(),
     );
     let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_at(
@@ -567,25 +814,54 @@ async fn post_action(
     if value != csrf(token, SYSTEMS_FORM) {
         return private(StatusCode::FORBIDDEN);
     }
+    let field = |name: &str| -> &str {
+        pairs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .unwrap_or("")
+    };
     let result: Result<String, String> = match action {
         "start" => runner::start(&pool, key, Some(&admin.member)).await,
         "stop" => runner::stop(&pool, key, Some(&admin.member)).await,
         "uninstall" => runner::uninstall(&pool, key, Some(&admin.member)).await,
         "rollback" => runner::rollback(&pool, key, Some(&admin.member)).await,
+        "version" => {
+            let target = field("version");
+            if target.is_empty() {
+                Err("请选择要切换的版本".to_owned())
+            } else {
+                runner::switch_version(&pool, key, target, Some(&admin.member)).await
+            }
+        }
+        "department" => {
+            let target = field("department");
+            if target.is_empty() {
+                Err("请选择要切换的归属部门".to_owned())
+            } else {
+                systems::switch_department(&pool, key, target, Some(&admin.member)).await
+            }
+        }
         "backup" => runner::backup(&pool, key, None)
             .await
             .map(|path| format!("备份完成：{}", path.display())),
         _ => return private(StatusCode::NOT_FOUND),
     };
+    let base = if field("next") == "/systems" {
+        "/systems".to_owned()
+    } else {
+        format!(
+            "/systems/{}",
+            url::form_urlencoded::byte_serialize(key.as_bytes()).collect::<String>()
+        )
+    };
     let target = match result {
         Ok(message) => format!(
-            "/systems/{}?notice={}",
-            url::form_urlencoded::byte_serialize(key.as_bytes()).collect::<String>(),
+            "{base}?notice={}",
             url::form_urlencoded::byte_serialize(message.as_bytes()).collect::<String>()
         ),
         Err(error) => format!(
-            "/systems/{}?error={}",
-            url::form_urlencoded::byte_serialize(key.as_bytes()).collect::<String>(),
+            "{base}?error={}",
             url::form_urlencoded::byte_serialize(error.as_bytes()).collect::<String>()
         ),
     };
@@ -613,6 +889,8 @@ action_handlers! {
     uninstall => "uninstall",
     rollback => "rollback",
     backup => "backup",
+    switch_version => "version",
+    switch_department => "department",
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -718,7 +996,127 @@ const INSTALL_STYLE: &str = "\
 @media (max-width:860px){.sys-review{grid-template-columns:minmax(0,1fr)}}\
 </style>";
 
+const LAUNCH_STYLE: &str = r#"<style>
+.sys-launch{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:24px;background:rgba(247,248,250,.72);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);animation:sys-fade .18s ease-out}
+.sys-launch[hidden]{display:none}
+.sys-launch-card{width:min(400px,100%);background:var(--card);border:1px solid var(--line);border-radius:20px;padding:28px 28px 24px;text-align:center;box-shadow:0 24px 60px rgba(15,23,42,.14);animation:sys-pop .28s cubic-bezier(.2,.8,.2,1)}
+.sys-launch-ring{width:46px;height:46px;margin:0 auto 16px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--accent);animation:sys-spin .8s linear infinite}
+.sys-launch-card h2{margin:0 0 4px;font-size:18px;line-height:1.4}
+.sys-launch-name{margin:0 0 16px;font-size:13px;color:var(--muted)}
+.sys-launch-track{height:4px;border-radius:999px;background:var(--line);overflow:hidden;margin:0 0 12px}
+.sys-launch-track span{display:block;width:38%;height:100%;border-radius:inherit;background:var(--accent);animation:sys-slide 1.15s ease-in-out infinite}
+.sys-launch-step{margin:0 0 6px;font-size:13px;font-weight:600;color:var(--ink);min-height:20px}
+.sys-launch-hint{margin:0;font-size:12px;color:var(--muted);line-height:1.55}
+@keyframes sys-fade{from{opacity:0}to{opacity:1}}
+@keyframes sys-pop{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes sys-spin{to{transform:rotate(360deg)}}
+@keyframes sys-slide{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
+@media (prefers-reduced-motion:reduce){.sys-launch,.sys-launch-card,.sys-launch-ring,.sys-launch-track span{animation:none}.sys-launch-track span{width:100%;opacity:.45}}
+</style>"#;
+
+const LAUNCH_SCRIPT: &str = r#"<script>
+(function(){
+  var overlay=document.getElementById('sys-launch');
+  if(!overlay)return;
+  var timer=null;
+  var titleEl=document.getElementById('sys-launch-title');
+  var nameEl=document.getElementById('sys-launch-name');
+  var stepEl=document.getElementById('sys-launch-step');
+  var hintEl=document.getElementById('sys-launch-hint');
+  function hide(){overlay.hidden=true;if(timer){clearInterval(timer);timer=null;}}
+  function show(title,name,steps,hint){
+    titleEl.textContent=title||'正在处理';
+    nameEl.textContent=name||'';
+    nameEl.hidden=!name;
+    hintEl.textContent=hint||'';
+    var list=(steps||'').split('|').filter(Boolean);
+    var step=0;
+    stepEl.textContent=list[0]||'请稍候…';
+    overlay.hidden=false;
+    if(timer){clearInterval(timer);timer=null;}
+    if(list.length>1){timer=setInterval(function(){step=Math.min(step+1,list.length-1);stepEl.textContent=list[step];if(step>=list.length-1){clearInterval(timer);timer=null;}},1500);}
+  }
+  window.addEventListener('pageshow',function(){
+    hide();
+    document.querySelectorAll('form[data-launch-title]').forEach(function(f){
+      delete f.dataset.launching;
+      f.querySelectorAll('button[type="submit"]').forEach(function(b){b.disabled=false;});
+    });
+  });
+  document.addEventListener('submit',function(e){
+    var form=e.target;
+    if(!form||!form.matches||!form.matches('form[data-launch-title]'))return;
+    if(form.dataset.launching==='1'){e.preventDefault();return;}
+    form.dataset.launching='1';
+    show(form.dataset.launchTitle,form.dataset.launchName,form.dataset.launchSteps,form.dataset.launchHint);
+    form.querySelectorAll('button[type="submit"]').forEach(function(b){b.disabled=true;});
+  });
+  document.addEventListener('click',function(e){
+    document.querySelectorAll('details.sys-more[open]').forEach(function(d){if(!d.contains(e.target))d.removeAttribute('open');});
+  });
+  document.addEventListener('keydown',function(e){
+    if(e.key==='Escape'){document.querySelectorAll('details.sys-more[open]').forEach(function(d){d.removeAttribute('open');});}
+  });
+})();
+</script>"#;
+
+const LIST_STYLE: &str = r#"<style>
+.sys-list{width:100%;border-collapse:collapse;overflow:visible}
+.sys-list th{overflow:visible;max-width:none;white-space:nowrap}
+.sys-list td{overflow:visible;max-width:none;white-space:normal;vertical-align:middle;padding:10px 8px}
+.sys-list .sys-cell-name{font-weight:600}
+.sys-list .sys-cell-name a{font-weight:600}
+.sys-switch{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0}
+.sys-switch select{max-width:180px;height:30px;padding:0 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);font-size:13px;color:var(--ink)}
+.sys-switch button{height:30px;padding:0 12px;font-size:12px;white-space:nowrap}
+.sys-uptime{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px;white-space:nowrap}
+.sys-ops{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.sys-more{position:relative;display:inline-block}
+.sys-more>summary{list-style:none;cursor:pointer;user-select:none;white-space:nowrap}
+.sys-more>summary::-webkit-details-marker{display:none}
+.sys-more>summary::after{content:" ▾";font-size:10px;opacity:.7}
+.sys-more[open]>summary{border-color:var(--accent)}
+.sys-more-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:152px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 36px rgba(15,23,42,.14);padding:6px;display:flex;flex-direction:column;gap:2px}
+.sys-more-menu a,.sys-more-menu button{display:flex;align-items:center;justify-content:flex-start;width:100%;height:32px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--ink);font-size:13px;font-weight:400;line-height:32px;text-decoration:none;text-align:left;white-space:nowrap}
+.sys-more-menu a:hover,.sys-more-menu button:hover{background:var(--subtle);opacity:1}
+.sys-more-menu button.danger,.sys-more-menu .danger{color:var(--blocked)}
+.sys-more-menu form{margin:0}
+</style>"#;
+
 const UPLOAD_ICON: &str = "<svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 16V4\"/><path d=\"m7 9 5-5 5 5\"/><path d=\"M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3\"/></svg>";
+
+fn launch_overlay() -> &'static str {
+    "<div class=\"sys-launch\" id=\"sys-launch\" hidden role=\"status\" aria-live=\"polite\"><div class=\"sys-launch-card\"><div class=\"sys-launch-ring\" aria-hidden=\"true\"></div><h2 id=\"sys-launch-title\"></h2><p class=\"sys-launch-name\" id=\"sys-launch-name\"></p><div class=\"sys-launch-track\" aria-hidden=\"true\"><span></span></div><p class=\"sys-launch-step\" id=\"sys-launch-step\"></p><p class=\"sys-launch-hint\" id=\"sys-launch-hint\"></p></div></div>"
+}
+
+fn uptime_text(seconds: i64) -> String {
+    if seconds < 0 {
+        return "—".to_owned();
+    }
+    let minutes = seconds / 60;
+    if minutes < 1 {
+        return "不到 1 分钟".to_owned();
+    }
+    let hours = minutes / 60;
+    let days = hours / 24;
+    if days > 0 {
+        let rem = hours % 24;
+        if rem > 0 {
+            format!("{days} 天 {rem} 小时")
+        } else {
+            format!("{days} 天")
+        }
+    } else if hours > 0 {
+        let rem = minutes % 60;
+        if rem > 0 {
+            format!("{hours} 小时 {rem} 分")
+        } else {
+            format!("{hours} 小时")
+        }
+    } else {
+        format!("{minutes} 分钟")
+    }
+}
 
 const INSTALL_SCRIPT: &str = r#"<script>
 (function(){
@@ -1274,8 +1672,29 @@ pub(super) async fn install_staged_page(
         "确认安装"
     };
     let form_token = escape_text(&csrf(token, SYSTEMS_FORM));
+    let (launch_title, launch_steps, launch_hint) = if manifest.runtime.is_some() {
+        (
+            "正在部署并启动",
+            "写入系统登记信息…|准备程序目录并复制文件…|启动服务并等待健康检查…",
+            "部署完成后会自动进入系统详情页，请不要关闭页面。",
+        )
+    } else {
+        (
+            "正在安装系统",
+            "写入系统登记信息…|创建部门与页面草稿…",
+            "安装完成后会自动进入系统详情页，请不要关闭页面。",
+        )
+    };
+    let launch_name = format!("{} v{}", manifest.system.name, manifest.system.version);
+    let launch_attrs = format!(
+        " data-launch-title=\"{}\" data-launch-name=\"{}\" data-launch-steps=\"{}\" data-launch-hint=\"{}\"",
+        attr(launch_title),
+        attr(&launch_name),
+        attr(launch_steps),
+        attr(launch_hint)
+    );
     let content = format!(
-        "{INSTALL_STYLE}\
+        "{INSTALL_STYLE}{LAUNCH_STYLE}\
          <div class=\"pagehead\"><div><h1>核对系统包</h1>\
          <p class=\"sub\">{} · {} · 已暂存并通过校验</p></div>\
          <a class=\"btn-ghost\" href=\"/systems/install\">重新选择</a></div>{}{}\
@@ -1288,10 +1707,10 @@ pub(super) async fn install_staged_page(
          <section class=\"card\"><h2>运行时</h2>{runtime_html}</section>\
          </div>\
          <div class=\"card sys-actions\">\
-         <form method=\"post\" action=\"/systems/install/staged/{}/deploy\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><button type=\"submit\" class=\"btn\">{confirm_label}</button></form>\
+         <form method=\"post\" action=\"/systems/install/staged/{}/deploy\"{launch_attrs}><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><button type=\"submit\" class=\"btn\">{confirm_label}</button></form>\
          <form method=\"post\" action=\"/systems/install/staged/{}/discard\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><button type=\"submit\" class=\"btn btn-ghost\">取消</button></form>\
          <span class=\"meta\">确认后写入数据库并启动服务；取消则删除暂存包。</span>\
-         </div>",
+         </div>{}{LAUNCH_SCRIPT}",
         escape_text(&package.meta.filename),
         human_size(package.meta.size),
         flash(&query),
@@ -1305,6 +1724,7 @@ pub(super) async fn install_staged_page(
         escape_text(&preview.action_note),
         escape_text(&staged),
         escape_text(&staged),
+        launch_overlay(),
     );
     let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_at(
@@ -1449,5 +1869,15 @@ mod tests {
     fn human_size_switches_units() {
         assert_eq!(human_size(2048), "2 KB");
         assert_eq!(human_size(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    #[test]
+    fn uptime_reads_naturally() {
+        assert_eq!(uptime_text(30), "不到 1 分钟");
+        assert_eq!(uptime_text(90), "1 分钟");
+        assert_eq!(uptime_text(3600), "1 小时");
+        assert_eq!(uptime_text(3660), "1 小时 1 分");
+        assert_eq!(uptime_text(86400), "1 天");
+        assert_eq!(uptime_text(90000), "1 天 1 小时");
     }
 }
