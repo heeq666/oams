@@ -376,7 +376,7 @@ pub(super) async fn list(
         );
     }
     let content = format!(
-        "{LIST_STYLE}{LAUNCH_STYLE}<div class=\"pagehead\"><div><h1>系统托管</h1><p class=\"sub\">在 OAMS 里运行、打开、备份内部系统。安装或升级请上传系统包。</p></div><a class=\"btn\" href=\"/systems/install\">安装或升级系统</a></div>{}<div class=\"card\"><table class=\"wh-table sys-list\"><thead><tr><th>系统</th><th>归属部门</th><th>当前版本</th><th>状态</th><th>运行时间</th><th>操作</th></tr></thead><tbody>{body}</tbody></table></div>{}{LAUNCH_SCRIPT}",
+        "{LIST_STYLE}{LAUNCH_STYLE}<div class=\"pagehead\"><div><h1>系统托管</h1><p class=\"sub\">在 OAMS 里运行、打开、备份内部系统。安装或升级请上传系统包。</p></div><a class=\"btn\" href=\"/systems/install\">安装或升级系统</a></div>{}<div class=\"card\"><div class=\"sys-list-wrap\"><table class=\"wh-table sys-list\"><thead><tr><th>系统</th><th>归属部门</th><th>当前版本</th><th>状态</th><th>运行时间</th><th>操作</th></tr></thead><tbody>{body}</tbody></table></div></div>{}{LAUNCH_SCRIPT}{LIST_SCRIPT}",
         flash(&query),
         launch_overlay(),
     );
@@ -1061,7 +1061,8 @@ const LAUNCH_SCRIPT: &str = r#"<script>
 </script>"#;
 
 const LIST_STYLE: &str = r#"<style>
-.sys-list{width:100%;border-collapse:collapse;overflow:visible}
+.sys-list-wrap{overflow-x:auto;overflow-y:visible;-webkit-overflow-scrolling:touch}
+.sys-list{width:100%;min-width:560px;border-collapse:collapse;overflow:visible}
 .sys-list th{overflow:visible;max-width:none;white-space:nowrap}
 .sys-list td{overflow:visible;max-width:none;white-space:normal;vertical-align:middle;padding:10px 8px}
 .sys-list .sys-cell-name{font-weight:600}
@@ -1081,7 +1082,46 @@ const LIST_STYLE: &str = r#"<style>
 .sys-more-menu a:hover,.sys-more-menu button:hover{background:var(--subtle);opacity:1}
 .sys-more-menu button.danger,.sys-more-menu .danger{color:var(--blocked)}
 .sys-more-menu form{margin:0}
+.sys-more-menu.is-fixed{position:fixed;right:auto;top:auto;z-index:70}
 </style>"#;
+
+const LIST_SCRIPT: &str = r#"<script>
+(function(){
+  function closeMenus(){
+    document.querySelectorAll('details.sys-more[open]').forEach(function(d){d.removeAttribute('open');});
+  }
+  function place(d){
+    var m=d.querySelector('.sys-more-menu');
+    if(!m)return;
+    m.classList.add('is-fixed');
+    var r=d.getBoundingClientRect();
+    m.style.left='auto';
+    m.style.right=Math.max(8,window.innerWidth-r.right)+'px';
+    m.style.top=(r.bottom+6)+'px';
+    var mr=m.getBoundingClientRect();
+    if(mr.left<8){m.style.left='8px';m.style.right='auto';}
+    if(mr.bottom>window.innerHeight-8){
+      m.style.top=Math.max(8,r.top-mr.height-6)+'px';
+    }
+  }
+  document.querySelectorAll('details.sys-more').forEach(function(d){
+    d.addEventListener('toggle',function(){
+      var m=d.querySelector('.sys-more-menu');
+      if(!m)return;
+      if(d.open){
+        place(d);
+      }else{
+        m.classList.remove('is-fixed');
+        m.style.left='';m.style.right='';m.style.top='';
+      }
+    });
+  });
+  window.addEventListener('resize',function(){
+    document.querySelectorAll('details.sys-more[open]').forEach(place);
+  });
+  document.addEventListener('scroll',function(){closeMenus();},true);
+})();
+</script>"#;
 
 const UPLOAD_ICON: &str = "<svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 16V4\"/><path d=\"m7 9 5-5 5 5\"/><path d=\"M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3\"/></svg>";
 
