@@ -785,6 +785,14 @@ fn router(pool: PgPool) -> Router {
         .route("/admin/audit", get(admin::audit_list))
         .route("/settings", get(admin::settings))
         .route("/systems", get(systems_ui::list))
+        .route(
+            "/systems/install",
+            get(systems_ui::install_page)
+                .post(systems_ui::install_submit)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    systems_ui::INSTALL_MAX_BYTES,
+                )),
+        )
         .route("/systems/{key}", get(systems_ui::detail))
         .route(
             "/systems/{key}/start",

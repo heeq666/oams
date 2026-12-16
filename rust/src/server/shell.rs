@@ -1158,6 +1158,7 @@ mod tests {
             "/admin/audit",
             "/apps",
             "/systems",
+            "/systems/install",
             "/systems/demo",
             "/settings/announcements",
             "/settings/external",

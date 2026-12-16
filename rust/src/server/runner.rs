@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use super::service;
 use super::supervise::{self, Limits};
-use super::systems::{Manifest, install, load, load_pages};
+use super::systems::{LoadedPage, Manifest, install, load, load_pages};
 
 const PORT_RANGE: std::ops::Range<u16> = 18100..18200;
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(25);
@@ -61,14 +61,33 @@ pub fn home() -> Result<PathBuf, String> {
     Err("请设置 OAMS_SYSTEMS_HOME（系统运行目录）".into())
 }
 
-pub async fn deploy_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let (path, actor) = manifest_args(args, "deploy")?;
-    let manifest = load(&path)?;
-    let pages = load_pages(&path, &manifest)?;
-    install(pool, &manifest, &pages, &actor, false).await?;
-    let package = Path::new(&path).parent().unwrap_or(Path::new("."));
-    let deployment = deploy(pool, &manifest, Some(package)).await?;
-    let actor_id = member_id(pool, &actor).await?;
+/// 部署完成后的摘要，给命令行输出和站内页面提示用。
+pub struct DeploySummary {
+    pub system_key: String,
+    pub version: String,
+    pub port: u16,
+    pub data_dir: String,
+    pub log_path: String,
+}
+
+/// 安装或升级一个系统并启动：登记版本与部门、创建页面草稿、切换运行、写审计。
+/// `package` 是系统包目录（清单和程序所在目录）；升级时端口与数据目录保持不变。
+pub async fn deploy_package(
+    pool: &PgPool,
+    manifest: &Manifest,
+    pages: &[LoadedPage],
+    package: &Path,
+    actor_username: &str,
+) -> Result<DeploySummary, String> {
+    install(pool, manifest, pages, actor_username, false)
+        .await
+        .map_err(|error| error.to_string())?;
+    let deployment = deploy(pool, manifest, Some(package))
+        .await
+        .map_err(|error| error.to_string())?;
+    let actor_id = member_id(pool, actor_username)
+        .await
+        .map_err(|error| error.to_string())?;
     audit(
         pool,
         actor_id.as_deref(),
@@ -81,13 +100,24 @@ pub async fn deploy_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn st
         serde_json::json!({"version": deployment.version, "port": deployment.port}),
     )
     .await;
+    Ok(DeploySummary {
+        system_key: deployment.system_key,
+        version: deployment.version,
+        port: deployment.port,
+        data_dir: deployment.data_dir.to_string_lossy().into_owned(),
+        log_path: deployment.log_path.to_string_lossy().into_owned(),
+    })
+}
+
+pub async fn deploy_cli(pool: &PgPool, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (path, actor) = manifest_args(args, "deploy")?;
+    let manifest = load(&path)?;
+    let pages = load_pages(&path, &manifest)?;
+    let package = Path::new(&path).parent().unwrap_or(Path::new("."));
+    let summary = deploy_package(pool, &manifest, &pages, package, &actor).await?;
     println!(
         "系统 {} {} 已运行：端口 {}，数据目录 {}，日志 {}",
-        deployment.system_key,
-        deployment.version,
-        deployment.port,
-        deployment.data_dir.display(),
-        deployment.log_path.display()
+        summary.system_key, summary.version, summary.port, summary.data_dir, summary.log_path
     );
     Ok(())
 }

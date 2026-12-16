@@ -1,22 +1,27 @@
-//! 系统托管管理页：看版本、部门安装、运行状态、日志，并做启停、回滚、备份、卸载。
+//! 系统托管管理页：看版本、部门安装、运行状态、日志，做启停、回滚、备份、卸载，
+//! 并上传系统包完成首次安装或升级。
 //!
-//! 安装与升级仍走命令行（要读清单和程序包），网页只做已经落地之后的运维动作。
 //! 只有公司管理员能进：托管系统是公司级资源，不是某个部门自己的页面。
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Multipart, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
 };
 use serde::Deserialize;
 use sqlx::{PgPool, Row};
+use tokio::io::AsyncWriteExt;
 
 use super::admin::{admin, denied, login_redirect};
 use super::pages::{csrf, escape_text};
 use super::runner;
 use super::session::{cookie, private};
+use super::systems;
 
 const SYSTEMS_FORM: &[u8] = b"oams:systems-page:v1";
+
+/// 上传的系统包大小上限。程序文件一般几十 MB，留足余量。
+pub(super) const INSTALL_MAX_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Deserialize, Default)]
 pub(super) struct Notice {
@@ -136,11 +141,11 @@ pub(super) async fn list(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
     }
     if body.is_empty() {
         body.push_str(
-            "<tr><td colspan=\"6\" class=\"meta\">还没有登记的系统。先用命令行安装：<code>oams-server system deploy &lt;oams-system.json&gt; --as &lt;账号&gt;</code>。</td></tr>",
+            "<tr><td colspan=\"6\" class=\"meta\">还没有登记的系统。点右上角「安装或升级系统」，上传系统压缩包完成安装。</td></tr>",
         );
     }
     let content = format!(
-        "<div class=\"pagehead\"><div><h1>系统托管</h1><p class=\"sub\">在 OAMS 里运行、打开、备份内部系统。安装与升级用命令行 <code>oams-server system deploy</code>。</p></div></div><div class=\"card\"><table class=\"wh-table\"><thead><tr><th>系统</th><th>归属部门</th><th>版本数</th><th>当前版本</th><th>运行状态</th><th>端口</th></tr></thead><tbody>{body}</tbody></table></div>"
+        "<div class=\"pagehead\"><div><h1>系统托管</h1><p class=\"sub\">在 OAMS 里运行、打开、备份内部系统。安装或升级请上传系统包。</p></div><a class=\"btn\" href=\"/systems/install\">安装或升级系统</a></div><div class=\"card\"><table class=\"wh-table\"><thead><tr><th>系统</th><th>归属部门</th><th>版本数</th><th>当前版本</th><th>运行状态</th><th>端口</th></tr></thead><tbody>{body}</tbody></table></div>"
     );
     let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_caps(
@@ -424,7 +429,7 @@ pub(super) async fn detail(
     }
 
     let content = format!(
-        "<div class=\"pagehead\"><div><h1>{}</h1><p class=\"sub\">{} · {} · {}</p></div></div>{}{}<div class=\"card\"><h2>运行</h2><table class=\"wh-table\"><tbody>{}</tbody></table></div><div class=\"card\"><h2>部门安装</h2><table class=\"wh-table\"><thead><tr><th>部门</th><th>名称</th><th>状态</th><th>安装时间</th></tr></thead><tbody>{}</tbody></table></div><div class=\"card\"><h2>版本</h2><table class=\"wh-table\"><thead><tr><th>版本</th><th>登记时间</th></tr></thead><tbody>{}</tbody></table></div><div class=\"card\"><h2>备份</h2>{}</div><div class=\"card\"><h2>最近审计</h2><table class=\"wh-table\"><thead><tr><th>时间</th><th>事件</th><th>说明</th></tr></thead><tbody>{}</tbody></table></div><div class=\"card\"><h2>日志（最后 60 行）</h2>{}</div>",
+        "<div class=\"pagehead\"><div><h1>{}</h1><p class=\"sub\">{} · {} · {}</p></div><a class=\"btn-ghost\" href=\"/systems/install\">安装或升级</a></div>{}{}<div class=\"card\"><h2>运行</h2><table class=\"wh-table\"><tbody>{}</tbody></table></div><div class=\"card\"><h2>部门安装</h2><table class=\"wh-table\"><thead><tr><th>部门</th><th>名称</th><th>状态</th><th>安装时间</th></tr></thead><tbody>{}</tbody></table></div><div class=\"card\"><h2>版本</h2><table class=\"wh-table\"><thead><tr><th>版本</th><th>登记时间</th></tr></thead><tbody>{}</tbody></table></div><div class=\"card\"><h2>备份</h2>{}</div><div class=\"card\"><h2>最近审计</h2><table class=\"wh-table\"><thead><tr><th>时间</th><th>事件</th><th>说明</th></tr></thead><tbody>{}</tbody></table></div><div class=\"card\"><h2>日志（最后 60 行）</h2>{}</div>",
         escape_text(&name),
         escape_text(&key),
         escape_text(&vendor),
@@ -607,9 +612,328 @@ action_handlers! {
     backup => "backup",
 }
 
+fn allowed_archive(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".zip") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz")
+}
+
+/// 解压目录里的系统包根：清单直接在顶层，或只套了一层文件夹（压缩文件夹的常见形态）。
+fn package_root(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    if dir.join("oams-system.json").is_file() {
+        return Ok(dir.to_path_buf());
+    }
+    let entries: Vec<std::fs::DirEntry> = std::fs::read_dir(dir)
+        .map_err(|error| format!("读不了解压目录：{error}"))?
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            !name.starts_with('.') && name != "__MACOSX"
+        })
+        .collect();
+    if entries.len() == 1 {
+        let only = entries[0].path();
+        if only.is_dir() && only.join("oams-system.json").is_file() {
+            return Ok(only);
+        }
+    }
+    Err("压缩包里找不到 oams-system.json：请把清单、页面描述和程序文件放在包顶层，或整体套一层文件夹"
+        .to_owned())
+}
+
+fn extract_archive(archive: &std::path::Path, into: &std::path::Path) -> Result<(), String> {
+    let output = std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(into)
+        .output()
+        .map_err(|error| format!("无法调用解压程序：{error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let detail = String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    Err(if detail.is_empty() {
+        "解压失败：不是有效的压缩包".to_owned()
+    } else {
+        format!("解压失败：{detail}")
+    })
+}
+
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push('…');
+    out
+}
+
+fn encoded(text: &str) -> String {
+    url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
+}
+
+fn install_redirect(key: Option<&str>, is_error: bool, message: &str) -> Response {
+    let path = match key {
+        Some(key) => format!("/systems/{}", encoded(key)),
+        None => "/systems/install".to_owned(),
+    };
+    let param = if is_error { "error" } else { "notice" };
+    let target = format!("{path}?{param}={}", encoded(&clip(message, 600)));
+    private(Redirect::to(&target))
+}
+
+pub(super) async fn install_page(
+    State(pool): State<PgPool>,
+    Query(query): Query<Notice>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return login_redirect("/systems/install");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/systems/install");
+    };
+    if !admin.company {
+        return denied("系统托管需要公司管理员权限。");
+    }
+    let content = format!(
+        "<div class=\"pagehead\"><div><h1>安装或升级系统</h1>\
+         <p class=\"sub\">上传系统压缩包（.zip 或 .tar.gz），一次完成登记、建页面和启动。</p></div>\
+         <a class=\"btn-ghost\" href=\"/systems\">返回系统列表</a></div>{}\
+         <div class=\"card\"><h2>上传系统包</h2>\
+         <p>压缩包里要有 <code>oams-system.json</code>、清单列出的页面描述和程序文件，放在包顶层或整体套一层文件夹。</p>\
+         <p class=\"meta\">同一系统换一个更高的版本号再上传就是升级：端口和数据目录保留，旧版本留在版本列表里可回滚。首次安装会自动登记清单声明的部门，并把页面建成草稿。</p>\
+         <form method=\"post\" action=\"/systems/install\" enctype=\"multipart/form-data\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+         <p><label>系统压缩包 <input type=\"file\" name=\"package\" accept=\".zip,.tar.gz,.tgz\" required></label></p>\
+         <p><button type=\"submit\" class=\"btn\">上传并部署</button></p></form>\
+         <p class=\"meta\">上传后需要解压、校验并启动，可能要等几秒到二十几秒；提交后请不要重复点击。</p></div>",
+        flash(&query),
+        escape_text(&csrf(token, SYSTEMS_FORM)),
+    );
+    let caps = super::shell::caps(&pool, token).await;
+    private(Html(super::shell::page_at(
+        "/systems",
+        "安装或升级系统 · 系统托管",
+        &super::shell::rails("/systems"),
+        &tabs("/systems"),
+        &[("/systems".to_owned(), "全部系统".to_owned())],
+        &content,
+        &caps,
+    )))
+}
+
+pub(super) async fn install_submit(
+    State(pool): State<PgPool>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return login_redirect("/systems/install");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/systems/install");
+    };
+    if !admin.company {
+        return denied("系统托管需要公司管理员权限。");
+    }
+    let home = match runner::home() {
+        Ok(home) => home,
+        Err(error) => return install_redirect(None, true, &error),
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let staging = home
+        .join("staging")
+        .join(format!("{}-{stamp}", std::process::id()));
+    if let Err(error) = tokio::fs::create_dir_all(&staging).await {
+        return install_redirect(None, true, &format!("建不了上传目录：{error}"));
+    }
+    let expected = csrf(token, SYSTEMS_FORM);
+    let outcome =
+        receive_and_install(&pool, &admin.member, &expected, &mut multipart, &staging).await;
+    let _ = tokio::fs::remove_dir_all(&staging).await;
+    match outcome {
+        Ok((key, message)) => install_redirect(Some(&key), false, &message),
+        Err(error) => install_redirect(None, true, &error),
+    }
+}
+
+/// 收下上传的系统包，解压校验后安装或升级并启动，返回系统 key 和给管理员看的结果话术。
+async fn receive_and_install(
+    pool: &PgPool,
+    member_id: &str,
+    expected_csrf: &str,
+    multipart: &mut Multipart,
+    staging: &std::path::Path,
+) -> Result<(String, String), String> {
+    let mut authorized = false;
+    let mut archive: Option<std::path::PathBuf> = None;
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|error| format!("读取上传内容失败：{error}"))?
+    {
+        match field.name().unwrap_or_default() {
+            "csrf" => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|error| format!("读取表单令牌失败：{error}"))?;
+                if value != expected_csrf {
+                    return Err("表单已过期，请刷新页面后重试".to_owned());
+                }
+                authorized = true;
+            }
+            "package" => {
+                if !authorized {
+                    return Err("表单已过期，请刷新页面后重试".to_owned());
+                }
+                let filename = field.file_name().unwrap_or("package.zip").to_owned();
+                if !allowed_archive(&filename) {
+                    return Err("只支持 .zip 或 .tar.gz 系统压缩包".to_owned());
+                }
+                let target = staging.join("package.archive");
+                let mut file = tokio::fs::File::create(&target)
+                    .await
+                    .map_err(|error| format!("保存上传文件失败：{error}"))?;
+                while let Some(chunk) = field
+                    .chunk()
+                    .await
+                    .map_err(|error| format!("上传中断：{error}"))?
+                {
+                    file.write_all(&chunk)
+                        .await
+                        .map_err(|error| format!("写入上传文件失败：{error}"))?;
+                }
+                file.flush()
+                    .await
+                    .map_err(|error| format!("写入上传文件失败：{error}"))?;
+                archive = Some(target);
+            }
+            _ => {}
+        }
+    }
+    if !authorized {
+        return Err("表单已过期，请刷新页面后重试".to_owned());
+    }
+    let Some(archive) = archive else {
+        return Err("没有收到系统压缩包，请选择一个 .zip 或 .tar.gz 文件".to_owned());
+    };
+    let extract_dir = staging.join("package");
+    tokio::fs::create_dir_all(&extract_dir)
+        .await
+        .map_err(|error| format!("建不了解压目录：{error}"))?;
+    let into = extract_dir.clone();
+    tokio::task::spawn_blocking(move || extract_archive(&archive, &into))
+        .await
+        .map_err(|error| format!("解压任务失败：{error}"))??;
+    let root = package_root(&extract_dir)?;
+    let root =
+        std::fs::canonicalize(&root).map_err(|error| format!("找不到解压后的系统包：{error}"))?;
+    let extract_canon =
+        std::fs::canonicalize(&extract_dir).map_err(|error| format!("找不到解压目录：{error}"))?;
+    if !root.starts_with(&extract_canon) {
+        return Err("压缩包的目录结构不合法".to_owned());
+    }
+    let manifest_path = root.join("oams-system.json");
+    let manifest_text = manifest_path.to_string_lossy().into_owned();
+    let manifest = systems::load(&manifest_text)?;
+    let pages = systems::load_pages(&manifest_text, &manifest)?;
+    let actor: Option<String> = sqlx::query_scalar(
+        "SELECT username FROM oams.workforce_members
+          WHERE member_id = $1::text::uuid AND employment_status = 'active'",
+    )
+    .bind(member_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("读取操作人失败：{error}"))?;
+    let Some(actor) = actor else {
+        return Err("当前账号不可用，不能安装系统".to_owned());
+    };
+    let key = manifest.system.key.clone();
+    if manifest.runtime.is_none() {
+        let report = systems::install(pool, &manifest, &pages, &actor, false)
+            .await
+            .map_err(|error| error.to_string())?;
+        return Ok((
+            key,
+            format!(
+                "系统 {} {} 已登记：新建部门 {}，新装部门 {}，新建页面草稿 {}（清单没有 runtime，未启动）",
+                report.system_key,
+                report.version,
+                list_or_none_text(&report.created_departments),
+                list_or_none_text(&report.installed_departments),
+                list_or_none_text(&report.created_pages),
+            ),
+        ));
+    }
+    let summary = runner::deploy_package(pool, &manifest, &pages, &root, &actor).await?;
+    Ok((
+        key,
+        format!(
+            "系统 {} {} 已部署并运行，端口 {}",
+            summary.system_key, summary.version, summary.port
+        ),
+    ))
+}
+
+fn list_or_none_text(items: &[String]) -> String {
+    if items.is_empty() {
+        "无".to_owned()
+    } else {
+        items.join("、")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_archives_are_accepted() {
+        assert!(allowed_archive("sampling.zip"));
+        assert!(allowed_archive("Sampling.TAR.GZ"));
+        assert!(allowed_archive("app.tgz"));
+        assert!(!allowed_archive("oams-system.json"));
+        assert!(!allowed_archive("notes.txt"));
+        assert!(!allowed_archive(""));
+    }
+
+    #[test]
+    fn package_root_accepts_flat_or_single_folder() {
+        let base = std::env::temp_dir().join(format!("oams-package-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let flat = base.join("flat");
+        std::fs::create_dir_all(&flat).unwrap();
+        std::fs::write(flat.join("oams-system.json"), "{}").unwrap();
+        assert_eq!(package_root(&flat).unwrap(), flat);
+
+        let nested = base.join("nested");
+        std::fs::create_dir_all(nested.join("sampling")).unwrap();
+        std::fs::write(nested.join("sampling/oams-system.json"), "{}").unwrap();
+        std::fs::write(nested.join(".DS_Store"), "").unwrap();
+        assert_eq!(package_root(&nested).unwrap(), nested.join("sampling"));
+
+        let missing = base.join("missing");
+        std::fs::create_dir_all(missing.join("a")).unwrap();
+        std::fs::create_dir_all(missing.join("b")).unwrap();
+        assert!(package_root(&missing).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn long_errors_are_clipped() {
+        assert_eq!(clip("短消息", 10), "短消息");
+        assert_eq!(clip("12345678901", 10), "1234567890…");
+    }
 
     #[test]
     fn backup_names_are_plain_files() {
