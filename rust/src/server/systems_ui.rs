@@ -14,9 +14,12 @@ use tokio::io::AsyncWriteExt;
 
 use super::admin::{admin, denied, login_redirect};
 use super::pages::{csrf, escape_text};
+use super::release;
 use super::runner;
 use super::session::{cookie, private};
 use super::systems;
+use super::systems::Manifest;
+use super::systems_stage;
 
 const SYSTEMS_FORM: &[u8] = b"oams:systems-page:v1";
 
@@ -612,58 +615,6 @@ action_handlers! {
     backup => "backup",
 }
 
-fn allowed_archive(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.ends_with(".zip") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz")
-}
-
-/// 解压目录里的系统包根：清单直接在顶层，或只套了一层文件夹（压缩文件夹的常见形态）。
-fn package_root(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    if dir.join("oams-system.json").is_file() {
-        return Ok(dir.to_path_buf());
-    }
-    let entries: Vec<std::fs::DirEntry> = std::fs::read_dir(dir)
-        .map_err(|error| format!("读不了解压目录：{error}"))?
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            !name.starts_with('.') && name != "__MACOSX"
-        })
-        .collect();
-    if entries.len() == 1 {
-        let only = entries[0].path();
-        if only.is_dir() && only.join("oams-system.json").is_file() {
-            return Ok(only);
-        }
-    }
-    Err("压缩包里找不到 oams-system.json：请把清单、页面描述和程序文件放在包顶层，或整体套一层文件夹"
-        .to_owned())
-}
-
-fn extract_archive(archive: &std::path::Path, into: &std::path::Path) -> Result<(), String> {
-    let output = std::process::Command::new("tar")
-        .arg("-xf")
-        .arg(archive)
-        .arg("-C")
-        .arg(into)
-        .output()
-        .map_err(|error| format!("无法调用解压程序：{error}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let detail = String::from_utf8_lossy(&output.stderr)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_owned();
-    Err(if detail.is_empty() {
-        "解压失败：不是有效的压缩包".to_owned()
-    } else {
-        format!("解压失败：{detail}")
-    })
-}
-
 fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
@@ -687,6 +638,146 @@ fn install_redirect(key: Option<&str>, is_error: bool, message: &str) -> Respons
     private(Redirect::to(&target))
 }
 
+fn staged_redirect(id: &str, is_error: bool, message: &str) -> Response {
+    let param = if is_error { "error" } else { "notice" };
+    let target = format!(
+        "/systems/install/staged/{id}?{param}={}",
+        encoded(&clip(message, 600))
+    );
+    private(Redirect::to(&target))
+}
+
+fn form_token_ok(body: &[u8], token: &str) -> bool {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(body).into_owned().collect();
+    let expected = csrf(token, SYSTEMS_FORM);
+    pairs
+        .iter()
+        .any(|(name, value)| name == "csrf" && value == &expected)
+}
+
+async fn actor_username(pool: &PgPool, member_id: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT username FROM oams.workforce_members
+          WHERE member_id = $1::text::uuid AND employment_status = 'active'",
+    )
+    .bind(member_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+fn list_or_none(items: &[String]) -> String {
+    if items.is_empty() {
+        "无".to_owned()
+    } else {
+        items.join("、")
+    }
+}
+
+fn optional_text(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        "<span class=\"meta\">未填写</span>".to_owned()
+    } else {
+        escape_text(value)
+    }
+}
+
+fn kv(rows: &mut String, label: &str, value: String) {
+    rows.push_str(&format!(
+        "<tr><th>{}</th><td>{value}</td></tr>",
+        escape_text(label)
+    ));
+}
+
+const INSTALL_STYLE: &str = "\
+<style>\
+.sys-steps{display:flex;gap:8px;list-style:none;padding:0;margin:0 0 18px;flex-wrap:wrap;font-size:13px;color:var(--muted)}\
+.sys-steps li{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:var(--r-pill);padding:6px 14px 6px 7px}\
+.sys-steps li b{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:var(--subtle);color:var(--muted);font-size:12px;font-weight:600}\
+.sys-steps li.active{color:var(--ink);border-color:var(--accent);font-weight:600}\
+.sys-steps li.active b{background:var(--accent);color:var(--on-accent)}\
+.sys-steps li.done{color:var(--done)}\
+.sys-steps li.done b{background:var(--success-soft);color:var(--done)}\
+.sys-drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;padding:46px 24px;border:2px dashed var(--line);border-radius:18px;background:var(--bg);cursor:pointer;transition:border-color .15s,background .15s;position:relative;margin:0}\
+.sys-drop:hover{border-color:var(--muted);background:var(--card)}\
+.sys-drop.over{border-color:var(--accent);background:var(--subtle)}\
+.sys-drop.has-file{border-style:solid;border-color:var(--done);background:var(--success-soft)}\
+.sys-file{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}\
+.sys-drop-icon{display:inline-flex;width:46px;height:46px;align-items:center;justify-content:center;border-radius:50%;background:var(--card);border:1px solid var(--line);color:var(--ink-2)}\
+.sys-drop-title{font-size:15px;font-weight:600;color:var(--ink)}\
+.sys-drop-link{text-decoration:underline;text-underline-offset:3px}\
+.sys-drop-hint{font-size:12px;color:var(--muted)}\
+.sys-picked{font-size:13px;font-weight:600;color:var(--done)}\
+.sys-picked.bad{color:var(--blocked)}\
+.sys-upload-foot{display:flex;align-items:center;gap:12px;margin-top:16px;flex-wrap:wrap}\
+.sys-upload-foot .meta{margin:0}\
+.sys-review{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:16px}\
+.sys-review .card{margin:0}\
+.sys-review .card h2{margin-top:0}\
+.sys-kv{width:100%;border-collapse:collapse;font-size:13px}\
+.sys-kv th{text-align:left;color:var(--muted);font-weight:500;white-space:nowrap;padding:6px 12px 6px 0;vertical-align:top;width:84px}\
+.sys-kv td{padding:6px 0;word-break:break-word}\
+.sys-kv td code{word-break:break-all}\
+.sys-confirm{display:flex;align-items:center;gap:12px;flex-wrap:wrap}\
+.sys-confirm form{margin:0}\
+.sys-confirm .meta{margin:0}\
+.sys-note{background:var(--subtle);border-radius:var(--r-small);padding:10px 12px;font-size:13px;margin:0 0 8px}\
+</style>";
+
+const UPLOAD_ICON: &str = "<svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 16V4\"/><path d=\"m7 9 5-5 5 5\"/><path d=\"M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3\"/></svg>";
+
+const INSTALL_SCRIPT: &str = r#"<script>
+(function(){
+  var drop=document.getElementById('sys-drop'),input=document.getElementById('sys-file'),picked=document.getElementById('sys-picked'),form=document.getElementById('sys-form'),status=document.getElementById('sys-status'),submit=document.getElementById('sys-submit');
+  if(!drop||!input||!form)return;
+  var allow=/\.(zip|tar\.gz|tgz)$/i;
+  var idle='上传后先暂存并校验，不会立即部署；核对信息后再点确认。';
+  function sizeText(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB';}
+  function show(){
+    var f=input.files&&input.files[0];
+    if(!f){picked.hidden=true;picked.classList.remove('bad');drop.classList.remove('has-file');status.textContent=idle;return;}
+    if(!allow.test(f.name)){picked.hidden=false;picked.classList.add('bad');picked.textContent=f.name+'：只支持 .zip、.tar.gz、.tgz';drop.classList.remove('has-file');input.value='';status.textContent=idle;return;}
+    picked.hidden=false;picked.classList.remove('bad');picked.textContent=f.name+' · '+sizeText(f.size);
+    drop.classList.add('has-file');status.textContent='点「上传并解析」后先暂存校验，不会立即部署。';
+  }
+  input.addEventListener('change',show);
+  ['dragenter','dragover'].forEach(function(t){drop.addEventListener(t,function(e){e.preventDefault();drop.classList.add('over');});});
+  ['dragleave','dragend'].forEach(function(t){drop.addEventListener(t,function(e){if(e.target===drop)drop.classList.remove('over');});});
+  drop.addEventListener('drop',function(e){e.preventDefault();drop.classList.remove('over');if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length){try{input.files=e.dataTransfer.files;}catch(err){}show();}});
+  form.addEventListener('submit',function(e){
+    var f=input.files&&input.files[0];
+    if(!f){e.preventDefault();return;}
+    if(!allow.test(f.name)){e.preventDefault();show();return;}
+    if(submit){submit.disabled=true;submit.textContent='正在上传并解析…';}
+    if(status){status.textContent='正在上传、解压并校验清单，请稍候，不要关闭页面。';}
+  });
+  window.addEventListener('pageshow',function(){if(submit){submit.disabled=false;submit.textContent='上传并解析';}show();});
+})();
+</script>"#;
+
+fn steps_html(step: u8) -> String {
+    let mut out = String::from("<ol class=\"sys-steps\">");
+    for (number, label) in [(1u8, "上传系统包"), (2, "解析校验"), (3, "部署上线")] {
+        let class = if number == step {
+            " class=\"active\""
+        } else if number < step {
+            " class=\"done\""
+        } else {
+            ""
+        };
+        let mark = if number < step {
+            "✓".to_owned()
+        } else {
+            number.to_string()
+        };
+        out.push_str(&format!("<li{class}><b>{mark}</b>{label}</li>"));
+    }
+    out.push_str("</ol>");
+    out
+}
+
 pub(super) async fn install_page(
     State(pool): State<PgPool>,
     Query(query): Query<Notice>,
@@ -702,18 +793,29 @@ pub(super) async fn install_page(
         return denied("系统托管需要公司管理员权限。");
     }
     let content = format!(
-        "<div class=\"pagehead\"><div><h1>安装或升级系统</h1>\
-         <p class=\"sub\">上传系统压缩包（.zip 或 .tar.gz），一次完成登记、建页面和启动。</p></div>\
-         <a class=\"btn-ghost\" href=\"/systems\">返回系统列表</a></div>{}\
-         <div class=\"card\"><h2>上传系统包</h2>\
-         <p>压缩包里要有 <code>oams-system.json</code>、清单列出的页面描述和程序文件，放在包顶层或整体套一层文件夹。</p>\
-         <p class=\"meta\">同一系统换一个更高的版本号再上传就是升级：端口和数据目录保留，旧版本留在版本列表里可回滚。首次安装会自动登记清单声明的部门，并把页面建成草稿。</p>\
-         <form method=\"post\" action=\"/systems/install\" enctype=\"multipart/form-data\">\
+        "{INSTALL_STYLE}\
+         <div class=\"pagehead\"><div><h1>安装或升级系统</h1>\
+         <p class=\"sub\">先上传系统包解析校验，核对清单无误后再部署上线。</p></div>\
+         <a class=\"btn-ghost\" href=\"/systems\">返回系统列表</a></div>{}{}\
+         <div class=\"card\">\
+         <form method=\"post\" action=\"/systems/install\" enctype=\"multipart/form-data\" id=\"sys-form\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
-         <p><label>系统压缩包 <input type=\"file\" name=\"package\" accept=\".zip,.tar.gz,.tgz\" required></label></p>\
-         <p><button type=\"submit\" class=\"btn\">上传并部署</button></p></form>\
-         <p class=\"meta\">上传后需要解压、校验并启动，可能要等几秒到二十几秒；提交后请不要重复点击。</p></div>",
+         <label class=\"sys-drop\" id=\"sys-drop\" for=\"sys-file\">\
+         <input class=\"sys-file\" type=\"file\" id=\"sys-file\" name=\"package\" accept=\".zip,.tar.gz,.tgz\" required>\
+         <span class=\"sys-drop-icon\" aria-hidden=\"true\">{UPLOAD_ICON}</span>\
+         <span class=\"sys-drop-title\">把系统压缩包拖到这里，或<span class=\"sys-drop-link\">点击选择文件</span></span>\
+         <span class=\"sys-drop-hint\">压缩包里要有 <code>oams-system.json</code>、页面描述和程序文件，放在包顶层或整体套一层文件夹</span>\
+         <span class=\"sys-drop-hint\">支持 .zip、.tar.gz、.tgz，单个文件不超过 256 MB</span>\
+         <span class=\"sys-picked\" id=\"sys-picked\" hidden></span>\
+         </label>\
+         <div class=\"sys-upload-foot\">\
+         <button type=\"submit\" class=\"btn\" id=\"sys-submit\">上传并解析</button>\
+         <span class=\"meta\" id=\"sys-status\">上传后先暂存并校验，不会立即部署；核对信息后再点确认。</span>\
+         </div></form></div>\
+         <p class=\"meta\">同一系统换一个更高的版本号再上传就是升级：端口和数据目录保留，旧版本留在版本列表里可回滚。首次安装会自动登记清单声明的部门，并把页面建成草稿。暂存包 24 小时未确认会自动清理。</p>\
+         {INSTALL_SCRIPT}",
         flash(&query),
+        steps_html(1),
         escape_text(&csrf(token, SYSTEMS_FORM)),
     );
     let caps = super::shell::caps(&pool, token).await;
@@ -742,40 +844,50 @@ pub(super) async fn install_submit(
     if !admin.company {
         return denied("系统托管需要公司管理员权限。");
     }
-    let home = match runner::home() {
-        Ok(home) => home,
+    let root = match systems_stage::staging_root() {
+        Ok(root) => root,
         Err(error) => return install_redirect(None, true, &error),
     };
+    if let Err(error) = tokio::fs::create_dir_all(&root).await {
+        return install_redirect(None, true, &format!("建不了暂存目录：{error}"));
+    }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
-    let staging = home
-        .join("staging")
-        .join(format!("{}-{stamp}", std::process::id()));
-    if let Err(error) = tokio::fs::create_dir_all(&staging).await {
-        return install_redirect(None, true, &format!("建不了上传目录：{error}"));
-    }
+    let incoming = root.join(format!(".incoming-{}-{stamp}", std::process::id()));
     let expected = csrf(token, SYSTEMS_FORM);
-    let outcome =
-        receive_and_install(&pool, &admin.member, &expected, &mut multipart, &staging).await;
-    let _ = tokio::fs::remove_dir_all(&staging).await;
+    let outcome = receive_upload(&expected, &mut multipart, &incoming).await;
     match outcome {
-        Ok((key, message)) => install_redirect(Some(&key), false, &message),
-        Err(error) => install_redirect(None, true, &error),
+        Ok((filename, size)) => {
+            let archive = incoming.clone();
+            let actor = admin.member.clone();
+            let staged = tokio::task::spawn_blocking(move || {
+                systems_stage::stage_upload(&archive, &filename, size, &actor)
+            })
+            .await;
+            let _ = tokio::fs::remove_file(&incoming).await;
+            match staged {
+                Ok(Ok(id)) => private(Redirect::to(&format!("/systems/install/staged/{id}"))),
+                Ok(Err(error)) => install_redirect(None, true, &error),
+                Err(error) => install_redirect(None, true, &format!("解析任务失败：{error}")),
+            }
+        }
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&incoming).await;
+            install_redirect(None, true, &error)
+        }
     }
 }
 
-/// 收下上传的系统包，解压校验后安装或升级并启动，返回系统 key 和给管理员看的结果话术。
-async fn receive_and_install(
-    pool: &PgPool,
-    member_id: &str,
+/// 收下上传表单：校验表单令牌后把压缩包写到临时文件，返回原始文件名和字节数。
+async fn receive_upload(
     expected_csrf: &str,
     multipart: &mut Multipart,
-    staging: &std::path::Path,
-) -> Result<(String, String), String> {
+    target: &std::path::Path,
+) -> Result<(String, u64), String> {
     let mut authorized = false;
-    let mut archive: Option<std::path::PathBuf> = None;
+    let mut saved: Option<(String, u64)> = None;
     while let Some(mut field) = multipart
         .next_field()
         .await
@@ -797,18 +909,19 @@ async fn receive_and_install(
                     return Err("表单已过期，请刷新页面后重试".to_owned());
                 }
                 let filename = field.file_name().unwrap_or("package.zip").to_owned();
-                if !allowed_archive(&filename) {
+                if !systems_stage::allowed_archive(&filename) {
                     return Err("只支持 .zip 或 .tar.gz 系统压缩包".to_owned());
                 }
-                let target = staging.join("package.archive");
-                let mut file = tokio::fs::File::create(&target)
+                let mut file = tokio::fs::File::create(target)
                     .await
                     .map_err(|error| format!("保存上传文件失败：{error}"))?;
+                let mut size: u64 = 0;
                 while let Some(chunk) = field
                     .chunk()
                     .await
                     .map_err(|error| format!("上传中断：{error}"))?
                 {
+                    size += chunk.len() as u64;
                     file.write_all(&chunk)
                         .await
                         .map_err(|error| format!("写入上传文件失败：{error}"))?;
@@ -816,7 +929,7 @@ async fn receive_and_install(
                 file.flush()
                     .await
                     .map_err(|error| format!("写入上传文件失败：{error}"))?;
-                archive = Some(target);
+                saved = Some((filename, size));
             }
             _ => {}
         }
@@ -824,72 +937,424 @@ async fn receive_and_install(
     if !authorized {
         return Err("表单已过期，请刷新页面后重试".to_owned());
     }
-    let Some(archive) = archive else {
-        return Err("没有收到系统压缩包，请选择一个 .zip 或 .tar.gz 文件".to_owned());
-    };
-    let extract_dir = staging.join("package");
-    tokio::fs::create_dir_all(&extract_dir)
-        .await
-        .map_err(|error| format!("建不了解压目录：{error}"))?;
-    let into = extract_dir.clone();
-    tokio::task::spawn_blocking(move || extract_archive(&archive, &into))
-        .await
-        .map_err(|error| format!("解压任务失败：{error}"))??;
-    let root = package_root(&extract_dir)?;
-    let root =
-        std::fs::canonicalize(&root).map_err(|error| format!("找不到解压后的系统包：{error}"))?;
-    let extract_canon =
-        std::fs::canonicalize(&extract_dir).map_err(|error| format!("找不到解压目录：{error}"))?;
-    if !root.starts_with(&extract_canon) {
-        return Err("压缩包的目录结构不合法".to_owned());
-    }
-    let manifest_path = root.join("oams-system.json");
-    let manifest_text = manifest_path.to_string_lossy().into_owned();
-    let manifest = systems::load(&manifest_text)?;
-    let pages = systems::load_pages(&manifest_text, &manifest)?;
-    let actor: Option<String> = sqlx::query_scalar(
-        "SELECT username FROM oams.workforce_members
-          WHERE member_id = $1::text::uuid AND employment_status = 'active'",
-    )
-    .bind(member_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("读取操作人失败：{error}"))?;
-    let Some(actor) = actor else {
-        return Err("当前账号不可用，不能安装系统".to_owned());
-    };
-    let key = manifest.system.key.clone();
-    if manifest.runtime.is_none() {
-        let report = systems::install(pool, &manifest, &pages, &actor, false)
-            .await
-            .map_err(|error| error.to_string())?;
-        return Ok((
-            key,
-            format!(
-                "系统 {} {} 已登记：新建部门 {}，新装部门 {}，新建页面草稿 {}（清单没有 runtime，未启动）",
-                report.system_key,
-                report.version,
-                list_or_none_text(&report.created_departments),
-                list_or_none_text(&report.installed_departments),
-                list_or_none_text(&report.created_pages),
-            ),
-        ));
-    }
-    let summary = runner::deploy_package(pool, &manifest, &pages, &root, &actor).await?;
-    Ok((
-        key,
-        format!(
-            "系统 {} {} 已部署并运行，端口 {}",
-            summary.system_key, summary.version, summary.port
-        ),
-    ))
+    saved.ok_or_else(|| "没有收到系统压缩包，请选择一个 .zip 或 .tar.gz 文件".to_owned())
 }
 
-fn list_or_none_text(items: &[String]) -> String {
-    if items.is_empty() {
-        "无".to_owned()
+struct Preview {
+    action_label: &'static str,
+    action_class: &'static str,
+    action_note: String,
+    current_port: Option<i32>,
+}
+
+async fn preview_action(pool: &PgPool, manifest: &Manifest) -> Result<Preview, String> {
+    let key = &manifest.system.key;
+    let version = &manifest.system.version;
+    let versions: Vec<String> = sqlx::query_scalar(
+        "SELECT v.version
+           FROM oams.system_versions v
+           JOIN oams.systems s USING (system_id)
+          WHERE s.system_key = $1
+          ORDER BY v.created_at",
+    )
+    .bind(key)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("读取系统版本失败：{error}"))?;
+    let current: Option<(String, String, i32)> = sqlx::query_as(
+        "SELECT v.version, d.status, d.port
+           FROM oams.system_deployments d
+           JOIN oams.systems s USING (system_id)
+           JOIN oams.system_versions v ON v.system_version_id = d.system_version_id
+          WHERE s.system_key = $1",
+    )
+    .bind(key)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("读取当前部署失败：{error}"))?;
+    let current_port = current.as_ref().map(|(_, _, port)| *port);
+    let has_runtime = manifest.runtime.is_some();
+    if !has_runtime && current.is_some() {
+        return Err(
+            "这个系统已有运行中的部署，但新版本的清单没有声明 runtime：网页上升级不允许去掉运行时，请保留 runtime 后重新上传。"
+                .to_owned(),
+        );
+    }
+    if versions.is_empty() {
+        return Ok(Preview {
+            action_label: "首次安装",
+            action_class: "success",
+            action_note: if has_runtime {
+                "这个系统还没有登记过：会新建系统、登记部门和页面草稿，然后启动。".to_owned()
+            } else {
+                "这个系统还没有登记过：会新建系统、登记部门和页面草稿（清单没有 runtime，不启动程序）。"
+                    .to_owned()
+            },
+            current_port: None,
+        });
+    }
+    if versions.iter().any(|known| known == version) {
+        return Ok(Preview {
+            action_label: if has_runtime {
+                "重新部署"
+            } else {
+                "重新登记"
+            },
+            action_class: "neutral",
+            action_note: if has_runtime {
+                format!(
+                    "版本 {version} 已经登记过且清单一致：确认后会重新部署这个版本，端口和数据目录保留。"
+                )
+            } else {
+                format!(
+                    "版本 {version} 已经登记过且清单一致：确认后会重新登记这个版本，不启动程序。"
+                )
+            },
+            current_port,
+        });
+    }
+    match &current {
+        Some((running_version, status, port)) => {
+            if release::newer(running_version, version) {
+                Ok(Preview {
+                    action_label: "降级",
+                    action_class: "warning",
+                    action_note: format!(
+                        "当前部署的是 {running_version}，这个包是更低的 {version}：确认后会从 {running_version} 降级到 {version}，端口 {port} 和数据目录保留，旧版本留在版本列表里。"
+                    ),
+                    current_port,
+                })
+            } else {
+                let state = if status == "running" {
+                    "正在运行，确认后会先停止它再启动新版本；"
+                } else {
+                    "当前未运行，确认后会直接启动新版本；"
+                };
+                Ok(Preview {
+                    action_label: "升级",
+                    action_class: "success",
+                    action_note: format!(
+                        "当前版本 {running_version} {state}端口 {port} 和数据目录保留，旧版本留在版本列表里可回滚。"
+                    ),
+                    current_port,
+                })
+            }
+        }
+        None => Ok(Preview {
+            action_label: "登记新版本",
+            action_class: "neutral",
+            action_note: if has_runtime {
+                format!(
+                    "已有版本 {}，版本 {version} 还没有部署过：确认后会登记并部署它。",
+                    versions.join("、")
+                )
+            } else {
+                format!(
+                    "已有版本 {}，版本 {version} 还未登记：确认后会登记它（清单没有 runtime，不启动程序）。",
+                    versions.join("、")
+                )
+            },
+            current_port,
+        }),
+    }
+}
+
+pub(super) async fn install_staged_page(
+    State(pool): State<PgPool>,
+    Path(staged): Path<String>,
+    Query(query): Query<Notice>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return login_redirect("/systems/install");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/systems/install");
+    };
+    if !admin.company {
+        return denied("系统托管需要公司管理员权限。");
+    }
+    let package = match systems_stage::load_staged(&staged) {
+        Ok(package) => package,
+        Err(error) => return install_redirect(None, true, &error),
+    };
+    let Some(actor) = actor_username(&pool, &admin.member).await else {
+        return install_redirect(None, true, "当前账号不可用，不能安装系统");
+    };
+    // 试运行安装事务并整体回滚：部门冲突、版本摘要不同、页面冲突都在这一步提前报出来。
+    let report =
+        match systems::install(&pool, &package.manifest, &package.pages, &actor, true).await {
+            Ok(report) => report,
+            Err(error) => return install_redirect(None, true, &error.to_string()),
+        };
+    let preview = match preview_action(&pool, &package.manifest).await {
+        Ok(preview) => preview,
+        Err(error) => return install_redirect(None, true, &error),
+    };
+    let manifest = &package.manifest;
+    let mut system_rows = String::new();
+    kv(&mut system_rows, "名称", escape_text(&manifest.system.name));
+    kv(
+        &mut system_rows,
+        "标识",
+        format!("<code>{}</code>", escape_text(&manifest.system.key)),
+    );
+    kv(
+        &mut system_rows,
+        "版本",
+        format!(
+            "{} <span class=\"pill {}\">{}</span>",
+            escape_text(&manifest.system.version),
+            preview.action_class,
+            escape_text(preview.action_label)
+        ),
+    );
+    kv(
+        &mut system_rows,
+        "厂商",
+        optional_text(&manifest.system.vendor),
+    );
+    kv(
+        &mut system_rows,
+        "说明",
+        optional_text(&manifest.system.description),
+    );
+
+    let mut plan_rows = String::new();
+    kv(
+        &mut plan_rows,
+        "归属部门",
+        escape_text(&manifest.owner_departments.join("、")),
+    );
+    kv(
+        &mut plan_rows,
+        "将新建部门",
+        escape_text(&list_or_none(&report.created_departments)),
+    );
+    kv(
+        &mut plan_rows,
+        "将安装到部门",
+        escape_text(&list_or_none(&report.installed_departments)),
+    );
+    kv(
+        &mut plan_rows,
+        "已经装过",
+        escape_text(&list_or_none(&report.already_installed)),
+    );
+    kv(
+        &mut plan_rows,
+        "新建页面草稿",
+        escape_text(&list_or_none(&report.created_pages)),
+    );
+    kv(
+        &mut plan_rows,
+        "已存在且一致",
+        escape_text(&list_or_none(&report.existing_pages)),
+    );
+    if !manifest.pages.is_empty() {
+        let pages_text = manifest
+            .pages
+            .iter()
+            .map(|page| {
+                format!(
+                    "{}（{}）",
+                    escape_text(&page.name),
+                    escape_text(&page.interface_id)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("、");
+        kv(&mut plan_rows, "清单页面", pages_text);
+    }
+    if !manifest.capabilities.is_empty() {
+        kv(
+            &mut plan_rows,
+            "能力",
+            escape_text(&manifest.capabilities.join("、")),
+        );
+    }
+
+    let runtime_html = if let Some(runtime) = &manifest.runtime {
+        let kind = match runtime.kind.as_str() {
+            "windows_service" => "Windows 服务（windows_service）",
+            "process" => "普通进程（process）",
+            "container" => "容器（container）",
+            other => other,
+        };
+        let mut command_text = escape_text(runtime.command.as_deref().unwrap_or(""));
+        for arg in &runtime.args {
+            command_text.push(' ');
+            command_text.push_str(&escape_text(arg));
+        }
+        let port_text = if let Some(port) = preview.current_port {
+            format!("{port}（保留现有端口）")
+        } else if let Some(port) = runtime.port.filter(|port| *port > 0) {
+            format!("{port}（清单指定）")
+        } else {
+            "自动分配（18100 到 18199 之间的空闲端口）".to_owned()
+        };
+        let env_text = if runtime.env.is_empty() {
+            "无".to_owned()
+        } else {
+            runtime.env.keys().cloned().collect::<Vec<_>>().join("、")
+        };
+        let mut limits = Vec::new();
+        if let Some(memory) = runtime.memory_mb {
+            limits.push(format!("内存 {memory} MB"));
+        }
+        if let Some(cpu) = runtime.cpu_percent {
+            limits.push(format!("CPU {cpu}%"));
+        }
+        let limits_text = if limits.is_empty() {
+            "未设置".to_owned()
+        } else {
+            format!(
+                "{}<span class=\"meta\">（仅 Windows 服务运行时生效）</span>",
+                escape_text(&limits.join("，"))
+            )
+        };
+        let mut rows = String::new();
+        kv(&mut rows, "运行时", escape_text(kind));
+        kv(
+            &mut rows,
+            "启动命令",
+            format!("<code>{command_text}</code>"),
+        );
+        kv(
+            &mut rows,
+            "健康检查",
+            runtime
+                .health_path
+                .as_deref()
+                .map(escape_text)
+                .unwrap_or_else(|| "无".to_owned()),
+        );
+        kv(&mut rows, "端口", escape_text(&port_text));
+        kv(&mut rows, "环境变量", escape_text(&env_text));
+        kv(&mut rows, "资源限额", limits_text);
+        format!("<table class=\"sys-kv\">{rows}</table>")
     } else {
-        items.join("、")
+        "<p class=\"sys-note\">清单没有声明 runtime：只登记系统和部门、创建页面草稿，不启动程序。</p>".to_owned()
+    };
+
+    let confirm_label = if manifest.runtime.is_some() {
+        "确认部署并启动"
+    } else {
+        "确认安装"
+    };
+    let form_token = escape_text(&csrf(token, SYSTEMS_FORM));
+    let content = format!(
+        "{INSTALL_STYLE}\
+         <div class=\"pagehead\"><div><h1>核对系统包</h1>\
+         <p class=\"sub\">{} · {} · 已暂存并通过校验</p></div>\
+         <a class=\"btn-ghost\" href=\"/systems/install\">重新选择</a></div>{}{}\
+         <div class=\"sys-review\">\
+         <section class=\"card\"><h2>系统</h2><table class=\"sys-kv\">{system_rows}</table></section>\
+         <section class=\"card\"><h2>将要做的事</h2><p class=\"sys-note\">{}</p><table class=\"sys-kv\">{plan_rows}</table></section>\
+         <section class=\"card\"><h2>运行时</h2>{runtime_html}</section>\
+         </div>\
+         <div class=\"card\"><div class=\"sys-confirm\">\
+         <form method=\"post\" action=\"/systems/install/staged/{}/deploy\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><button type=\"submit\" class=\"btn\">{confirm_label}</button></form>\
+         <form method=\"post\" action=\"/systems/install/staged/{}/discard\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><button type=\"submit\" class=\"btn btn-ghost\">取消</button></form>\
+         <span class=\"meta\">确认后才会写入数据库并启动；取消会删除暂存包。</span>\
+         </div></div>",
+        escape_text(&package.meta.filename),
+        human_size(package.meta.size),
+        flash(&query),
+        steps_html(2),
+        escape_text(&preview.action_note),
+        escape_text(&staged),
+        escape_text(&staged),
+    );
+    let caps = super::shell::caps(&pool, token).await;
+    private(Html(super::shell::page_at(
+        "/systems",
+        "核对系统包 · 系统托管",
+        &super::shell::rails("/systems"),
+        &tabs("/systems"),
+        &[("/systems".to_owned(), "全部系统".to_owned())],
+        &content,
+        &caps,
+    )))
+}
+
+pub(super) async fn install_deploy(
+    State(pool): State<PgPool>,
+    Path(staged): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return login_redirect("/systems/install");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/systems/install");
+    };
+    if !admin.company {
+        return denied("系统托管需要公司管理员权限。");
+    }
+    if !form_token_ok(&body, token) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    let package = match systems_stage::load_staged(&staged) {
+        Ok(package) => package,
+        Err(error) => return install_redirect(None, true, &error),
+    };
+    let Some(actor) = actor_username(&pool, &admin.member).await else {
+        return staged_redirect(&staged, true, "当前账号不可用，不能安装系统");
+    };
+    let manifest = &package.manifest;
+    let key = manifest.system.key.clone();
+    let outcome: Result<String, String> = if manifest.runtime.is_none() {
+        systems::install(&pool, manifest, &package.pages, &actor, false)
+            .await
+            .map(|report| {
+                format!(
+                    "系统 {} {} 已登记，部门和页面草稿已就绪（清单没有 runtime，未启动）",
+                    report.system_key, report.version
+                )
+            })
+            .map_err(|error| error.to_string())
+    } else {
+        runner::deploy_package(&pool, manifest, &package.pages, &package.root, &actor)
+            .await
+            .map(|summary| {
+                format!(
+                    "系统 {} {} 已部署并运行，端口 {}",
+                    summary.system_key, summary.version, summary.port
+                )
+            })
+    };
+    match outcome {
+        Ok(message) => {
+            let _ = systems_stage::discard(&staged);
+            install_redirect(Some(&key), false, &message)
+        }
+        Err(error) => staged_redirect(&staged, true, &error),
+    }
+}
+
+pub(super) async fn install_discard(
+    State(pool): State<PgPool>,
+    Path(staged): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(token) = cookie(&headers) else {
+        return login_redirect("/systems/install");
+    };
+    let Some(admin) = admin(&pool, token).await else {
+        return login_redirect("/systems/install");
+    };
+    if !admin.company {
+        return denied("系统托管需要公司管理员权限。");
+    }
+    if !form_token_ok(&body, token) {
+        return private(StatusCode::FORBIDDEN);
+    }
+    match systems_stage::discard(&staged) {
+        Ok(()) => install_redirect(None, false, "已取消，暂存包已删除"),
+        Err(error) => staged_redirect(&staged, true, &error),
     }
 }
 
@@ -898,41 +1363,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_archives_are_accepted() {
-        assert!(allowed_archive("sampling.zip"));
-        assert!(allowed_archive("Sampling.TAR.GZ"));
-        assert!(allowed_archive("app.tgz"));
-        assert!(!allowed_archive("oams-system.json"));
-        assert!(!allowed_archive("notes.txt"));
-        assert!(!allowed_archive(""));
-    }
-
-    #[test]
-    fn package_root_accepts_flat_or_single_folder() {
-        let base = std::env::temp_dir().join(format!("oams-package-root-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let flat = base.join("flat");
-        std::fs::create_dir_all(&flat).unwrap();
-        std::fs::write(flat.join("oams-system.json"), "{}").unwrap();
-        assert_eq!(package_root(&flat).unwrap(), flat);
-
-        let nested = base.join("nested");
-        std::fs::create_dir_all(nested.join("sampling")).unwrap();
-        std::fs::write(nested.join("sampling/oams-system.json"), "{}").unwrap();
-        std::fs::write(nested.join(".DS_Store"), "").unwrap();
-        assert_eq!(package_root(&nested).unwrap(), nested.join("sampling"));
-
-        let missing = base.join("missing");
-        std::fs::create_dir_all(missing.join("a")).unwrap();
-        std::fs::create_dir_all(missing.join("b")).unwrap();
-        assert!(package_root(&missing).is_err());
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
     fn long_errors_are_clipped() {
         assert_eq!(clip("短消息", 10), "短消息");
         assert_eq!(clip("12345678901", 10), "1234567890…");
+    }
+
+    #[test]
+    fn steps_mark_current_and_finished() {
+        let first = steps_html(1);
+        assert!(first.contains("class=\"active\"><b>1</b>上传系统包"));
+        assert!(!first.contains("done"));
+        let second = steps_html(2);
+        assert!(second.contains("class=\"done\"><b>✓</b>"));
+        assert!(second.contains("class=\"active\"><b>2</b>解析校验"));
+    }
+
+    #[test]
+    fn form_tokens_are_checked() {
+        let token = "secret-session-token";
+        let good = csrf(token, SYSTEMS_FORM);
+        let body = format!("csrf={good}&other=1");
+        assert!(form_token_ok(body.as_bytes(), token));
+        assert!(!form_token_ok(b"csrf=wrong&other=1", token));
+        assert!(!form_token_ok(b"other=1", token));
+        assert!(!form_token_ok(body.as_bytes(), "another-session"));
     }
 
     #[test]

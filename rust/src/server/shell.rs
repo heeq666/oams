@@ -1159,6 +1159,7 @@ mod tests {
             "/apps",
             "/systems",
             "/systems/install",
+            "/systems/install/staged/0123456789abcdef0123456789abcdef",
             "/systems/demo",
             "/settings/announcements",
             "/settings/external",

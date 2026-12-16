@@ -71,6 +71,8 @@ mod shell;
 mod supervise;
 #[path = "../server/systems.rs"]
 mod systems;
+#[path = "../server/systems_stage.rs"]
+mod systems_stage;
 #[path = "../server/systems_ui.rs"]
 mod systems_ui;
 #[path = "../server/updates.rs"]
@@ -792,6 +794,18 @@ fn router(pool: PgPool) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(
                     systems_ui::INSTALL_MAX_BYTES,
                 )),
+        )
+        .route(
+            "/systems/install/staged/{staged}",
+            get(systems_ui::install_staged_page),
+        )
+        .route(
+            "/systems/install/staged/{staged}/deploy",
+            axum::routing::post(systems_ui::install_deploy),
+        )
+        .route(
+            "/systems/install/staged/{staged}/discard",
+            axum::routing::post(systems_ui::install_discard),
         )
         .route("/systems/{key}", get(systems_ui::detail))
         .route(
