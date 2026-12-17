@@ -1002,7 +1002,7 @@ pub(super) async fn apps_page(
             (None, false) => String::new(),
         }
     };
-    let heading = super::shell::back_title("连接 AI", "/settings", "返回设置");
+    let heading = "<h1>连接 AI</h1>";
     private(Html(super::shell::upgrade_caps(
         &format!(
             "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>OAMS</title><main>\

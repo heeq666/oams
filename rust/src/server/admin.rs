@@ -1157,7 +1157,7 @@ pub(super) async fn grants_list(State(pool): State<PgPool>, headers: HeaderMap) 
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
-    let heading = super::shell::back_title("权限", "/settings", "返回设置");
+    let heading = "<h1>权限</h1>";
     let mut content = format!(
         "{heading}<p class=\"sub\">这里只做授权：谁能管理哪些部门。成员目录与邀请在「成员与邀请」，岗位在「组织架构」。收回后立刻生效。</p>",
     );
@@ -1355,7 +1355,7 @@ pub(super) async fn audit_list(State(pool): State<PgPool>, headers: HeaderMap) -
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
-    let heading = super::shell::back_title("审计", "/settings", "返回设置");
+    let heading = "<h1>审计</h1>";
     let mut content = format!(
         "{heading}<p class=\"sub\">最近 200 条操作；事件名已换成中文。</p><table class=\"wh-table\"><thead><tr><th>时间</th><th>操作人</th><th>做了什么</th><th>说明</th></tr></thead><tbody>",
     );
@@ -2053,7 +2053,7 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
             escape_text(id)
         ));
     }
-    let heading = super::shell::back_title("组织", "/settings", "返回设置");
+    let heading = "<h1>组织</h1>";
     let content = format!(
         "{heading}<p class=\"sub\">新建部门后，再到「成员」「岗位」里安排人。</p><form method=\"post\" action=\"/setup/org-units\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建部门</h2><label>部门编号<input name=\"org_code\" maxlength=\"40\" required></label><label>名称<input name=\"name\" maxlength=\"80\" required></label><label>上级<select name=\"parent_org_unit_id\"><option value=\"\">（无）</option>{options}</select></label><label>类型<select name=\"unit_type\"><option value=\"department\">部门</option><option value=\"team\">小组</option></select></label><button type=\"submit\">新建</button></form><table class=\"wh-table\"><thead><tr><th>编号</th><th>名称</th><th>类型</th><th>图标</th></tr></thead><tbody>{rows}</tbody></table>",
         csrf(token, ORG_FORM)

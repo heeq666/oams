@@ -111,7 +111,7 @@
 | 名称 | 悬停提示与读屏名称写明去处，如「返回系统列表」「返回部门」「回到成员」，放在 `title` 与 `aria-label` |
 | 颜色与反馈 | 描边与图标 `--ink`（黑），底色透明；悬停叠一层很淡的灰（`rgba(23, 23, 23, .06)`）；键盘聚焦 2px `--accent` 外框、偏移 2px；系统开启减少动态时无过渡 |
 | 标记 | 统一用 `shell::back_title(title_html, href, label)` 输出 `<h1 class="has-back"><a class="page-back" …>…</a><span class="page-title-text">标题</span></h1>`；样式在 `rust/static/oams-shell.css` 的 `h1.has-back` / `.page-back`。新页面有返回时必须调用它，不手写按钮、链接或 `←` 字符 |
-| 覆盖范围 | 顶级落点只有四个顶栏栏目首页 `/progress`、`/board`、`/reviews`、`/settings`（跳到 `/admin/members`），以及部门发布页 `/departments/{org}/{page}`；其余所有页面（设置侧栏各二级页、三级页签、详情页、表单页、结果页、提示页）标题一律用 `back_title`：二级页回到所属栏目或设置落点，三级页签和下一层回到父列表或父页 |
+| 覆盖范围 | 不设返回按钮的落点：四个顶栏栏目首页 `/progress`、`/board`、`/reviews`、`/settings`（跳到 `/admin/members`）；设置侧栏里的并列二级落点（成员、组织、权限、登录与身份、审计、连接 AI、系统托管、公告管理、外部数据源，直接靠侧栏切换，返回按钮会跳到同级页面）；部门发布页 `/departments/{org}/{page}`。其余页面（三级页签、详情页、表单页、结果页、提示页，以及不在侧栏里的 `/system/update`）标题一律用 `back_title` 指回父列表或父页 |
 | 例外 | 协作室窄屏对话头内部的「返回会话列表」是面板内图标按钮，不占页面标题，沿用原样 |
 
 ## 5. 两份实现的对照清单

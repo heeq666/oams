@@ -270,7 +270,7 @@ async fn list(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
         Ok(rows) => rows,
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
-    let heading = super::shell::back_title("登录与身份", "/settings", "返回设置");
+    let heading = "<h1>登录与身份</h1>";
     let mut content = format!(
         "<div class=\"wh-page-head\"><div>{heading}<p class=\"sub\">接入公司统一登录（OIDC 或 SAML 2.0），并可用 SCIM 2.0 同步成员。不配置时继续使用账号密码登录；成员与权限始终在本地管理。</p></div><div class=\"wh-page-actions\"><a class=\"page-link\" href=\"/settings/identity/new\">＋ 新建身份提供商</a></div></div>",
     );
