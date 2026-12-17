@@ -28,6 +28,11 @@ impl Caps {
         self.company || self.members || self.org || self.grants || self.identity || self.audit
     }
 
+    /// 是否至少有一项可见权限；用来区分「还没有被授权」和「有权限但暂时没有页面」。
+    pub fn has_access(&self) -> bool {
+        self.reports || self.review || self.work_items || self.admin()
+    }
+
     fn allows(&self, label: &str) -> bool {
         match label {
             "公司总览" => self.work_items,
@@ -1185,6 +1190,23 @@ mod tests {
     }
 
     #[test]
+    fn caps_without_any_grant_reports_no_access() {
+        // 没有岗位也没有直接授权的成员：全部能力为空，部门页面应给出「等待安排」的说明。
+        let caps = Caps::default();
+        assert!(!caps.has_access());
+        let caps = Caps {
+            reports: true,
+            ..Caps::default()
+        };
+        assert!(caps.has_access());
+        let caps = Caps {
+            company: true,
+            ..Caps::default()
+        };
+        assert!(caps.has_access());
+    }
+
+    #[test]
     fn back_title_puts_round_arrow_link_before_title_text() {
         let html = super::back_title("系统托管", "/systems", "返回系统列表");
         assert!(
@@ -1212,6 +1234,7 @@ mod tests {
         for path in [
             "/settings",
             "/admin/members",
+            "/admin/invitations",
             "/admin/grants",
             "/settings/identity",
             "/admin/audit",

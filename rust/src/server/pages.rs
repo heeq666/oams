@@ -143,11 +143,17 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
         return private(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let heading = super::shell::back_title("部门页面", "/", "返回首页");
-    let mut content =
-        format!("{heading}<p class=\"sub\">选择部门里的页面开始填报、查看或新建。</p>",);
-    if rows.is_empty() {
-        content.push_str("<p class=\"sub\">暂无可访问的发布页。</p>");
+    let caps = super::shell::caps(&pool, token).await;
+    let mut content = heading;
+    if rows.is_empty() && !caps.has_access() {
+        // 通过邀请加入但还没安排岗位、也没被直接授权的成员，先看到该做什么，而不是一句空列表。
+        content.push_str("<section class=\"card\"><h2>账号已加入</h2><p class=\"sub\">管理员还没有为你安排岗位或授予权限，所以暂时没有可访问的页面。请联系管理员在「成员」里安排岗位，或在「权限」里直接授权。</p></section>");
+    } else if rows.is_empty() {
+        content.push_str(
+            "<section class=\"card\"><p class=\"sub\">暂无可访问的发布页。</p></section>",
+        );
     } else {
+        content.push_str("<p class=\"sub\">选择部门里的页面开始填报、查看或新建。</p>");
         // 先按部门分组，再画成卡片：同一个部门下面的页面排在一起。
         let mut order: Vec<(String, String)> = Vec::new();
         let mut groups: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
@@ -189,7 +195,6 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
         }
         content.push_str("</div>");
     }
-    let caps = super::shell::caps(&pool, token).await;
     let rails = super::shell::main_rails(&pool, token, "/departments").await;
     private(Html(super::shell::page_caps(
         "部门页面",

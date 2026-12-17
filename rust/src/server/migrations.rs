@@ -78,6 +78,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0017_embed_tokens",
         include_str!("../../migrations/0017_embed_tokens.sql"),
     ),
+    (
+        "0018_invitation_optional_position",
+        include_str!("../../migrations/0018_invitation_optional_position.sql"),
+    ),
 ];
 
 /// 多实例同时启动时只让一个跑迁移，另一个等它做完再读记录表。

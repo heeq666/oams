@@ -1600,11 +1600,11 @@ pub(super) async fn invitations_page(State(pool): State<PgPool>, headers: Header
     .await
     .unwrap_or_default();
     let invitations: Vec<(String, String, String, String, String)> = sqlx::query_as(
-        "SELECT i.invitation_id::text, p.title, o.name, COALESCE(i.note, ''),
+        "SELECT i.invitation_id::text, COALESCE(p.title, ''), COALESCE(o.name, ''), COALESCE(i.note, ''),
                 to_char(i.expires_at AT TIME ZONE 'Asia/Shanghai', 'MM-DD HH24:MI')
            FROM oams.member_invitations i
-           JOIN oams.positions p USING (position_id)
-           JOIN oams.org_units o ON o.org_unit_id = p.org_unit_id
+           LEFT JOIN oams.positions p ON p.position_id = i.position_id
+           LEFT JOIN oams.org_units o ON o.org_unit_id = p.org_unit_id
           WHERE i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()
           ORDER BY i.created_at DESC",
     )
@@ -1613,22 +1613,30 @@ pub(super) async fn invitations_page(State(pool): State<PgPool>, headers: Header
     .unwrap_or_default();
     let heading = super::shell::back_title("邀请", "/admin/members", "返回成员");
     let mut content = heading;
+    // 邀请只负责把人加进来；岗位是可选项：选了就按岗位落座，不选就先成为没有岗位的成员。
     let mut positions = String::new();
-    for (id, code, title) in &vacancies {
-        positions.push_str(&format!(
-            "<option value=\"{}\">{code} · {}</option>",
-            escape_text(id),
-            escape_text(title)
-        ));
-    }
     if vacancies.is_empty() {
-        content.push_str("<section class=\"card\"><h2>邀请成员</h2><p class=\"sub\">现在没有空缺岗位。岗位是一个座位：先到「组织架构 → 岗位」新建一个岗位，再回来邀请。</p></section>");
+        positions.push_str("<option value=\"\">不指定岗位（先加入成员目录）</option>");
     } else {
-        content.push_str(&format!(
-            "<form method=\"post\" action=\"/admin/invitations\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>邀请成员</h2><p class=\"sub\">生成一次性邀请链接，受邀人自己填账号、姓名和密码加入；部门和权限跟着岗位走。链接和邀请码只显示一次。</p><label>岗位<select name=\"position_id\">{positions}</select></label><label>有效期<select name=\"days\"><option value=\"1\">1 天</option><option value=\"7\" selected>7 天</option><option value=\"30\">30 天</option></select></label><label>备注<input name=\"note\" maxlength=\"120\" placeholder=\"例如：财务部新同事\"></label><button type=\"submit\">生成邀请</button></form>",
-            csrf(token, MEMBER_FORM)
-        ));
+        positions.push_str("<optgroup label=\"空缺岗位（可选）\">");
+        for (id, code, title) in &vacancies {
+            positions.push_str(&format!(
+                "<option value=\"{}\">{code} · {}</option>",
+                escape_text(id),
+                escape_text(title)
+            ));
+        }
+        positions.push_str("</optgroup>");
     }
+    let vacancy_note = if vacancies.is_empty() {
+        "当前没有空缺岗位，可以直接不指定岗位邀请。"
+    } else {
+        ""
+    };
+    content.push_str(&format!(
+        "<form method=\"post\" action=\"/admin/invitations\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>邀请成员</h2><p class=\"sub\">生成一次性邀请链接，受邀人自己填账号、姓名和密码加入。指定岗位时，部门和权限跟着岗位走；不指定时，对方先加入成员目录，之后再在「成员」里安排岗位，或在「权限」里直接授权。{vacancy_note}链接和邀请码只显示一次。</p><label>岗位（可选）<select name=\"position_id\"><option value=\"\">不指定岗位（先加入成员目录）</option>{positions}</select></label><label>有效期<select name=\"days\"><option value=\"1\">1 天</option><option value=\"7\" selected>7 天</option><option value=\"30\">30 天</option></select></label><label>备注<input name=\"note\" maxlength=\"120\" placeholder=\"例如：财务部新同事\"></label><button type=\"submit\">生成邀请</button></form>",
+        csrf(token, MEMBER_FORM)
+    ));
     if invitations.is_empty() {
         content.push_str("<section class=\"card\"><h2>有效邀请</h2><p class=\"sub\">现在没有待使用的邀请。</p></section>");
     } else {
@@ -1636,8 +1644,8 @@ pub(super) async fn invitations_page(State(pool): State<PgPool>, headers: Header
         for (id, title, org, note, expires) in &invitations {
             content.push_str(&format!(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><form method=\"post\" action=\"/admin/invitations/{}/revoke\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">撤销</button></form></td></tr>",
-                escape_text(title),
-                escape_text(org),
+                escape_text(if title.is_empty() { "未指定（加入后安排）" } else { title }),
+                escape_text(if org.is_empty() { "—" } else { org }),
                 escape_text(if note.is_empty() { "—" } else { note }),
                 escape_text(expires),
                 escape_text(id),
@@ -1866,42 +1874,46 @@ pub(super) async fn invitations_create(
         return private(StatusCode::FORBIDDEN);
     }
     let position = form_value(&pairs, "position_id");
-    if !super::pages::canonical_uuid(position) {
+    let has_position = !position.is_empty();
+    if has_position && !super::pages::canonical_uuid(&position) {
         return private(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let days: i64 = form_value(&pairs, "days").parse().unwrap_or(7);
     let days = days.clamp(1, 30);
-    let vacant: Option<bool> = sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM oams.positions p
-             WHERE p.position_id = $1::text::uuid AND p.status = 'active'
-               AND NOT EXISTS (
-                 SELECT 1 FROM oams.position_assignments a
-                  WHERE a.position_id = p.position_id AND a.assignment_type = 'primary'
-                    AND a.status IN ('active', 'scheduled')
-                    AND a.starts_at <= now() AND (a.ends_at IS NULL OR now() < a.ends_at)))",
-    )
-    .bind(form_value(&pairs, "position_id"))
-    .fetch_optional(&pool)
-    .await
-    .ok()
-    .flatten();
-    if vacant != Some(true) {
-        let caps = super::shell::caps(&pool, token).await;
-        let heading = super::shell::back_title("没有生成邀请", "/admin/invitations", "回到邀请");
-        return private((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Html(super::shell::page_caps(
-                "邀请成员",
-                &super::shell::rails("/admin/members"),
-                &super::shell::member_tabs("/admin/members"),
-                &[],
-                &format!(
-                    "{heading}<section class=\"card\"><p>这个岗位已经有在职的人，或者不存在。请先在「岗位」页新建一个空缺岗位。</p></section>"
-                ),
-                &caps,
-            )),
-        ));
+    if has_position {
+        let vacant: Option<bool> = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM oams.positions p
+                 WHERE p.position_id = $1::text::uuid AND p.status = 'active'
+                   AND NOT EXISTS (
+                     SELECT 1 FROM oams.position_assignments a
+                      WHERE a.position_id = p.position_id AND a.assignment_type = 'primary'
+                        AND a.status IN ('active', 'scheduled')
+                        AND a.starts_at <= now() AND (a.ends_at IS NULL OR now() < a.ends_at)))",
+        )
+        .bind(&position)
+        .fetch_optional(&pool)
+        .await
+        .ok()
+        .flatten();
+        if vacant != Some(true) {
+            let caps = super::shell::caps(&pool, token).await;
+            let heading =
+                super::shell::back_title("没有生成邀请", "/admin/invitations", "回到邀请");
+            return private((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Html(super::shell::page_caps(
+                    "邀请成员",
+                    &super::shell::rails("/admin/members"),
+                    &super::shell::member_tabs("/admin/members"),
+                    &[],
+                    &format!(
+                        "{heading}<section class=\"card\"><p>这个岗位已经有在职的人，或者不存在。请换一个空缺岗位，或返回邀请页选择不指定岗位。</p></section>"
+                    ),
+                    &caps,
+                )),
+            ));
+        }
     }
     use rand::RngCore;
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
@@ -1914,7 +1926,7 @@ pub(super) async fn invitations_create(
     let digest = super::session::digest(&code);
     let created: Option<String> = sqlx::query_scalar(
         "INSERT INTO oams.member_invitations (code_digest, position_id, note, expires_at, created_by)
-         VALUES ($1, $2::text::uuid, NULLIF($3, ''), now() + ($4 || ' days')::interval, $5::text::uuid)
+         VALUES ($1, NULLIF($2, '')::text::uuid, NULLIF($3, ''), now() + ($4 || ' days')::interval, $5::text::uuid)
          RETURNING invitation_id::text",
     )
     .bind(&digest)
@@ -1943,13 +1955,18 @@ pub(super) async fn invitations_create(
     // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
     let caps = super::shell::caps(&pool, token).await;
     let heading = super::shell::back_title("已生成邀请", "/admin/invitations", "回到邀请");
+    let seat_hint = if has_position {
+        ""
+    } else {
+        "未指定岗位：对方加入后可在「成员」里安排岗位，或在「权限」里直接授权。"
+    };
     private(Html(super::shell::page_caps(
         "邀请成员",
         &super::shell::rails("/admin/members"),
         &super::shell::member_tabs("/admin/members"),
         &[],
         &format!(
-            "{heading}<p class=\"sub\">把链接或邀请码发给对方，只能使用一次；{days} 天后过期。这串内容只显示这一次。</p><p><a href=\"{link}\">打开邀请链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{link}</textarea><p class=\"sub\">邀请码：<strong>{code}</strong></p>",
+            "{heading}<p class=\"sub\">把链接或邀请码发给对方，只能使用一次；{days} 天后过期。这串内容只显示这一次。{seat_hint}</p><p><a href=\"{link}\">打开邀请链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{link}</textarea><p class=\"sub\">邀请码：<strong>{code}</strong></p>",
             link = escape_text(&link),
             code = escape_text(&code)
         ),
