@@ -884,8 +884,16 @@ fn router(pool: PgPool) -> Router {
             axum::routing::post(page_access::save_company_review),
         )
         .route(
+            "/reviews/settings/department-defaults",
+            axum::routing::post(page_access::save_department_defaults),
+        )
+        .route(
             "/reviews/settings/{org}/{slug}/access",
             get(page_access::dialog).post(page_access::save),
+        )
+        .route(
+            "/reviews/settings/{org}/{slug}/access/reset",
+            axum::routing::post(page_access::reset_department_access),
         )
         .route("/reviews/{page}/preview", get(reviews::preview))
         .route("/reviews/{page}/thumb", get(reviews::thumb))

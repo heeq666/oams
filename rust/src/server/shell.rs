@@ -258,10 +258,17 @@ pub async fn main_rails(pool: &PgPool, token: &str, current: &str) -> Vec<(Strin
         "{HUMAN_MEMBER}{GRANT_CONTEXT}
          SELECT COALESCE(jsonb_agg(jsonb_build_array(
              o.org_unit_id::text, o.name, COALESCE(o.icon_key, 'files')) ORDER BY o.name), '[]')::text
-         FROM oams.org_units o CROSS JOIN member
-         WHERE o.status = 'active' AND EXISTS (SELECT 1 FROM report_writer)
-           AND (EXISTS (SELECT 1 FROM company_admin)
-                OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope))"
+         FROM oams.org_units o CROSS JOIN member m
+         WHERE o.status = 'active' AND (
+           (EXISTS (SELECT 1 FROM report_writer)
+            AND (EXISTS (SELECT 1 FROM company_admin)
+                 OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope)))
+           OR EXISTS (
+             SELECT 1 FROM oams.interfaces i
+             CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
+             WHERE i.org_unit_id = o.org_unit_id AND i.status = 'active' AND pa.can_read
+           )
+         )"
     );
     let departments = sqlx::query_scalar::<_, String>(&sql)
         .bind(digest(token))
@@ -291,13 +298,22 @@ pub async fn main_rails(pool: &PgPool, token: &str, current: &str) -> Vec<(Strin
 pub async fn first_department(pool: &PgPool, token: &str) -> Option<String> {
     let sql = format!(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}
-         SELECT o.org_unit_id::text FROM oams.org_units o CROSS JOIN member
-         WHERE o.status = 'active' AND EXISTS (SELECT 1 FROM report_writer)
-           AND (EXISTS (SELECT 1 FROM company_admin)
-                OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope))
-         ORDER BY EXISTS (SELECT 1 FROM oams.interfaces i
-                          WHERE i.org_unit_id = o.org_unit_id AND i.status = 'active') DESC,
-                  o.name
+         SELECT o.org_unit_id::text FROM oams.org_units o CROSS JOIN member m
+         WHERE o.status = 'active' AND (
+           EXISTS (
+             SELECT 1 FROM oams.interfaces i
+             CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
+             WHERE i.org_unit_id = o.org_unit_id AND i.status = 'active' AND pa.can_read
+           )
+           OR (EXISTS (SELECT 1 FROM report_writer)
+               AND (EXISTS (SELECT 1 FROM company_admin)
+                    OR o.org_unit_id IN (SELECT org_unit_id FROM department_scope)))
+         )
+         ORDER BY EXISTS (
+           SELECT 1 FROM oams.interfaces i
+           CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
+           WHERE i.org_unit_id = o.org_unit_id AND i.status = 'active' AND pa.can_read
+         ) DESC, o.name
          LIMIT 1"
     );
     sqlx::query_scalar::<_, String>(&sql)
@@ -315,10 +331,15 @@ pub async fn first_department_path(pool: &PgPool, token: &str, org: &str) -> Opt
          SELECT i.interface_id::text, i.status,
                 (i.status = 'active' OR i.created_by IS NULL OR i.created_by = m.member_id) AS mine
          FROM oams.interfaces i CROSS JOIN member m
-         WHERE i.org_unit_id = $2::text::uuid AND i.status IN ('active', 'draft', 'pending')
-           AND EXISTS (SELECT 1 FROM report_writer)
-           AND (EXISTS (SELECT 1 FROM company_admin)
-                OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))
+         CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
+         WHERE i.org_unit_id = $2::text::uuid AND (
+           (i.status = 'active' AND pa.can_read)
+           OR (i.status IN ('draft', 'pending')
+               AND (i.created_by IS NULL OR i.created_by = m.member_id)
+               AND EXISTS (SELECT 1 FROM report_writer)
+               AND (EXISTS (SELECT 1 FROM company_admin)
+                    OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))
+         )
          ORDER BY (i.status = 'active') DESC, i.name
          LIMIT 1"
     );
@@ -374,9 +395,11 @@ fn topbar(current: &str, caps: &Caps) -> String {
     let home = home_path(caps);
     let mut links = String::new();
     for (href, label, prefix) in NAV_SECTIONS.iter() {
-        // 主页与汇报中心都读工作项：没有工作项查看权的人进去只会看到空页面。
+        // 主页与汇报中心都读工作项；普通成员没有工作项权限时，主页落到部门页面。
+        let has_session = !caps.display_name.is_empty();
         let visible = match *href {
-            "/progress" | "/board" => caps.work_items,
+            "/progress" => caps.work_items || has_session,
+            "/board" => caps.work_items,
             "/reviews" => caps.review,
             "/settings" => caps.admin(),
             _ => true,
@@ -384,6 +407,11 @@ fn topbar(current: &str, caps: &Caps) -> String {
         if !visible {
             continue;
         }
+        let target = if *href == "/progress" && !caps.work_items {
+            "/departments"
+        } else {
+            *href
+        };
         let on = if *prefix == "/settings" {
             current.starts_with("/settings")
                 || current.starts_with("/admin")
@@ -405,7 +433,7 @@ fn topbar(current: &str, caps: &Caps) -> String {
         } else {
             ""
         };
-        links.push_str(&format!("<a href=\"{href}\"{class}>{icon}{label}</a>"));
+        links.push_str(&format!("<a href=\"{target}\"{class}>{icon}{label}</a>"));
     }
     let role = escape_text(&caps.position_title);
     let initial = caps
@@ -1191,6 +1219,27 @@ mod tests {
         assert_eq!(home_path(&caps), "/reviews");
         caps.work_items = true;
         assert_eq!(home_path(&caps), "/progress");
+    }
+
+    #[test]
+    fn regular_member_topbar_shows_home_to_department_pages() {
+        let caps = Caps {
+            display_name: "员工".to_owned(),
+            ..Caps::default()
+        };
+        let html = super::topbar("/departments", &caps);
+        assert!(html.contains("href=\"/departments\" class=\"on\""));
+        assert!(html.contains("主页</a>"));
+        assert!(!html.contains("href=\"/reviews\""));
+        assert!(!html.contains("href=\"/settings\""));
+        let admin = Caps {
+            company: true,
+            work_items: true,
+            display_name: "管理员".to_owned(),
+            ..Caps::default()
+        };
+        let html = super::topbar("/progress", &admin);
+        assert!(html.contains("href=\"/progress\" class=\"on\""));
     }
 
     #[test]

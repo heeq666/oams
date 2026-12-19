@@ -86,6 +86,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0019_directory_sync",
         include_str!("../../migrations/0019_directory_sync.sql"),
     ),
+    (
+        "0020_department_page_access",
+        include_str!("../../migrations/0020_department_page_access.sql"),
+    ),
 ];
 
 /// 多实例同时启动时只让一个跑迁移，另一个等它做完再读记录表。

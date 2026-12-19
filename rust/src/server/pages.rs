@@ -64,23 +64,13 @@ pub(super) const GRANT_CONTEXT: &str = "
 )";
 
 const PAGE_COLUMNS: &str =
-    "i.name, i.descriptor::text, m.member_id::text, rights.can_write, i.interface_id::text";
+    "i.name, i.descriptor::text, m.member_id::text, pa.can_write, i.interface_id::text";
 const PUBLISHED_SCOPE: &str = "
 FROM oams.interfaces i JOIN oams.org_units o ON o.org_unit_id = i.org_unit_id
 CROSS JOIN member m
-CROSS JOIN LATERAL (SELECT (
-    EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope)
-    ) AS inside, COALESCE((SELECT bool_or(a.can_write) FROM oams.interface_access a
-      WHERE a.owner_org_unit_id = i.org_unit_id AND a.slug = i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)), false) AS shared_write
-) scope
-CROSS JOIN LATERAL (SELECT scope.inside OR scope.shared_write AS can_write) rights
+CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
 WHERE i.status = 'active' AND o.status = 'active'
-  AND EXISTS (SELECT 1 FROM report_writer)
-  AND (
-    rights.can_write
-    OR EXISTS (SELECT 1 FROM oams.interface_access a WHERE a.owner_org_unit_id = i.org_unit_id
-               AND a.slug = i.slug AND a.can_read AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors))
-  )";
+  AND pa.can_read";
 
 /// 根地址按当前账号权限落到首页，不再固定走旧的部门入口。
 pub(super) async fn home(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
@@ -146,8 +136,7 @@ pub(super) async fn directory(State(pool): State<PgPool>, headers: HeaderMap) ->
     let caps = super::shell::caps(&pool, token).await;
     let mut content = heading;
     if rows.is_empty() && !caps.has_access() {
-        // 通过邀请加入但还没安排岗位、也没被直接授权的成员，先看到该做什么，而不是一句空列表。
-        content.push_str("<section class=\"card\"><h2>账号已加入</h2><p class=\"sub\">管理员还没有为你安排岗位或授予权限，所以暂时没有可访问的页面。请联系管理员在「成员」里安排岗位，或在「权限」里直接授权。</p></section>");
+        content.push_str("<section class=\"card\"><h2>账号已加入</h2><p class=\"sub\">当前没有可访问的页面。管理员发布页面或开放部门权限后会显示在这里；如果刚加入还没有岗位，请联系管理员安排岗位。</p></section>");
     } else if rows.is_empty() {
         content.push_str(
             "<section class=\"card\"><p class=\"sub\">暂无可访问的发布页。</p></section>",
@@ -310,13 +299,15 @@ const PAGE_API_SCOPE: &str = "
 const PAGE_ENTRIES_SCOPE: &str = "
 , authorized AS (
     SELECT m.member_id FROM member m
-    WHERE EXISTS (SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read'
-                  GROUP BY resource HAVING NOT bool_or(effect='deny'))
-      AND (m.app_id IS NULL OR EXISTS (
-        SELECT 1 FROM oams.app_authorizations g
-        WHERE g.app_id=m.app_id AND g.member_id=m.member_id AND g.revoked_at IS NULL
-          AND g.valid_until>now() AND 'entries:read:dept'=ANY(g.scopes)
-      ))
+    WHERE m.app_id IS NULL OR (
+        EXISTS (SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read'
+                GROUP BY resource HAVING NOT bool_or(effect='deny'))
+        AND EXISTS (
+            SELECT 1 FROM oams.app_authorizations g
+            WHERE g.app_id=m.app_id AND g.member_id=m.member_id AND g.revoked_at IS NULL
+              AND g.valid_until>now() AND 'entries:read:dept'=ANY(g.scopes)
+        )
+    )
 )";
 
 pub(super) async fn api_me(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
@@ -492,17 +483,12 @@ pub(super) async fn api_definition(
     if !canonical_uuid(&id) {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "页面编号无效");
     }
-    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}{PAGE_API_SCOPE}, target AS (
+    let sql = format!("{API_MEMBER}{PAGE_API_SCOPE}, target AS (
         SELECT i.interface_id, i.org_unit_id, i.slug, i.name, i.status, i.review_stage, i.version_no,
-               i.created_by, i.updated_at, i.descriptor,
-               EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,
-               COALESCE(shared.can_read, false) AS shared_read, COALESCE(shared.can_base, false) AS shared_base
-        FROM oams.interfaces i LEFT JOIN LATERAL (
-            SELECT bool_or(a.can_read) AS can_read, bool_or(a.can_base) AS can_base
-            FROM oams.interface_access a
-            WHERE a.owner_org_unit_id = i.org_unit_id AND a.slug = i.slug
-              AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)
-        ) shared ON true
+               i.created_by, i.updated_at, i.descriptor, pa.can_read, pa.can_write, pa.can_base
+        FROM oams.interfaces i
+        CROSS JOIN member m
+        CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
         WHERE i.interface_id = $2::text::uuid
     ) SELECT EXISTS (SELECT 1 FROM target), (
         SELECT jsonb_build_object('interface_id', t.interface_id, 'org_unit_id', t.org_unit_id,
@@ -512,10 +498,10 @@ pub(super) async fn api_definition(
             'versions', (SELECT jsonb_agg(jsonb_build_object('interface_id', v.interface_id,
                 'version_no', v.version_no, 'status', v.status) ORDER BY v.version_no DESC)
                 FROM oams.interfaces v WHERE v.org_unit_id=t.org_unit_id AND v.slug=t.slug),
-            'descriptor', t.descriptor, 'can_read', t.inside OR t.shared_read,
-            'can_base', t.inside OR t.shared_base,
+            'descriptor', t.descriptor, 'can_read', t.can_read, 'can_write', t.can_write,
+            'can_base', t.can_base,
             'url', '/departments/' || t.org_unit_id || '/' || t.interface_id)::text
-        FROM target t CROSS JOIN authorized WHERE t.inside OR t.shared_read OR t.shared_base
+        FROM target t CROSS JOIN authorized WHERE t.can_read OR t.can_base
     ) FROM member");
     match sqlx::query_as::<_, (bool, Option<String>)>(&sql)
         .bind(digest(token))
@@ -572,21 +558,17 @@ pub(super) async fn api_create_entry(
         .filter(|value| canonical_uuid(value))
         .map(str::to_owned);
     let values = input.values.unwrap_or(input.flat);
-    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}, scope AS (
-        SELECT i.*, m.member_id,
-            EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,
-            COALESCE(shared.can_write,false) AS shared_write
-        FROM oams.interfaces i CROSS JOIN member m LEFT JOIN LATERAL (
-            SELECT bool_or(a.can_write) AS can_write FROM oams.interface_access a
-            WHERE a.owner_org_unit_id=i.org_unit_id AND a.slug=i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)
-        ) shared ON true WHERE i.interface_id=$2::text::uuid
+    let sql = format!("{API_MEMBER}, scope AS (
+        SELECT i.interface_id, i.org_unit_id, i.status, i.slug, i.descriptor, m.member_id,
+            pa.can_read, pa.can_write,
+            (m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id AND g.member_id=m.member_id
+                AND g.revoked_at IS NULL AND g.valid_until>now() AND 'entries:write'=ANY(g.scopes))) AS app_allowed
+        FROM oams.interfaces i CROSS JOIN member m
+        CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
+        WHERE i.interface_id=$2::text::uuid
     ) SELECT i.interface_id::text,i.org_unit_id::text,i.status,i.slug,i.descriptor::text,i.member_id::text,
-        i.inside OR i.shared_write,
-        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read' GROUP BY resource HAVING NOT bool_or(effect='deny')),
-        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit' GROUP BY resource HAVING NOT bool_or(effect='deny')),
-        m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id AND g.member_id=m.member_id
-            AND g.revoked_at IS NULL AND g.valid_until>now() AND 'entries:write'=ANY(g.scopes))
-        FROM scope i CROSS JOIN member m");
+        i.can_read, i.can_write, i.app_allowed
+        FROM scope i");
     type Access = (
         String,
         String,
@@ -594,7 +576,6 @@ pub(super) async fn api_create_entry(
         String,
         String,
         String,
-        bool,
         bool,
         bool,
         bool,
@@ -609,22 +590,12 @@ pub(super) async fn api_create_entry(
         Ok(None) => return error(StatusCode::NOT_FOUND, "页面不存在"),
         Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
     };
-    let (
-        page,
-        org,
-        page_status,
-        slug,
-        definition,
-        member,
-        can_write,
-        can_read,
-        can_submit,
-        app_allowed,
-    ) = access;
-    if !can_read || !can_submit || !can_write || !app_allowed {
+    let (page, org, page_status, slug, definition, member, can_read, can_write, app_allowed) =
+        access;
+    if !can_read || !can_write || !app_allowed {
         return error(
             StatusCode::FORBIDDEN,
-            "需要本部门填报、提交权限及 entries:write 授权",
+            "需要该页面的填写权限及 entries:write 授权",
         );
     }
     if page_status == "archived" {
@@ -785,25 +756,25 @@ pub(super) async fn api_entry_action(
             "action 是必填的：这一页有哪些动作从 oams_page_definition 取",
         );
     }
-    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}, scope AS (
+    let sql = format!("{API_MEMBER}, scope AS (
         SELECT i.interface_id, i.org_unit_id, i.slug, i.status, i.descriptor, m.member_id,
-            EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,
-            COALESCE(shared.can_write,false) AS shared_write
-        FROM oams.interfaces i CROSS JOIN member m LEFT JOIN LATERAL (
-            SELECT bool_or(a.can_write) AS can_write FROM oams.interface_access a
-            WHERE a.owner_org_unit_id=i.org_unit_id AND a.slug=i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)
-        ) shared ON true WHERE i.interface_id=$2::text::uuid
-    ) SELECT i.interface_id::text,i.org_unit_id::text,i.slug,i.status,i.descriptor::text,i.member_id::text,
-        i.inside OR i.shared_write,
-        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read' GROUP BY resource HAVING NOT bool_or(effect='deny')),
-        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit' GROUP BY resource HAVING NOT bool_or(effect='deny')),
-        m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id AND g.member_id=m.member_id
-            AND g.revoked_at IS NULL AND g.valid_until>now() AND 'entries:write'=ANY(g.scopes)),
-        e.entry_id::text,e.title,e.status,e.extra::text
-        FROM scope i CROSS JOIN member m LEFT JOIN LATERAL (
+            pa.can_read, pa.can_write,
+            (m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id AND g.member_id=m.member_id
+                AND g.revoked_at IS NULL AND g.valid_until>now() AND 'entries:write'=ANY(g.scopes))) AS app_allowed
+        FROM oams.interfaces i CROSS JOIN member m
+        CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
+        WHERE i.interface_id=$2::text::uuid
+    ), target AS (
+        SELECT i.interface_id,i.org_unit_id,i.slug,i.status AS page_status,i.descriptor,i.member_id,
+            i.can_read,i.can_write,i.app_allowed,
+            e.entry_id::text,e.title,e.status AS entry_status,e.extra::text
+        FROM scope i LEFT JOIN LATERAL (
             SELECT x.entry_id,x.title,x.status,x.extra FROM oams.interface_entries x
             WHERE x.entry_id=$3::text::uuid AND x.interface_id=i.interface_id AND x.status_entry='active'
-        ) e ON true");
+        ) e ON true
+    ) SELECT interface_id::text,org_unit_id::text,slug,page_status,descriptor::text,member_id::text,
+        can_read,can_write,app_allowed,entry_id,title,entry_status,extra
+        FROM target");
     type Access = (
         String,
         String,
@@ -811,7 +782,6 @@ pub(super) async fn api_entry_action(
         String,
         String,
         String,
-        bool,
         bool,
         bool,
         bool,
@@ -838,19 +808,18 @@ pub(super) async fn api_entry_action(
         page_status,
         definition,
         member,
-        can_write,
         can_read,
-        can_submit,
+        can_write,
         app_allowed,
         entry_id,
         title,
         status,
         extra,
     ) = access;
-    if !can_read || !can_submit || !can_write || !app_allowed {
+    if !can_read || !can_write || !app_allowed {
         return error(
             StatusCode::FORBIDDEN,
-            "改记录状态需要本部门填报、提交权限及 entries:write 授权",
+            "改记录状态需要该页面的填写权限及 entries:write 授权",
         );
     }
     if page_status == "archived" {
@@ -1042,7 +1011,6 @@ pub(super) async fn entry_transition(
         String,
         String,
         bool,
-        bool,
         String,
         String,
         String,
@@ -1050,19 +1018,16 @@ pub(super) async fn entry_transition(
         Option<String>,
     );
     let sql = format!(
-        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+        "{HUMAN_MEMBER}
          SELECT i.interface_id::text, i.slug, i.name, i.status, i.descriptor::text,
-                EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope),
-                EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read'
-                      GROUP BY resource HAVING NOT bool_or(effect='deny'))
-                AND EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit'
-                      GROUP BY resource HAVING NOT bool_or(effect='deny')),
+                pa.can_write,
                 m.member_id::text, e.entry_id::text, e.title, e.status, e.extra::text
          FROM member m
          JOIN oams.interfaces requested ON requested.interface_id = $2::text::uuid
              AND requested.org_unit_id = $3::text::uuid AND requested.status IN ('active','archived')
          JOIN oams.interfaces i ON i.org_unit_id = requested.org_unit_id AND i.slug = requested.slug
          JOIN oams.interface_entries e ON e.interface_id = i.interface_id AND e.entry_id = $4::text::uuid
+         CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
          WHERE e.status_entry = 'active'"
     );
     let row = match sqlx::query_as::<_, Row>(&sql)
@@ -1086,24 +1051,17 @@ pub(super) async fn entry_transition(
         _name,
         status,
         definition,
-        inside,
-        can_fill,
+        can_write,
         member,
         entry_id,
         title,
         entry_status,
         extra,
     ) = row;
-    if !inside {
+    if !can_write {
         return private((
             StatusCode::FORBIDDEN,
-            axum::Json(json!({"detail": "不在该部门范围内"})),
-        ));
-    }
-    if !can_fill {
-        return private((
-            StatusCode::FORBIDDEN,
-            axum::Json(json!({"detail": "改记录状态需要 workforce.reports 读写权限"})),
+            axum::Json(json!({"detail": "改记录状态需要该页面的填写权限"})),
         ));
     }
     if status == "archived" {
@@ -1264,17 +1222,13 @@ async fn load_edit_target(
         "{HUMAN_MEMBER}{GRANT_CONTEXT}
          SELECT m.member_id::text, i.descriptor::text, e.revision, e.title, e.note, e.evidence,
                 e.blocked_reason, e.needs_decision, e.progress_value, e.extra::text,
-                (EXISTS (SELECT 1 FROM company_admin) OR e.reported_by = m.member_id
-                 OR (EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action = 'read'
-                             GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
-                     AND EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action = 'submit'
-                                 GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
-                     AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope)))
+                (pa.can_write OR (e.reported_by = m.member_id AND pa.can_read))
            FROM member m
            JOIN oams.interfaces i ON i.interface_id = $2::text::uuid
                 AND i.org_unit_id = $3::text::uuid AND i.status = 'active'
            JOIN oams.interface_entries e ON e.interface_id = i.interface_id
-                AND e.entry_id = $4::text::uuid AND e.status_entry = 'active'"
+                AND e.entry_id = $4::text::uuid AND e.status_entry = 'active'
+           CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa"
     );
     let row = sqlx::query_as::<
         _,
@@ -1714,17 +1668,12 @@ pub(super) async fn entry_link(
         )));
     }
     let sql = format!(
-        "{HUMAN_MEMBER}{GRANT_CONTEXT}
-         SELECT m.member_id::text, e.title,
-                (EXISTS (SELECT 1 FROM company_admin)
-                 OR (i.org_unit_id IN (SELECT org_unit_id FROM department_scope)
-                     AND EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action = 'read'
-                                 GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
-                     AND EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action = 'submit'
-                                 GROUP BY resource HAVING NOT bool_or(effect = 'deny')))) AS allowed
+        "{HUMAN_MEMBER}
+         SELECT m.member_id::text, e.title, pa.can_write AS allowed
            FROM member m
            JOIN oams.interfaces i ON i.interface_id = $2::text::uuid AND i.org_unit_id = $3::text::uuid
            JOIN oams.interface_entries e ON e.interface_id = i.interface_id AND e.entry_id = $4::text::uuid
+           CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
           WHERE e.status_entry = 'active'"
     );
     let row = sqlx::query_as::<_, (String, String, bool)>(&sql)
@@ -1977,14 +1926,10 @@ pub(super) async fn api_edit_entry(
         "{API_MEMBER}{GRANT_CONTEXT}
          SELECT i.descriptor::text, e.revision, e.status_entry, e.title, e.note, e.evidence,
                 e.blocked_reason, e.needs_decision, e.progress_value, e.extra::text,
-                (EXISTS (SELECT 1 FROM company_admin) OR e.reported_by = $3::text::uuid
-                 OR (EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action = 'read'
-                             GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
-                     AND EXISTS (SELECT 1 FROM grants WHERE resource = 'workforce.reports' AND action = 'submit'
-                                 GROUP BY resource HAVING NOT bool_or(effect = 'deny'))
-                     AND i.org_unit_id IN (SELECT org_unit_id FROM department_scope))) AS allowed
+                (pa.can_write OR (e.reported_by = $3::text::uuid AND pa.can_read)) AS allowed
            FROM oams.interfaces i JOIN oams.interface_entries e USING (interface_id)
            CROSS JOIN member m
+           CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
           WHERE i.interface_id = $2::text::uuid AND e.entry_id = $4::text::uuid
             AND i.status = 'active' AND e.status_entry = 'active'
           FOR UPDATE OF e"
@@ -2399,26 +2344,25 @@ pub(super) async fn api_attach_file(
     if !canonical_uuid(&id) || !canonical_uuid(&entry) {
         return error(StatusCode::UNPROCESSABLE_ENTITY, "页面或记录编号无效");
     }
-    let sql = format!("{API_MEMBER}{GRANT_CONTEXT}, scope AS (
+    let sql = format!("{API_MEMBER}, scope AS (
         SELECT i.interface_id, i.org_unit_id, i.status, m.member_id, m.app_id, m.app_name,
-            EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,
-            COALESCE(shared.can_write,false) AS shared_write
-        FROM oams.interfaces i CROSS JOIN member m LEFT JOIN LATERAL (
-            SELECT bool_or(a.can_write) AS can_write FROM oams.interface_access a
-            WHERE a.owner_org_unit_id=i.org_unit_id AND a.slug=i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)
-        ) shared ON true WHERE i.interface_id=$2::text::uuid
-    ) SELECT i.interface_id::text,i.org_unit_id::text,i.status,i.member_id::text,
-        i.app_id::text,i.app_name,
-        i.inside OR i.shared_write,
-        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read' GROUP BY resource HAVING NOT bool_or(effect='deny')),
-        EXISTS(SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit' GROUP BY resource HAVING NOT bool_or(effect='deny')),
-        m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id AND g.member_id=m.member_id
-            AND g.revoked_at IS NULL AND g.valid_until>now() AND 'entries:write'=ANY(g.scopes)),
-        e.entry_id::text,e.title
-        FROM scope i CROSS JOIN member m LEFT JOIN LATERAL (
+            pa.can_read, pa.can_write,
+            (m.app_id IS NULL OR EXISTS(SELECT 1 FROM oams.app_authorizations g WHERE g.app_id=m.app_id AND g.member_id=m.member_id
+                AND g.revoked_at IS NULL AND g.valid_until>now() AND 'entries:write'=ANY(g.scopes))) AS app_allowed
+        FROM oams.interfaces i CROSS JOIN member m
+        CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
+        WHERE i.interface_id=$2::text::uuid
+    ), target AS (
+        SELECT i.interface_id,i.org_unit_id,i.status,i.member_id,i.app_id,i.app_name,
+            i.can_read,i.can_write,i.app_allowed,
+            e.entry_id::text,e.title
+        FROM scope i LEFT JOIN LATERAL (
             SELECT x.entry_id,x.title FROM oams.interface_entries x
             WHERE x.entry_id=$3::text::uuid AND x.interface_id=i.interface_id AND x.status_entry='active'
-        ) e ON true");
+        ) e ON true
+    ) SELECT interface_id::text,org_unit_id::text,status,member_id::text,app_id::text,app_name,
+        can_read,can_write,app_allowed,entry_id,title
+        FROM target");
     type Access = (
         String,
         String,
@@ -2426,7 +2370,6 @@ pub(super) async fn api_attach_file(
         String,
         Option<String>,
         Option<String>,
-        bool,
         bool,
         bool,
         bool,
@@ -2454,17 +2397,16 @@ pub(super) async fn api_attach_file(
         member,
         app_id,
         app_name,
-        can_write,
         can_read,
-        can_submit,
+        can_write,
         app_allowed,
         entry_id,
         title,
     ) = access;
-    if !can_read || !can_submit || !can_write || !app_allowed {
+    if !can_read || !can_write || !app_allowed {
         return error(
             StatusCode::FORBIDDEN,
-            "挂凭证需要本部门填报、提交权限及 entries:write 授权",
+            "挂凭证需要该页面的填写权限及 entries:write 授权",
         );
     }
     if page_status == "archived" {
@@ -2592,36 +2534,27 @@ pub(super) async fn browser_attach_file(
         return private(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let sql = format!(
-        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+        "{HUMAN_MEMBER}
 SELECT m.member_id::text, i.org_unit_id::text, o.org_code, i.slug,
-       ((EXISTS (SELECT 1 FROM company_admin)
-         OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope))
-        OR COALESCE((SELECT bool_or(a.can_write) FROM oams.interface_access a
-             WHERE a.owner_org_unit_id=i.org_unit_id AND a.slug=i.slug
-               AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)), false)),
+       pa.can_write, pa.can_read,
        EXISTS (SELECT 1 FROM oams.interface_entries e WHERE e.entry_id=$3::text::uuid
-               AND e.interface_id=i.interface_id AND e.status_entry='active'),
-       EXISTS (SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='read'
-               GROUP BY resource HAVING NOT bool_or(effect='deny')),
-       EXISTS (SELECT 1 FROM grants WHERE resource='workforce.reports' AND action='submit'
-               GROUP BY resource HAVING NOT bool_or(effect='deny'))
+               AND e.interface_id=i.interface_id AND e.status_entry='active')
 FROM oams.interfaces i CROSS JOIN member m JOIN oams.org_units o USING (org_unit_id)
+CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
 WHERE i.interface_id=$2::text::uuid AND i.status='active'"
     );
-    let access =
-        sqlx::query_as::<_, (String, String, String, String, bool, bool, bool, bool)>(&sql)
-            .bind(digest(token))
-            .bind(&page)
-            .bind(&entry)
-            .fetch_optional(&pool)
-            .await;
-    let (member, org_id, _org_code, _slug, can_write, has_entry, can_read, can_submit) =
-        match access {
-            Ok(Some(row)) => row,
-            Ok(None) => return private(StatusCode::NOT_FOUND),
-            Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
-        };
-    if !can_write || !has_entry || !can_read || !can_submit {
+    let access = sqlx::query_as::<_, (String, String, String, String, bool, bool, bool)>(&sql)
+        .bind(digest(token))
+        .bind(&page)
+        .bind(&entry)
+        .fetch_optional(&pool)
+        .await;
+    let (member, org_id, _org_code, _slug, can_write, can_read, has_entry) = match access {
+        Ok(Some(row)) => row,
+        Ok(None) => return private(StatusCode::NOT_FOUND),
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    if !can_write || !can_read || !has_entry {
         return private(StatusCode::FORBIDDEN);
     }
     let mut csrf_value = String::new();
@@ -2736,22 +2669,16 @@ pub(super) async fn download_file(
         return private(StatusCode::NOT_FOUND);
     }
     let sql = format!(
-        "{HUMAN_MEMBER}{GRANT_CONTEXT}
+        "{HUMAN_MEMBER}
 SELECT f.filename, f.content_type, i.slug, o.org_code
 FROM oams.entry_files f
 JOIN oams.interfaces i ON i.interface_id=f.interface_id
 JOIN oams.org_units o ON o.org_unit_id=i.org_unit_id
 CROSS JOIN member m
-CROSS JOIN LATERAL (SELECT (
-    EXISTS (SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope)
-) AS inside) scope
+CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
 WHERE f.file_id=$2::text::uuid AND f.status_entry='active'
   AND i.status='active' AND o.status='active'
-  AND EXISTS (SELECT 1 FROM report_writer)
-  AND (scope.inside
-       OR EXISTS (SELECT 1 FROM oams.interface_access a WHERE a.owner_org_unit_id=i.org_unit_id
-                  AND a.slug=i.slug AND (a.can_read OR a.can_write)
-                  AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)))"
+  AND pa.can_read"
     );
     let found = sqlx::query_as::<_, (String, String, String, String)>(&sql)
         .bind(digest(token))
@@ -2990,18 +2917,15 @@ pub(super) async fn api_declared_query(
     let sql = format!(
         "{API_MEMBER}{GRANT_CONTEXT}{PAGE_ENTRIES_SCOPE}, target AS (
             SELECT i.interface_id, i.org_unit_id::text, i.slug, i.descriptor::text,
-                   EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,
-                   COALESCE(shared.can_read, false) AS shared_read,
+                   pa.can_read,
                    (SELECT i2.interface_id::text FROM oams.interfaces i2
                        WHERE i2.org_unit_id = i.org_unit_id AND i2.slug = i.slug AND i2.status = 'active') AS active_id
-            FROM oams.interfaces i LEFT JOIN LATERAL (
-                SELECT bool_or(a.can_read) AS can_read FROM oams.interface_access a
-                WHERE a.owner_org_unit_id = i.org_unit_id AND a.slug = i.slug
-                  AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)
-            ) shared ON true WHERE i.interface_id = $2::text::uuid
+            FROM oams.interfaces i CROSS JOIN member m
+            CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
+            WHERE i.interface_id = $2::text::uuid
         )
         SELECT EXISTS(SELECT 1 FROM target), EXISTS(SELECT 1 FROM authorized),
-               (SELECT inside OR shared_read FROM target),
+               (SELECT can_read FROM target),
                (SELECT descriptor::text FROM target),
                (SELECT active_id FROM target),
                (SELECT org_unit_id FROM target),
@@ -3304,16 +3228,13 @@ pub(super) async fn api_entries(
     }
     let limit = query.limit.unwrap_or(200).clamp(1, 500);
     let sql = format!("{API_MEMBER}{GRANT_CONTEXT}{PAGE_ENTRIES_SCOPE}, target AS (
-        SELECT i.interface_id, i.org_unit_id, i.slug, i.descriptor,
-               EXISTS(SELECT 1 FROM company_admin) OR i.org_unit_id IN (SELECT org_unit_id FROM department_scope) AS inside,
-               COALESCE(shared.can_read,false) AS shared_read
-        FROM oams.interfaces i LEFT JOIN LATERAL (
-            SELECT bool_or(a.can_read) AS can_read FROM oams.interface_access a
-            WHERE a.owner_org_unit_id=i.org_unit_id AND a.slug=i.slug AND a.org_unit_id IN (SELECT org_unit_id FROM ancestors)
-        ) shared ON true WHERE i.interface_id=$2::text::uuid
+        SELECT i.interface_id, i.org_unit_id, i.slug, i.descriptor, pa.can_read
+        FROM oams.interfaces i CROSS JOIN member m
+        CROSS JOIN LATERAL oams.member_page_access(m.member_id, i.org_unit_id, i.slug) pa
+        WHERE i.interface_id=$2::text::uuid
     ), visible AS (
         SELECT t.* FROM target t CROSS JOIN authorized
-        WHERE t.inside OR t.shared_read
+        WHERE t.can_read
     ), active AS (
         SELECT i.interface_id, i.descriptor FROM visible t
         JOIN oams.interfaces i ON i.org_unit_id=t.org_unit_id AND i.slug=t.slug AND i.status='active'
@@ -3332,7 +3253,7 @@ pub(super) async fn api_entries(
         FROM active JOIN oams.interface_entries e ON e.interface_id=active.interface_id AND e.status_entry='active'
         ORDER BY e.reported_at DESC,e.entry_id DESC LIMIT $3
     ) SELECT EXISTS(SELECT 1 FROM target), EXISTS(SELECT 1 FROM authorized),
-        EXISTS(SELECT 1 FROM target WHERE inside OR shared_read),
+        EXISTS(SELECT 1 FROM target WHERE can_read),
         COALESCE((SELECT jsonb_agg(row) FROM entries),'[]'::jsonb)::text FROM member");
     match sqlx::query_as::<_, (bool, bool, bool, String)>(&sql)
         .bind(digest(token))
@@ -8510,6 +8431,7 @@ pub(super) fn describe_event(event_type: &str) -> &'static str {
         "interface.rejected" => "退回了页面版本",
         "interface.copied" => "复制了页面",
         "interface.access_changed" => "调整了页面权限",
+        "interface.department_defaults_changed" => "调整了部门默认页面访问规则",
         "interface.entries_exported" => "导出了页面条目",
         "interface_entry.created" => "填写了页面条目",
         "interface_entry.file_attached" => "贴了凭证文件",
