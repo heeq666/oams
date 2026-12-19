@@ -8093,6 +8093,10 @@ async fn probe_embeds(urls: Vec<String>) -> HashMap<String, bool> {
     results
 }
 
+/// 嵌入系统加载后的收尾：iframe 的 load 到了就撤掉骨架；8 秒还没到则换成兜底提示。
+/// 作者写了固定高度时把 `data-height` 落到 `--oams-embed-h`（模板层不写行内样式）。
+const EMBED_RUNTIME: &str = r#"<script>(function(){var block=document.currentScript&&document.currentScript.closest(".wh-embed");if(!block)return;var body=block.querySelector(".wh-embed-body");var frame=block.querySelector(".wh-embed-frame");var fallback=body.querySelector("[hidden]");var skeleton=block.querySelector(".wh-embed-skeleton");var fixed=body.getAttribute("data-height");if(fixed){body.style.setProperty("--oams-embed-h",fixed+"px");}frame.addEventListener("load",function(){skeleton.hidden=true;});window.setTimeout(function(){if(skeleton.hidden)return;skeleton.hidden=true;fallback.hidden=false;},8000);})();</script>"#;
+
 fn render_embed(params: &Value, context: &RenderContext<'_>) -> String {
     let raw = params["url"].as_str().unwrap_or_default();
     let mut title = params["title"]
@@ -8177,6 +8181,7 @@ fn render_embed(params: &Value, context: &RenderContext<'_>) -> String {
             bootstrap,
             escape_text(&open_href)
         ));
+        html.push_str(EMBED_RUNTIME);
     }
     html.push_str("</div></section>");
     html
@@ -9892,5 +9897,25 @@ mod tests {
         );
         assert_eq!(html.matches("</script>").count(), 1, "{html}");
         assert!(html.contains("https://system.example.com"));
+    }
+
+    #[test]
+    fn embed_frame_retires_skeleton_and_applies_fixed_height() {
+        let context = block_context();
+        let html = render_embed(
+            &json!({"url": "https://example.com/embed", "title": "外部系统", "height": 640}),
+            &context,
+        );
+        assert!(html.contains(r#"data-height="640""#), "{html}");
+        assert!(html.contains(r#"class="wh-embed-frame" src="https://example.com/embed""#));
+        assert!(html.contains("frame.addEventListener(\"load\""), "{html}");
+        assert!(html.contains("skeleton.hidden=true"), "{html}");
+        assert!(html.contains("fallback.hidden=false"), "{html}");
+        assert!(html.contains("},8000);"), "{html}");
+        assert!(html.contains("--oams-embed-h"), "{html}");
+        // 打不开的地址只画兜底，不挂 iframe，也不带加载收尾脚本。
+        let blocked = render_embed(&json!({"url": "http://example.com/embed"}), &context);
+        assert!(!blocked.contains("wh-embed-frame"), "{blocked}");
+        assert!(!blocked.contains("--oams-embed-h"), "{blocked}");
     }
 }
