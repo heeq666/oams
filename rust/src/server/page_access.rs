@@ -17,6 +17,10 @@ use subtle::ConstantTimeEq;
 
 const ACCESS_FORM: &[u8] = b"oams:page-access:v1";
 
+/// 页面设置顶部「部门默认页面访问」的说明。口径：成员看本部门及下级部门（父看子），
+/// 不是看上级部门；改文案时连同单测一起核对，避免和开关与规则不一致。
+const POLICY_SUMMARY: &str = "开启后，成员默认只读本部门及下级部门负责的已上线页面：本部门成员能看本部门页面，父部门成员能看子部门页面，子部门成员不会因此看到父部门页面；公司根组织的页面可按下方开关对全部在职成员开放。默认不含编辑和参考，管理员可在每页「设置权限」里按页面自定义部门清单并覆盖默认规则。待启用、停用和离职成员不能登录。改动前已有的共享授权继续有效。";
+
 const POWERS: &str = "
 , powers AS (
     SELECT EXISTS (SELECT 1 FROM company_admin) AS admin,
@@ -243,7 +247,7 @@ FROM powers"
         let checked = |value: bool| if value { " checked" } else { "" };
         content.push_str(&format!(
             "<section class=\"card\"><h2>部门默认页面访问</h2>\
-             <p class=\"sub\">开启后，成员默认只读本部门及上级部门负责的已上线页面：本部门成员能看本部门页面，父部门成员能看子部门页面，子部门成员不会因此看到父部门页面；公司根组织的页面可按下方开关对全部在职成员开放。默认不含编辑和参考，管理员可在每页「设置权限」里按页面自定义部门清单并覆盖默认规则。待启用、停用和离职成员不能登录。改动前已有的共享授权继续有效。</p>\
+             <p class=\"sub\">{POLICY_SUMMARY}</p>\
              <form method=\"post\" action=\"/reviews/settings/department-defaults\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
              <div class=\"scope-list\">\
@@ -1226,7 +1230,7 @@ pub(super) async fn save_company_review(
 
 #[cfg(test)]
 mod tests {
-    use super::{CompanyPolicy, OrgRow, baseline_audience, custom_audience};
+    use super::{CompanyPolicy, OrgRow, POLICY_SUMMARY, baseline_audience, custom_audience};
     use std::collections::HashMap;
 
     fn tree() -> Vec<OrgRow> {
@@ -1316,5 +1320,13 @@ mod tests {
         let exact: HashMap<_, _> = custom_audience(&legacy);
         assert_eq!(exact.len(), 1);
         assert_eq!(exact.get("p"), Some(&(true, true, false)));
+    }
+
+    #[test]
+    fn settings_summary_says_own_and_lower_departments_not_parent_departments() {
+        assert!(POLICY_SUMMARY.contains("只读本部门及下级部门负责的已上线页面"));
+        assert!(!POLICY_SUMMARY.contains("上级部门负责"));
+        assert!(POLICY_SUMMARY.contains("父部门成员能看子部门页面"));
+        assert!(POLICY_SUMMARY.contains("子部门成员不会因此看到父部门页面"));
     }
 }
