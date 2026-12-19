@@ -41,6 +41,8 @@ mod init;
 mod join;
 #[path = "../server/migrations.rs"]
 mod migrations;
+#[path = "../server/org_sync.rs"]
+mod org_sync;
 #[path = "../server/page_access.rs"]
 mod page_access;
 #[path = "../server/pages.rs"]
@@ -160,6 +162,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     release::reconcile(&pool).await;
     announcements::ensure_system(&pool).await;
     schedule::spawn(pool.clone());
+    org_sync::spawn(pool.clone());
     let listener = tokio::net::TcpListener::bind(address).await?;
     eprintln!("OAMS Rust 正在监听 {}", listener.local_addr()?);
     axum::serve(listener, router(pool)).await?;
@@ -349,6 +352,7 @@ fn router(pool: PgPool) -> Router {
         .merge(init::routes())
         .merge(identity::routes())
         .merge(scim::routes())
+        .merge(org_sync::routes())
         .merge(passwords::routes())
         .merge(join::routes())
         .merge(embed::routes())

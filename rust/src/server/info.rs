@@ -47,23 +47,31 @@ pub(super) async fn roster(State(pool): State<PgPool>, headers: HeaderMap) -> Re
     };
     let rows: Vec<(String, Option<String>, String, String, String, String)> =
         serde_json::from_str(&body).unwrap_or_default();
-    let mut groups: BTreeMap<String, Vec<(String, String, String, bool)>> = BTreeMap::new();
+    let mut groups: BTreeMap<String, Vec<(String, String, String, String)>> = BTreeMap::new();
     for (_member_id, code, name, status, title, org) in rows {
         let org = if org.is_empty() {
             "还没归到部门".to_owned()
         } else {
             org
         };
-        let on = status == "active";
+        let title = if title.is_empty() {
+            "还没分配岗位".to_owned()
+        } else {
+            title
+        };
+        // 花名册按账号中心的状态展示：待启用、停用、离职都明确标出来，不只分在职/不在职。
+        let status_label = match status.as_str() {
+            "active" => "在职",
+            "pending" => "待启用",
+            "suspended" => "停用",
+            "departed" => "离职",
+            _ => "不在职",
+        };
         groups.entry(org).or_default().push((
             name,
             code.unwrap_or_default(),
-            if title.is_empty() {
-                "还没分配岗位".to_owned()
-            } else {
-                title
-            },
-            on,
+            title,
+            status_label.to_owned(),
         ));
     }
     let heading = super::shell::back_title("花名册", "/", "返回首页");
@@ -78,18 +86,24 @@ pub(super) async fn roster(State(pool): State<PgPool>, headers: HeaderMap) -> Re
             escape_text(&org),
             people.len()
         ));
-        for (name, code, title, on) in people {
+        for (name, code, title, status_label) in people {
             let search = escape_text(&format!("{name} {code} {org} {title}"));
+            let status_html = if status_label == "在职" {
+                format!(
+                    "<span class=\"roster-on\">{}</span>",
+                    escape_text(&status_label)
+                )
+            } else {
+                format!(
+                    "<span class=\"roster-off\">{}</span>",
+                    escape_text(&status_label)
+                )
+            };
             table.push_str(&format!(
-                "<tr data-roster-row data-search=\"{search}\"><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr data-roster-row data-search=\"{search}\"><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{status_html}</td></tr>",
                 escape_text(&name),
                 escape_text(if code.is_empty() { "—" } else { &code }),
                 escape_text(&title),
-                if on {
-                    "<span class=\"roster-on\">在职</span>"
-                } else {
-                    "<span class=\"roster-off\">不在职</span>"
-                }
             ));
         }
         table.push_str("</tbody>");

@@ -82,6 +82,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0018_invitation_optional_position",
         include_str!("../../migrations/0018_invitation_optional_position.sql"),
     ),
+    (
+        "0019_directory_sync",
+        include_str!("../../migrations/0019_directory_sync.sql"),
+    ),
 ];
 
 /// 多实例同时启动时只让一个跑迁移，另一个等它做完再读记录表。

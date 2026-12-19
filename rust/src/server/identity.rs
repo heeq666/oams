@@ -100,7 +100,7 @@ fn provider_json() -> &'static str {
         'last_test_ok', p.last_test_ok)"
 }
 
-async fn providers(pool: &PgPool) -> Result<Vec<Provider>, sqlx::Error> {
+pub(super) async fn providers(pool: &PgPool) -> Result<Vec<Provider>, sqlx::Error> {
     let sql = format!(
         "SELECT COALESCE(jsonb_agg({} ORDER BY p.created_at), '[]')::text
          FROM oams.identity_providers p",
@@ -175,7 +175,7 @@ fn secret_key() -> Option<[u8; 32]> {
     Some(Sha256::digest(raw.as_bytes()).into())
 }
 
-fn seal_secret(value: &str) -> Result<String, String> {
+pub(super) fn seal_secret(value: &str) -> Result<String, String> {
     let key = secret_key().ok_or("尚未配置 OAMS_SECRET_KEY，无法保存客户端密钥。")?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "密钥无效")?;
     let mut nonce = [0u8; 12];
@@ -188,7 +188,7 @@ fn seal_secret(value: &str) -> Result<String, String> {
     Ok(URL_SAFE_NO_PAD.encode(packed))
 }
 
-fn open_secret(value: &str) -> Option<String> {
+pub(super) fn open_secret(value: &str) -> Option<String> {
     let key = secret_key()?;
     let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
     let packed = URL_SAFE_NO_PAD.decode(value).ok()?;
@@ -1639,6 +1639,18 @@ async fn saml_acs(State(pool): State<PgPool>, Path(id): Path<String>, body: Byte
             .await;
             super::session::redirect(&next, super::session::session_cookie(&token))
         }
+        Ok(Resolved::Blocked(message)) => {
+            let _ = audit(
+                &pool,
+                None,
+                "session.sso_blocked",
+                &row.provider_id,
+                &format!("账号状态不允许 SAML 登录：{display}（{message}）"),
+                json!({"subject": subject}),
+            )
+            .await;
+            private((StatusCode::FORBIDDEN, Html(shell_error(&message))))
+        }
         Ok(Resolved::Unlinked) => {
             let _ = audit(
                 &pool,
@@ -2130,6 +2142,18 @@ async fn callback(
             .await;
             super::session::redirect(&pending.next, super::session::session_cookie(&token))
         }
+        Ok(Resolved::Blocked(message)) => {
+            let _ = audit(
+                &pool,
+                None,
+                "session.sso_blocked",
+                &row.provider_id,
+                &format!("账号状态不允许登录：{display}（{message}）"),
+                json!({"subject": subject}),
+            )
+            .await;
+            private((StatusCode::FORBIDDEN, Html(shell_error(&message))))
+        }
         Ok(Resolved::Unlinked) => {
             let _ = audit(
                 &pool,
@@ -2153,6 +2177,7 @@ async fn callback(
 
 enum Resolved {
     Member(String),
+    Blocked(String),
     Unlinked,
 }
 
@@ -2176,10 +2201,14 @@ async fn resolve_member(
     .fetch_optional(pool)
     .await?;
     if let Some((member, status)) = existing {
-        return Ok(if status == "active" {
-            Resolved::Member(member)
-        } else {
-            Resolved::Unlinked
+        return Ok(match status.as_str() {
+            "active" => Resolved::Member(member),
+            "pending" => {
+                Resolved::Blocked("这个账号还没有激活，请先在账号中心完成激活后再登录。".to_owned())
+            }
+            "suspended" => Resolved::Blocked("这个账号已被停用，请联系管理员。".to_owned()),
+            "departed" => Resolved::Blocked("这个账号已离职，不能登录。".to_owned()),
+            _ => Resolved::Blocked("这个账号当前不可用，请联系管理员。".to_owned()),
         });
     }
     // 首次登录：用唯一账号（兼容旧工号）匹配已存在的成员，并建立绑定。不自动建成员。

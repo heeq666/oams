@@ -43,7 +43,7 @@ impl Caps {
             "成员与邀请" => self.members,
             "组织架构" => self.org,
             "权限" => self.grants,
-            "登录与身份" => self.identity,
+            "登录与身份" | "组织同步" => self.identity,
             "审计" => self.audit,
             "系统托管" => self.company,
             "连接 AI" => false,
@@ -148,6 +148,9 @@ fn rail_icon(key: &str) -> &'static str {
         "sliders-horizontal" => {
             "<line x1=\"21\" x2=\"14\" y1=\"4\" y2=\"4\" /><line x1=\"10\" x2=\"3\" y1=\"4\" y2=\"4\" /><line x1=\"21\" x2=\"12\" y1=\"12\" y2=\"12\" /><line x1=\"8\" x2=\"3\" y1=\"12\" y2=\"12\" /><line x1=\"21\" x2=\"16\" y1=\"20\" y2=\"20\" /><line x1=\"12\" x2=\"3\" y1=\"20\" y2=\"20\" /><line x1=\"14\" x2=\"14\" y1=\"2\" y2=\"6\" /><line x1=\"8\" x2=\"8\" y1=\"10\" y2=\"14\" /><line x1=\"16\" x2=\"16\" y1=\"18\" y2=\"22\" />"
         }
+        "refresh-cw" => {
+            "<path d=\"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8\" /><path d=\"M21 3v5h-5\" /><path d=\"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16\" /><path d=\"M8 16H3v5\" />"
+        }
         "megaphone" => {
             "<path d=\"m3 11 18-5v12L3 14v-3z\" /><path d=\"M11.6 16.8a3 3 0 1 1-5.8-1.6\" />"
         }
@@ -197,6 +200,7 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
             ("/setup", "组织架构", "briefcase"),
             ("/admin/grants", "权限", "shield-check"),
             ("/settings/identity", "登录与身份", "user-round"),
+            ("/settings/org-sync", "组织同步", "refresh-cw"),
             ("/admin/audit", "审计", "history"),
             ("/apps", "连接 AI", "monitor"),
             ("/systems", "系统托管", "server"),

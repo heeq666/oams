@@ -2024,14 +2024,18 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
     if !admin.can("workforce.org_units", "manage") {
         return denied("新建部门需要 workforce.org_units/manage 权限。");
     }
-    let orgs: Vec<(String, String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT org_unit_id::text, org_code, name, unit_type, icon_key FROM oams.org_units WHERE status = 'active' ORDER BY unit_type DESC, org_code",
+    let orgs: Vec<(String, String, String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT org_unit_id::text, org_code, name, unit_type, parent_org_unit_id::text, status
+           FROM oams.org_units ORDER BY (unit_type <> 'company'), org_code, name",
     )
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
     let mut options = String::new();
-    for (id, code, name, _, _) in &orgs {
+    for (id, code, name, _, _, status) in &orgs {
+        if status != "active" {
+            continue;
+        }
         options.push_str(&format!(
             "<option value=\"{}\">{} · {}</option>",
             escape_text(id),
@@ -2039,23 +2043,27 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
             escape_text(name)
         ));
     }
+    let mut children: std::collections::HashMap<Option<String>, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (index, org) in orgs.iter().enumerate() {
+        children.entry(org.4.clone()).or_default().push(index);
+    }
     let mut rows = String::new();
-    for (id, code, name, kind, _) in &orgs {
-        let label = if kind == "company" {
-            "公司"
-        } else {
-            "部门"
-        };
-        rows.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{label}</td><td><a class=\"link\" href=\"/setup/icons/{}\">换图标</a></td></tr>",
-            escape_text(code),
-            escape_text(name),
-            escape_text(id)
-        ));
+    let mut visited = std::collections::HashSet::new();
+    for (index, org) in orgs.iter().enumerate() {
+        if org.4.is_none() {
+            push_org_tree(&orgs, &children, index, 0, &mut rows, &mut visited);
+        }
+    }
+    // 上级指向已不存在部门的孤儿行也要列出来，不能从组织页消失。
+    for index in 0..orgs.len() {
+        if !visited.contains(&index) {
+            push_org_tree(&orgs, &children, index, 0, &mut rows, &mut visited);
+        }
     }
     let heading = "<h1>组织</h1>";
     let content = format!(
-        "{heading}<p class=\"sub\">新建部门后，再到「成员」「岗位」里安排人。</p><form method=\"post\" action=\"/setup/org-units\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建部门</h2><label>部门编号<input name=\"org_code\" maxlength=\"40\" required></label><label>名称<input name=\"name\" maxlength=\"80\" required></label><label>上级<select name=\"parent_org_unit_id\"><option value=\"\">（无）</option>{options}</select></label><label>类型<select name=\"unit_type\"><option value=\"department\">部门</option><option value=\"team\">小组</option></select></label><button type=\"submit\">新建</button></form><table class=\"wh-table\"><thead><tr><th>编号</th><th>名称</th><th>类型</th><th>图标</th></tr></thead><tbody>{rows}</tbody></table>",
+        "{heading}<p class=\"sub\">新建部门后，再到「成员」「岗位」里安排人。目录同步来的部门按上下级缩进显示，停用的部门保留在列表里。</p><form method=\"post\" action=\"/setup/org-units\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建部门</h2><label>部门编号<input name=\"org_code\" maxlength=\"40\" required></label><label>名称<input name=\"name\" maxlength=\"80\" required></label><label>上级<select name=\"parent_org_unit_id\"><option value=\"\">（无）</option>{options}</select></label><label>类型<select name=\"unit_type\"><option value=\"department\">部门</option><option value=\"team\">小组</option></select></label><button type=\"submit\">新建</button></form><table class=\"wh-table\"><thead><tr><th>编号</th><th>名称</th><th>类型</th><th>状态</th><th>图标</th></tr></thead><tbody>{rows}</tbody></table>",
         csrf(token, ORG_FORM)
     );
     // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
@@ -2068,6 +2076,54 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
         &content,
         &caps,
     )))
+}
+
+fn push_org_tree(
+    orgs: &[(String, String, String, String, Option<String>, String)],
+    children: &std::collections::HashMap<Option<String>, Vec<usize>>,
+    index: usize,
+    depth: usize,
+    rows: &mut String,
+    visited: &mut std::collections::HashSet<usize>,
+) {
+    if index >= orgs.len() || !visited.insert(index) {
+        return;
+    }
+    let (id, code, name, kind, _, status) = &orgs[index];
+    let label = match kind.as_str() {
+        "company" => "公司",
+        "team" | "group" => "小组",
+        _ => "部门",
+    };
+    let state = if status == "active" {
+        "启用中"
+    } else {
+        "已停用"
+    };
+    let prefix = if depth == 0 {
+        String::new()
+    } else {
+        format!("{}└ ", "　".repeat(depth - 1))
+    };
+    let icon = if status == "active" {
+        format!(
+            "<a class=\"link\" href=\"/setup/icons/{}\">换图标</a>",
+            escape_text(id)
+        )
+    } else {
+        "—".to_owned()
+    };
+    rows.push_str(&format!(
+        "<tr><td>{}</td><td>{}{}</td><td>{label}</td><td>{state}</td><td>{icon}</td></tr>",
+        escape_text(code),
+        prefix,
+        escape_text(name)
+    ));
+    if let Some(kids) = children.get(&Some(id.clone())) {
+        for kid in kids {
+            push_org_tree(orgs, children, *kid, depth + 1, rows, visited);
+        }
+    }
 }
 
 pub(super) async fn org_icon_page(
