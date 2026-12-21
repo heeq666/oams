@@ -203,7 +203,7 @@
       var url = new URL(location.href);
       var changed = false;
       var id = dialog.id;
-      if (id === 'member-drawer' && url.searchParams.has('member')) {
+      if (id === 'member-dialog' && url.searchParams.has('member')) {
         url.searchParams.delete('member');
         changed = true;
       } else if (id === 'invite-drawer' && url.searchParams.has('invite')) {
@@ -223,7 +223,7 @@
         history.replaceState(null, '', url.pathname + (url.search || '') + url.hash);
       }
       var target = dialog._returnFocus;
-      if (!target && id === 'member-drawer') {
+      if (!target && id === 'member-dialog') {
         target = document.querySelector('[data-member-link="' + (dialog.getAttribute('data-member-id') || '') + '"]');
       }
       if (!target && id === 'invite-drawer') target = document.querySelector('[data-open-dialog="invite-drawer"]');

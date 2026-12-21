@@ -1538,7 +1538,7 @@ pub(super) struct MemberListView {
     token_error: Option<String>,
 }
 
-/// 只显示一次的内容：密码、应急令牌、邀请链接；生成后直接画进抽屉，不进地址栏。
+/// 只显示一次的内容：密码、应急令牌、邀请链接；生成后直接画进弹层，不进地址栏。
 enum OneTime {
     Password {
         member_id: String,
@@ -1573,6 +1573,8 @@ struct MemberRow {
     initial: String,
     account: AccountDisplay,
     status: String,
+    joined_at: String,
+    last_login_at: String,
     assignments: Vec<MemberAssignment>,
     grants: Vec<super::people::EffectiveGrant>,
     summary: super::people::PermissionSummary,
@@ -1632,7 +1634,7 @@ fn member_status_actions(status: &str) -> Vec<StatusAction> {
     }
 }
 
-fn member_drawer_notice(view: &MemberListView) -> Option<(String, bool)> {
+fn member_dialog_notice(view: &MemberListView) -> Option<(String, bool)> {
     if view.status_saved.is_some() {
         Some(("成员状态已更新，旧会话已失效。".to_owned(), false))
     } else if view.assignment_saved.is_some() {
@@ -1704,6 +1706,37 @@ fn status_pill_html(status: &str) -> String {
         "<span class=\"status-pill is-{}\"><span class=\"status-dot\"></span>{}</span>",
         escape_text(status),
         super::people::status_label(status)
+    )
+}
+
+fn member_joined_cell(joined_at: &str) -> String {
+    if joined_at.is_empty() {
+        "<span class=\"meta\">—</span>".to_owned()
+    } else {
+        format!(
+            "<span class=\"member-time\">{}</span>",
+            escape_text(joined_at)
+        )
+    }
+}
+
+fn member_login_cell(last_login_at: &str) -> String {
+    if last_login_at.is_empty() {
+        return "<span class=\"meta\">未登录</span>".to_owned();
+    }
+    let (date, clock) = last_login_at.split_once(' ').unwrap_or((last_login_at, ""));
+    let clock_html = if clock.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " <span class=\"member-time-clock\">{}</span>",
+            escape_text(clock)
+        )
+    };
+    format!(
+        "<span class=\"member-time\"><span class=\"member-time-date\">{}</span>{}</span>",
+        escape_text(date),
+        clock_html
     )
 }
 
@@ -1832,11 +1865,24 @@ async fn render_members_page(
     .unwrap_or_default();
     let flat_orgs = flatten_member_orgs(&orgs);
 
-    type MemberSql = (String, String, String, String, String, String, bool, String);
+    type MemberSql = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+        String,
+        String,
+        String,
+    );
     let member_rows: Vec<MemberSql> = sqlx::query_as(
         "SELECT m.member_id::text, COALESCE(m.username, ''), COALESCE(m.employee_code, ''),
                 m.display_name, m.employment_status, COALESCE(ext.provider_name, ''),
-                (ext.identity_id IS NOT NULL), COALESCE(m.external_job_title, '')
+                (ext.identity_id IS NOT NULL), COALESCE(m.external_job_title, ''),
+                COALESCE(to_char(m.joined_at, 'YYYY-MM-DD'), ''),
+                COALESCE(to_char(last_login.issued_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI'), '')
            FROM oams.workforce_members m
            LEFT JOIN LATERAL (
              SELECT i.identity_id::text, COALESCE(ip.name, '') AS provider_name
@@ -1845,6 +1891,12 @@ async fn render_members_page(
               WHERE i.member_id = m.member_id AND i.status = 'active'
               ORDER BY i.linked_at DESC LIMIT 1
            ) ext ON true
+           LEFT JOIN LATERAL (
+             SELECT max(s.issued_at) AS issued_at
+               FROM oams.workforce_sessions s
+              WHERE s.member_id = m.member_id
+                AND COALESCE(s.auth_provider, '') NOT LIKE 'connected-app:%'
+           ) last_login ON true
           ORDER BY m.display_name",
     )
     .fetch_all(pool)
@@ -1979,8 +2031,18 @@ async fn render_members_page(
     let mut counts: HashMap<String, usize> = HashMap::new();
     let total_members = member_rows.len();
     let mut all_rows: Vec<MemberRow> = Vec::with_capacity(total_members);
-    for (member_id, username, employee_code, name, status, provider, bound, external_title) in
-        member_rows
+    for (
+        member_id,
+        username,
+        employee_code,
+        name,
+        status,
+        provider,
+        bound,
+        external_title,
+        joined_at,
+        last_login_at,
+    ) in member_rows
     {
         *counts.entry(status.clone()).or_default() += 1;
         let account =
@@ -2033,6 +2095,8 @@ async fn render_members_page(
             name,
             account,
             status,
+            joined_at,
+            last_login_at,
             assignments,
             grants,
             summary,
@@ -2120,7 +2184,7 @@ async fn render_members_page(
         push_flash(
             &mut content,
             "note",
-            "权限管理已并入「成员与权限」：在成员行点「管理」，在抽屉的权限区添加或收回授权。",
+            "权限管理已并入「成员与权限」：在成员行点「管理」，在弹窗的权限区添加或收回授权。",
         );
     }
     if view.created.is_some() {
@@ -2269,7 +2333,7 @@ async fn render_members_page(
         if visible_rows.is_empty() {
             content.push_str("<div class=\"members-empty\"><strong>没有符合条件的成员</strong><p class=\"sub\">换个关键词，或清空筛选后再看。</p><a class=\"btn btn-ghost\" href=\"/admin/members\">清空筛选</a></div>");
         } else {
-            content.push_str("<div class=\"table-wrap\"><table class=\"wh-table members-table members-new\"><thead><tr><th>成员</th><th>部门</th><th>岗位</th><th>状态</th><th>权限</th><th class=\"member-ops-head\">操作</th></tr></thead><tbody>");
+            content.push_str("<div class=\"table-wrap\"><table class=\"wh-table members-table members-new\"><thead><tr><th>成员</th><th>部门</th><th>岗位</th><th>状态</th><th>权限</th><th>加入时间</th><th>登录时间</th><th class=\"member-ops-head\">操作</th></tr></thead><tbody>");
             for row in &visible_rows {
                 let org_cell = if row.primary_org_name.is_empty() {
                     "<span class=\"meta\">未安排</span>".to_owned()
@@ -2288,9 +2352,11 @@ async fn render_members_page(
                 } else {
                     escape_text(&row.main_title)
                 };
+                let joined_cell = member_joined_cell(&row.joined_at);
+                let login_cell = member_login_cell(&row.last_login_at);
                 let action_label = if can_manage_any { "管理" } else { "查看" };
                 content.push_str(&format!(
-                    "<tr class=\"member-row\"><td><div class=\"member-person\"><span class=\"avatar member-avatar\" aria-hidden=\"true\">{}</span><div class=\"member-who\"><strong>{}</strong>{}</div></div></td><td>{org_cell}</td><td>{title_cell}</td><td>{}</td><td><span class=\"perm-summary perm-{}\" title=\"{}\">{}</span></td><td class=\"member-ops\"><a class=\"btn-ghost btn-sm member-manage-link\" href=\"/admin/members?member={}\" data-member-link=\"{}\">{action_label}</a></td></tr>",
+                    "<tr class=\"member-row\"><td><div class=\"member-person\"><span class=\"avatar member-avatar\" aria-hidden=\"true\">{}</span><div class=\"member-who\"><strong>{}</strong>{}</div></div></td><td>{org_cell}</td><td>{title_cell}</td><td>{}</td><td><span class=\"perm-summary perm-{}\" title=\"{}\">{}</span></td><td>{joined_cell}</td><td>{login_cell}</td><td class=\"member-ops\"><a class=\"btn-ghost btn-sm member-manage-link\" href=\"/admin/members?member={}\" data-member-link=\"{}\">{action_label}</a></td></tr>",
                     escape_text(&row.initial),
                     escape_text(&row.name),
                     account_line(&row.account, false),
@@ -2309,7 +2375,7 @@ async fn render_members_page(
         }
     }
     // 当前筛选结果里找不到目标成员时，从完整数据重新加载代价高；改为按 id 再查一次基础数据。
-    // 更简单的做法是筛选前保留一份；这里在筛选前已被 move，所以单独查成员抽屉需要的记录。
+    // 更简单的做法是筛选前保留一份；这里在筛选前已被 move，所以单独查成员弹窗需要的记录。
     let mut fallback_member: Option<MemberRow> = None;
     if selected_member.is_none()
         && can_read_members
@@ -2466,6 +2532,8 @@ async fn render_members_page(
                 name,
                 account,
                 status,
+                joined_at: String::new(),
+                last_login_at: String::new(),
                 assignments,
                 grants,
                 summary,
@@ -2477,22 +2545,22 @@ async fn render_members_page(
             });
         }
     }
-    let drawer_member = selected_member.or(fallback_member.as_ref());
+    let dialog_member = selected_member.or(fallback_member.as_ref());
 
-    if let Some(member) = drawer_member {
-        let mut drawer = String::new();
-        drawer.push_str(&format!(
-            "<dialog class=\"side-drawer member-drawer\" id=\"member-drawer\" data-member-drawer data-auto-open=\"true\" data-member-id=\"{}\" aria-labelledby=\"member-drawer-title\">\
-             <div class=\"drawer-head member-drawer-head\"><div class=\"drawer-person\"><span class=\"avatar member-avatar is-lg\" aria-hidden=\"true\">{}</span><div><h2 id=\"member-drawer-title\">{}</h2><div class=\"member-drawer-account\">{} {}</div></div></div><button type=\"button\" class=\"dialog-x\" data-dialog-close aria-label=\"关闭成员抽屉\">×</button></div>\
-             <div class=\"drawer-body\">",
+    if let Some(member) = dialog_member {
+        let mut member_dialog = String::new();
+        member_dialog.push_str(&format!(
+            "<dialog class=\"oams-dialog member-dialog\" id=\"member-dialog\" data-member-dialog data-auto-open=\"true\" data-member-id=\"{}\" aria-labelledby=\"member-dialog-title\">\
+             <div class=\"dialog-head member-dialog-head\"><div class=\"member-dialog-person\"><span class=\"avatar member-avatar is-lg\" aria-hidden=\"true\">{}</span><div><h2 id=\"member-dialog-title\">{}</h2><div class=\"member-dialog-account\">{} {}</div></div></div><button type=\"button\" class=\"dialog-x\" data-dialog-close aria-label=\"关闭成员弹窗\">×</button></div>\
+             <div class=\"member-dialog-body\">",
             escape_text(&member.member_id),
             escape_text(&member.initial),
             escape_text(&member.name),
             account_line(&member.account, false),
             status_pill_html(&member.status)
         ));
-        if let Some((text, is_error)) = member_drawer_notice(view) {
-            drawer.push_str(&format!(
+        if let Some((text, is_error)) = member_dialog_notice(view) {
+            member_dialog.push_str(&format!(
                 "<div class=\"flash {} drawer-flash\" role=\"status\">{}</div>",
                 if is_error { "error flash-inline" } else { "" },
                 escape_text(&text)
@@ -2500,7 +2568,7 @@ async fn render_members_page(
         }
         if matches!(&one_time, Some(OneTime::Password { member_id, generated: false, .. }) if member_id == &member.member_id)
         {
-            drawer.push_str("<div class=\"flash drawer-flash\" role=\"status\">登录密码已更新，成员旧会话已失效。</div>");
+            member_dialog.push_str("<div class=\"flash drawer-flash\" role=\"status\">登录密码已更新，成员旧会话已失效。</div>");
         }
         if let Some(OneTime::Password {
             member_id,
@@ -2509,7 +2577,7 @@ async fn render_members_page(
         }) = &one_time
             && member_id == &member.member_id
         {
-            drawer.push_str(&format!(
+            member_dialog.push_str(&format!(
                 "<section class=\"once-card\" role=\"status\"><h3>登录密码已设置</h3><p class=\"meta\">这串密码只显示这一次，请通过安全渠道交给本人；对方登录后可在账号菜单里修改。</p><div class=\"once-copy-row\"><textarea readonly rows=\"2\" id=\"once-secret\">{}</textarea><button type=\"button\" class=\"ghost\" data-copy-target=\"once-secret\">复制</button><span class=\"meta\" data-copy-status=\"once-secret\" role=\"status\"></span></div></section>",
                 escape_text(password)
             ));
@@ -2517,7 +2585,7 @@ async fn render_members_page(
         if let Some(OneTime::Token { member_id, login }) = &one_time
             && member_id == &member.member_id
         {
-            drawer.push_str(&format!(
+            member_dialog.push_str(&format!(
                 "<section class=\"once-card\" role=\"status\"><h3>应急登录令牌已签发</h3><p class=\"meta\">这串令牌只显示这一次，8 小时后失效；日常登录请让成员用密码或账号中心。</p><div class=\"once-copy-row\"><textarea readonly rows=\"2\" id=\"once-secret\">{}</textarea><button type=\"button\" class=\"ghost\" data-copy-target=\"once-secret\">复制</button><span class=\"meta\" data-copy-status=\"once-secret\" role=\"status\"></span></div><p><a href=\"{}\" target=\"_blank\" rel=\"noopener\">打开登录链接</a></p></section>",
                 escape_text(login),
                 escape_text(login)
@@ -2546,20 +2614,20 @@ async fn render_members_page(
                 .collect::<Vec<_>>()
                 .join("；")
         };
-        drawer.push_str(&format!(
-            "<p class=\"member-drawer-summary\">当前：{}</p>",
+        member_dialog.push_str(&format!(
+            "<p class=\"member-dialog-summary\">当前：{}</p>",
             escape_text(&summary_line)
         ));
         if !can_read_members {
-            drawer.push_str("<p class=\"drawer-hint\">当前账号只有权限管理范围，这里只显示与授权有关的信息。</p>");
+            member_dialog.push_str("<p class=\"member-hint\">当前账号只有权限管理范围，这里只显示与授权有关的信息。</p>");
         }
 
         // 1. 任职与部门
-        drawer.push_str("<section class=\"drawer-section\"><h3>任职与部门</h3>");
+        member_dialog.push_str("<section class=\"member-section\"><h3>任职与部门</h3>");
         if member.assignments.is_empty() {
-            drawer.push_str("<p class=\"meta\">还没有生效中的任职。</p>");
+            member_dialog.push_str("<p class=\"meta\">还没有生效中的任职。</p>");
         } else {
-            drawer.push_str("<ul class=\"assignment-list\">");
+            member_dialog.push_str("<ul class=\"assignment-list\">");
             for assignment in &member.assignments {
                 let type_label = match assignment.assignment_type.as_str() {
                     "primary" => "主岗",
@@ -2567,22 +2635,22 @@ async fn render_members_page(
                     "acting" => "代理",
                     _ => "任职",
                 };
-                drawer.push_str(&format!(
+                member_dialog.push_str(&format!(
                     "<li class=\"assignment-row\"><div class=\"assignment-main\"><strong>{}</strong><span class=\"assignment-title\">{}</span><span class=\"account-tag assignment-type\">{type_label}</span><span class=\"meta\">{} 起</span></div>",
                     escape_text(&assignment.org_name),
                     escape_text(&assignment.title),
                     escape_text(&assignment.starts)
                 ));
                 if can_manage_assignments {
-                    drawer.push_str(&format!(
+                    member_dialog.push_str(&format!(
                         "<details class=\"confirm-inline\"><summary class=\"btn-ghost btn-sm\">结束任职</summary><form method=\"post\" action=\"/admin/members/assignment/end\" class=\"confirm-form\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"assignment_id\" value=\"{}\"><input type=\"hidden\" name=\"return_member\" value=\"{}\"><p class=\"confirm-warn\">结束后该成员失去此岗位及关联授权，并立即退出旧会话。</p><label class=\"field-label\">结束原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：调岗到财务部\"></label><div class=\"confirm-actions\"><button type=\"button\" class=\"ghost\" data-details-close>取消</button><button type=\"submit\" class=\"danger\">确认结束任职</button></div></form></details>",
                         escape_text(&assignment.assignment_id),
                         escape_text(&member.member_id)
                     ));
                 }
-                drawer.push_str("</li>");
+                member_dialog.push_str("</li>");
             }
-            drawer.push_str("</ul>");
+            member_dialog.push_str("</ul>");
         }
         if can_manage_assignments {
             let dept_options = org_select_options(&orgs, true, "全部部门");
@@ -2605,16 +2673,16 @@ async fn render_members_page(
                     escape_text(title)
                 ));
             }
-            drawer.push_str(&format!(
+            member_dialog.push_str(&format!(
                 "<details class=\"inline-add\"><summary class=\"btn-ghost btn-sm\">＋ 安排任职</summary><form method=\"post\" action=\"/admin/assignments\" class=\"inline-form\" data-position-filter><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{}\"><label class=\"field-label\">部门<select name=\"org_filter\" data-role=\"org-filter\">{dept_options}</select></label><label class=\"field-label\">岗位<select name=\"position_id\" data-role=\"position-select\" required>{position_options}</select></label><label class=\"field-label\">原因<input name=\"reason\" maxlength=\"120\" placeholder=\"例如：兼任财务部审核\"></label><p class=\"meta\">已有主岗时，新任职按兼任安排；没有主岗时自动成为主岗。</p><div class=\"form-actions\"><button type=\"submit\">安排任职</button></div></form></details>",
                 escape_text(&member.member_id)
             ));
         }
-        drawer.push_str("</section>");
+        member_dialog.push_str("</section>");
 
         // 2. 权限
-        drawer.push_str(&format!(
-            "<section class=\"drawer-section\"><h3>权限</h3><div class=\"perm-effect\"><strong>{}</strong><p>{}</p><p class=\"meta\">部门默认规则：{}</p></div>",
+        member_dialog.push_str(&format!(
+            "<section class=\"member-section\"><h3>权限</h3><div class=\"perm-effect\"><strong>{}</strong><p>{}</p><p class=\"meta\">部门默认规则：{}</p></div>",
             escape_text(&member.summary.label),
             escape_text(&member.summary.detail),
             if member.default_read_enabled {
@@ -2624,14 +2692,14 @@ async fn render_members_page(
             }
         ));
         if can_manage_grants {
-            drawer.push_str(&format!(
-                "<h4 class=\"drawer-subhead\">授权明细（{}）</h4>",
+            member_dialog.push_str(&format!(
+                "<h4 class=\"member-subhead\">授权明细（{}）</h4>",
                 member.grants.len()
             ));
             if member.grants.is_empty() {
-                drawer.push_str("<p class=\"meta\">暂无直接或岗位授权。</p>");
+                member_dialog.push_str("<p class=\"meta\">暂无直接或岗位授权。</p>");
             } else {
-                drawer.push_str("<ul class=\"grant-list\">");
+                member_dialog.push_str("<ul class=\"grant-list\">");
                 for grant in &member.grants {
                     let expiry = match grant.valid_until.as_deref() {
                         Some(date) => format!("有效期至 {date}"),
@@ -2642,7 +2710,7 @@ async fn render_members_page(
                     } else {
                         ""
                     };
-                    drawer.push_str(&format!(
+                    member_dialog.push_str(&format!(
                         "<li class=\"grant-row\"><div class=\"grant-main\"><strong>{} {deny}</strong><span class=\"meta\">{} · {} · {expiry}</span>{}</div>",
                         escape_text(&grant.permission_label()),
                         escape_text(&grant.scope_label()),
@@ -2654,17 +2722,17 @@ async fn render_members_page(
                         }
                     ));
                     if grant.subject_type == "member" {
-                        drawer.push_str(&format!(
+                        member_dialog.push_str(&format!(
                             "<details class=\"confirm-inline\"><summary class=\"btn-ghost btn-sm\">收回</summary><form method=\"post\" action=\"/admin/grants/{}/revoke\" class=\"confirm-form\"><input type=\"hidden\" name=\"csrf\" value=\"{grant_token}\"><input type=\"hidden\" name=\"return_member\" value=\"{}\"><p class=\"confirm-warn\">收回后这项权限立即失效；如果用户正依赖它，对方可能马上失去对应入口。</p><div class=\"confirm-actions\"><button type=\"button\" class=\"ghost\" data-details-close>取消</button><button type=\"submit\" class=\"danger\">确认收回</button></div></form></details>",
                             escape_text(&grant.grant_id),
                             escape_text(&member.member_id)
                         ));
                     } else {
-                        drawer.push_str("<span class=\"meta grant-position-note\">岗位授权 · 请在岗位调整</span>");
+                        member_dialog.push_str("<span class=\"meta grant-position-note\">岗位授权 · 请在岗位调整</span>");
                     }
-                    drawer.push_str("</li>");
+                    member_dialog.push_str("</li>");
                 }
-                drawer.push_str("</ul>");
+                member_dialog.push_str("</ul>");
             }
             let scope_orgs = org_select_options(&orgs, true, "请选择部门");
             let mut preset_options =
@@ -2687,7 +2755,7 @@ async fn render_members_page(
                     escape_text(item.detail)
                 ));
             }
-            drawer.push_str(&format!(
+            member_dialog.push_str(&format!(
                 "<details class=\"inline-add\" id=\"grant-add\"><summary class=\"btn-ghost btn-sm\">＋ 添加权限</summary>\
                  <form method=\"post\" action=\"/admin/grants\" class=\"grant-form\" data-grant-form>\
                  <input type=\"hidden\" name=\"csrf\" value=\"{grant_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{}\"><input type=\"hidden\" name=\"return_member\" value=\"{}\">\
@@ -2703,49 +2771,51 @@ async fn render_members_page(
                 escape_text(&member.member_id)
             ));
         } else if can_read_members {
-            drawer.push_str("<p class=\"meta\">授权明细需要权限管理权限。</p>");
+            member_dialog.push_str("<p class=\"meta\">授权明细需要权限管理权限。</p>");
         }
-        drawer.push_str("</section>");
+        member_dialog.push_str("</section>");
 
         // 3. 账号安全
-        drawer.push_str("<section class=\"drawer-section\"><h3>账号安全</h3>");
+        member_dialog.push_str("<section class=\"member-section\"><h3>账号安全</h3>");
         if member.status == "active" {
             if can_manage_members {
-                drawer.push_str(&format!(
+                member_dialog.push_str(&format!(
                     "<details class=\"security-fold\"><summary>设置登录密码</summary><form method=\"post\" action=\"/admin/members/password\" class=\"inline-form\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{}\"><label class=\"field-label\">新密码<input type=\"password\" name=\"password\" minlength=\"8\" autocomplete=\"new-password\" placeholder=\"留空则随机生成，只显示一次\"></label><p class=\"meta\">保存后旧会话立即失效；随机生成的密码只显示一次，请通过安全渠道交给本人。</p><div class=\"form-actions\"><button type=\"submit\">设置密码</button></div></form></details>\
                      <details class=\"security-fold\"><summary>签发应急登录令牌（8 小时）</summary><form method=\"post\" action=\"/admin/members/token\" class=\"inline-form\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{}\"><p class=\"meta\">8 小时内可用链接直接登录此账号，只显示一次；日常请用密码或账号中心登录。</p><div class=\"form-actions\"><button type=\"submit\">签发令牌</button></div></form></details>",
                     escape_text(&member.member_id),
                     escape_text(&member.member_id)
                 ));
             } else {
-                drawer.push_str("<p class=\"meta\">只读查看：账号安全设置需要成员管理权限。</p>");
+                member_dialog
+                    .push_str("<p class=\"meta\">只读查看：账号安全设置需要成员管理权限。</p>");
             }
         } else if member.status == "pending" {
             if matches!(member.account, AccountDisplay::External(_)) {
-                drawer.push_str("<p class=\"drawer-hint\">账号中心尚未激活，激活后下次同步自动启用；待启用成员不能设置本地密码，也不能签发应急登录令牌。</p>");
+                member_dialog.push_str("<p class=\"member-hint\">账号中心尚未激活，激活后下次同步自动启用；待启用成员不能设置本地密码，也不能签发应急登录令牌。</p>");
             } else {
-                drawer.push_str("<p class=\"drawer-hint\">账号尚未启用，不能设置本地密码或签发应急登录令牌。</p>");
+                member_dialog.push_str("<p class=\"member-hint\">账号尚未启用，不能设置本地密码或签发应急登录令牌。</p>");
             }
         } else if member.status == "suspended" {
-            drawer.push_str(
+            member_dialog.push_str(
                 "<p class=\"meta\">成员已停用，恢复在职后才能设置本地密码或签发应急令牌。</p>",
             );
         } else {
-            drawer.push_str("<p class=\"meta\">成员已离职，不能再设置本地密码或签发应急令牌。</p>");
+            member_dialog
+                .push_str("<p class=\"meta\">成员已离职，不能再设置本地密码或签发应急令牌。</p>");
         }
-        drawer.push_str("</section>");
+        member_dialog.push_str("</section>");
 
         // 4. 状态变更（危险区）
         let actions = member_status_actions(&member.status);
         if can_manage_members && !actions.is_empty() {
-            drawer
-                .push_str("<section class=\"drawer-section drawer-danger-zone\"><h3>状态变更</h3>");
-            drawer.push_str(&format!(
+            member_dialog
+                .push_str("<section class=\"member-section member-danger-zone\"><h3>状态变更</h3>");
+            member_dialog.push_str(&format!(
                 "<p class=\"meta\">当前状态：{}。以下操作会立即影响登录与会话，请填原因并确认。</p>",
                 super::people::status_label(&member.status)
             ));
             for action in actions {
-                drawer.push_str(&format!(
+                member_dialog.push_str(&format!(
                     "<details class=\"danger-fold\"><summary class=\"btn-ghost btn-sm danger\">{}</summary><form method=\"post\" action=\"/admin/members/status\" class=\"confirm-form\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{}\"><input type=\"hidden\" name=\"employment_status\" value=\"{}\"><input type=\"hidden\" name=\"return_member\" value=\"{}\"><p class=\"confirm-warn\">{}</p><label class=\"field-label\">原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"{}\"></label><div class=\"confirm-actions\"><button type=\"button\" class=\"ghost\" data-details-close>取消</button><button type=\"submit\" class=\"danger\">{}</button></div></form></details>",
                     action.label,
                     escape_text(&member.member_id),
@@ -2756,10 +2826,10 @@ async fn render_members_page(
                     action.confirm
                 ));
             }
-            drawer.push_str("</section>");
+            member_dialog.push_str("</section>");
         }
-        drawer.push_str("</div></dialog>");
-        content.push_str(&drawer);
+        member_dialog.push_str("</div></dialog>");
+        content.push_str(&member_dialog);
     }
 
     // 邀请抽屉（有邀请权限才画）。
@@ -3777,7 +3847,10 @@ pub(super) async fn settings(State(pool): State<PgPool>, headers: HeaderMap) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{ICON_GROUPS, icon_display_key, icon_known, icon_label, member_status_actions};
+    use super::{
+        ICON_GROUPS, icon_display_key, icon_known, icon_label, member_joined_cell,
+        member_login_cell, member_status_actions,
+    };
     use crate::shell::icon_svg;
 
     const LEGACY_ICONS: [(&str, &str); 14] = [
@@ -3947,6 +4020,21 @@ mod tests {
         ] {
             assert!(!icon_known(invalid), "{invalid:?} 不应被接受");
         }
+    }
+
+    #[test]
+    fn member_time_cells_format_dates_and_missing_logins_safely() {
+        assert_eq!(member_joined_cell(""), "<span class=\"meta\">—</span>");
+        assert_eq!(
+            member_joined_cell("2026-11-15"),
+            "<span class=\"member-time\">2026-11-15</span>"
+        );
+        assert_eq!(member_login_cell(""), "<span class=\"meta\">未登录</span>");
+        let login = member_login_cell("2026-12-20 10:30");
+        assert!(login.contains("member-time-date\">2026-12-20</span>"));
+        assert!(login.contains("member-time-clock\">10:30</span>"));
+        assert!(!member_joined_cell("<b>").contains("<b>"));
+        assert!(member_joined_cell("<b>").contains("&lt;b&gt;"));
     }
 
     #[test]
