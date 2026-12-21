@@ -26,27 +26,127 @@ const ORG_FORM: &[u8] = b"oams:org-form:v1";
 const APP_FORM: &[u8] = b"oams:apps-form:v1";
 const ORG_ICON_FORM: &[u8] = b"oams:org-icon-form:v1";
 
-const ICON_CHOICES: &[(&str, &str)] = &[
-    ("files", "文件"),
-    ("briefcase", "公文包"),
-    ("wallet", "财务"),
-    ("monitor", "信息"),
-    ("users", "人事"),
-    ("user-round", "个人"),
-    ("megaphone", "市场"),
-    ("shield-check", "法务"),
-    ("list-checks", "清单"),
-    ("sliders-horizontal", "设置"),
-    ("history", "历史"),
-    ("clipboard-list", "记录"),
-    ("clipboard-check", "审核"),
-    ("gauge", "仪表"),
+struct IconGroup {
+    title: &'static str,
+    icons: &'static [(&'static str, &'static str)],
+}
+
+/// 组织图标内置目录：key 与中文名全局唯一；顺序决定弹窗里的分组与展示顺序。
+const ICON_GROUPS: &[IconGroup] = &[
+    IconGroup {
+        title: "常用",
+        icons: &[
+            ("files", "文件"),
+            ("briefcase", "公文包"),
+            ("wallet", "财务"),
+            ("monitor", "信息"),
+            ("users", "人事"),
+            ("user-round", "个人"),
+            ("megaphone", "市场"),
+            ("shield-check", "法务"),
+            ("list-checks", "清单"),
+            ("sliders-horizontal", "设置"),
+            ("history", "历史"),
+            ("clipboard-list", "记录"),
+            ("clipboard-check", "审核"),
+            ("gauge", "仪表"),
+        ],
+    },
+    IconGroup {
+        title: "生产与供应链",
+        icons: &[
+            ("factory", "生产"),
+            ("warehouse", "仓库"),
+            ("package", "物料"),
+            ("truck", "物流"),
+            ("shopping-cart", "采购"),
+            ("store", "门店"),
+            ("receipt", "票据"),
+            ("badge-check", "质检"),
+            ("boxes", "库存"),
+        ],
+    },
+    IconGroup {
+        title: "内容与创意",
+        icons: &[
+            ("camera", "摄影"),
+            ("clapperboard", "视频"),
+            ("radio", "直播"),
+            ("newspaper", "资讯"),
+            ("palette", "设计"),
+            ("pen-tool", "创作"),
+            ("sparkles", "创意"),
+        ],
+    },
+    IconGroup {
+        title: "技术与数据",
+        icons: &[
+            ("code", "研发"),
+            ("cpu", "硬件"),
+            ("server", "系统"),
+            ("database", "数据"),
+            ("chart-column", "运营"),
+            ("trending-up", "增长"),
+            ("key-round", "权限"),
+            ("network", "网络"),
+        ],
+    },
+    IconGroup {
+        title: "人事与行政",
+        icons: &[
+            ("user-plus", "招聘"),
+            ("id-card", "证卡"),
+            ("graduation-cap", "培训"),
+            ("building-2", "总务"),
+            ("landmark", "行政"),
+            ("calendar-days", "日程"),
+            ("archive", "档案"),
+            ("folder-open", "资料"),
+        ],
+    },
+    IconGroup {
+        title: "服务与保障",
+        icons: &[
+            ("headset", "客服"),
+            ("shield", "安全"),
+            ("scale", "合规"),
+            ("heart-handshake", "关怀"),
+            ("utensils", "食堂"),
+            ("car", "车辆"),
+            ("flag", "党群"),
+            ("presentation", "汇报"),
+        ],
+    },
+    IconGroup {
+        title: "通用与扩展",
+        icons: &[
+            ("wrench", "设备"),
+            ("zap", "能源"),
+            ("leaf", "环保"),
+            ("globe", "海外"),
+            ("map-pin", "区域"),
+            ("lightbulb", "策划"),
+        ],
+    },
 ];
+
+fn icon_choices() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    ICON_GROUPS.iter().flat_map(|group| group.icons.iter())
+}
+
+/// 图标 key 是否在内置集合里；保存接口用它拒绝任意值。
+pub(super) fn icon_known(key: &str) -> bool {
+    icon_choices().any(|(candidate, _)| *candidate == key)
+}
+
+/// 用于展示与回显的 key：未知值统一落到内置「文件」，与 icon_label/icon_svg 一致。
+pub(super) fn icon_display_key(key: &str) -> &str {
+    if icon_known(key) { key } else { "files" }
+}
 
 /// 图标 key 对应的中文名；未知 key 按默认文件图标展示。
 pub(super) fn icon_label(key: &str) -> &'static str {
-    ICON_CHOICES
-        .iter()
+    icon_choices()
         .find(|(candidate, _)| *candidate == key)
         .map(|(_, label)| *label)
         .unwrap_or("文件")
@@ -3355,19 +3455,31 @@ pub(super) async fn setup_page(
             .find(|(org_id, _, _, _, _, status, _, _)| org_id == id && status == "active")
     }) {
         let (id, _, name, _, _, _, current, _) = target;
+        let current = icon_display_key(current);
         let current_label = icon_label(current);
-        let mut choices = String::new();
-        for (key, label) in ICON_CHOICES {
-            let selected = if *key == current { " checked" } else { "" };
-            let current_class = if *key == current { " is-current" } else { "" };
-            let badge = if *key == current {
-                "<span class=\"icon-choice-badge\">当前</span>"
-            } else {
-                ""
-            };
-            choices.push_str(&format!(
-                "<label class=\"icon-choice{current_class}\"><input type=\"radio\" name=\"icon\" value=\"{key}\" aria-label=\"{label}\"{selected}><span class=\"icon-choice-box\">{}</span><span class=\"icon-choice-name\">{label}</span><span class=\"icon-choice-check\" aria-hidden=\"true\">✓</span>{badge}</label>",
-                icon_svg_markup(key)
+        let total_icons: usize = ICON_GROUPS.iter().map(|group| group.icons.len()).sum();
+        let mut group_sections = String::new();
+        for (group_index, group) in ICON_GROUPS.iter().enumerate() {
+            let mut choices = String::new();
+            for (key, label) in group.icons {
+                let selected = if *key == current { " checked" } else { "" };
+                let current_class = if *key == current { " is-current" } else { "" };
+                let badge = if *key == current {
+                    "<span class=\"icon-choice-badge\">当前</span>"
+                } else {
+                    ""
+                };
+                choices.push_str(&format!(
+                    "<label class=\"icon-choice{current_class}\" data-icon-choice data-icon-key=\"{key}\" data-icon-label=\"{label}\" title=\"{label}\"><input type=\"radio\" name=\"icon\" value=\"{key}\" aria-label=\"{label}\"{selected}><span class=\"icon-choice-box\">{}</span><span class=\"icon-choice-name\">{label}</span><span class=\"icon-choice-check\" aria-hidden=\"true\">✓</span>{badge}</label>",
+                    icon_svg_markup(key)
+                ));
+            }
+            let heading_id = format!("icon-section-title-{group_index}");
+            group_sections.push_str(&format!(
+                "<section class=\"icon-section\" data-icon-group aria-labelledby=\"{heading_id}\"><h3 class=\"icon-section-title\" id=\"{heading_id}\">{}<span class=\"icon-section-count\" data-group-count data-group-total=\"{}\">{}</span></h3><div class=\"icon-grid\">{choices}</div></section>",
+                escape_text(group.title),
+                group.icons.len(),
+                group.icons.len(),
             ));
         }
         content.push_str(&format!(
@@ -3375,7 +3487,8 @@ pub(super) async fn setup_page(
              <form method=\"post\" action=\"/setup/icons/{}\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
              <div class=\"dialog-head\"><div><h2 id=\"icon-dialog-title\">换图标 · {}</h2><p class=\"icon-current-line\">当前：<span class=\"icon-current-pill\"><span class=\"icon-current-svg\">{}</span>{}</span></p></div><button type=\"button\" class=\"dialog-x\" data-dialog-close aria-label=\"关闭\">×</button></div>\
-             <div class=\"icon-grid\">{choices}</div>\
+             <div class=\"icon-search-bar\"><div class=\"icon-search-field\"><input type=\"search\" id=\"icon-search-input\" class=\"icon-search-input\" data-icon-search placeholder=\"搜索图标，如：直播、radio\" aria-label=\"搜索图标（中文名或英文名）\" autocomplete=\"off\" spellcheck=\"false\" enterkeyhint=\"search\"></div><span class=\"icon-search-count\" data-icon-count role=\"status\" aria-live=\"polite\">共 {total_icons} 个</span><button type=\"button\" class=\"btn-ghost btn-sm icon-search-clear\" data-icon-search-clear hidden>清空搜索</button></div>\
+             <div class=\"icon-catalog\" data-icon-groups>{group_sections}<div class=\"icon-empty\" data-icon-empty hidden><strong>没有找到匹配的图标</strong><span>换个关键词，或清空搜索查看全部图标。</span></div></div>\
              <div class=\"dialog-foot\"><span class=\"meta\">点选只是预览，保存后才生效。</span><button type=\"button\" class=\"ghost\" data-dialog-close>取消</button><button type=\"submit\">保存</button></div>\
              </form></dialog>",
             escape_text(current),
@@ -3494,7 +3607,7 @@ pub(super) async fn org_icon_save(
         return private(StatusCode::FORBIDDEN);
     }
     let icon = form_value(&pairs, "icon");
-    if !ICON_CHOICES.iter().any(|(key, _)| *key == icon) {
+    if !icon_known(icon) {
         return private(Redirect::to(&format!("/setup?icon={org}&error=icon")));
     }
     let updated = sqlx::query("UPDATE oams.org_units SET icon_key=$2 WHERE org_unit_id=$1::text::uuid AND status='active'")
@@ -3664,14 +3777,176 @@ pub(super) async fn settings(State(pool): State<PgPool>, headers: HeaderMap) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{ICON_CHOICES, icon_label, member_status_actions};
+    use super::{ICON_GROUPS, icon_display_key, icon_known, icon_label, member_status_actions};
+    use crate::shell::icon_svg;
+
+    const LEGACY_ICONS: [(&str, &str); 14] = [
+        ("files", "文件"),
+        ("briefcase", "公文包"),
+        ("wallet", "财务"),
+        ("monitor", "信息"),
+        ("users", "人事"),
+        ("user-round", "个人"),
+        ("megaphone", "市场"),
+        ("shield-check", "法务"),
+        ("list-checks", "清单"),
+        ("sliders-horizontal", "设置"),
+        ("history", "历史"),
+        ("clipboard-list", "记录"),
+        ("clipboard-check", "审核"),
+        ("gauge", "仪表"),
+    ];
 
     #[test]
-    fn icon_choices_cover_fourteen_named_icons() {
-        assert_eq!(ICON_CHOICES.len(), 14);
+    fn icon_catalog_has_sixty_unique_keys_and_labels_in_seven_groups() {
+        let choices: Vec<(&str, &str)> = ICON_GROUPS
+            .iter()
+            .flat_map(|group| group.icons.iter().copied())
+            .collect();
+        assert_eq!(choices.len(), 60);
+        let keys: std::collections::HashSet<&str> = choices.iter().map(|(key, _)| *key).collect();
+        let labels: std::collections::HashSet<&str> =
+            choices.iter().map(|(_, label)| *label).collect();
+        assert_eq!(keys.len(), 60, "图标 key 必须唯一");
+        assert_eq!(labels.len(), 60, "图标中文名必须唯一");
+        assert!(
+            choices
+                .iter()
+                .all(|(key, label)| !key.trim().is_empty() && !label.trim().is_empty())
+        );
+        let titles: Vec<&str> = ICON_GROUPS.iter().map(|group| group.title).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "常用",
+                "生产与供应链",
+                "内容与创意",
+                "技术与数据",
+                "人事与行政",
+                "服务与保障",
+                "通用与扩展",
+            ]
+        );
+        let counts: Vec<usize> = ICON_GROUPS.iter().map(|group| group.icons.len()).collect();
+        assert_eq!(counts, vec![14, 9, 7, 8, 8, 8, 6]);
+    }
+
+    #[test]
+    fn legacy_fourteen_icons_keep_their_keys_and_labels() {
+        for (key, label) in LEGACY_ICONS {
+            assert!(icon_known(key), "缺少旧图标 {key}");
+            assert_eq!(icon_label(key), label);
+        }
         assert_eq!(icon_label("monitor"), "信息");
         assert_eq!(icon_label("briefcase"), "公文包");
-        assert_eq!(icon_label("unknown"), "文件");
+    }
+
+    #[test]
+    fn new_icons_are_accepted_and_have_distinct_svg_shapes() {
+        let fallback = icon_svg("not-a-built-in-icon");
+        for key in [
+            "factory",
+            "warehouse",
+            "package",
+            "truck",
+            "shopping-cart",
+            "store",
+            "receipt",
+            "badge-check",
+            "boxes",
+            "camera",
+            "clapperboard",
+            "radio",
+            "newspaper",
+            "palette",
+            "pen-tool",
+            "sparkles",
+            "code",
+            "cpu",
+            "server",
+            "database",
+            "chart-column",
+            "trending-up",
+            "key-round",
+            "network",
+            "user-plus",
+            "id-card",
+            "graduation-cap",
+            "building-2",
+            "landmark",
+            "calendar-days",
+            "archive",
+            "folder-open",
+            "headset",
+            "shield",
+            "scale",
+            "heart-handshake",
+            "utensils",
+            "car",
+            "flag",
+            "presentation",
+            "wrench",
+            "zap",
+            "leaf",
+            "globe",
+            "map-pin",
+            "lightbulb",
+        ] {
+            assert!(icon_known(key), "内置目录缺少 {key}");
+            assert_ne!(icon_svg(key), fallback, "{key} 没有自己的图形");
+            assert!(
+                icon_svg(key).starts_with('<') && icon_svg(key).ends_with("/>"),
+                "{key} 应输出线性 SVG 片段"
+            );
+        }
+        for (key, _) in ICON_GROUPS.iter().flat_map(|group| group.icons.iter()) {
+            assert!(icon_known(key));
+        }
+        for (key, _) in ICON_GROUPS.iter().flat_map(|group| group.icons.iter()) {
+            if *key == "files" {
+                continue;
+            }
+            assert_ne!(icon_svg(key), icon_svg("files"), "{key} 与文件图标重复");
+            for (other, _) in ICON_GROUPS.iter().flat_map(|group| group.icons.iter()) {
+                if other != key {
+                    assert_ne!(
+                        icon_svg(key),
+                        icon_svg(other),
+                        "{key} 与 {other} 的图形重复"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_icon_falls_back_to_files_everywhere() {
+        for unknown in ["unknown", "legacy-icon", ""] {
+            assert!(!icon_known(unknown));
+            assert_eq!(icon_label(unknown), "文件");
+            assert_eq!(icon_svg(unknown), icon_svg("files"));
+            assert_eq!(icon_display_key(unknown), "files");
+        }
+        assert_eq!(icon_display_key("utensils"), "utensils");
+    }
+
+    #[test]
+    fn icon_submission_accepts_only_builtin_keys() {
+        for (key, _) in ICON_GROUPS.iter().flat_map(|group| group.icons.iter()) {
+            assert!(icon_known(key), "{key} 应允许提交");
+        }
+        for invalid in [
+            "Factory",
+            "files ",
+            " factory",
+            "custom-logo",
+            "../files",
+            "<svg><script>alert(1)</script></svg>",
+            "https://example.com/icon.svg",
+            "",
+        ] {
+            assert!(!icon_known(invalid), "{invalid:?} 不应被接受");
+        }
     }
 
     #[test]

@@ -122,6 +122,63 @@
     apply();
   })();
 
+  // ---- 组织图标弹窗：按中文名或英文 key 即时筛选；选中仍提交表单里的 radio ----
+  (function iconPicker() {
+    var dialog = document.getElementById('icon-dialog');
+    if (!dialog) return;
+    var input = dialog.querySelector('[data-icon-search]');
+    var choices = all('[data-icon-choice]', dialog);
+    var groups = all('[data-icon-group]', dialog);
+    var empty = dialog.querySelector('[data-icon-empty]');
+    var count = dialog.querySelector('[data-icon-count]');
+    var clearButtons = all('[data-icon-search-clear]', dialog);
+    if (!input || !choices.length) return;
+
+    function normalize(value) {
+      return (value || '').trim().toLowerCase();
+    }
+
+    function apply() {
+      var query = normalize(input.value);
+      var shown = 0;
+      groups.forEach(function (group) {
+        var groupShown = 0;
+        all('[data-icon-choice]', group).forEach(function (choice) {
+          var haystack = normalize(
+            (choice.getAttribute('data-icon-label') || '') + ' ' + (choice.getAttribute('data-icon-key') || '')
+          );
+          var hit = !query || haystack.indexOf(query) >= 0;
+          choice.hidden = !hit;
+          if (hit) groupShown += 1;
+        });
+        group.hidden = groupShown === 0;
+        shown += groupShown;
+        var badge = group.querySelector('[data-group-count]');
+        if (badge) {
+          var total = badge.getAttribute('data-group-total') || '';
+          badge.textContent = query && groupShown !== Number(total) ? groupShown + '/' + total : total;
+        }
+      });
+      if (count) count.textContent = query ? '找到 ' + shown + ' 个' : '共 ' + choices.length + ' 个';
+      if (empty) empty.hidden = shown !== 0;
+      clearButtons.forEach(function (button) { button.hidden = !query; });
+    }
+
+    function clearSearch() {
+      input.value = '';
+      apply();
+      input.focus();
+    }
+
+    input.addEventListener('input', apply);
+    input.addEventListener('keydown', function (event) {
+      // 搜索框在保存表单里：回车只用于筛选，不能误提交保存。
+      if (event.key === 'Enter') event.preventDefault();
+    });
+    clearButtons.forEach(function (button) { button.addEventListener('click', clearSearch); });
+    apply();
+  })();
+
   // ---- 抽屉和弹窗：自动打开、关闭按钮、遮罩、关闭后焦点 ---------------------
   var dialogs = all('dialog');
   function showDialog(dialog, opener) {
@@ -129,6 +186,11 @@
     // 自动打开时没有触发按钮（null），关闭后按 dialog 类型找回对应列表行或按钮；不要退回 body。
     dialog._returnFocus = opener || null;
     dialog.showModal();
+    if (dialog.id === 'icon-dialog') {
+      // 当前图标可能在新分组里；打开时只滚动弹窗内部，把它带回视野。
+      var selected = dialog.querySelector('.icon-choice.is-current');
+      if (selected && typeof selected.scrollIntoView === 'function') selected.scrollIntoView({ block: 'nearest' });
+    }
     var close = dialog.querySelector('[data-dialog-close]');
     if (close) close.focus();
   }

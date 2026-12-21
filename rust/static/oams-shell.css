@@ -498,16 +498,6 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   .account-menu .menu-item:hover { background: var(--subtle); color: var(--ink); }
   /* 导航改成开始面板后，图标方块只在面板行里用（.start-item 的 24 见方图标）。 */
   .rail-ico { width: 24px; height: 24px; display: block; }
-  /* 换部门图标：按行当分组，一格一个图形，当前那个描深边、底色跟选中的左栏瓦片一样。 */
-  .icon-groups { display: flex; flex-wrap: wrap; gap: 12px 16px; margin: 12px 0 16px; }
-  .icon-group { display: flex; flex-direction: column; gap: 8px; }
-  .icon-group-title { font-size: 12px; line-height: 16px; color: var(--muted); }
-  .icon-row { display: flex; gap: 8px; }
-  .icon-cell { width: 44px; height: 44px; display: grid; place-items: center; padding: 0;
-               border: 1px solid var(--line); border-radius: var(--r-control);
-               background: var(--card); color: var(--ink-2); cursor: pointer; }
-  .icon-cell:hover { background: var(--line-soft); color: var(--ink); }
-  .icon-cell.on { border-color: var(--accent); background: var(--hover); color: var(--ink); }
   /* The content area sits on the same ground as the rail: on the canvas the
      white belongs to the panels inside it, not to a big white sheet. */
   .app-frame > main { background: var(--bg); border-radius: var(--r-card) 0 0 var(--r-card);
@@ -1640,8 +1630,10 @@ dialog.oams-dialog:not([open]), dialog.side-drawer:not([open]) { display: none !
 dialog.oams-dialog::backdrop, dialog.side-drawer::backdrop { background: rgba(15, 23, 42, .32); }
 dialog.oams-dialog { width: min(720px, calc(100vw - 32px)); max-height: calc(100dvh - 48px);
                      border-radius: var(--r-card); overflow: hidden; }
+dialog.icon-dialog { width: min(860px, calc(100vw - 32px)); }
 .icon-dialog[open] { display: flex; flex-direction: column; }
-.icon-dialog form { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+.icon-dialog form { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; overflow: hidden; }
+.icon-dialog .dialog-head, .icon-dialog .dialog-foot { flex: none; }
 .dialog-head, .drawer-head { display: flex; align-items: flex-start; justify-content: space-between;
                              gap: 12px; padding: 16px; border-bottom: 1px solid var(--line); }
 .dialog-head h2, .drawer-head h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.4; }
@@ -1763,8 +1755,26 @@ details.inline-add > summary { width: fit-content; }
 .icon-current-pill { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 600; }
 .icon-current-svg { display: inline-grid; place-items: center; width: 20px; height: 20px; }
 .icon-current-svg svg { width: 18px; height: 18px; }
-.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 12px;
-             padding: 18px 16px 16px; overflow-y: auto; }
+.icon-search-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; flex: none;
+                   padding: 12px 16px; border-bottom: 1px solid var(--line-soft); background: var(--card); }
+.icon-search-field { display: flex; flex: 1 1 220px; min-width: 0; }
+.icon-search-input { width: 100%; min-width: 0; height: 34px; padding: 0 16px; border: 1px solid var(--line);
+                     border-radius: var(--r-pill); background: var(--card); color: var(--ink); font-size: 13px; }
+.icon-search-input:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.icon-search-count { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.icon-search-clear { height: 30px; flex: none; }
+.icon-catalog { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+                padding: 0 16px 16px; }
+.icon-section { padding-top: 14px; }
+.icon-section + .icon-section { margin-top: 14px; border-top: 1px solid var(--line-soft); }
+.icon-section-title { display: flex; align-items: baseline; gap: 8px; margin: 0; color: var(--ink-2);
+                      font-size: 13px; font-weight: 600; line-height: 1.4; }
+.icon-section-count { margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 12px; padding: 10px 0 0; }
+.icon-choice[hidden], .icon-section[hidden], .icon-empty[hidden], .icon-search-clear[hidden] { display: none !important; }
+.icon-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 40px 16px 48px;
+              text-align: center; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.icon-empty strong { color: var(--ink); font-size: 14px; font-weight: 600; }
 .icon-choice { position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px;
                padding: 12px 8px 10px; border: 1px solid var(--line); border-radius: var(--r-control);
                background: var(--card); color: var(--ink); cursor: pointer; min-width: 0; }
@@ -1843,3 +1853,12 @@ details.inline-add > summary { width: fit-content; }
 }
 
 .drawer-flash { margin: 0 0 12px; }
+
+@media (max-width: 520px) {
+  dialog.icon-dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 24px); }
+  .icon-dialog .dialog-head, .icon-dialog .dialog-foot { padding: 12px; }
+  .icon-search-bar { padding: 10px 12px; }
+  .icon-catalog { padding: 0 12px 12px; }
+  .icon-grid { grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 10px; }
+  .icon-choice { padding: 10px 6px 8px; }
+}
