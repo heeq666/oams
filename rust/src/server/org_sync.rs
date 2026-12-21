@@ -168,7 +168,7 @@ async fn tick(pool: &PgPool) -> Result<(), sqlx::Error> {
     .fetch_all(pool)
     .await?;
     for id in due {
-        let _ = run_source(pool, &id, None).await;
+        let _ = run_source(pool, &id, None, false).await;
     }
     Ok(())
 }
@@ -217,6 +217,9 @@ struct DirectoryUser {
     department_external_ids: Vec<String>,
     #[serde(default, alias = "jobTitle")]
     job_title: Option<String>,
+    /// 账号加入/建账日期，可选：ISO 8601 UTC（如 2026-12-21T08:30:00Z）或 YYYY-MM-DD。
+    #[serde(default, alias = "joinedAt")]
+    joined_at: Option<String>,
 }
 
 struct Fetched {
@@ -267,17 +270,152 @@ fn clip_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn parse_date_part(raw: &str) -> Option<(i64, u32, u32)> {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = raw[0..4].parse::<i64>().ok()?;
+    let month = raw[5..7].parse::<u32>().ok()?;
+    let day = raw[8..10].parse::<u32>().ok()?;
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
+        return None;
+    }
+    Some((year, month, day))
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let mp = (i64::from(month) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+fn parse_time_and_offset(raw: &str) -> Option<(i64, i64)> {
+    let (time_part, offset_seconds) = match raw.strip_suffix('Z').or_else(|| raw.strip_suffix('z'))
+    {
+        Some(time) => (time, 0i64),
+        None => {
+            let index = raw.rfind(|c| c == '+' || c == '-')?;
+            let (time, offset) = raw.split_at(index);
+            let bytes = offset.as_bytes();
+            let (hours, minutes) = match bytes.len() {
+                5 if bytes[3] != b':' => (
+                    offset[1..3].parse::<i64>().ok()?,
+                    offset[3..5].parse::<i64>().ok()?,
+                ),
+                6 if bytes[3] == b':' => (
+                    offset[1..3].parse::<i64>().ok()?,
+                    offset[4..6].parse::<i64>().ok()?,
+                ),
+                _ => return None,
+            };
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let sign = if bytes[0] == b'-' { -1 } else { 1 };
+            (time, sign * (hours * 3600 + minutes * 60))
+        }
+    };
+    let mut parts = time_part.split(':');
+    let hours = parts.next()?.parse::<i64>().ok()?;
+    let minutes = parts.next()?.parse::<i64>().ok()?;
+    let seconds_part = parts.next()?;
+    if parts.next().is_some() || hours > 23 || minutes > 59 {
+        return None;
+    }
+    let seconds_text = seconds_part.split('.').next()?;
+    let fraction = seconds_part.strip_prefix(seconds_text).unwrap_or("");
+    if !fraction.is_empty()
+        && (!fraction.starts_with('.')
+            || fraction.len() < 2
+            || !fraction[1..].bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    if seconds_text.len() != 2 || !seconds_text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let seconds = seconds_text.parse::<i64>().ok()?;
+    if seconds > 59 {
+        return None;
+    }
+    Some((hours * 3600 + minutes * 60 + seconds, offset_seconds))
+}
+
+/// 把目录接口的人员加入日期归一成 `YYYY-MM-DD`。
+///
+/// 接受 `YYYY-MM-DD` 或 ISO 8601 时间戳；时间戳按 Asia/Shanghai（UTC+8）日历日取日期，
+/// 与列表时区口径一致。空值/缺失返回 `None`，不拿同步时间冒充加入日期。
+fn parse_joined_date(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if let Some((year, month, day)) = parse_date_part(raw) {
+        return Ok(Some(format!("{year:04}-{month:02}-{day:02}")));
+    }
+    let invalid = || format!("无法解析 joined_at：{raw}");
+    let (date_part, time_part) = raw
+        .split_once(|c| matches!(c, 'T' | 't' | ' '))
+        .ok_or_else(invalid)?;
+    let (year, month, day) = parse_date_part(date_part).ok_or_else(invalid)?;
+    let (seconds_of_day, offset_seconds) = parse_time_and_offset(time_part).ok_or_else(invalid)?;
+    let local_seconds = days_from_civil(year, month, day) * 86_400 + seconds_of_day;
+    let shanghai_days = (local_seconds - offset_seconds + 8 * 3_600).div_euclid(86_400);
+    let (year, month, day) = civil_from_days(shanghai_days);
+    Ok(Some(format!("{year:04}-{month:02}-{day:02}")))
+}
+
 fn db_error(error: sqlx::Error) -> String {
     format!("数据库操作失败：{error}")
 }
 
-async fn fetch_directory(source: &SourceRow, token: &str) -> Result<Fetched, String> {
+async fn fetch_directory(
+    source: &SourceRow,
+    token: &str,
+    force_full: bool,
+) -> Result<Fetched, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "无法创建网络客户端".to_owned())?;
-    let mut cursor_in = source.cursor.clone();
+    let mut cursor_in = if force_full {
+        None
+    } else {
+        source.cursor.clone()
+    };
     let initial_cursor = cursor_in.clone();
     let mut departments: Vec<DirectoryDepartment> = Vec::new();
     let mut dept_index: HashMap<String, usize> = HashMap::new();
@@ -470,7 +608,12 @@ async fn mark_failed(pool: &PgPool, source_id: &str, run_id: &str, message: &str
     .await;
 }
 
-async fn run_source(pool: &PgPool, source_id: &str, actor: Option<&str>) -> Result<Value, String> {
+async fn run_source(
+    pool: &PgPool,
+    source_id: &str,
+    actor: Option<&str>,
+    force_full: bool,
+) -> Result<Value, String> {
     let source = load_source(pool, source_id)
         .await
         .ok_or_else(|| "同步配置不存在".to_owned())?;
@@ -506,7 +649,7 @@ async fn run_source(pool: &PgPool, source_id: &str, actor: Option<&str>) -> Resu
     let outcome: Result<Value, String> = async {
         let token = open_secret(&source.token_ciphertext)
             .ok_or_else(|| "同步令牌无法解密，请重新填写令牌后再保存".to_owned())?;
-        let fetched = fetch_directory(&source, &token).await?;
+        let fetched = fetch_directory(&source, &token, force_full).await?;
         apply_payload(pool, &source, &provider_row, &fetched, &run_id, actor).await
     }
     .await;
@@ -988,11 +1131,15 @@ async fn apply_payload(
             if raw_title.is_empty() {
                 summary.title_blank += 1;
             }
+            let joined_date = parse_joined_date(user.joined_at.as_deref()).map_err(|message| {
+                format!("成员「{display_name}」（{external_id}）的{message}")
+            })?;
 
             // 只按 provider + tenant + 稳定 subject 绑定，不按姓名或手机号猜配。
-            let linked: Option<(String, String, String, String, String)> = sqlx::query_as(
+            let linked: Option<(String, String, String, String, String, String)> = sqlx::query_as(
                 "SELECT i.member_id::text, i.status, m.employment_status, m.display_name,
-                        COALESCE(m.external_job_title, '')
+                        COALESCE(m.external_job_title, ''),
+                        COALESCE(to_char(m.joined_at, 'YYYY-MM-DD'), '')
                    FROM oams.member_external_identities i
                    JOIN oams.workforce_members m USING (member_id)
                   WHERE i.provider = $1 AND i.tenant_id = $2 AND i.subject_id = $3
@@ -1005,8 +1152,14 @@ async fn apply_payload(
             .await
             .map_err(db_error)?;
 
-            let member_id = if let Some((member_id, identity_status, old_status, old_name, old_title)) =
-                linked
+            let member_id = if let Some((
+                member_id,
+                identity_status,
+                old_status,
+                old_name,
+                old_title,
+                old_joined,
+            )) = linked
             {
                 if identity_status != "active" {
                     sqlx::query(
@@ -1032,15 +1185,24 @@ async fn apply_payload(
                     .await?;
                     summary.member_identities_linked += 1;
                 }
-                if old_name != display_name || old_title != external_title.as_deref().unwrap_or("") {
+                let joined_changed = joined_date
+                    .as_deref()
+                    .is_some_and(|date| date != old_joined);
+                if old_name != display_name
+                    || old_title != external_title.as_deref().unwrap_or("")
+                    || joined_changed
+                {
+                    let effective_joined = joined_date.clone().unwrap_or_else(|| old_joined.clone());
                     sqlx::query(
                         "UPDATE oams.workforce_members
-                            SET display_name = $2, external_job_title = $3, updated_at = now()
+                            SET display_name = $2, external_job_title = $3,
+                                joined_at = COALESCE($4::text::date, joined_at), updated_at = now()
                           WHERE member_id = $1::text::uuid",
                     )
                     .bind(&member_id)
                     .bind(&display_name)
                     .bind(&external_title)
+                    .bind(joined_date.as_deref())
                     .execute(&mut *conn)
                     .await
                     .map_err(db_error)?;
@@ -1054,8 +1216,16 @@ async fn apply_payload(
                         json!({
                             "source_id": source.source_id,
                             "external_id": external_id,
-                            "before": {"display_name": old_name, "job_title": old_title},
-                            "after": {"display_name": display_name, "job_title": external_title},
+                            "before": {
+                                "display_name": old_name,
+                                "job_title": old_title,
+                                "joined_at": old_joined,
+                            },
+                            "after": {
+                                "display_name": display_name,
+                                "job_title": external_title,
+                                "joined_at": effective_joined,
+                            },
                         }),
                     )
                     .await?;
@@ -1085,8 +1255,8 @@ async fn apply_payload(
                         .await?;
                 let created: String = sqlx::query_scalar(
                     "INSERT INTO oams.workforce_members
-                        (username, display_name, employment_status, external_job_title, departed_at)
-                     VALUES ($1, $2, $3, $4,
+                        (username, display_name, employment_status, external_job_title, joined_at, departed_at)
+                     VALUES ($1, $2, $3, $4, $5::text::date,
                              CASE WHEN $3 = 'departed' THEN CURRENT_DATE ELSE NULL END)
                      RETURNING member_id::text",
                 )
@@ -1094,6 +1264,7 @@ async fn apply_payload(
                 .bind(&display_name)
                 .bind(status)
                 .bind(&external_title)
+                .bind(joined_date.as_deref())
                 .fetch_one(&mut *conn)
                 .await
                 .map_err(db_error)?;
@@ -1121,6 +1292,7 @@ async fn apply_payload(
                         "external_id": external_id,
                         "status": status,
                         "job_title": external_title,
+                        "joined_at": joined_date,
                     }),
                 )
                 .await?;
@@ -1899,7 +2071,10 @@ async fn source_card(
     };
     let sync_button = if source.enabled {
         format!(
-            "<form method=\"post\" action=\"/settings/org-sync/{}/sync\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">立即同步</button></form> ",
+            "<form method=\"post\" action=\"/settings/org-sync/{}/sync\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">立即同步</button></form> \
+             <form method=\"post\" action=\"/settings/org-sync/{}/sync\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"full\" value=\"1\"><button type=\"submit\" class=\"ghost\">完整同步</button></form> ",
+            attr(&source.source_id),
+            attr(csrf_value),
             attr(&source.source_id),
             attr(csrf_value)
         )
@@ -2256,7 +2431,8 @@ pub(super) async fn sync_now(
     if !super::pages::canonical_uuid(&id) {
         return private(StatusCode::NOT_FOUND);
     }
-    match run_source(&pool, &id, Some(&member)).await {
+    let force_full = super::identity::form_value(&pairs, "full") == "1";
+    match run_source(&pool, &id, Some(&member), force_full).await {
         Ok(_) => private(Redirect::to(&format!(
             "/settings/org-sync?sync=ok&edit={id}"
         ))),
@@ -2365,5 +2541,83 @@ mod tests {
         assert!(payload.full);
         assert_eq!(payload.departments[0].external_id, "d1");
         assert_eq!(payload.users[0].department_external_ids, vec!["d1"]);
+        assert_eq!(payload.users[0].joined_at, None);
+    }
+
+    #[test]
+    fn parses_joined_at_dates_and_iso_timestamps_in_shanghai() {
+        assert_eq!(parse_joined_date(None).unwrap(), None);
+        assert_eq!(parse_joined_date(Some("  ")).unwrap(), None);
+        assert_eq!(
+            parse_joined_date(Some("2024-03-15")).unwrap(),
+            Some("2024-03-15".to_owned())
+        );
+        assert_eq!(
+            parse_joined_date(Some("2024-03-15T08:30:00Z")).unwrap(),
+            Some("2024-03-15".to_owned())
+        );
+        // UTC 16:00 已是上海次日 00:00。
+        assert_eq!(
+            parse_joined_date(Some("2024-03-15T16:00:00Z")).unwrap(),
+            Some("2024-03-16".to_owned())
+        );
+        assert_eq!(
+            parse_joined_date(Some("2024-03-15T15:59:59.999Z")).unwrap(),
+            Some("2024-03-15".to_owned())
+        );
+        assert_eq!(
+            parse_joined_date(Some("2024-03-15T23:30:00+08:00")).unwrap(),
+            Some("2024-03-15".to_owned())
+        );
+        assert_eq!(
+            parse_joined_date(Some("2024-02-28T20:00:00-05:00")).unwrap(),
+            Some("2024-02-29".to_owned())
+        );
+        assert_eq!(
+            parse_joined_date(Some("2024-12-31T23:59:59+0800")).unwrap(),
+            Some("2024-12-31".to_owned())
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_joined_at_values() {
+        for value in [
+            "2024-02-30",
+            "2024-13-01",
+            "not-a-date",
+            "2024-03-15T",
+            "2024-03-15T25:00:00Z",
+            "2024-03-15T08:30:00",
+            "2024-03-15T08:30:00+25:00",
+            "2024-03-15T08:30:00.Z",
+        ] {
+            assert!(
+                parse_joined_date(Some(value)).is_err(),
+                "应拒绝非法日期：{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn deserializes_joined_at_and_camel_case_alias() {
+        let payload: DirectoryPayload = serde_json::from_str(
+            r#"{
+                "schema_version": 1,
+                "full": false,
+                "users": [
+                    {"external_id":"u1","display_name":"张三","status":"active","department_external_ids":[],"job_title":"","joined_at":"2024-03-15T08:30:00Z"},
+                    {"external_id":"u2","display_name":"李四","status":"active","department_external_ids":[],"job_title":"","joinedAt":"2024-04-01T00:00:00Z"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            payload.users[0].joined_at.as_deref(),
+            Some("2024-03-15T08:30:00Z")
+        );
+        assert_eq!(
+            payload.users[1].joined_at.as_deref(),
+            Some("2024-04-01T00:00:00Z")
+        );
     }
 }

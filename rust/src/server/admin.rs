@@ -2937,7 +2937,7 @@ async fn render_members_page(
         content.push_str(&invite);
     }
 
-    // 新建成员抽屉。
+    // 新建成员表单（右侧抽屉）。
     if can_manage_members {
         let auto = if view.new.as_deref() == Some("1") {
             " data-auto-open=\"true\""

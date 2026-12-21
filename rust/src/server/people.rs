@@ -1,6 +1,6 @@
 //! 人员目录与权限界面的共用口径：账号怎样展示、状态怎样排序、权限项怎样翻成中文。
 //!
-//! 花名册、成员与权限、成员抽屉里的权限摘要和授权表单共用这里，避免三个页面各说各话。
+//! 花名册、成员与权限、成员弹窗里的权限摘要和授权表单共用这里，避免三个页面各说各话。
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AccountDisplay {
@@ -358,7 +358,7 @@ pub(super) fn scope_label(
     }
 }
 
-/// 一个成员实际生效的授权（供成员列表摘要和抽屉里的权限明细共用）。
+/// 一个成员实际生效的授权（供成员列表摘要和成员弹窗里的权限明细共用）。
 #[derive(Clone, Debug)]
 pub(super) struct EffectiveGrant {
     pub(super) grant_id: String,
@@ -452,7 +452,7 @@ pub(super) fn permission_summary(
         return PermissionSummary {
             key: "custom",
             label: format!("自定义 {} 项", seen.len()),
-            detail: format!("共 {} 条生效授权，可在成员抽屉里查看明细。", custom.len()),
+            detail: format!("共 {} 条生效授权，可在成员弹窗里查看明细。", custom.len()),
         };
     }
     if default_read_enabled {
@@ -575,6 +575,8 @@ mod tests {
         let summary = permission_summary("active", &custom, true);
         assert_eq!(summary.key, "custom");
         assert_eq!(summary.label, "自定义 1 项");
+        assert_eq!(summary.detail, "共 1 条生效授权，可在成员弹窗里查看明细。");
+        assert!(!summary.detail.contains("抽屉"));
 
         let summary = permission_summary("active", &[], true);
         assert_eq!(summary.key, "default");

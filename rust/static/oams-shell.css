@@ -1844,6 +1844,32 @@ details.inline-add > summary { width: fit-content; }
   .members-new .member-time-clock { display: block; }
   .members-new .member-manage-link { padding: 0 8px; }
 }
+/* 768 档成员列表：8 列全部保留。固定列宽并允许文字换行，时间列保持单行、
+   权限徽标与账号标签可折行；让 632px 的 .table-wrap 装下整张表，管理按钮无需横滚。 */
+@media (min-width: 721px) and (max-width: 900px) {
+  .members-new { table-layout: fixed; width: 100%; }
+  .members-new th, .members-new td { padding: 8px 4px; white-space: normal; word-break: normal;
+    overflow-wrap: anywhere; overflow: visible; text-overflow: clip; }
+  .members-new th:nth-child(1) { width: 21.5%; }
+  .members-new th:nth-child(2) { width: 10%; }
+  .members-new th:nth-child(3) { width: 10%; }
+  .members-new th:nth-child(4) { width: 10.5%; }
+  .members-new th:nth-child(5) { width: 14%; }
+  .members-new th:nth-child(6) { width: 11.5%; }
+  .members-new th:nth-child(7) { width: 11.5%; }
+  .members-new th:nth-child(8) { width: 11%; }
+  .members-new .member-person { gap: 6px; align-items: flex-start; }
+  .members-new .member-who { min-width: 0; overflow-wrap: anywhere; }
+  .members-new .account-tag { display: inline-block; max-width: 100%; padding: 1px 6px;
+    line-height: 1.3; white-space: normal; overflow: visible; text-overflow: clip; }
+  .members-new .status-pill { height: 22px; padding: 0 6px; gap: 4px; font-size: 11px; }
+  .members-new .perm-summary { display: inline-block; max-width: 100%; padding: 2px 6px;
+    white-space: normal; line-height: 15px; text-align: left; }
+  .members-new .perm-summary.perm-none { padding-left: 0; }
+  .members-new .dept-more { margin-left: 2px; }
+  .members-new .member-time { font-size: 11px; }
+  .members-new .member-ops { padding-left: 2px; padding-right: 2px; }
+}
 @media (max-width: 560px) {
   .members-filters select { flex: 1 1 140px; max-width: none; }
   .perm-grid, .invite-row { grid-template-columns: 1fr; }
