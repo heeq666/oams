@@ -516,7 +516,7 @@ pub fn home_path(caps: &Caps) -> &'static str {
     }
 }
 
-fn topbar(current: &str, caps: &Caps) -> String {
+fn topbar(current: &str, caps: &Caps, bare: bool) -> String {
     let home = home_path(caps);
     let mut links = String::new();
     for (href, label, prefix) in NAV_SECTIONS.iter() {
@@ -568,8 +568,20 @@ fn topbar(current: &str, caps: &Caps) -> String {
         .map(|ch| ch.to_string())
         .filter(|ch| !ch.trim().is_empty())
         .unwrap_or_else(|| "O".to_owned());
+    // 只有铺满嵌入页把顶栏改成合并岛；普通页面保持原来的三段式顶栏。
+    // 嵌入页顶栏可以键盘聚焦，聚焦即展开；收起态的小横线只负责视觉与鼠标热区。
+    let embed_attr = if bare {
+        " tabindex=\"0\" data-embed-topbar=\"1\""
+    } else {
+        ""
+    };
+    let embed_line = if bare {
+        "<span class=\"topbar-line\" aria-hidden=\"true\"></span>"
+    } else {
+        ""
+    };
     format!(
-        "<header class=\"topbar\" id=\"topbar\"><span class=\"bar-glass\" aria-hidden=\"true\"></span><a class=\"brand\" href=\"{home}\" aria-label=\"OAMS 首页\"><img src=\"/static/brand/logo.png\" alt=\"\" height=\"24\"><span class=\"wordmark\">OAMS</span></a><nav class=\"bar-nav\" aria-label=\"主导航\">{links}</nav><div class=\"who\"><span class=\"who-role\">{role}</span><span class=\"account\"><button type=\"button\" class=\"avatar\" id=\"account\" data-wh-popover aria-controls=\"account-menu\" aria-expanded=\"false\" aria-haspopup=\"menu\" aria-label=\"账号菜单\" title=\"账号菜单\">{}</button></span></div><button type=\"button\" class=\"topbar-toggle\" id=\"topbar-toggle\" aria-controls=\"topbar\" aria-expanded=\"true\" aria-label=\"收起顶栏\" title=\"收起顶栏\"><span class=\"topbar-toggle-line\" aria-hidden=\"true\"></span></button></header>",
+        "<header class=\"topbar\" id=\"topbar\"{embed_attr}><span class=\"bar-glass\" aria-hidden=\"true\"></span><a class=\"brand\" href=\"{home}\" aria-label=\"OAMS 首页\"><img src=\"/static/brand/logo.png\" alt=\"\" height=\"30\"><span class=\"wordmark\">OAMS</span></a><nav class=\"bar-nav\" aria-label=\"主导航\">{links}</nav><div class=\"who\"><span class=\"who-role\">{role}</span><span class=\"account\"><button type=\"button\" class=\"avatar\" id=\"account\" data-wh-popover aria-controls=\"account-menu\" aria-expanded=\"false\" aria-haspopup=\"menu\" aria-label=\"账号菜单\" title=\"账号菜单\">{}</button></span></div>{embed_line}</header>",
         escape_text(&initial)
     )
 }
@@ -811,27 +823,81 @@ const SHELL_SCRIPT: &str = r#"<script>
     }
   });
 
-  // 顶栏合并岛：收起成顶部小横线，状态记在浏览器里，换页保持。
-  var TOPBAR_KEY = 'oams.topbar.collapsed';
-  var topbarToggle = document.getElementById('topbar-toggle');
-  function syncTopbarToggle() {
-    if (!topbarToggle) return;
-    var collapsed = root.classList.contains('topbar-collapsed');
-    var label = collapsed ? '展开顶栏' : '收起顶栏';
-    topbarToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-    topbarToggle.setAttribute('aria-label', label);
-    topbarToggle.setAttribute('title', label);
-  }
-  if (topbarToggle) {
-    syncTopbarToggle();
-    topbarToggle.addEventListener('click', function () {
-      var collapsed = root.classList.toggle('topbar-collapsed');
-      try { localStorage.setItem(TOPBAR_KEY, collapsed ? 'true' : 'false'); } catch (e) {}
-      syncTopbarToggle();
+  // 嵌入页顶栏：默认收起成小横线；鼠标移到顶部或键盘聚焦时展开，停住/移开/失焦后自动收起。
+  var embedTopbar = document.querySelector('html.bare-shell header.topbar');
+  if (embedTopbar) {
+    var TOPBAR_IDLE_MS = 2200;
+    var topbarTimer = null;
+    function accountPopoverOpen() {
+      var menu = document.getElementById('account-menu');
+      return !!(menu && !menu.hidden);
+    }
+    function focusInsideTopbar() {
+      return embedTopbar.contains(document.activeElement);
+    }
+    function clearTopbarTimer() {
+      if (topbarTimer) { window.clearTimeout(topbarTimer); topbarTimer = null; }
+    }
+    function scheduleTopbarClose(delay) {
+      clearTopbarTimer();
+      topbarTimer = window.setTimeout(function () {
+        topbarTimer = null;
+        // 键盘焦点还在顶栏里或账号菜单开着时先不收，稍后再试。
+        if (focusInsideTopbar() || accountPopoverOpen()) {
+          scheduleTopbarClose(delay == null ? 450 : Math.min(delay, 450));
+          return;
+        }
+        root.classList.remove('topbar-open');
+      }, delay == null ? TOPBAR_IDLE_MS : delay);
+    }
+    function openTopbar() {
+      clearTopbarTimer();
+      root.classList.add('topbar-open');
+      scheduleTopbarClose(TOPBAR_IDLE_MS);
+    }
+    embedTopbar.addEventListener('pointerenter', openTopbar);
+    embedTopbar.addEventListener('pointermove', function () {
+      if (root.classList.contains('topbar-open')) scheduleTopbarClose(TOPBAR_IDLE_MS);
+      else openTopbar();
+    });
+    embedTopbar.addEventListener('pointerleave', function () { scheduleTopbarClose(450); });
+    embedTopbar.addEventListener('focusin', openTopbar);
+    embedTopbar.addEventListener('focusout', function () {
+      window.setTimeout(function () {
+        if (!focusInsideTopbar()) {
+          clearTopbarTimer();
+          if (!accountPopoverOpen()) root.classList.remove('topbar-open');
+          else scheduleTopbarClose(450);
+        }
+      }, 0);
+    });
+    embedTopbar.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        clearTopbarTimer();
+        root.classList.remove('topbar-open');
+        var active = document.activeElement;
+        if (active && active !== embedTopbar && typeof active.blur === 'function') active.blur();
+        embedTopbar.blur();
+      }
+    });
+    // 账号菜单挂在 body 末尾：关闭菜单后若焦点也不在顶栏，自动收起。
+    document.addEventListener('pointerdown', function (event) {
+      if (!embedTopbar.contains(event.target)) {
+        window.setTimeout(function () {
+          if (!focusInsideTopbar() && !accountPopoverOpen()) root.classList.remove('topbar-open');
+        }, 0);
+      }
+    }, true);
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        window.setTimeout(function () {
+          if (!focusInsideTopbar() && !accountPopoverOpen()) root.classList.remove('topbar-open');
+        }, 0);
+      }
     });
   }
 
-  // 顶栏滚动状态：合并岛不变形，只加深一层玻璃阴影。
+  // 顶栏滚动状态（普通页原胶囊；嵌入页合并岛只加深玻璃投影）。
   var top = document.getElementById('topbar');
   var sentinel = document.querySelector('.bar-sentinel');
   if (top && sentinel && ('IntersectionObserver' in window)) {
@@ -1309,10 +1375,11 @@ fn page_with(
     } else {
         "page-body"
     };
+    let shell_class = if bare { " class=\"bare-shell\"" } else { "" };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}if(localStorage.getItem('oams.topbar.collapsed')==='true')d.classList.add('topbar-collapsed');}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=6\"><script src=\"/static/oams-admin.js?v=3\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=36\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{shell_class}{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=6\"><script src=\"/static/oams-admin.js?v=3\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=37\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
         escape_text(title),
-        topbar(current, caps),
+        topbar(current, caps, bare),
         start_panel(rails),
         statusbar(current, rails, tabs, actions),
         "<button type=\"button\" class=\"collab-entry\" id=\"collab-entry\" title=\"协作室\" aria-label=\"协作室\" aria-haspopup=\"dialog\" aria-expanded=\"false\" aria-controls=\"collab-host\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"></path></svg><span class=\"collab-entry-count\" id=\"collab-entry-count\"></span></button><div class=\"collab-host\" id=\"collab-host\" aria-live=\"polite\"></div>",
@@ -1372,11 +1439,13 @@ mod tests {
             display_name: "员工".to_owned(),
             ..Caps::default()
         };
-        let html = super::topbar("/departments", &caps);
+        let html = super::topbar("/departments", &caps, false);
         assert!(html.contains("href=\"/departments\" class=\"on\""));
         assert!(html.contains("主页</a>"));
-        assert!(html.contains("id=\"topbar-toggle\""));
-        assert!(html.contains("aria-label=\"收起顶栏\""));
+        assert!(html.contains("height=\"30\""));
+        assert!(!html.contains("topbar-line"));
+        assert!(!html.contains("topbar-toggle"));
+        assert!(!html.contains("tabindex=\"0\""));
         assert!(!html.contains("href=\"/reviews\""));
         assert!(!html.contains("href=\"/settings\""));
         let admin = Caps {
@@ -1385,16 +1454,43 @@ mod tests {
             display_name: "管理员".to_owned(),
             ..Caps::default()
         };
-        let html = super::topbar("/progress", &admin);
+        let html = super::topbar("/progress", &admin, false);
         assert!(html.contains("href=\"/progress\" class=\"on\""));
+        let embed = super::topbar("/progress", &admin, true);
+        assert!(embed.contains("class=\"topbar-line\""));
+        assert!(embed.contains("tabindex=\"0\""));
+        assert!(embed.contains("data-embed-topbar=\"1\""));
+        assert!(!embed.contains("topbar-toggle"));
     }
 
     #[test]
-    fn topbar_collapse_state_is_wired_in_shell_script() {
-        assert!(super::SHELL_SCRIPT.contains("oams.topbar.collapsed"));
-        assert!(super::SHELL_SCRIPT.contains("topbar-collapsed"));
-        assert!(super::SHELL_SCRIPT.contains("展开顶栏"));
-        assert!(super::SHELL_SCRIPT.contains("收起顶栏"));
+    fn embedded_topbar_expands_on_hover_and_auto_collapses() {
+        assert!(super::SHELL_SCRIPT.contains("html.bare-shell header.topbar"));
+        assert!(super::SHELL_SCRIPT.contains("pointerenter"));
+        assert!(super::SHELL_SCRIPT.contains("pointerleave"));
+        assert!(super::SHELL_SCRIPT.contains("topbar-open"));
+        assert!(super::SHELL_SCRIPT.contains("scheduleTopbarClose"));
+        assert!(super::SHELL_SCRIPT.contains("TOPBAR_IDLE_MS"));
+        assert!(super::SHELL_SCRIPT.contains("pointermove"));
+        assert!(!super::SHELL_SCRIPT.contains("oams.topbar.collapsed"));
+        assert!(!super::SHELL_SCRIPT.contains("topbar-toggle"));
+    }
+
+    #[test]
+    fn bare_page_gets_bare_shell_class_only_when_bare() {
+        let caps = Caps {
+            display_name: "管理员".to_owned(),
+            company: true,
+            ..Caps::default()
+        };
+        let embed = super::page_caps_bare("嵌入页", &[], &[], &[], "<div></div>", &caps);
+        assert!(embed.contains("<html lang=\"zh-CN\" class=\"bare-shell\">"));
+        assert!(!embed.contains("topbar-toggle"));
+        let normal = super::page_caps("普通页", &[], &[], &[], "<div></div>", &caps);
+        assert!(normal.contains("<html lang=\"zh-CN\">"));
+        assert!(!normal.contains("<html lang=\"zh-CN\" class=\"bare-shell\""));
+        assert!(!normal.contains("data-embed-topbar"));
+        assert!(!normal.contains("<span class=\"topbar-line\""));
     }
 
     #[test]
