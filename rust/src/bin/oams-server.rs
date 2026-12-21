@@ -49,6 +49,8 @@ mod page_access;
 mod pages;
 #[path = "../server/passwords.rs"]
 mod passwords;
+#[path = "../server/people.rs"]
+mod people;
 #[path = "../server/progress.rs"]
 mod progress;
 #[path = "../server/release.rs"]
@@ -658,6 +660,18 @@ fn router(pool: PgPool) -> Router {
                         "text/javascript; charset=utf-8",
                     )],
                     include_str!("../../static/oams-table.js"),
+                )
+            }),
+        )
+        .route(
+            "/static/oams-admin.js",
+            get(|| async {
+                (
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/javascript; charset=utf-8",
+                    )],
+                    include_str!("../../static/oams-admin.js"),
                 )
             }),
         )

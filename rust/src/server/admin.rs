@@ -5,6 +5,7 @@
 use super::pages::{
     API_MEMBER, GRANT_CONTEXT, HUMAN_MEMBER, canonical_uuid, csrf, describe_event, escape_text,
 };
+use super::people::AccountDisplay;
 use super::session::{bearer, digest, private};
 use axum::{
     Json,
@@ -15,6 +16,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
 
 const WORK_ITEM_FORM: &[u8] = b"oams:work-item-form:v1";
 const POSITION_FORM: &[u8] = b"oams:position-form:v1";
@@ -40,6 +42,22 @@ const ICON_CHOICES: &[(&str, &str)] = &[
     ("clipboard-check", "审核"),
     ("gauge", "仪表"),
 ];
+
+/// 图标 key 对应的中文名；未知 key 按默认文件图标展示。
+pub(super) fn icon_label(key: &str) -> &'static str {
+    ICON_CHOICES
+        .iter()
+        .find(|(candidate, _)| *candidate == key)
+        .map(|(_, label)| *label)
+        .unwrap_or("文件")
+}
+
+fn icon_svg_markup(key: &str) -> String {
+    format!(
+        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">{}</svg>",
+        super::shell::icon_svg(key)
+    )
+}
 
 /// 当前会话的成员与它有的权限（allow 减去 deny，按资源+动作）。
 pub(super) struct Admin {
@@ -669,14 +687,26 @@ pub(super) async fn member_status_form(
     let status = form_value(&pairs, "employment_status");
     let reason = form_value(&pairs, "reason");
     if !canonical_uuid(member_id) || !valid_member_status(status) {
-        return private(Redirect::to("/admin/members?status_error=invalid"));
+        return private(Redirect::to(&member_return_url(
+            member_id,
+            "status_error=invalid",
+        )));
     }
     if reason.is_empty() || reason.chars().count() > 1000 {
-        return private(Redirect::to("/admin/members?status_error=reason"));
+        return private(Redirect::to(&member_return_url(
+            member_id,
+            "status_error=reason",
+        )));
     }
     match change_member_status(&pool, Some(&admin.member), member_id, status, reason).await {
-        Ok(_) => private(Redirect::to("/admin/members?status_saved=1")),
-        Err(StatusCode::NOT_FOUND) => private(Redirect::to("/admin/members?status_error=notfound")),
+        Ok(_) => private(Redirect::to(&member_return_url(
+            member_id,
+            "status_saved=1",
+        ))),
+        Err(StatusCode::NOT_FOUND) => private(Redirect::to(&member_return_url(
+            member_id,
+            "status_error=notfound",
+        ))),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
@@ -830,16 +860,26 @@ pub(super) async fn end_assignment_form(
     let assignment_id = form_value(&pairs, "assignment_id");
     let reason = form_value(&pairs, "reason");
     if !canonical_uuid(assignment_id) {
-        return private(Redirect::to("/admin/members?assignment_error=invalid"));
+        return private(Redirect::to(&member_return_url(
+            form_value(&pairs, "return_member"),
+            "assignment_error=invalid",
+        )));
     }
     if reason.is_empty() || reason.chars().count() > 1000 {
-        return private(Redirect::to("/admin/members?assignment_error=reason"));
+        return private(Redirect::to(&member_return_url(
+            form_value(&pairs, "return_member"),
+            "assignment_error=reason",
+        )));
     }
     match end_assignment(&pool, &admin.member, assignment_id, reason).await {
-        Ok(_) => private(Redirect::to("/admin/members?assignment_saved=1")),
-        Err(StatusCode::NOT_FOUND) => {
-            private(Redirect::to("/admin/members?assignment_error=notfound"))
-        }
+        Ok(_) => private(Redirect::to(&member_return_url(
+            form_value(&pairs, "return_member"),
+            "assignment_saved=1",
+        ))),
+        Err(StatusCode::NOT_FOUND) => private(Redirect::to(&member_return_url(
+            form_value(&pairs, "return_member"),
+            "assignment_error=notfound",
+        ))),
         Err(_) => private(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
@@ -1125,108 +1165,16 @@ pub(super) async fn positions_create(
     }
 }
 
-pub(super) async fn grants_list(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
-    let Some(token) = super::session::cookie(&headers) else {
-        return login_redirect("/admin/grants");
-    };
-    let Some(admin) = admin(&pool, token).await else {
-        return login_redirect("/admin/grants");
-    };
-    if !admin.can("workforce.grants", "manage") {
-        return denied("参与授权需要 workforce.grants/manage 权限。");
+pub(super) async fn grants_list() -> Response {
+    private(Redirect::to("/admin/members?legacy=grants"))
+}
+
+fn member_return_url(member_id: &str, suffix: &str) -> String {
+    if canonical_uuid(member_id) {
+        format!("/admin/members?member={member_id}&{suffix}")
+    } else {
+        format!("/admin/members?{suffix}")
     }
-    let rows: Vec<(String, String, String, String, String, String, String)> = sqlx::query_as(
-        "SELECT g.grant_id::text, g.subject_type,
-                COALESCE(m.display_name, p.title, ''), g.resource, g.action,
-                COALESCE(o.name, CASE g.scope_type WHEN 'all' THEN '全公司' ELSE g.scope_type END),
-                g.reason
-         FROM oams.permission_grants g
-         LEFT JOIN oams.workforce_members m ON m.member_id = g.member_id
-         LEFT JOIN oams.positions p ON p.position_id = g.position_id
-         LEFT JOIN oams.org_units o ON o.org_unit_id = g.scope_org_unit_id
-         WHERE g.revoked_at IS NULL AND g.valid_from <= now()
-           AND (g.valid_until IS NULL OR now() < g.valid_until)
-         ORDER BY g.created_at DESC LIMIT 300",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap_or_default();
-    let members: Vec<(String, String)> = sqlx::query_as(
-        "SELECT member_id::text, display_name FROM oams.workforce_members WHERE employment_status = 'active' ORDER BY display_name",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap_or_default();
-    let heading = "<h1>权限</h1>";
-    let mut content = format!(
-        "{heading}<p class=\"sub\">这里只做授权：谁能管理哪些部门。成员目录与邀请在「成员与邀请」，岗位在「组织架构」。收回后立刻生效。</p>",
-    );
-    let mut member_options = String::new();
-    for (id, name) in &members {
-        member_options.push_str(&format!(
-            "<option value=\"{}\">{}</option>",
-            escape_text(id),
-            escape_text(name)
-        ));
-    }
-    content.push_str(&format!(
-        "<form method=\"post\" action=\"/admin/grants\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>授予权限</h2><label>成员<select name=\"member_id\">{member_options}</select></label><label>资源<input name=\"resource\" placeholder=\"workforce.reports\" maxlength=\"80\" required></label><label>动作<input name=\"action\" placeholder=\"read / submit / manage\" maxlength=\"40\" required></label><label>范围<select name=\"scope_type\"><option value=\"all\">全公司</option><option value=\"org_unit\">指定部门</option></select></label><label>部门编号（选了指定部门才填）<input name=\"scope_org\" maxlength=\"36\"></label><label>有效天数<input name=\"days\" type=\"number\" min=\"1\" max=\"3650\" value=\"365\"></label><label>原因<input name=\"reason\" maxlength=\"200\" required></label><button type=\"submit\">授予</button></form>",
-        csrf(token, GRANT_FORM)
-    ));
-    content.push_str("<table class=\"wh-table\"><thead><tr><th>对象</th><th>资源</th><th>动作</th><th>范围</th><th>原因</th><th></th></tr></thead><tbody>");
-    for (id, subject, who, resource, action, scope, reason) in &rows {
-        let subject_label = if subject == "position" {
-            "岗位"
-        } else {
-            "成员"
-        };
-        content.push_str(&format!(
-            "<tr><td>{subject_label} · {}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><form method=\"post\" action=\"/admin/grants/{}/revoke\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"wh-btn-sm\" type=\"submit\">收回</button></form></td></tr>",
-            escape_text(who),
-            escape_text(resource),
-            escape_text(action),
-            escape_text(scope),
-            escape_text(reason),
-            escape_text(id),
-            csrf(token, GRANT_FORM)
-        ));
-    }
-    content.push_str("</tbody></table>");
-    if admin.company {
-        let apps: Vec<(String, String, String)> = sqlx::query_as(
-            "SELECT app_id::text, name, status FROM oams.connected_apps ORDER BY name",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap_or_default();
-        if !apps.is_empty() {
-            content.push_str("<section class=\"card\"><h2>已接入应用</h2><table class=\"wh-table\"><thead><tr><th>应用</th><th>状态</th><th>启停</th></tr></thead><tbody>");
-            for (id, name, status) in &apps {
-                let (state, next, label) = if status == "disabled" {
-                    ("停用", "active", "启用")
-                } else {
-                    ("启用", "disabled", "停用")
-                };
-                content.push_str(&format!(
-                    "<tr><td>{}</td><td>{state}</td><td><form method=\"post\" action=\"/settings/apps/{}/status\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"status\" value=\"{next}\"><input name=\"reason\" maxlength=\"120\" placeholder=\"理由\" required><button class=\"wh-btn-sm\" type=\"submit\">{label}</button></form></td></tr>",
-                    escape_text(name),
-                    escape_text(id),
-                    csrf(token, APP_FORM)
-                ));
-            }
-            content.push_str("</tbody></table></section>");
-        }
-    }
-    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
-    let caps = super::shell::caps(&pool, token).await;
-    private(Html(super::shell::page_caps(
-        "权限",
-        &super::shell::rails("/admin/grants"),
-        &[],
-        &[],
-        &content,
-        &caps,
-    )))
 }
 
 pub(super) async fn grants_create(
@@ -1236,41 +1184,105 @@ pub(super) async fn grants_create(
 ) -> Response {
     let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
     let Some(token) = super::session::cookie(&headers) else {
-        return login_redirect("/admin/grants");
+        return login_redirect("/admin/members");
     };
     let Some(admin) = admin(&pool, token).await else {
-        return login_redirect("/admin/grants");
+        return login_redirect("/admin/members");
     };
-    if !admin.can("workforce.grants", "manage") {
+    if !admin.company && !admin.can("workforce.grants", "manage") {
         return denied("参与授权需要 workforce.grants/manage 权限。");
     }
     if form_value(&pairs, "csrf") != csrf(token, GRANT_FORM) {
         return private(StatusCode::FORBIDDEN);
     }
-    let resource = form_value(&pairs, "resource");
-    let action = form_value(&pairs, "action");
-    let reason = form_value(&pairs, "reason");
-    if resource.is_empty() || action.is_empty() || reason.is_empty() {
+    let member_id = form_value(&pairs, "member_id");
+    if !canonical_uuid(member_id) {
         return private(StatusCode::BAD_REQUEST);
     }
+    let return_member = form_value(&pairs, "return_member");
+    let reason = form_value(&pairs, "reason");
     let scope_type = if form_value(&pairs, "scope_type") == "org_unit" {
         "org_unit"
     } else {
         "all"
     };
-    let scope_org = form_value(&pairs, "scope_org");
-    let days: i64 = form_value(&pairs, "days")
-        .parse()
-        .unwrap_or(365)
-        .clamp(1, 3650);
-    let sql = "INSERT INTO oams.permission_grants
-        (subject_type, member_id, resource, action, scope_type, scope_org_unit_id,
-         valid_until, reason, created_by)
-        VALUES ('member', $1::text::uuid, $2, $3, $4, NULLIF($5, '')::text::uuid,
-                now() + make_interval(days => $8), $6, $7::text::uuid)
-        RETURNING grant_id::text";
-    let created: Option<String> = sqlx::query_scalar(sql)
-        .bind(form_value(&pairs, "member_id"))
+    let scope_org = if scope_type == "org_unit" {
+        let org = form_value(&pairs, "scope_org");
+        if !canonical_uuid(org) {
+            return private(Redirect::to(&member_return_url(
+                return_member,
+                "grant_error=scope",
+            )));
+        }
+        org
+    } else {
+        ""
+    };
+    let days: i64 = match form_value(&pairs, "days_preset") {
+        "custom" => form_value(&pairs, "days_custom").parse().unwrap_or(0),
+        "" => form_value(&pairs, "days").parse().unwrap_or(365),
+        preset => preset.parse().unwrap_or(0),
+    };
+    if !(1..=3650).contains(&days) || reason.is_empty() || reason.chars().count() > 200 {
+        return private(Redirect::to(&member_return_url(
+            return_member,
+            "grant_error=invalid",
+        )));
+    }
+    let advanced_resource = form_value(&pairs, "resource").trim();
+    let advanced_action = form_value(&pairs, "action").trim();
+    let mut grants: Vec<(String, String)> = Vec::new();
+    if !advanced_resource.is_empty() || !advanced_action.is_empty() {
+        if advanced_resource.is_empty()
+            || advanced_action.is_empty()
+            || advanced_resource.chars().count() > 80
+            || advanced_action.chars().count() > 40
+        {
+            return private(Redirect::to(&member_return_url(
+                return_member,
+                "grant_error=invalid",
+            )));
+        }
+        grants.push((advanced_resource.to_owned(), advanced_action.to_owned()));
+    } else {
+        for (key, value) in &pairs {
+            if key != "items" {
+                continue;
+            }
+            let Some(spec) = super::people::permission_item(value) else {
+                continue;
+            };
+            let pair = (spec.resource.to_owned(), spec.action.to_owned());
+            if !grants.contains(&pair) {
+                grants.push(pair);
+            }
+        }
+    }
+    if grants.is_empty() {
+        return private(Redirect::to(&member_return_url(
+            return_member,
+            "grant_error=empty",
+        )));
+    }
+    let mut tx = match pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return private(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    for (resource, action) in &grants {
+        let created: Option<String> = sqlx::query_scalar(
+            "INSERT INTO oams.permission_grants
+                (subject_type, member_id, resource, action, scope_type, scope_org_unit_id,
+                 valid_until, reason, created_by)
+             SELECT 'member', m.member_id, $2, $3, $4, NULLIF($5, '')::text::uuid,
+                    now() + make_interval(days => $8), $6, $7::text::uuid
+               FROM oams.workforce_members m
+              WHERE m.member_id = $1::text::uuid
+                AND ($4 <> 'org_unit' OR EXISTS (
+                    SELECT 1 FROM oams.org_units o
+                     WHERE o.org_unit_id = $5::text::uuid AND o.status = 'active'))
+             RETURNING grant_id::text",
+        )
+        .bind(member_id)
         .bind(resource)
         .bind(action)
         .bind(scope_type)
@@ -1278,21 +1290,38 @@ pub(super) async fn grants_create(
         .bind(reason)
         .bind(&admin.member)
         .bind(days as i32)
-        .fetch_optional(&pool)
+        .fetch_optional(&mut *tx)
         .await
         .unwrap_or(None);
-    let Some(created) = created else {
-        return private(StatusCode::BAD_REQUEST);
+        let Some(created) = created else {
+            let _ = tx.rollback().await;
+            return private(Redirect::to(&member_return_url(
+                return_member,
+                "grant_error=invalid",
+            )));
+        };
+        let audited = sqlx::query(
+            "INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason) VALUES ($1::text::uuid, 'grant.created', 'permission_grant', $2::text::uuid, $3)",
+        )
+        .bind(&admin.member)
+        .bind(&created)
+        .bind(format!("授予了 {resource}/{action}"))
+        .execute(&mut *tx)
+        .await;
+        if audited.is_err() {
+            let _ = tx.rollback().await;
+            return private(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+    if tx.commit().await.is_err() {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let target = if canonical_uuid(return_member) {
+        return_member
+    } else {
+        member_id
     };
-    let _ = sqlx::query(
-        "INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason) VALUES ($1::text::uuid, 'grant.created', 'permission_grant', $2::text::uuid, $3)",
-    )
-    .bind(&admin.member)
-    .bind(&created)
-    .bind(format!("授予了 {resource}/{action}"))
-    .execute(&pool)
-    .await;
-    private(Redirect::to("/admin/grants?created=1"))
+    private(Redirect::to(&member_return_url(target, "granted=1")))
 }
 
 pub(super) async fn grant_revoke(
@@ -1303,12 +1332,12 @@ pub(super) async fn grant_revoke(
 ) -> Response {
     let pairs: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
     let Some(token) = super::session::cookie(&headers) else {
-        return login_redirect("/admin/grants");
+        return login_redirect("/admin/members");
     };
     let Some(admin) = admin(&pool, token).await else {
-        return login_redirect("/admin/grants");
+        return login_redirect("/admin/members");
     };
-    if !admin.can("workforce.grants", "manage") {
+    if !admin.company && !admin.can("workforce.grants", "manage") {
         return denied("收回授权需要 workforce.grants/manage 权限。");
     }
     if form_value(&pairs, "csrf") != csrf(token, GRANT_FORM) {
@@ -1332,7 +1361,10 @@ pub(super) async fn grant_revoke(
     .bind(&grant_id)
     .execute(&pool)
     .await;
-    private(Redirect::to("/admin/grants?revoked=1"))
+    private(Redirect::to(&member_return_url(
+        form_value(&pairs, "return_member"),
+        "revoked=1",
+    )))
 }
 
 pub(super) async fn audit_list(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
@@ -1383,10 +1415,1469 @@ pub(super) async fn audit_list(State(pool): State<PgPool>, headers: HeaderMap) -
 
 #[derive(Deserialize, Default)]
 pub(super) struct MemberListView {
+    q: Option<String>,
+    dept: Option<String>,
+    status: Option<String>,
+    perm: Option<String>,
+    member: Option<String>,
+    invite: Option<String>,
+    new: Option<String>,
+    legacy: Option<String>,
+    created: Option<String>,
+    error: Option<String>,
     status_saved: Option<String>,
     status_error: Option<String>,
     assignment_saved: Option<String>,
     assignment_error: Option<String>,
+    assigned: Option<String>,
+    granted: Option<String>,
+    revoked: Option<String>,
+    invite_revoked: Option<String>,
+    invite_error: Option<String>,
+    grant_error: Option<String>,
+    token_error: Option<String>,
+}
+
+/// 只显示一次的内容：密码、应急令牌、邀请链接；生成后直接画进抽屉，不进地址栏。
+enum OneTime {
+    Password {
+        member_id: String,
+        password: String,
+        generated: bool,
+    },
+    Token {
+        member_id: String,
+        login: String,
+    },
+    Invitation {
+        link: String,
+        code: String,
+        days: i64,
+    },
+}
+
+#[derive(Clone)]
+struct MemberAssignment {
+    assignment_id: String,
+    org_id: String,
+    org_name: String,
+    title: String,
+    assignment_type: String,
+    starts: String,
+}
+
+#[derive(Clone)]
+struct MemberRow {
+    member_id: String,
+    name: String,
+    initial: String,
+    account: AccountDisplay,
+    status: String,
+    assignments: Vec<MemberAssignment>,
+    grants: Vec<super::people::EffectiveGrant>,
+    summary: super::people::PermissionSummary,
+    default_read_enabled: bool,
+    primary_org_name: String,
+    dept_extra: usize,
+    main_title: String,
+    search: String,
+}
+
+#[derive(Clone, Copy)]
+struct StatusAction {
+    target: &'static str,
+    label: &'static str,
+    warning: &'static str,
+    confirm: &'static str,
+    placeholder: &'static str,
+}
+
+fn member_status_actions(status: &str) -> Vec<StatusAction> {
+    let suspend = StatusAction {
+        target: "suspended",
+        label: "停用",
+        warning: "停用后立即吊销其全部登录会话，成员将无法登录；岗位与授权保留，恢复在职后重新生效。",
+        confirm: "确认停用",
+        placeholder: "例如：暂离岗位",
+    };
+    let depart = StatusAction {
+        target: "departed",
+        label: "办理离职",
+        warning: "办理离职后立即吊销会话、结束全部任职并收回个人授权，成员将无法登录。",
+        confirm: "确认办理离职",
+        placeholder: "例如：离职交接完成",
+    };
+    let restore = StatusAction {
+        target: "active",
+        label: "恢复在职",
+        warning: "恢复在职后成员可以重新登录，保留的岗位与授权重新生效。",
+        confirm: "确认恢复在职",
+        placeholder: "例如：返岗复职",
+    };
+    match status {
+        "active" => vec![suspend, depart],
+        "pending" => vec![
+            StatusAction {
+                warning: "停用后成员保持待启用状态，不能登录；账号中心激活后仍为停用，需恢复在职才能使用。",
+                ..suspend
+            },
+            depart,
+        ],
+        "suspended" => vec![restore, depart],
+        "departed" => vec![StatusAction {
+            warning: "恢复在职后成员可以重新登录；已结束的任职与已收回的个人授权不会自动恢复，需要重新安排。",
+            ..restore
+        }],
+        _ => Vec::new(),
+    }
+}
+
+fn member_drawer_notice(view: &MemberListView) -> Option<(String, bool)> {
+    if view.status_saved.is_some() {
+        Some(("成员状态已更新，旧会话已失效。".to_owned(), false))
+    } else if view.assignment_saved.is_some() {
+        Some((
+            "任职已结束或取消，座位已释放，旧会话已失效。".to_owned(),
+            false,
+        ))
+    } else if view.assigned.is_some() {
+        Some(("任职已安排，新任职立即生效。".to_owned(), false))
+    } else if view.granted.is_some() {
+        Some(("权限已添加，立即生效。".to_owned(), false))
+    } else if view.revoked.is_some() {
+        Some(("权限已收回，立即失效。".to_owned(), false))
+    } else if view.status_error.as_deref() == Some("reason") {
+        Some(("请填写改动原因。".to_owned(), true))
+    } else if view.status_error.as_deref() == Some("notfound") {
+        Some(("成员不存在，可能已被删除。".to_owned(), true))
+    } else if view.status_error.is_some() {
+        Some(("状态或成员编号无效。".to_owned(), true))
+    } else if view.assignment_error.as_deref() == Some("reason") {
+        Some(("请填写结束任职的原因。".to_owned(), true))
+    } else if view.assignment_error.as_deref() == Some("notfound") {
+        Some(("任职不存在或已经结束。".to_owned(), true))
+    } else if view.assignment_error.is_some() {
+        Some(("任职编号无效。".to_owned(), true))
+    } else if view.grant_error.is_some() {
+        Some((
+            "请至少选择一项权限（或填写高级模式），并检查适用范围、有效期与原因。".to_owned(),
+            true,
+        ))
+    } else if view.token_error.is_some() {
+        Some(("只能为在职成员签发应急登录令牌。".to_owned(), true))
+    } else if view.error.is_some() {
+        Some(("账号已存在，请换一个账号名。".to_owned(), true))
+    } else {
+        None
+    }
+}
+
+fn account_line(account: &super::people::AccountDisplay, compact: bool) -> String {
+    match account {
+        super::people::AccountDisplay::Readable(value) => {
+            if compact {
+                format!(
+                    "<span class=\"roster-account\">{}</span>",
+                    escape_text(value)
+                )
+            } else {
+                format!("<span class=\"member-code\">{}</span>", escape_text(value))
+            }
+        }
+        super::people::AccountDisplay::External(value) => format!(
+            "<span class=\"account-tag{}\">{}</span>",
+            if compact { " roster-account-tag" } else { "" },
+            escape_text(value)
+        ),
+        super::people::AccountDisplay::None => {
+            if compact {
+                String::new()
+            } else {
+                "<span class=\"member-code\">—</span>".to_owned()
+            }
+        }
+    }
+}
+
+fn status_pill_html(status: &str) -> String {
+    format!(
+        "<span class=\"status-pill is-{}\"><span class=\"status-dot\"></span>{}</span>",
+        escape_text(status),
+        super::people::status_label(status)
+    )
+}
+
+fn flatten_member_orgs(
+    orgs: &[(String, String, String, String, String, String)],
+) -> Vec<(usize, usize)> {
+    let mut children: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, org) in orgs.iter().enumerate() {
+        children.entry(org.2.clone()).or_default().push(index);
+    }
+    fn visit(
+        orgs: &[(String, String, String, String, String, String)],
+        children: &HashMap<String, Vec<usize>>,
+        index: usize,
+        depth: usize,
+        out: &mut Vec<(usize, usize)>,
+        visited: &mut HashSet<usize>,
+    ) {
+        if !visited.insert(index) {
+            return;
+        }
+        out.push((index, depth));
+        if let Some(kids) = children.get(&orgs[index].0) {
+            for kid in kids {
+                visit(orgs, children, *kid, depth + 1, out, visited);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut visited = HashSet::new();
+    for (index, org) in orgs.iter().enumerate() {
+        if org.2.is_empty() {
+            visit(orgs, &children, index, 0, &mut out, &mut visited);
+        }
+    }
+    for index in 0..orgs.len() {
+        if !visited.contains(&index) {
+            visit(orgs, &children, index, 0, &mut out, &mut visited);
+        }
+    }
+    out
+}
+
+fn company_root_for(
+    orgs: &[(String, String, String, String, String, String)],
+    start_org: &str,
+) -> Option<String> {
+    let mut current = start_org.to_owned();
+    let mut guard = 0;
+    while !current.is_empty() && guard < 64 {
+        guard += 1;
+        let Some(org) = orgs.iter().find(|org| org.0 == current) else {
+            break;
+        };
+        if org.5 == "company" {
+            return Some(org.0.clone());
+        }
+        current = org.2.clone();
+    }
+    orgs.iter()
+        .find(|org| org.5 == "company")
+        .map(|org| org.0.clone())
+}
+
+fn org_select_options(
+    orgs: &[(String, String, String, String, String, String)],
+    active_only: bool,
+    placeholder: &str,
+) -> String {
+    let flat = flatten_member_orgs(orgs);
+    let mut out = format!("<option value=\"\">{}</option>", escape_text(placeholder));
+    for (index, depth) in flat {
+        let org = &orgs[index];
+        if active_only && org.3 != "active" {
+            continue;
+        }
+        let prefix = if depth == 0 {
+            String::new()
+        } else {
+            format!("{}└ ", "　".repeat(depth - 1))
+        };
+        out.push_str(&format!(
+            "<option value=\"{}\">{}{}</option>",
+            escape_text(&org.0),
+            prefix,
+            escape_text(&org.1)
+        ));
+    }
+    out
+}
+
+fn push_flash(content: &mut String, class: &str, text: &str) {
+    content.push_str(&format!(
+        "<div class=\"flash {class}\" role=\"status\">{text}</div>"
+    ));
+}
+
+async fn render_members_page(
+    pool: &PgPool,
+    token: &str,
+    admin: &Admin,
+    view: &MemberListView,
+    one_time: Option<OneTime>,
+) -> Response {
+    let can_read_members = admin.company
+        || admin.can("workforce.members", "read")
+        || admin.can("workforce.members", "manage");
+    let can_manage_members = admin.company || admin.can("workforce.members", "manage");
+    let can_manage_assignments = admin.company || admin.can("workforce.assignments", "manage");
+    let can_manage_grants = admin.company || admin.can("workforce.grants", "manage");
+    let can_invite =
+        admin.can("workforce.members", "manage") || admin.can("workforce.assignments", "manage");
+    if !can_read_members && !can_manage_grants {
+        return denied("查看成员与权限需要 workforce.members/read 权限。");
+    }
+    let can_manage_any = can_manage_members || can_manage_assignments || can_manage_grants;
+
+    let orgs: Vec<(String, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT org_unit_id::text, name, COALESCE(parent_org_unit_id::text, ''),
+                status, COALESCE(icon_key, 'files'), unit_type
+           FROM oams.org_units
+          ORDER BY (unit_type <> 'company'), org_code, name",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let flat_orgs = flatten_member_orgs(&orgs);
+
+    type MemberSql = (String, String, String, String, String, String, bool, String);
+    let member_rows: Vec<MemberSql> = sqlx::query_as(
+        "SELECT m.member_id::text, COALESCE(m.username, ''), COALESCE(m.employee_code, ''),
+                m.display_name, m.employment_status, COALESCE(ext.provider_name, ''),
+                (ext.identity_id IS NOT NULL), COALESCE(m.external_job_title, '')
+           FROM oams.workforce_members m
+           LEFT JOIN LATERAL (
+             SELECT i.identity_id::text, COALESCE(ip.name, '') AS provider_name
+               FROM oams.member_external_identities i
+               LEFT JOIN oams.identity_providers ip ON ip.provider_id::text = i.provider
+              WHERE i.member_id = m.member_id AND i.status = 'active'
+              ORDER BY i.linked_at DESC LIMIT 1
+           ) ext ON true
+          ORDER BY m.display_name",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    type AssignmentSql = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    );
+    let assignment_rows: Vec<AssignmentSql> = sqlx::query_as(
+        "SELECT a.member_id::text, a.assignment_id::text, o.org_unit_id::text, o.name,
+                p.title, a.assignment_type, to_char(a.starts_at, 'YYYY-MM-DD'), a.status
+           FROM oams.position_assignments a
+           JOIN oams.positions p USING (position_id)
+           JOIN oams.org_units o USING (org_unit_id)
+          WHERE a.status IN ('active', 'scheduled')
+            AND a.starts_at <= now()
+            AND (a.ends_at IS NULL OR now() < a.ends_at)
+          ORDER BY CASE a.assignment_type WHEN 'primary' THEN 0 WHEN 'concurrent' THEN 1 ELSE 2 END,
+                   a.starts_at DESC",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut assignments_by_member: HashMap<String, Vec<MemberAssignment>> = HashMap::new();
+    for (member_id, assignment_id, org_id, org_name, title, assignment_type, starts, _status) in
+        assignment_rows
+    {
+        assignments_by_member
+            .entry(member_id)
+            .or_default()
+            .push(MemberAssignment {
+                assignment_id,
+                org_id,
+                org_name,
+                title,
+                assignment_type,
+                starts,
+            });
+    }
+
+    type GrantSql = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    );
+    let grant_rows: Vec<GrantSql> = sqlx::query_as(
+        "SELECT m.member_id::text, g.grant_id::text, g.subject_type, COALESCE(p.title, ''),
+                g.resource, g.action, g.effect, g.scope_type, COALESCE(o.name, ''),
+                g.reason, COALESCE(to_char(g.valid_until AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD'), '')
+           FROM oams.workforce_members m
+           JOIN oams.permission_grants g
+             ON g.revoked_at IS NULL AND g.valid_from <= now()
+            AND (g.valid_until IS NULL OR now() < g.valid_until)
+            AND ((g.subject_type = 'member' AND g.member_id = m.member_id)
+              OR (g.subject_type = 'position' AND g.position_id IN (
+                    SELECT a.position_id FROM oams.position_assignments a
+                     WHERE a.member_id = m.member_id
+                       AND a.status IN ('active', 'scheduled')
+                       AND a.starts_at <= now()
+                       AND (a.ends_at IS NULL OR now() < a.ends_at))))
+           LEFT JOIN oams.positions p ON p.position_id = g.position_id
+           LEFT JOIN oams.org_units o ON o.org_unit_id = g.scope_org_unit_id
+          ORDER BY g.created_at, g.grant_id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut grants_by_member: HashMap<String, Vec<super::people::EffectiveGrant>> = HashMap::new();
+    for (
+        member_id,
+        grant_id,
+        subject_type,
+        position_title,
+        resource,
+        action,
+        effect,
+        scope_type,
+        scope_name,
+        reason,
+        valid_until,
+    ) in grant_rows
+    {
+        grants_by_member
+            .entry(member_id)
+            .or_default()
+            .push(super::people::EffectiveGrant {
+                grant_id,
+                subject_type,
+                position_title,
+                resource,
+                action,
+                effect,
+                scope_type,
+                scope_name,
+                reason,
+                valid_until: if valid_until.is_empty() {
+                    None
+                } else {
+                    Some(valid_until)
+                },
+            });
+    }
+
+    let policies: HashMap<String, (bool, bool, bool)> =
+        sqlx::query_as::<_, (String, bool, bool, bool)>(
+            "SELECT org_unit_id::text, default_read, include_descendants, root_pages_readable
+           FROM oams.department_page_settings",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, enabled, descendants, root)| (id, (enabled, descendants, root)))
+        .collect();
+
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let total_members = member_rows.len();
+    let mut all_rows: Vec<MemberRow> = Vec::with_capacity(total_members);
+    for (member_id, username, employee_code, name, status, provider, bound, external_title) in
+        member_rows
+    {
+        *counts.entry(status.clone()).or_default() += 1;
+        let account =
+            super::people::account_display(&username, &employee_code, &provider, bound, &status);
+        let assignments = assignments_by_member.remove(&member_id).unwrap_or_default();
+        let grants = grants_by_member.remove(&member_id).unwrap_or_default();
+        let primary_org_id = assignments
+            .first()
+            .map(|assignment| assignment.org_id.clone())
+            .unwrap_or_default();
+        let primary_org_name = assignments
+            .first()
+            .map(|assignment| assignment.org_name.clone())
+            .unwrap_or_default();
+        let main_title = assignments
+            .first()
+            .map(|assignment| assignment.title.clone())
+            .unwrap_or_else(|| {
+                if external_title.trim().is_empty() {
+                    String::new()
+                } else {
+                    external_title.clone()
+                }
+            });
+        let distinct_orgs: HashSet<&str> = assignments
+            .iter()
+            .map(|assignment| assignment.org_id.as_str())
+            .collect();
+        let dept_extra = distinct_orgs.len().saturating_sub(1);
+        let company_root = company_root_for(&orgs, &primary_org_id);
+        let default_read_enabled = company_root
+            .as_deref()
+            .and_then(|root| policies.get(root).copied())
+            .map(|policy| policy.0)
+            .unwrap_or(true);
+        let summary = super::people::permission_summary(&status, &grants, default_read_enabled);
+        let mut haystack = vec![
+            name.to_lowercase(),
+            account.text().to_lowercase(),
+            external_title.to_lowercase(),
+        ];
+        for assignment in &assignments {
+            haystack.push(assignment.org_name.to_lowercase());
+            haystack.push(assignment.title.to_lowercase());
+        }
+        let search = haystack.join(" ");
+        all_rows.push(MemberRow {
+            member_id,
+            initial: super::people::first_initial(&name),
+            name,
+            account,
+            status,
+            assignments,
+            grants,
+            summary,
+            default_read_enabled,
+            primary_org_name,
+            dept_extra,
+            main_title,
+            search,
+        });
+    }
+
+    let q = view.q.as_deref().unwrap_or("").trim().to_lowercase();
+    let dept_filter = view.dept.as_deref().unwrap_or("");
+    let status_filter = view.status.as_deref().unwrap_or("");
+    let perm_filter = view.perm.as_deref().unwrap_or("");
+    let filters_active = !q.is_empty()
+        || !dept_filter.is_empty()
+        || !status_filter.is_empty()
+        || !perm_filter.is_empty();
+    let statuses = ["active", "pending", "suspended", "departed"];
+    let mut visible_rows: Vec<MemberRow> = all_rows
+        .into_iter()
+        .filter(|row| {
+            (q.is_empty() || row.search.contains(&q))
+                && (dept_filter.is_empty()
+                    || row
+                        .assignments
+                        .iter()
+                        .any(|assignment| assignment.org_id == dept_filter))
+                && (status_filter.is_empty() || row.status == status_filter)
+                && (perm_filter.is_empty() || row.summary.key == perm_filter)
+        })
+        .collect();
+    visible_rows.sort_by(|a, b| {
+        let org_a = if a.primary_org_name.is_empty() {
+            "\u{7f}"
+        } else {
+            a.primary_org_name.as_str()
+        };
+        let org_b = if b.primary_org_name.is_empty() {
+            "\u{7f}"
+        } else {
+            b.primary_org_name.as_str()
+        };
+        (
+            super::people::status_rank(&a.status),
+            org_a,
+            a.name.as_str(),
+        )
+            .cmp(&(
+                super::people::status_rank(&b.status),
+                org_b,
+                b.name.as_str(),
+            ))
+    });
+    let shown = visible_rows.len();
+    let form_token = csrf(token, MEMBER_FORM);
+    let grant_token = csrf(token, GRANT_FORM);
+
+    let heading = "<h1>成员与权限</h1>";
+    let mut summary_text = format!("{} 名成员", total_members);
+    for key in statuses {
+        if let Some(count) = counts.get(key) {
+            summary_text.push_str(&format!(
+                " · {} {}",
+                super::people::status_label(key),
+                count
+            ));
+        }
+    }
+    let mut content = format!(
+        "<div class=\"wh-page-head members-head\"><div>{heading}<p class=\"sub members-summary\">{}</p></div><div class=\"wh-page-actions\">",
+        escape_text(&summary_text)
+    );
+    if can_invite {
+        content.push_str("<a class=\"btn btn-ghost\" href=\"/admin/members?invite=1\" data-open-dialog=\"invite-drawer\">＋ 邀请成员</a>");
+    }
+    if can_manage_members {
+        content.push_str("<a class=\"btn\" href=\"/admin/members?new=1\" data-open-dialog=\"new-member-drawer\">＋ 新建成员</a>");
+    }
+    content.push_str("</div></div>");
+
+    // 页面级提示。
+    if view.legacy.as_deref() == Some("grants") {
+        push_flash(
+            &mut content,
+            "note",
+            "权限管理已并入「成员与权限」：在成员行点「管理」，在抽屉的权限区添加或收回授权。",
+        );
+    }
+    if view.created.is_some() {
+        push_flash(&mut content, "", "成员已创建。");
+    }
+    if view.error.as_deref() == Some("duplicate") {
+        content.push_str("<div class=\"flash error flash-inline\" role=\"alert\">账号已存在，请换一个账号名。</div>");
+    }
+    if view.assigned.is_some() {
+        push_flash(&mut content, "", "任职已安排，新任职立即生效。");
+    }
+    if view.granted.is_some() {
+        push_flash(&mut content, "", "权限已添加，立即生效。");
+    }
+    if view.revoked.is_some() {
+        push_flash(&mut content, "", "权限已收回，立即失效。");
+    }
+    if view.invite_revoked.is_some() {
+        push_flash(&mut content, "", "邀请已撤销。");
+    }
+    if view.invite_error.as_deref() == Some("vacant") {
+        content.push_str("<div class=\"flash error flash-inline\" role=\"alert\">这个岗位已经有在职的人，或者不存在。请换一个空缺岗位，或选择不指定岗位。</div>");
+    }
+    if view.grant_error.is_some() {
+        content.push_str("<div class=\"flash error flash-inline\" role=\"alert\">请至少选择一项权限（或填写高级模式），并检查适用范围、有效期与原因。</div>");
+    }
+    if view.token_error.is_some() {
+        content.push_str("<div class=\"flash error flash-inline\" role=\"alert\">只能为在职成员签发应急登录令牌。</div>");
+    }
+    if view.invite.is_some() && matches!(&one_time, Some(OneTime::Invitation { .. })) {
+        // 一次性链接画在邀请抽屉里，不重复一份到页头。
+    } else if view.invite.is_some()
+        && view.status_error.is_none()
+        && view.assignment_error.is_none()
+        && view.revoked.is_none()
+        && view.member.is_none()
+        && view.granted.is_none()
+        && view.assigned.is_none()
+        && view.created.is_none()
+        && view.legacy.is_none()
+    {
+        // 仅打开抽屉时不额外提示。
+    }
+    if view.status_saved.is_some() {
+        push_flash(&mut content, "", "成员状态已更新，旧会话已失效。");
+    }
+    if let Some(kind) = view.status_error.as_deref() {
+        let message = match kind {
+            "reason" => "请填写改动原因。",
+            "notfound" => "成员不存在，可能已被删除。",
+            _ => "状态或成员编号无效。",
+        };
+        content.push_str(&format!(
+            "<div class=\"flash error flash-inline\" role=\"alert\">{message}</div>"
+        ));
+    }
+    if view.assignment_saved.is_some() {
+        push_flash(
+            &mut content,
+            "",
+            "任职已结束或取消，座位已释放，旧会话已失效。",
+        );
+    }
+    if let Some(kind) = view.assignment_error.as_deref() {
+        let message = match kind {
+            "reason" => "请填写结束任职的原因。",
+            "notfound" => "任职不存在或已经结束。",
+            _ => "任职编号无效。",
+        };
+        content.push_str(&format!(
+            "<div class=\"flash error flash-inline\" role=\"alert\">{message}</div>"
+        ));
+    }
+    if view.status_error.is_none() && view.error.is_none() {
+        if let Some(OneTime::Password {
+            generated: false, ..
+        }) = &one_time
+        {
+            push_flash(&mut content, "", "登录密码已更新，成员旧会话已失效。");
+        }
+        if matches!(&one_time, Some(OneTime::Token { .. })) {
+            push_flash(
+                &mut content,
+                "note",
+                "应急登录令牌已签发，只显示一次；8 小时后自动失效。",
+            );
+        }
+    }
+
+    let status_selected = |value: &str| {
+        if status_filter == value {
+            " selected"
+        } else {
+            ""
+        }
+    };
+    let perm_selected = |value: &str| {
+        if perm_filter == value {
+            " selected"
+        } else {
+            ""
+        }
+    };
+    let mut dept_options = String::from("<option value=\"\">部门：全部</option>");
+    for (index, depth) in &flat_orgs {
+        let org = &orgs[*index];
+        let prefix = if *depth == 0 {
+            String::new()
+        } else {
+            format!("{}└ ", "　".repeat(depth - 1))
+        };
+        let selected = if dept_filter == org.0 {
+            " selected"
+        } else {
+            ""
+        };
+        dept_options.push_str(&format!(
+            "<option value=\"{}\"{selected}>{}{}</option>",
+            escape_text(&org.0),
+            prefix,
+            escape_text(&org.1)
+        ));
+    }
+    content.push_str(&format!(
+        "<form class=\"members-filters\" id=\"members-filters\" method=\"get\" action=\"/admin/members\" data-auto-filter>\
+         <input type=\"search\" name=\"q\" id=\"members-q\" value=\"{}\" autocomplete=\"off\" placeholder=\"搜姓名、账号、部门、岗位\" aria-label=\"搜索成员\">\
+         <select name=\"dept\" aria-label=\"按部门筛选\">{dept_options}</select>\
+         <select name=\"status\" aria-label=\"按状态筛选\"><option value=\"\">状态：全部</option><option value=\"active\"{}>在职</option><option value=\"pending\"{}>待启用</option><option value=\"suspended\"{}>停用</option><option value=\"departed\"{}>离职</option></select>\
+         <select name=\"perm\" aria-label=\"按权限筛选\"><option value=\"\">权限：全部</option><option value=\"admin\"{}>管理员</option><option value=\"custom\"{}>自定义授权</option><option value=\"default\"{}>部门只读（默认）</option><option value=\"none\"{}>未启用 / 未授权</option></select>\
+         <button type=\"submit\" class=\"ghost\">筛选</button><a class=\"ghost filter-clear\" href=\"/admin/members\">清空</a></form>\
+         <p class=\"members-count\" role=\"status\">显示 <strong>{shown}</strong> / {total_members} 人{}</p>",
+        escape_text(view.q.as_deref().unwrap_or("")),
+        status_selected("active"),
+        status_selected("pending"),
+        status_selected("suspended"),
+        status_selected("departed"),
+        perm_selected("admin"),
+        perm_selected("custom"),
+        perm_selected("default"),
+        perm_selected("none"),
+        if filters_active { "（已筛选）" } else { "" }
+    ));
+
+    let mut selected_member: Option<&MemberRow> = None;
+    if can_read_members {
+        if visible_rows.is_empty() {
+            content.push_str("<div class=\"members-empty\"><strong>没有符合条件的成员</strong><p class=\"sub\">换个关键词，或清空筛选后再看。</p><a class=\"btn btn-ghost\" href=\"/admin/members\">清空筛选</a></div>");
+        } else {
+            content.push_str("<div class=\"table-wrap\"><table class=\"wh-table members-table members-new\"><thead><tr><th>成员</th><th>部门</th><th>岗位</th><th>状态</th><th>权限</th><th class=\"member-ops-head\">操作</th></tr></thead><tbody>");
+            for row in &visible_rows {
+                let org_cell = if row.primary_org_name.is_empty() {
+                    "<span class=\"meta\">未安排</span>".to_owned()
+                } else if row.dept_extra > 0 {
+                    format!(
+                        "{} <span class=\"dept-more\" title=\"另有 {} 个部门任职\">+{}</span>",
+                        escape_text(&row.primary_org_name),
+                        row.dept_extra,
+                        row.dept_extra
+                    )
+                } else {
+                    escape_text(&row.primary_org_name)
+                };
+                let title_cell = if row.main_title.is_empty() {
+                    "<span class=\"meta\">未安排</span>".to_owned()
+                } else {
+                    escape_text(&row.main_title)
+                };
+                let action_label = if can_manage_any { "管理" } else { "查看" };
+                content.push_str(&format!(
+                    "<tr class=\"member-row\"><td><div class=\"member-person\"><span class=\"avatar member-avatar\" aria-hidden=\"true\">{}</span><div class=\"member-who\"><strong>{}</strong>{}</div></div></td><td>{org_cell}</td><td>{title_cell}</td><td>{}</td><td><span class=\"perm-summary perm-{}\" title=\"{}\">{}</span></td><td class=\"member-ops\"><a class=\"btn-ghost btn-sm member-manage-link\" href=\"/admin/members?member={}\" data-member-link=\"{}\">{action_label}</a></td></tr>",
+                    escape_text(&row.initial),
+                    escape_text(&row.name),
+                    account_line(&row.account, false),
+                    status_pill_html(&row.status),
+                    escape_text(row.summary.key),
+                    escape_text(&row.summary.detail),
+                    escape_text(&row.summary.label),
+                    escape_text(&row.member_id),
+                    escape_text(&row.member_id),
+                ));
+            }
+            content.push_str("</tbody></table></div>");
+        }
+        if let Some(member_id) = view.member.as_deref().filter(|id| canonical_uuid(id)) {
+            selected_member = visible_rows.iter().find(|row| row.member_id == member_id);
+        }
+    }
+    // 当前筛选结果里找不到目标成员时，从完整数据重新加载代价高；改为按 id 再查一次基础数据。
+    // 更简单的做法是筛选前保留一份；这里在筛选前已被 move，所以单独查成员抽屉需要的记录。
+    let mut fallback_member: Option<MemberRow> = None;
+    if selected_member.is_none()
+        && can_read_members
+        && let Some(member_id) = view.member.as_deref().filter(|id| canonical_uuid(id))
+    {
+        // 直接在同一个页面重新构建该成员的视图：调用自己太绕，只取必要字段。
+        let detail: Option<(String, String, String, String, String)> = sqlx::query_as(
+            "SELECT m.member_id::text, m.display_name, m.employment_status, COALESCE(m.username, ''), COALESCE(m.employee_code, '')
+               FROM oams.workforce_members m WHERE m.member_id = $1::text::uuid",
+        )
+        .bind(member_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+        if let Some((id, name, status, username, employee_code)) = detail {
+            let assignments: Vec<MemberAssignment> = sqlx::query_as::<
+                _,
+                (String, String, String, String, String, String),
+            >(
+                "SELECT a.assignment_id::text, o.org_unit_id::text, o.name, p.title,
+                        a.assignment_type, to_char(a.starts_at, 'YYYY-MM-DD')
+                   FROM oams.position_assignments a
+                   JOIN oams.positions p USING (position_id)
+                   JOIN oams.org_units o USING (org_unit_id)
+                  WHERE a.member_id = $1::text::uuid
+                    AND a.status IN ('active', 'scheduled')
+                    AND a.starts_at <= now()
+                    AND (a.ends_at IS NULL OR now() < a.ends_at)
+                  ORDER BY CASE a.assignment_type WHEN 'primary' THEN 0 WHEN 'concurrent' THEN 1 ELSE 2 END,
+                           a.starts_at DESC",
+            )
+            .bind(&id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(
+                |(assignment_id, org_id, org_name, title, assignment_type, starts)| {
+                    MemberAssignment {
+                        assignment_id,
+                        org_id,
+                        org_name,
+                        title,
+                        assignment_type,
+                        starts,
+                    }
+                },
+            )
+            .collect();
+            let grants: Vec<super::people::EffectiveGrant> = sqlx::query_as::<
+                _,
+                (String, String, String, String, String, String, String, String, String, String),
+            >(
+                "SELECT g.grant_id::text, g.subject_type, COALESCE(p.title, ''),
+                        g.resource, g.action, g.effect, g.scope_type, COALESCE(o.name, ''),
+                        g.reason, COALESCE(to_char(g.valid_until AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD'), '')
+                   FROM oams.permission_grants g
+                   LEFT JOIN oams.positions p ON p.position_id = g.position_id
+                   LEFT JOIN oams.org_units o ON o.org_unit_id = g.scope_org_unit_id
+                  WHERE g.revoked_at IS NULL AND g.valid_from <= now()
+                    AND (g.valid_until IS NULL OR now() < g.valid_until)
+                    AND ((g.subject_type = 'member' AND g.member_id = $1::text::uuid)
+                      OR (g.subject_type = 'position' AND g.position_id IN (
+                            SELECT a.position_id FROM oams.position_assignments a
+                             WHERE a.member_id = $1::text::uuid
+                               AND a.status IN ('active', 'scheduled')
+                               AND a.starts_at <= now()
+                               AND (a.ends_at IS NULL OR now() < a.ends_at))))
+                  ORDER BY g.created_at, g.grant_id",
+            )
+            .bind(&id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(
+                |(
+                    grant_id,
+                    subject_type,
+                    position_title,
+                    resource,
+                    action,
+                    effect,
+                    scope_type,
+                    scope_name,
+                    reason,
+                    valid_until,
+                )| super::people::EffectiveGrant {
+                    grant_id,
+                    subject_type,
+                    position_title,
+                    resource,
+                    action,
+                    effect,
+                    scope_type,
+                    scope_name,
+                    reason,
+                    valid_until: if valid_until.is_empty() {
+                        None
+                    } else {
+                        Some(valid_until)
+                    },
+                },
+            )
+            .collect();
+            let provider: Option<(String, bool)> = sqlx::query_as(
+                "SELECT COALESCE(ip.name, ''), true
+                   FROM oams.member_external_identities i
+                   LEFT JOIN oams.identity_providers ip ON ip.provider_id::text = i.provider
+                  WHERE i.member_id = $1::text::uuid AND i.status = 'active'
+                  ORDER BY i.linked_at DESC LIMIT 1",
+            )
+            .bind(&id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            let (provider_name, bound) = provider.unwrap_or_default();
+            let account = super::people::account_display(
+                &username,
+                &employee_code,
+                &provider_name,
+                bound,
+                &status,
+            );
+            let primary_org_id = assignments
+                .first()
+                .map(|assignment| assignment.org_id.clone())
+                .unwrap_or_default();
+            let primary_org_name = assignments
+                .first()
+                .map(|assignment| assignment.org_name.clone())
+                .unwrap_or_default();
+            let main_title = assignments
+                .first()
+                .map(|assignment| assignment.title.clone())
+                .unwrap_or_default();
+            let distinct_orgs: HashSet<&str> = assignments
+                .iter()
+                .map(|assignment| assignment.org_id.as_str())
+                .collect();
+            let dept_extra = distinct_orgs.len().saturating_sub(1);
+            let company_root = company_root_for(&orgs, &primary_org_id);
+            let default_read_enabled = company_root
+                .as_deref()
+                .and_then(|root| policies.get(root).copied())
+                .map(|policy| policy.0)
+                .unwrap_or(true);
+            let summary = super::people::permission_summary(&status, &grants, default_read_enabled);
+            fallback_member = Some(MemberRow {
+                member_id: id,
+                initial: super::people::first_initial(&name),
+                name,
+                account,
+                status,
+                assignments,
+                grants,
+                summary,
+                default_read_enabled,
+                primary_org_name,
+                dept_extra,
+                main_title,
+                search: String::new(),
+            });
+        }
+    }
+    let drawer_member = selected_member.or(fallback_member.as_ref());
+
+    if let Some(member) = drawer_member {
+        let mut drawer = String::new();
+        drawer.push_str(&format!(
+            "<dialog class=\"side-drawer member-drawer\" id=\"member-drawer\" data-member-drawer data-auto-open=\"true\" data-member-id=\"{}\" aria-labelledby=\"member-drawer-title\">\
+             <div class=\"drawer-head member-drawer-head\"><div class=\"drawer-person\"><span class=\"avatar member-avatar is-lg\" aria-hidden=\"true\">{}</span><div><h2 id=\"member-drawer-title\">{}</h2><div class=\"member-drawer-account\">{} {}</div></div></div><button type=\"button\" class=\"dialog-x\" data-dialog-close aria-label=\"关闭成员抽屉\">×</button></div>\
+             <div class=\"drawer-body\">",
+            escape_text(&member.member_id),
+            escape_text(&member.initial),
+            escape_text(&member.name),
+            account_line(&member.account, false),
+            status_pill_html(&member.status)
+        ));
+        if let Some((text, is_error)) = member_drawer_notice(view) {
+            drawer.push_str(&format!(
+                "<div class=\"flash {} drawer-flash\" role=\"status\">{}</div>",
+                if is_error { "error flash-inline" } else { "" },
+                escape_text(&text)
+            ));
+        }
+        if matches!(&one_time, Some(OneTime::Password { member_id, generated: false, .. }) if member_id == &member.member_id)
+        {
+            drawer.push_str("<div class=\"flash drawer-flash\" role=\"status\">登录密码已更新，成员旧会话已失效。</div>");
+        }
+        if let Some(OneTime::Password {
+            member_id,
+            password,
+            generated: true,
+        }) = &one_time
+            && member_id == &member.member_id
+        {
+            drawer.push_str(&format!(
+                "<section class=\"once-card\" role=\"status\"><h3>登录密码已设置</h3><p class=\"meta\">这串密码只显示这一次，请通过安全渠道交给本人；对方登录后可在账号菜单里修改。</p><div class=\"once-copy-row\"><textarea readonly rows=\"2\" id=\"once-secret\">{}</textarea><button type=\"button\" class=\"ghost\" data-copy-target=\"once-secret\">复制</button><span class=\"meta\" data-copy-status=\"once-secret\" role=\"status\"></span></div></section>",
+                escape_text(password)
+            ));
+        }
+        if let Some(OneTime::Token { member_id, login }) = &one_time
+            && member_id == &member.member_id
+        {
+            drawer.push_str(&format!(
+                "<section class=\"once-card\" role=\"status\"><h3>应急登录令牌已签发</h3><p class=\"meta\">这串令牌只显示这一次，8 小时后失效；日常登录请让成员用密码或账号中心。</p><div class=\"once-copy-row\"><textarea readonly rows=\"2\" id=\"once-secret\">{}</textarea><button type=\"button\" class=\"ghost\" data-copy-target=\"once-secret\">复制</button><span class=\"meta\" data-copy-status=\"once-secret\" role=\"status\"></span></div><p><a href=\"{}\" target=\"_blank\" rel=\"noopener\">打开登录链接</a></p></section>",
+                escape_text(login),
+                escape_text(login)
+            ));
+        }
+
+        // 当前部门与岗位摘要。
+        let summary_line = if member.assignments.is_empty() {
+            "没有生效中的部门任职".to_owned()
+        } else {
+            member
+                .assignments
+                .iter()
+                .map(|assignment| {
+                    format!(
+                        "{} · {}{}",
+                        assignment.org_name,
+                        assignment.title,
+                        if assignment.assignment_type == "primary" {
+                            "（主岗）"
+                        } else {
+                            "（兼任）"
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("；")
+        };
+        drawer.push_str(&format!(
+            "<p class=\"member-drawer-summary\">当前：{}</p>",
+            escape_text(&summary_line)
+        ));
+        if !can_read_members {
+            drawer.push_str("<p class=\"drawer-hint\">当前账号只有权限管理范围，这里只显示与授权有关的信息。</p>");
+        }
+
+        // 1. 任职与部门
+        drawer.push_str("<section class=\"drawer-section\"><h3>任职与部门</h3>");
+        if member.assignments.is_empty() {
+            drawer.push_str("<p class=\"meta\">还没有生效中的任职。</p>");
+        } else {
+            drawer.push_str("<ul class=\"assignment-list\">");
+            for assignment in &member.assignments {
+                let type_label = match assignment.assignment_type.as_str() {
+                    "primary" => "主岗",
+                    "concurrent" => "兼任",
+                    "acting" => "代理",
+                    _ => "任职",
+                };
+                drawer.push_str(&format!(
+                    "<li class=\"assignment-row\"><div class=\"assignment-main\"><strong>{}</strong><span class=\"assignment-title\">{}</span><span class=\"account-tag assignment-type\">{type_label}</span><span class=\"meta\">{} 起</span></div>",
+                    escape_text(&assignment.org_name),
+                    escape_text(&assignment.title),
+                    escape_text(&assignment.starts)
+                ));
+                if can_manage_assignments {
+                    drawer.push_str(&format!(
+                        "<details class=\"confirm-inline\"><summary class=\"btn-ghost btn-sm\">结束任职</summary><form method=\"post\" action=\"/admin/members/assignment/end\" class=\"confirm-form\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"assignment_id\" value=\"{}\"><input type=\"hidden\" name=\"return_member\" value=\"{}\"><p class=\"confirm-warn\">结束后该成员失去此岗位及关联授权，并立即退出旧会话。</p><label class=\"field-label\">结束原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：调岗到财务部\"></label><div class=\"confirm-actions\"><button type=\"button\" class=\"ghost\" data-details-close>取消</button><button type=\"submit\" class=\"danger\">确认结束任职</button></div></form></details>",
+                        escape_text(&assignment.assignment_id),
+                        escape_text(&member.member_id)
+                    ));
+                }
+                drawer.push_str("</li>");
+            }
+            drawer.push_str("</ul>");
+        }
+        if can_manage_assignments {
+            let dept_options = org_select_options(&orgs, true, "全部部门");
+            let mut position_options = String::from("<option value=\"\">请选择岗位</option>");
+            let positions: Vec<(String, String, String, String)> = sqlx::query_as(
+                "SELECT p.position_id::text, p.position_code, p.title, o.org_unit_id::text
+                   FROM oams.positions p JOIN oams.org_units o USING (org_unit_id)
+                  WHERE p.status = 'active' AND o.status = 'active'
+                  ORDER BY o.name, p.position_code, p.title",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+            for (position_id, code, title, org_id) in &positions {
+                position_options.push_str(&format!(
+                    "<option value=\"{}\" data-org=\"{}\">{} · {}</option>",
+                    escape_text(position_id),
+                    escape_text(org_id),
+                    escape_text(code),
+                    escape_text(title)
+                ));
+            }
+            drawer.push_str(&format!(
+                "<details class=\"inline-add\"><summary class=\"btn-ghost btn-sm\">＋ 安排任职</summary><form method=\"post\" action=\"/admin/assignments\" class=\"inline-form\" data-position-filter><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{}\"><label class=\"field-label\">部门<select name=\"org_filter\" data-role=\"org-filter\">{dept_options}</select></label><label class=\"field-label\">岗位<select name=\"position_id\" data-role=\"position-select\" required>{position_options}</select></label><label class=\"field-label\">原因<input name=\"reason\" maxlength=\"120\" placeholder=\"例如：兼任财务部审核\"></label><p class=\"meta\">已有主岗时，新任职按兼任安排；没有主岗时自动成为主岗。</p><div class=\"form-actions\"><button type=\"submit\">安排任职</button></div></form></details>",
+                escape_text(&member.member_id)
+            ));
+        }
+        drawer.push_str("</section>");
+
+        // 2. 权限
+        drawer.push_str(&format!(
+            "<section class=\"drawer-section\"><h3>权限</h3><div class=\"perm-effect\"><strong>{}</strong><p>{}</p><p class=\"meta\">部门默认规则：{}</p></div>",
+            escape_text(&member.summary.label),
+            escape_text(&member.summary.detail),
+            if member.default_read_enabled {
+                "本部门及下级页面只读（跟随页面设置，不是逐人授权）"
+            } else {
+                "已关闭（跟随页面设置）"
+            }
+        ));
+        if can_manage_grants {
+            drawer.push_str(&format!(
+                "<h4 class=\"drawer-subhead\">授权明细（{}）</h4>",
+                member.grants.len()
+            ));
+            if member.grants.is_empty() {
+                drawer.push_str("<p class=\"meta\">暂无直接或岗位授权。</p>");
+            } else {
+                drawer.push_str("<ul class=\"grant-list\">");
+                for grant in &member.grants {
+                    let expiry = match grant.valid_until.as_deref() {
+                        Some(date) => format!("有效期至 {date}"),
+                        None => "长期有效".to_owned(),
+                    };
+                    let deny = if grant.effect == "deny" {
+                        "<span class=\"account-tag\">拒绝</span>"
+                    } else {
+                        ""
+                    };
+                    drawer.push_str(&format!(
+                        "<li class=\"grant-row\"><div class=\"grant-main\"><strong>{} {deny}</strong><span class=\"meta\">{} · {} · {expiry}</span>{}</div>",
+                        escape_text(&grant.permission_label()),
+                        escape_text(&grant.scope_label()),
+                        escape_text(&grant.source_label()),
+                        if grant.reason.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!("<span class=\"meta\">原因：{}</span>", escape_text(&grant.reason))
+                        }
+                    ));
+                    if grant.subject_type == "member" {
+                        drawer.push_str(&format!(
+                            "<details class=\"confirm-inline\"><summary class=\"btn-ghost btn-sm\">收回</summary><form method=\"post\" action=\"/admin/grants/{}/revoke\" class=\"confirm-form\"><input type=\"hidden\" name=\"csrf\" value=\"{grant_token}\"><input type=\"hidden\" name=\"return_member\" value=\"{}\"><p class=\"confirm-warn\">收回后这项权限立即失效；如果用户正依赖它，对方可能马上失去对应入口。</p><div class=\"confirm-actions\"><button type=\"button\" class=\"ghost\" data-details-close>取消</button><button type=\"submit\" class=\"danger\">确认收回</button></div></form></details>",
+                            escape_text(&grant.grant_id),
+                            escape_text(&member.member_id)
+                        ));
+                    } else {
+                        drawer.push_str("<span class=\"meta grant-position-note\">岗位授权 · 请在岗位调整</span>");
+                    }
+                    drawer.push_str("</li>");
+                }
+                drawer.push_str("</ul>");
+            }
+            let scope_orgs = org_select_options(&orgs, true, "请选择部门");
+            let mut preset_options =
+                String::from("<option value=\"\">自定义权限项（在下方勾选）</option>");
+            for preset in super::people::PRESETS {
+                preset_options.push_str(&format!(
+                    "<option value=\"{}\" data-items=\"{}\">{} · {}</option>",
+                    preset.id,
+                    preset.items.join(","),
+                    escape_text(preset.label),
+                    escape_text(preset.detail)
+                ));
+            }
+            let mut item_html = String::new();
+            for item in super::people::PERMISSION_ITEMS {
+                item_html.push_str(&format!(
+                    "<label class=\"perm-item\"><input type=\"checkbox\" name=\"items\" value=\"{}\"><span><strong>{}</strong><small>{}</small></span></label>",
+                    item.id,
+                    escape_text(item.label),
+                    escape_text(item.detail)
+                ));
+            }
+            drawer.push_str(&format!(
+                "<details class=\"inline-add\" id=\"grant-add\"><summary class=\"btn-ghost btn-sm\">＋ 添加权限</summary>\
+                 <form method=\"post\" action=\"/admin/grants\" class=\"grant-form\" data-grant-form>\
+                 <input type=\"hidden\" name=\"csrf\" value=\"{grant_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{}\"><input type=\"hidden\" name=\"return_member\" value=\"{}\">\
+                 <div class=\"perm-grid\"><label class=\"field-label\">适用范围<select name=\"scope_type\"><option value=\"all\">全公司</option><option value=\"org_unit\">指定部门</option></select></label><label class=\"field-label\">部门<select name=\"scope_org\">{scope_orgs}</select></label></div>\
+                 <label class=\"field-label\">常用组合<select data-preset-select>{preset_options}</select></label>\
+                 <p class=\"meta\">选择组合会勾选下面对应的权限项，仍可逐项调整；底层仍写入现有授权并记审计。</p>\
+                 <fieldset class=\"perm-items\"><legend>权限项（可多选）</legend>{item_html}</fieldset>\
+                 <div class=\"perm-grid\"><label class=\"field-label\">有效期<select name=\"days_preset\" data-days-preset><option value=\"7\">7 天</option><option value=\"30\">30 天</option><option value=\"90\" selected>90 天</option><option value=\"365\">1 年</option><option value=\"custom\">自定义天数</option></select></label><label class=\"field-label\">自定义天数<input type=\"number\" name=\"days_custom\" min=\"1\" max=\"3650\" value=\"30\" disabled data-days-custom></label></div>\
+                 <label class=\"field-label\">原因<input name=\"reason\" maxlength=\"200\" required placeholder=\"例如：负责财务部报销审核\"></label>\
+                 <details class=\"perm-advanced\"><summary>高级模式：直接填写 resource / action</summary><p class=\"meta\">仅当上面的权限项不够用时使用；填写后优先按原始字段授予一条授权。</p><div class=\"perm-grid\"><label class=\"field-label\">资源<input name=\"resource\" maxlength=\"80\" placeholder=\"workforce.reports\"></label><label class=\"field-label\">动作<input name=\"action\" maxlength=\"40\" placeholder=\"read / submit / manage\"></label></div></details>\
+                 <div class=\"form-actions\"><button type=\"submit\">添加权限</button></div></form></details>",
+                escape_text(&member.member_id),
+                escape_text(&member.member_id)
+            ));
+        } else if can_read_members {
+            drawer.push_str("<p class=\"meta\">授权明细需要权限管理权限。</p>");
+        }
+        drawer.push_str("</section>");
+
+        // 3. 账号安全
+        drawer.push_str("<section class=\"drawer-section\"><h3>账号安全</h3>");
+        if member.status == "active" {
+            if can_manage_members {
+                drawer.push_str(&format!(
+                    "<details class=\"security-fold\"><summary>设置登录密码</summary><form method=\"post\" action=\"/admin/members/password\" class=\"inline-form\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{}\"><label class=\"field-label\">新密码<input type=\"password\" name=\"password\" minlength=\"8\" autocomplete=\"new-password\" placeholder=\"留空则随机生成，只显示一次\"></label><p class=\"meta\">保存后旧会话立即失效；随机生成的密码只显示一次，请通过安全渠道交给本人。</p><div class=\"form-actions\"><button type=\"submit\">设置密码</button></div></form></details>\
+                     <details class=\"security-fold\"><summary>签发应急登录令牌（8 小时）</summary><form method=\"post\" action=\"/admin/members/token\" class=\"inline-form\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{}\"><p class=\"meta\">8 小时内可用链接直接登录此账号，只显示一次；日常请用密码或账号中心登录。</p><div class=\"form-actions\"><button type=\"submit\">签发令牌</button></div></form></details>",
+                    escape_text(&member.member_id),
+                    escape_text(&member.member_id)
+                ));
+            } else {
+                drawer.push_str("<p class=\"meta\">只读查看：账号安全设置需要成员管理权限。</p>");
+            }
+        } else if member.status == "pending" {
+            if matches!(member.account, AccountDisplay::External(_)) {
+                drawer.push_str("<p class=\"drawer-hint\">账号中心尚未激活，激活后下次同步自动启用；待启用成员不能设置本地密码，也不能签发应急登录令牌。</p>");
+            } else {
+                drawer.push_str("<p class=\"drawer-hint\">账号尚未启用，不能设置本地密码或签发应急登录令牌。</p>");
+            }
+        } else if member.status == "suspended" {
+            drawer.push_str(
+                "<p class=\"meta\">成员已停用，恢复在职后才能设置本地密码或签发应急令牌。</p>",
+            );
+        } else {
+            drawer.push_str("<p class=\"meta\">成员已离职，不能再设置本地密码或签发应急令牌。</p>");
+        }
+        drawer.push_str("</section>");
+
+        // 4. 状态变更（危险区）
+        let actions = member_status_actions(&member.status);
+        if can_manage_members && !actions.is_empty() {
+            drawer
+                .push_str("<section class=\"drawer-section drawer-danger-zone\"><h3>状态变更</h3>");
+            drawer.push_str(&format!(
+                "<p class=\"meta\">当前状态：{}。以下操作会立即影响登录与会话，请填原因并确认。</p>",
+                super::people::status_label(&member.status)
+            ));
+            for action in actions {
+                drawer.push_str(&format!(
+                    "<details class=\"danger-fold\"><summary class=\"btn-ghost btn-sm danger\">{}</summary><form method=\"post\" action=\"/admin/members/status\" class=\"confirm-form\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{}\"><input type=\"hidden\" name=\"employment_status\" value=\"{}\"><input type=\"hidden\" name=\"return_member\" value=\"{}\"><p class=\"confirm-warn\">{}</p><label class=\"field-label\">原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"{}\"></label><div class=\"confirm-actions\"><button type=\"button\" class=\"ghost\" data-details-close>取消</button><button type=\"submit\" class=\"danger\">{}</button></div></form></details>",
+                    action.label,
+                    escape_text(&member.member_id),
+                    action.target,
+                    escape_text(&member.member_id),
+                    action.warning,
+                    action.placeholder,
+                    action.confirm
+                ));
+            }
+            drawer.push_str("</section>");
+        }
+        drawer.push_str("</div></dialog>");
+        content.push_str(&drawer);
+    }
+
+    // 邀请抽屉（有邀请权限才画）。
+    if can_invite {
+        let vacancies: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT p.position_id::text, p.position_code, p.title
+               FROM oams.positions p
+              WHERE p.status = 'active'
+                AND NOT EXISTS (
+                  SELECT 1 FROM oams.position_assignments a
+                   WHERE a.position_id = p.position_id AND a.assignment_type = 'primary'
+                     AND a.status IN ('active', 'scheduled')
+                     AND a.starts_at <= now() AND (a.ends_at IS NULL OR now() < a.ends_at))
+              ORDER BY p.position_code",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        let invitations: Vec<(String, String, String, String, String)> = sqlx::query_as(
+            "SELECT i.invitation_id::text, COALESCE(p.title, ''), COALESCE(o.name, ''), COALESCE(i.note, ''),
+                    to_char(i.expires_at AT TIME ZONE 'Asia/Shanghai', 'MM-DD HH24:MI')
+               FROM oams.member_invitations i
+               LEFT JOIN oams.positions p ON p.position_id = i.position_id
+               LEFT JOIN oams.org_units o ON o.org_unit_id = p.org_unit_id
+              WHERE i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()
+              ORDER BY i.created_at DESC",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        // 让摘要里的「有效邀请」也有数。
+        if let Some(first_line_start) = content.find("<p class=\"sub members-summary\">")
+            && let Some(close) = content[first_line_start..].find("</p>")
+        {
+            let insert_at = first_line_start + close;
+            content.insert_str(insert_at, &format!(" · 有效邀请 {}", invitations.len()));
+        }
+        let auto = if view.invite.as_deref() == Some("1") {
+            " data-auto-open=\"true\""
+        } else {
+            ""
+        };
+        let mut position_options =
+            String::from("<option value=\"\">不指定岗位（先加入成员目录）</option>");
+        for (id, code, title) in &vacancies {
+            position_options.push_str(&format!(
+                "<option value=\"{}\">{} · {}</option>",
+                escape_text(id),
+                escape_text(code),
+                escape_text(title)
+            ));
+        }
+        let mut invite = format!(
+            "<dialog class=\"side-drawer invite-drawer\" id=\"invite-drawer\"{auto} aria-labelledby=\"invite-drawer-title\">\
+             <div class=\"drawer-head\"><h2 id=\"invite-drawer-title\">邀请成员</h2><button type=\"button\" class=\"dialog-x\" data-dialog-close aria-label=\"关闭邀请抽屉\">×</button></div>\
+             <div class=\"drawer-body\">"
+        );
+        if view.invite_revoked.is_some() {
+            invite.push_str("<div class=\"flash drawer-flash\" role=\"status\">邀请已撤销。</div>");
+        }
+        if view.invite_error.as_deref() == Some("vacant") {
+            invite.push_str("<div class=\"flash error flash-inline drawer-flash\" role=\"alert\">这个岗位已经有在职的人，或者不存在。请换一个空缺岗位，或选择不指定岗位。</div>");
+        }
+        if let Some(OneTime::Invitation { link, code, days }) = &one_time {
+            invite.push_str(&format!(
+                "<section class=\"once-card\" role=\"status\"><h3>邀请已生成（{days} 天有效）</h3><p class=\"meta\">把链接或邀请码发给对方，只能使用一次。这串内容只显示这一次，请现在复制。</p>\
+                 <label class=\"field-label\">邀请链接</label><div class=\"once-copy-row\"><textarea readonly rows=\"2\" id=\"invite-link\">{}</textarea><button type=\"button\" class=\"ghost\" data-copy-target=\"invite-link\">复制链接</button><span class=\"meta\" data-copy-status=\"invite-link\" role=\"status\"></span></div>\
+                 <div class=\"invite-code-row\"><span class=\"meta\">邀请码</span><code id=\"invite-code\" class=\"invite-code\">{}</code><button type=\"button\" class=\"ghost btn-sm\" data-copy-target=\"invite-code\">复制邀请码</button><span class=\"meta\" data-copy-status=\"invite-code\" role=\"status\"></span></div></section>",
+                escape_text(link),
+                escape_text(code)
+            ));
+        }
+        invite.push_str(&format!(
+            "<form method=\"post\" action=\"/admin/invitations\" class=\"drawer-form invite-form\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">\
+             <p class=\"sub\">生成一次性邀请链接，受邀人自己填账号、姓名和密码加入。指定岗位时部门和权限跟着岗位走；不指定时先加入成员目录，之后再安排岗位。</p>\
+             <label class=\"field-label\">岗位（可选）<select name=\"position_id\">{position_options}</select></label>\
+             {}\
+             <div class=\"invite-row\"><label class=\"field-label\">有效期<select name=\"days\"><option value=\"1\">1 天</option><option value=\"7\" selected>7 天</option><option value=\"30\">30 天</option></select></label><label class=\"field-label\">备注<input name=\"note\" maxlength=\"120\" placeholder=\"例如：财务部新同事\"></label></div>\
+             <div class=\"form-actions\"><button type=\"submit\">生成邀请</button></div></form>\
+             <div class=\"invite-active\"><h3>有效邀请（{}）</h3>",
+            if vacancies.is_empty() {
+                "<p class=\"meta\">当前没有空缺岗位，可以直接不指定岗位邀请。</p>"
+            } else {
+                ""
+            },
+            invitations.len()
+        ));
+        if invitations.is_empty() {
+            invite.push_str("<div class=\"invite-empty\"><strong>暂无有效邀请</strong><p class=\"meta\">生成后会显示在这里，过期或撤销后消失。</p></div>");
+        } else {
+            invite.push_str("<ul class=\"invite-list\">");
+            for (id, title, org, note, expires) in &invitations {
+                invite.push_str(&format!(
+                    "<li class=\"invite-item\"><div class=\"invite-item-main\"><strong>{}</strong><span class=\"meta\">{} · 备注：{} · 到期 {}</span></div><form method=\"post\" action=\"/admin/invitations/{}/revoke\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><button type=\"submit\" class=\"btn-ghost btn-sm\">撤销</button></form></li>",
+                    escape_text(if title.is_empty() { "未指定岗位（加入后安排）" } else { title }),
+                    escape_text(if org.is_empty() { "—" } else { org }),
+                    escape_text(if note.is_empty() { "—" } else { note }),
+                    escape_text(expires),
+                    escape_text(id)
+                ));
+            }
+            invite.push_str("</ul>");
+        }
+        invite.push_str("</div></div></dialog>");
+        content.push_str(&invite);
+    }
+
+    // 新建成员抽屉。
+    if can_manage_members {
+        let auto = if view.new.as_deref() == Some("1") {
+            " data-auto-open=\"true\""
+        } else {
+            ""
+        };
+        content.push_str(&format!(
+            "<dialog class=\"side-drawer\" id=\"new-member-drawer\"{auto} aria-labelledby=\"new-member-title\">\
+             <div class=\"drawer-head\"><h2 id=\"new-member-title\">新建成员</h2><button type=\"button\" class=\"dialog-x\" data-dialog-close aria-label=\"关闭\">×</button></div>\
+             <form method=\"post\" action=\"/admin/members\" class=\"drawer-body drawer-form\">\
+             <input type=\"hidden\" name=\"csrf\" value=\"{form_token}\">\
+             <p class=\"sub\">本地账号用于密码登录；来自账号中心的成员由组织同步自动创建绑定，不需要在这里重复新建。</p>\
+             <label class=\"field-label\">账号<input name=\"username\" maxlength=\"40\" autocomplete=\"off\" required></label>\
+             <label class=\"field-label\">姓名<input name=\"display_name\" maxlength=\"80\" required autocomplete=\"off\"></label>\
+             <label class=\"field-label\">状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"pending\">待启用</option><option value=\"suspended\">停用</option></select></label>\
+             <div class=\"drawer-foot\"><button type=\"button\" class=\"ghost\" data-dialog-close>取消</button><button type=\"submit\">新建成员</button></div></form></dialog>"
+        ));
+    }
+
+    let caps = super::shell::caps(pool, token).await;
+    private(Html(super::shell::page_caps(
+        "成员与权限",
+        &super::shell::rails("/admin/members"),
+        &[],
+        &[],
+        &content,
+        &caps,
+    )))
+}
+
+pub(super) async fn member_password_one_time_response(
+    pool: &PgPool,
+    token: &str,
+    member_id: &str,
+    password: &str,
+    generated: bool,
+) -> Response {
+    let Some(admin) = admin(pool, token).await else {
+        return login_redirect("/admin/members");
+    };
+    let view = MemberListView {
+        member: Some(member_id.to_owned()),
+        ..MemberListView::default()
+    };
+    render_members_page(
+        pool,
+        token,
+        &admin,
+        &view,
+        Some(OneTime::Password {
+            member_id: member_id.to_owned(),
+            password: password.to_owned(),
+            generated,
+        }),
+    )
+    .await
+}
+
+pub(super) async fn member_token_one_time_response(
+    pool: &PgPool,
+    token: &str,
+    member_id: &str,
+    login: &str,
+) -> Response {
+    let Some(admin) = admin(pool, token).await else {
+        return login_redirect("/admin/members");
+    };
+    let view = MemberListView {
+        member: Some(member_id.to_owned()),
+        ..MemberListView::default()
+    };
+    render_members_page(
+        pool,
+        token,
+        &admin,
+        &view,
+        Some(OneTime::Token {
+            member_id: member_id.to_owned(),
+            login: login.to_owned(),
+        }),
+    )
+    .await
+}
+
+pub(super) async fn invitation_one_time_response(
+    pool: &PgPool,
+    token: &str,
+    link: &str,
+    code: &str,
+    days: i64,
+) -> Response {
+    let Some(admin) = admin(pool, token).await else {
+        return login_redirect("/admin/members");
+    };
+    let view = MemberListView {
+        invite: Some("1".to_owned()),
+        ..MemberListView::default()
+    };
+    render_members_page(
+        pool,
+        token,
+        &admin,
+        &view,
+        Some(OneTime::Invitation {
+            link: link.to_owned(),
+            code: code.to_owned(),
+            days,
+        }),
+    )
+    .await
 }
 
 pub(super) async fn members_list(
@@ -1400,270 +2891,15 @@ pub(super) async fn members_list(
     let Some(admin) = admin(&pool, token).await else {
         return login_redirect("/admin/members");
     };
-    if !admin.can("workforce.members", "read") && !admin.can("workforce.members", "manage") {
-        return denied("查看成员需要 workforce.members/read 权限。");
-    }
-    let can_manage = admin.can("workforce.members", "manage");
-    let rows: Vec<(String, Option<String>, String, String, String, String)> = sqlx::query_as(
-        "SELECT m.member_id::text, COALESCE(m.username, m.employee_code), m.display_name, m.employment_status,
-                COALESCE(p.title, ''), COALESCE(o.name, '')
-         FROM oams.workforce_members m
-         LEFT JOIN LATERAL (
-           SELECT p.title, o.name FROM oams.position_assignments a
-             JOIN oams.positions p USING (position_id) JOIN oams.org_units o USING (org_unit_id)
-            WHERE a.member_id = m.member_id AND a.status IN ('active', 'scheduled')
-              AND a.starts_at <= now() AND (a.ends_at IS NULL OR now() < a.ends_at)
-            ORDER BY a.starts_at DESC LIMIT 1) p ON true
-         LEFT JOIN oams.org_units o ON o.name = p.name
-         ORDER BY m.display_name",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap_or_default();
-    let positions: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT p.position_id::text, p.position_code, p.title FROM oams.positions p WHERE p.status = 'active' ORDER BY p.position_code",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap_or_default();
-    let mut content = String::from("<div class=\"wh-page-head\"><h1>成员</h1>");
-    if can_manage {
-        content.push_str("<div class=\"wh-page-actions\"><a class=\"page-link\" href=\"/admin/invitations\">邀请成员</a></div>");
-    }
-    content.push_str("</div>");
-    if view.status_saved.is_some() {
-        content.push_str("<div class=\"flash\">成员状态已更新，旧会话已失效。</div>");
-    }
-    if let Some(kind) = view.status_error.as_deref() {
-        let message = match kind {
-            "reason" => "请填写改动原因。",
-            "notfound" => "成员不存在，可能已被删除。",
-            _ => "状态或成员编号无效。",
-        };
-        content.push_str(&format!("<div class=\"flash error\">{message}</div>"));
-    }
-    if view.assignment_saved.is_some() {
-        content.push_str("<div class=\"flash\">任职已结束或取消，座位已释放，旧会话已失效。</div>");
-    }
-    if let Some(kind) = view.assignment_error.as_deref() {
-        let message = match kind {
-            "reason" => "请填写结束任职的原因。",
-            "notfound" => "任职不存在或已经结束。",
-            _ => "任职编号无效。",
-        };
-        content.push_str(&format!("<div class=\"flash error\">{message}</div>"));
-    }
-    // 成员操作全部收进表格每一行：不再为「安排任职／设密码／发令牌／改状态／结束任职」
-    // 各摆一张卡、各放一个成员下拉。面板按行展开，成员由行决定。
-    let mut position_options = String::new();
-    let mut assignments: Vec<(String, String, String, String, String)> = Vec::new();
-    let mut form_token = String::new();
-    if can_manage {
-        content.push_str(&format!(
-            "<details class=\"member-create\"><summary>＋ 新建成员</summary><form method=\"post\" action=\"/admin/members\" class=\"member-create-form\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label>账号<input name=\"username\" maxlength=\"40\" autocomplete=\"off\" required></label><label>姓名<input name=\"display_name\" maxlength=\"80\" required></label><label>状态<select name=\"employment_status\"><option value=\"active\">在职</option><option value=\"pending\">待启用</option><option value=\"suspended\">停用</option></select></label><button type=\"submit\">新建</button></form></details>",
-            csrf(token, MEMBER_FORM)
-        ));
-        assignments = sqlx::query_as(
-            "SELECT a.assignment_id::text, a.member_id::text, p.title, o.name,
-                    to_char(a.starts_at, 'YYYY-MM-DD')
-               FROM oams.position_assignments a
-               JOIN oams.positions p USING (position_id)
-               JOIN oams.org_units o USING (org_unit_id)
-              WHERE a.status IN ('active', 'scheduled')
-              ORDER BY a.starts_at",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap_or_default();
-        for (id, code, title) in &positions {
-            position_options.push_str(&format!(
-                "<option value=\"{}\">{} · {}</option>",
-                escape_text(id),
-                escape_text(code),
-                escape_text(title)
-            ));
-        }
-        form_token = csrf(token, MEMBER_FORM);
-    }
-    let ops_head = if can_manage {
-        "<th class=\"member-ops-head\">操作</th>"
-    } else {
-        ""
-    };
-    content.push_str(&format!(
-        "<table class=\"wh-table members-table\"><thead><tr><th>成员</th><th>岗位</th><th>部门</th><th>状态</th>{ops_head}</tr></thead><tbody>"
-    ));
-    for (member_id, code, name, status, title, org) in &rows {
-        let state = match status.as_str() {
-            "active" => "在职",
-            "pending" => "待启用",
-            "suspended" => "停用",
-            "departed" => "离职",
-            other => other,
-        };
-        let mut ops = String::new();
-        let mut panel = String::new();
-        if can_manage {
-            let toggle_id = format!("member-open-{}", escape_text(member_id));
-            let display_name = escape_text(name);
-            ops.push_str(&format!(
-                "<input type=\"checkbox\" class=\"member-open\" id=\"{toggle_id}\" aria-label=\"管理 {display_name}\"><label class=\"member-open-btn\" for=\"{toggle_id}\">管理</label>"
-            ));
-            let member = escape_text(member_id);
-            let mut blocks = String::new();
-            if status == "active" {
-                blocks.push_str(&format!(
-                    "<section class=\"member-block\"><h3>安排任职</h3><form method=\"post\" action=\"/admin/assignments\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{member}\"><label>岗位<select name=\"position_id\">{position_options}</select></label><label>原因<input name=\"reason\" value=\"组织管理页面安排\" maxlength=\"120\"></label><button type=\"submit\">安排</button></form></section>"
-                ));
-                blocks.push_str(&format!(
-                    "<section class=\"member-block\"><h3>设置登录密码</h3><form method=\"post\" action=\"/admin/members/password\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{member}\"><label>新密码<input name=\"password\" type=\"password\" minlength=\"8\" placeholder=\"留空则随机生成，只显示一次\"></label><button type=\"submit\">设置密码</button></form></section>"
-                ));
-                blocks.push_str(&format!(
-                    "<section class=\"member-block\"><h3>应急登录令牌</h3><p class=\"meta\">8 小时有效、只显示一次；日常请用密码登录。</p><form method=\"post\" action=\"/admin/members/token\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{member}\"><button type=\"submit\">签发令牌</button></form></section>"
-                ));
-            }
-            let selected = |value: &str| {
-                if status.as_str() == value {
-                    " selected"
-                } else {
-                    ""
-                }
-            };
-            blocks.push_str(&format!(
-                "<section class=\"member-block\"><h3>成员状态</h3><form method=\"post\" action=\"/admin/members/status\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"member_id\" value=\"{member}\"><label>新状态<select name=\"employment_status\"><option value=\"active\"{}>在职</option><option value=\"suspended\"{}>停用</option><option value=\"departed\"{}>离职</option></select></label><label>原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：离职交接完成\"></label><button type=\"submit\">更新状态</button></form></section>",
-                selected("active"),
-                selected("suspended"),
-                selected("departed")
-            ));
-            for (assignment_id, _, position, unit, starts) in
-                assignments.iter().filter(|a| a.1 == *member_id)
-            {
-                blocks.push_str(&format!(
-                    "<section class=\"member-block\"><h3>结束任职</h3><form method=\"post\" action=\"/admin/members/assignment/end\"><input type=\"hidden\" name=\"csrf\" value=\"{form_token}\"><input type=\"hidden\" name=\"assignment_id\" value=\"{assignment}\"><p class=\"meta\">{} · {}（{} 起）</p><label>原因<input name=\"reason\" maxlength=\"1000\" required placeholder=\"例如：调岗到财务部\"></label><button type=\"submit\">结束任职</button></form></section>",
-                    escape_text(position),
-                    escape_text(unit),
-                    escape_text(starts),
-                    assignment = escape_text(assignment_id)
-                ));
-            }
-            panel = format!(
-                "<tr class=\"member-panel\"><td colspan=\"5\"><div class=\"member-panel-body\">{blocks}</div></td></tr>"
-            );
-        }
-        content.push_str(&format!(
-            "<tr class=\"member-row\"><td><span class=\"member-who\"><strong>{name}</strong><span class=\"member-code\">{code}</span></span></td><td>{title}</td><td>{org}</td><td><span class=\"member-state is-{status}\">{state}</span></td>{ops_wrap}</tr>{panel}",
-            name = escape_text(name),
-            code = escape_text(code.as_deref().unwrap_or("—")),
-            title = escape_text(if title.is_empty() { "未安排" } else { title.as_str() }),
-            org = escape_text(if org.is_empty() { "—" } else { org.as_str() }),
-            status = escape_text(status),
-            ops_wrap = if can_manage { format!("<td class=\"member-ops\">{ops}</td>") } else { String::new() }
-        ));
-    }
-    content.push_str("</tbody></table>");
-    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
-    let caps = super::shell::caps(&pool, token).await;
-    private(Html(super::shell::page_caps(
-        "成员",
-        &super::shell::rails("/admin/members"),
-        &super::shell::member_tabs("/admin/members"),
-        &[],
-        &content,
-        &caps,
-    )))
+    render_members_page(&pool, token, &admin, &view, None).await
 }
 
-pub(super) async fn invitations_page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
-    let Some(token) = super::session::cookie(&headers) else {
-        return login_redirect("/admin/invitations");
-    };
-    let Some(admin) = admin(&pool, token).await else {
-        return login_redirect("/admin/invitations");
-    };
-    if !admin.can("workforce.members", "manage") && !admin.can("workforce.assignments", "manage") {
-        return denied(
-            "邀请成员需要 workforce.members/manage 或 workforce.assignments/manage 权限。",
-        );
+/// 旧独立邀请页地址保留兼容：跳到成员页并自动打开同一个邀请抽屉。
+pub(super) async fn invitations_page(headers: HeaderMap) -> Response {
+    if super::session::cookie(&headers).is_none() {
+        return login_redirect("/admin/members?invite=1");
     }
-    let vacancies: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT p.position_id::text, p.position_code, p.title
-           FROM oams.positions p
-          WHERE p.status = 'active'
-            AND NOT EXISTS (
-              SELECT 1 FROM oams.position_assignments a
-               WHERE a.position_id = p.position_id AND a.assignment_type = 'primary'
-                 AND a.status IN ('active', 'scheduled')
-                 AND a.starts_at <= now() AND (a.ends_at IS NULL OR now() < a.ends_at))
-          ORDER BY p.position_code",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap_or_default();
-    let invitations: Vec<(String, String, String, String, String)> = sqlx::query_as(
-        "SELECT i.invitation_id::text, COALESCE(p.title, ''), COALESCE(o.name, ''), COALESCE(i.note, ''),
-                to_char(i.expires_at AT TIME ZONE 'Asia/Shanghai', 'MM-DD HH24:MI')
-           FROM oams.member_invitations i
-           LEFT JOIN oams.positions p ON p.position_id = i.position_id
-           LEFT JOIN oams.org_units o ON o.org_unit_id = p.org_unit_id
-          WHERE i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()
-          ORDER BY i.created_at DESC",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap_or_default();
-    let heading = super::shell::back_title("邀请", "/admin/members", "返回成员");
-    let mut content = heading;
-    // 邀请只负责把人加进来；岗位是可选项：选了就按岗位落座，不选就先成为没有岗位的成员。
-    let mut positions = String::new();
-    if vacancies.is_empty() {
-        positions.push_str("<option value=\"\">不指定岗位（先加入成员目录）</option>");
-    } else {
-        positions.push_str("<optgroup label=\"空缺岗位（可选）\">");
-        for (id, code, title) in &vacancies {
-            positions.push_str(&format!(
-                "<option value=\"{}\">{code} · {}</option>",
-                escape_text(id),
-                escape_text(title)
-            ));
-        }
-        positions.push_str("</optgroup>");
-    }
-    let vacancy_note = if vacancies.is_empty() {
-        "当前没有空缺岗位，可以直接不指定岗位邀请。"
-    } else {
-        ""
-    };
-    content.push_str(&format!(
-        "<form method=\"post\" action=\"/admin/invitations\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\" ><h2>邀请成员</h2><p class=\"sub\">生成一次性邀请链接，受邀人自己填账号、姓名和密码加入。指定岗位时，部门和权限跟着岗位走；不指定时，对方先加入成员目录，之后再在「成员」里安排岗位，或在「权限」里直接授权。{vacancy_note}链接和邀请码只显示一次。</p><label>岗位（可选）<select name=\"position_id\"><option value=\"\">不指定岗位（先加入成员目录）</option>{positions}</select></label><label>有效期<select name=\"days\"><option value=\"1\">1 天</option><option value=\"7\" selected>7 天</option><option value=\"30\">30 天</option></select></label><label>备注<input name=\"note\" maxlength=\"120\" placeholder=\"例如：财务部新同事\"></label><button type=\"submit\">生成邀请</button></form>",
-        csrf(token, MEMBER_FORM)
-    ));
-    if invitations.is_empty() {
-        content.push_str("<section class=\"card\"><h2>有效邀请</h2><p class=\"sub\">现在没有待使用的邀请。</p></section>");
-    } else {
-        content.push_str("<section class=\"card\"><h2>有效邀请</h2><table class=\"wh-table\"><thead><tr><th>岗位</th><th>部门</th><th>备注</th><th>到期</th><th></th></tr></thead><tbody>");
-        for (id, title, org, note, expires) in &invitations {
-            content.push_str(&format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><form method=\"post\" action=\"/admin/invitations/{}/revoke\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"submit\">撤销</button></form></td></tr>",
-                escape_text(if title.is_empty() { "未指定（加入后安排）" } else { title }),
-                escape_text(if org.is_empty() { "—" } else { org }),
-                escape_text(if note.is_empty() { "—" } else { note }),
-                escape_text(expires),
-                escape_text(id),
-                csrf(token, MEMBER_FORM)
-            ));
-        }
-        content.push_str("</tbody></table></section>");
-    }
-    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
-    let caps = super::shell::caps(&pool, token).await;
-    private(Html(super::shell::page_caps(
-        "邀请",
-        &super::shell::rails("/admin/invitations"),
-        &super::shell::member_tabs("/admin/invitations"),
-        &[],
-        &content,
-        &caps,
-    )))
+    private(Redirect::to("/admin/members?invite=1"))
 }
 
 pub(super) async fn members_create(
@@ -1729,21 +2965,39 @@ pub(super) async fn assignments_create(
     let Some(admin) = admin(&pool, token).await else {
         return login_redirect("/admin/members");
     };
-    if !admin.can("workforce.assignments", "manage") {
+    if !admin.company && !admin.can("workforce.assignments", "manage") {
         return denied("安排任职需要 workforce.assignments/manage 权限。");
     }
     if form_value(&pairs, "csrf") != csrf(token, MEMBER_FORM) {
         return private(StatusCode::FORBIDDEN);
     }
+    let member_id = form_value(&pairs, "member_id");
+    let position_id = form_value(&pairs, "position_id");
+    if !canonical_uuid(member_id) || !canonical_uuid(position_id) {
+        return private(StatusCode::BAD_REQUEST);
+    }
     let reason = form_value(&pairs, "reason");
     let created: Option<String> = sqlx::query_scalar(
         "INSERT INTO oams.position_assignments
            (member_id, position_id, assignment_type, status, starts_at, reason, created_by)
-         VALUES ($1::text::uuid, $2::text::uuid, 'primary', 'active', now(), $3, $4::text::uuid)
+         SELECT $1::text::uuid, p.position_id,
+                CASE WHEN EXISTS (
+                    SELECT 1 FROM oams.position_assignments a
+                     WHERE a.member_id = $1::text::uuid
+                       AND a.assignment_type = 'primary'
+                       AND a.status IN ('active', 'scheduled')
+                       AND a.starts_at <= now()
+                       AND (a.ends_at IS NULL OR now() < a.ends_at)
+                ) THEN 'concurrent' ELSE 'primary' END,
+                'active', now(), $3, $4::text::uuid
+           FROM oams.positions p
+           JOIN oams.org_units o USING (org_unit_id)
+          WHERE p.position_id = $2::text::uuid
+            AND p.status = 'active' AND o.status = 'active'
          RETURNING assignment_id::text",
     )
-    .bind(form_value(&pairs, "member_id"))
-    .bind(form_value(&pairs, "position_id"))
+    .bind(member_id)
+    .bind(position_id)
     .bind(if reason.is_empty() {
         "组织管理页面安排"
     } else {
@@ -1763,7 +3017,7 @@ pub(super) async fn assignments_create(
     .bind(&created)
     .execute(&pool)
     .await;
-    private(Redirect::to("/admin/members?assigned=1"))
+    private(Redirect::to(&member_return_url(member_id, "assigned=1")))
 }
 
 pub(super) async fn member_token(
@@ -1823,7 +3077,9 @@ async fn issue_token(
     .await
     .unwrap_or(None);
     let Some(session) = created else {
-        return private(Redirect::to("/admin/members?error=token"));
+        return private(Redirect::to(&format!(
+            "/admin/members?member={member_id}&token_error=1"
+        )));
     };
     let _ = sqlx::query(
         "INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason, metadata)
@@ -1837,20 +3093,7 @@ async fn issue_token(
     let base =
         std::env::var("OAMS_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18947".to_owned());
     let login = format!("{}/login?token={issued}", base.trim_end_matches('/'));
-    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
-    let caps = super::shell::caps(pool, token).await;
-    let heading = super::shell::back_title("已签发应急登录令牌", "/admin/members", "回到成员");
-    private(Html(super::shell::page_caps(
-        "登录令牌",
-        &super::shell::rails("/admin/members"),
-        &super::shell::member_tabs("/admin/members"),
-        &[],
-        &format!(
-            "{heading}<p class=\"sub\">这串令牌只显示这一次；8 小时后失效。日常登录请让成员用密码。</p><p><a href=\"{0}\">打开登录链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{0}</textarea>",
-            escape_text(&login)
-        ),
-        &caps,
-    )))
+    member_token_one_time_response(pool, token, &member_id, &login).await
 }
 
 pub(super) async fn invitations_create(
@@ -1897,22 +3140,7 @@ pub(super) async fn invitations_create(
         .ok()
         .flatten();
         if vacant != Some(true) {
-            let caps = super::shell::caps(&pool, token).await;
-            let heading =
-                super::shell::back_title("没有生成邀请", "/admin/invitations", "回到邀请");
-            return private((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Html(super::shell::page_caps(
-                    "邀请成员",
-                    &super::shell::rails("/admin/members"),
-                    &super::shell::member_tabs("/admin/members"),
-                    &[],
-                    &format!(
-                        "{heading}<section class=\"card\"><p>这个岗位已经有在职的人，或者不存在。请换一个空缺岗位，或返回邀请页选择不指定岗位。</p></section>"
-                    ),
-                    &caps,
-                )),
-            ));
+            return private(Redirect::to("/admin/members?invite=1&invite_error=vacant"));
         }
     }
     use rand::RngCore;
@@ -1952,26 +3180,7 @@ pub(super) async fn invitations_create(
     let base =
         std::env::var("OAMS_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18947".to_owned());
     let link = format!("{}/join/{code}", base.trim_end_matches('/'));
-    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
-    let caps = super::shell::caps(&pool, token).await;
-    let heading = super::shell::back_title("已生成邀请", "/admin/invitations", "回到邀请");
-    let seat_hint = if has_position {
-        ""
-    } else {
-        "未指定岗位：对方加入后可在「成员」里安排岗位，或在「权限」里直接授权。"
-    };
-    private(Html(super::shell::page_caps(
-        "邀请成员",
-        &super::shell::rails("/admin/members"),
-        &super::shell::member_tabs("/admin/members"),
-        &[],
-        &format!(
-            "{heading}<p class=\"sub\">把链接或邀请码发给对方，只能使用一次；{days} 天后过期。这串内容只显示这一次。{seat_hint}</p><p><a href=\"{link}\">打开邀请链接</a></p><textarea readonly rows=\"2\" style=\"width:100%\">{link}</textarea><p class=\"sub\">邀请码：<strong>{code}</strong></p>",
-            link = escape_text(&link),
-            code = escape_text(&code)
-        ),
-        &caps,
-    )))
+    invitation_one_time_response(&pool, token, &link, &code, days).await
 }
 
 pub(super) async fn invitation_revoke(
@@ -2011,10 +3220,34 @@ pub(super) async fn invitation_revoke(
     .bind(&id)
     .execute(&pool)
     .await;
-    private(Redirect::to("/admin/members"))
+    private(Redirect::to("/admin/members?invite=1&invite_revoked=1"))
 }
 
-pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+type OrgRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    i64,
+);
+
+#[derive(Deserialize, Default)]
+pub(super) struct SetupView {
+    icon: Option<String>,
+    changed: Option<String>,
+    created: Option<String>,
+    new: Option<String>,
+    error: Option<String>,
+}
+
+pub(super) async fn setup_page(
+    State(pool): State<PgPool>,
+    Query(view): Query<SetupView>,
+    headers: HeaderMap,
+) -> Response {
     let Some(token) = super::session::cookie(&headers) else {
         return login_redirect("/setup");
     };
@@ -2022,17 +3255,26 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
         return login_redirect("/setup");
     };
     if !admin.can("workforce.org_units", "manage") {
-        return denied("新建部门需要 workforce.org_units/manage 权限。");
+        return denied("管理组织架构需要 workforce.org_units/manage 权限。");
     }
-    let orgs: Vec<(String, String, String, String, Option<String>, String)> = sqlx::query_as(
-        "SELECT org_unit_id::text, org_code, name, unit_type, parent_org_unit_id::text, status
-           FROM oams.org_units ORDER BY (unit_type <> 'company'), org_code, name",
+    let orgs: Vec<OrgRow> = sqlx::query_as(
+        "SELECT o.org_unit_id::text, o.org_code, o.name, o.unit_type,
+                o.parent_org_unit_id::text, o.status, COALESCE(o.icon_key, 'files'),
+                (SELECT count(DISTINCT a.member_id)
+                   FROM oams.position_assignments a
+                   JOIN oams.positions p USING (position_id)
+                  WHERE p.org_unit_id = o.org_unit_id
+                    AND a.status IN ('active', 'scheduled')
+                    AND a.starts_at <= now()
+                    AND (a.ends_at IS NULL OR now() < a.ends_at))::bigint
+           FROM oams.org_units o
+          ORDER BY (o.unit_type <> 'company'), o.org_code, o.name",
     )
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
     let mut options = String::new();
-    for (id, code, name, _, _, status) in &orgs {
+    for (id, code, name, _, _, status, _, _) in &orgs {
         if status != "active" {
             continue;
         }
@@ -2043,8 +3285,7 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
             escape_text(name)
         ));
     }
-    let mut children: std::collections::HashMap<Option<String>, Vec<usize>> =
-        std::collections::HashMap::new();
+    let mut children: HashMap<Option<String>, Vec<usize>> = HashMap::new();
     for (index, org) in orgs.iter().enumerate() {
         children.entry(org.4.clone()).or_default().push(index);
     }
@@ -2062,11 +3303,91 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
         }
     }
     let heading = "<h1>组织</h1>";
-    let content = format!(
-        "{heading}<p class=\"sub\">新建部门后，再到「成员」「岗位」里安排人。目录同步来的部门按上下级缩进显示，停用的部门保留在列表里。</p><form method=\"post\" action=\"/setup/org-units\" class=\"card\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><h2>新建部门</h2><label>部门编号<input name=\"org_code\" maxlength=\"40\" required></label><label>名称<input name=\"name\" maxlength=\"80\" required></label><label>上级<select name=\"parent_org_unit_id\"><option value=\"\">（无）</option>{options}</select></label><label>类型<select name=\"unit_type\"><option value=\"department\">部门</option><option value=\"team\">小组</option></select></label><button type=\"submit\">新建</button></form><table class=\"wh-table\"><thead><tr><th>编号</th><th>名称</th><th>类型</th><th>状态</th><th>图标</th></tr></thead><tbody>{rows}</tbody></table>",
-        csrf(token, ORG_FORM)
+    let mut content = format!(
+        "<div class=\"wh-page-head\"><div>{heading}<p class=\"sub\">部门按上下级排列，名称旁显示当前图标；点击图标或「换图标」在本页弹窗选择，停用部门保留图标但不能更换。</p></div><div class=\"wh-page-actions\"><button type=\"button\" class=\"btn\" data-open-dialog=\"org-create-drawer\">＋ 新建部门</button></div></div>"
     );
-    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
+    if view.created.is_some() {
+        content.push_str("<div class=\"flash\" role=\"status\">部门已创建。</div>");
+    }
+    if let Some(code) = view.changed.as_deref() {
+        let label = icon_label(code);
+        content.push_str(&format!(
+            "<div class=\"flash\" role=\"status\">已换为「{}」。</div>",
+            escape_text(label)
+        ));
+    }
+    if view.error.as_deref() == Some("duplicate") {
+        content.push_str(
+            "<div class=\"flash error flash-inline\" role=\"alert\">部门编号已存在，请换一个编号。</div>",
+        );
+    } else if view.error.as_deref() == Some("icon") {
+        content.push_str(
+            "<div class=\"flash error flash-inline\" role=\"alert\">图标选项无效，请重新选择。</div>",
+        );
+    }
+    content.push_str(&format!(
+        "<div class=\"table-wrap\"><table class=\"wh-table setup-table\"><thead><tr><th>部门</th><th>类型</th><th>状态</th><th>成员人数</th><th>操作</th></tr></thead><tbody>{rows}</tbody></table></div>"
+    ));
+
+    // 新建部门抽屉：首屏先给组织列表，点按钮才展开表单。
+    let auto_open = if view.new.as_deref() == Some("1") {
+        " data-auto-open=\"true\""
+    } else {
+        ""
+    };
+    content.push_str(&format!(
+        "<dialog class=\"side-drawer\" id=\"org-create-drawer\" aria-labelledby=\"org-create-title\"{auto_open}>\
+         <div class=\"drawer-head\"><h2 id=\"org-create-title\">新建部门</h2><button type=\"button\" class=\"dialog-x\" data-dialog-close aria-label=\"关闭\">×</button></div>\
+         <form method=\"post\" action=\"/setup/org-units\" class=\"drawer-body drawer-form\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+         <p class=\"sub\">新建后到「成员与权限」安排人，到「岗位」添加岗位；新部门会自动适用部门默认页面只读规则。</p>\
+         <label class=\"field-label\">部门编号<input name=\"org_code\" maxlength=\"40\" required autocomplete=\"off\"></label>\
+         <label class=\"field-label\">名称<input name=\"name\" maxlength=\"80\" required autocomplete=\"off\"></label>\
+         <label class=\"field-label\">上级<select name=\"parent_org_unit_id\"><option value=\"\">（无）</option>{options}</select></label>\
+         <label class=\"field-label\">类型<select name=\"unit_type\"><option value=\"department\">部门</option><option value=\"team\">小组</option></select></label>\
+         <div class=\"drawer-foot\"><button type=\"button\" class=\"ghost\" data-dialog-close>取消</button><button type=\"submit\">新建部门</button></div></form></dialog>",
+        csrf(token, ORG_FORM)
+    ));
+
+    // 换图标弹窗：旧地址 /setup/icons/{id} 跳到 /setup?icon={id} 后自动打开同一个弹窗。
+    if let Some(target) = view.icon.as_deref().and_then(|id| {
+        orgs.iter()
+            .find(|(org_id, _, _, _, _, status, _, _)| org_id == id && status == "active")
+    }) {
+        let (id, _, name, _, _, _, current, _) = target;
+        let current_label = icon_label(current);
+        let mut choices = String::new();
+        for (key, label) in ICON_CHOICES {
+            let selected = if *key == current { " checked" } else { "" };
+            let current_class = if *key == current { " is-current" } else { "" };
+            let badge = if *key == current {
+                "<span class=\"icon-choice-badge\">当前</span>"
+            } else {
+                ""
+            };
+            choices.push_str(&format!(
+                "<label class=\"icon-choice{current_class}\"><input type=\"radio\" name=\"icon\" value=\"{key}\" aria-label=\"{label}\"{selected}><span class=\"icon-choice-box\">{}</span><span class=\"icon-choice-name\">{label}</span><span class=\"icon-choice-check\" aria-hidden=\"true\">✓</span>{badge}</label>",
+                icon_svg_markup(key)
+            ));
+        }
+        content.push_str(&format!(
+            "<dialog class=\"oams-dialog icon-dialog\" id=\"icon-dialog\" data-icon-dialog data-auto-open=\"true\" data-current=\"{}\" data-org=\"{}\" aria-labelledby=\"icon-dialog-title\">\
+             <form method=\"post\" action=\"/setup/icons/{}\">\
+             <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+             <div class=\"dialog-head\"><div><h2 id=\"icon-dialog-title\">换图标 · {}</h2><p class=\"icon-current-line\">当前：<span class=\"icon-current-pill\"><span class=\"icon-current-svg\">{}</span>{}</span></p></div><button type=\"button\" class=\"dialog-x\" data-dialog-close aria-label=\"关闭\">×</button></div>\
+             <div class=\"icon-grid\">{choices}</div>\
+             <div class=\"dialog-foot\"><span class=\"meta\">点选只是预览，保存后才生效。</span><button type=\"button\" class=\"ghost\" data-dialog-close>取消</button><button type=\"submit\">保存</button></div>\
+             </form></dialog>",
+            escape_text(current),
+            escape_text(id),
+            escape_text(id),
+            csrf(token, ORG_ICON_FORM),
+            escape_text(name),
+            icon_svg_markup(current),
+            escape_text(current_label),
+        ));
+    }
+
     let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_caps(
         "组织",
@@ -2079,8 +3400,8 @@ pub(super) async fn setup_page(State(pool): State<PgPool>, headers: HeaderMap) -
 }
 
 fn push_org_tree(
-    orgs: &[(String, String, String, String, Option<String>, String)],
-    children: &std::collections::HashMap<Option<String>, Vec<usize>>,
+    orgs: &[OrgRow],
+    children: &HashMap<Option<String>, Vec<usize>>,
     index: usize,
     depth: usize,
     rows: &mut String,
@@ -2089,35 +3410,51 @@ fn push_org_tree(
     if index >= orgs.len() || !visited.insert(index) {
         return;
     }
-    let (id, code, name, kind, _, status) = &orgs[index];
+    let (id, code, name, kind, _, status, icon, members) = &orgs[index];
     let label = match kind.as_str() {
         "company" => "公司",
         "team" | "group" => "小组",
         _ => "部门",
     };
-    let state = if status == "active" {
-        "启用中"
-    } else {
-        "已停用"
-    };
+    let active = status == "active";
+    let state = if active { "启用中" } else { "已停用" };
     let prefix = if depth == 0 {
         String::new()
     } else {
         format!("{}└ ", "　".repeat(depth - 1))
     };
-    let icon = if status == "active" {
+    let current_label = icon_label(icon);
+    let icon_markup = icon_svg_markup(icon);
+    let icon_part = if active {
         format!(
-            "<a class=\"link\" href=\"/setup/icons/{}\">换图标</a>",
+            "<a class=\"org-icon-btn\" href=\"/setup?icon={}\" data-org-icon-link title=\"当前图标：{}\" aria-label=\"换图标 · {}（当前图标：{}）\">{icon_markup}</a>",
+            escape_text(id),
+            escape_text(current_label),
+            escape_text(name),
+            escape_text(current_label)
+        )
+    } else {
+        format!(
+            "<span class=\"org-icon-btn is-inactive\" title=\"当前图标：{}\"><span class=\"sr-only\">当前图标：{}</span>{icon_markup}</span>",
+            escape_text(current_label),
+            escape_text(current_label)
+        )
+    };
+    let action = if active {
+        format!(
+            "<a class=\"btn-ghost btn-sm org-icon-change\" href=\"/setup?icon={}\" data-org-icon-link>换图标</a>",
             escape_text(id)
         )
     } else {
-        "—".to_owned()
+        "<span class=\"meta\">不可更换</span>".to_owned()
     };
     rows.push_str(&format!(
-        "<tr><td>{}</td><td>{}{}</td><td>{label}</td><td>{state}</td><td>{icon}</td></tr>",
-        escape_text(code),
+        "<tr class=\"org-row{}\"><td><div class=\"org-name-cell\">{icon_part}<div class=\"org-name-text\"><span class=\"org-name-main\">{}{}</span><span class=\"org-code\">{}</span></div></div></td><td>{label}</td><td><span class=\"org-state {}\">{state}</span></td><td>{members}</td><td class=\"org-action-cell\">{action}</td></tr>",
+        if active { "" } else { " is-inactive" },
         prefix,
-        escape_text(name)
+        escape_text(name),
+        escape_text(code),
+        if active { "is-active" } else { "is-inactive" }
     ));
     if let Some(kids) = children.get(&Some(id.clone())) {
         for kid in kids {
@@ -2126,63 +3463,15 @@ fn push_org_tree(
     }
 }
 
+/// 旧独立换图标页地址保留兼容：回组织页并自动打开同一个部门图标弹窗。
 pub(super) async fn org_icon_page(
-    State(pool): State<PgPool>,
     axum::extract::Path(org): axum::extract::Path<String>,
-    headers: HeaderMap,
 ) -> Response {
-    let Some(token) = super::session::cookie(&headers) else {
-        return login_redirect("/setup");
-    };
-    let Some(admin) = admin(&pool, token).await else {
-        return login_redirect("/setup");
-    };
-    if !admin.can("workforce.org_units", "manage") {
-        return denied("换图标需要 workforce.org_units/manage 权限。");
+    if canonical_uuid(&org) {
+        private(Redirect::to(&format!("/setup?icon={org}")))
+    } else {
+        private(Redirect::to("/setup"))
     }
-    let row: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT name, icon_key FROM oams.org_units WHERE org_unit_id=$1::text::uuid AND status='active'",
-    )
-    .bind(&org)
-    .fetch_optional(&pool)
-    .await
-    .unwrap_or(None);
-    let Some((name, current)) = row else {
-        return private(StatusCode::NOT_FOUND);
-    };
-    let current = current.unwrap_or_else(|| "files".to_owned());
-    let mut cells = String::new();
-    for (key, label) in ICON_CHOICES {
-        let class = if *key == current {
-            "icon-cell on"
-        } else {
-            "icon-cell"
-        };
-        cells.push_str(&format!(
-            "<form method=\"post\" action=\"/setup/icons/{org}\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"icon\" value=\"{key}\"><button type=\"submit\" class=\"{class}\" title=\"{label}\" aria-label=\"{label}\"{}><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">{}</svg></button></form>",
-            csrf(token, ORG_ICON_FORM),
-            if *key == current { " aria-pressed=\"true\"" } else { "" },
-            super::shell::icon_svg(key)
-        ));
-    }
-    let heading = super::shell::back_title(
-        &format!("换图标 · {}", escape_text(&name)),
-        "/setup",
-        "返回组织",
-    );
-    let content = format!(
-        "<div class=\"pagehead\"><div>{heading}<p class=\"sub\">图标显示在「部门页面」的分组上，也用于区分各部门。</p></div></div><div class=\"card\"><div class=\"icon-groups\">{cells}</div></div>"
-    );
-    // 用会话能力而不是只凭 grant 重算：这里还带着顶栏要显示的姓名与岗位名。
-    let caps = super::shell::caps(&pool, token).await;
-    private(Html(super::shell::page_caps(
-        "换图标",
-        &super::shell::rails("/setup"),
-        &super::shell::org_tabs("/setup"),
-        &[],
-        &content,
-        &caps,
-    )))
 }
 
 pub(super) async fn org_icon_save(
@@ -2206,7 +3495,7 @@ pub(super) async fn org_icon_save(
     }
     let icon = form_value(&pairs, "icon");
     if !ICON_CHOICES.iter().any(|(key, _)| *key == icon) {
-        return private(Redirect::to(&format!("/setup/icons/{org}?error=icon")));
+        return private(Redirect::to(&format!("/setup?icon={org}&error=icon")));
     }
     let updated = sqlx::query("UPDATE oams.org_units SET icon_key=$2 WHERE org_unit_id=$1::text::uuid AND status='active'")
         .bind(&org)
@@ -2218,15 +3507,16 @@ pub(super) async fn org_icon_save(
     if updated == 0 {
         return private(StatusCode::NOT_FOUND);
     }
+    let label = icon_label(icon);
     let _ = sqlx::query(
         "INSERT INTO oams.workforce_audit_events (actor_member_id, event_type, subject_type, subject_id, reason) VALUES ($1::text::uuid, 'org_unit.icon_changed', 'org_unit', $2::text::uuid, $3)",
     )
     .bind(&admin.member)
     .bind(&org)
-    .bind(format!("把部门图标换成了「{icon}」"))
+    .bind(format!("把部门图标换成了「{label}」"))
     .execute(&pool)
     .await;
-    private(Redirect::to("/setup?saved=icon"))
+    private(Redirect::to(&format!("/setup?changed={icon}")))
 }
 
 pub(super) async fn org_create(
@@ -2370,4 +3660,41 @@ pub(super) async fn settings(State(pool): State<PgPool>, headers: HeaderMap) -> 
     // 「设置」是顶栏的一级栏目，本身不再是一张入口页：进来直接落在组织与成员。
     let _ = (&pool, &headers);
     private(Redirect::to("/admin/members"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ICON_CHOICES, icon_label, member_status_actions};
+
+    #[test]
+    fn icon_choices_cover_fourteen_named_icons() {
+        assert_eq!(ICON_CHOICES.len(), 14);
+        assert_eq!(icon_label("monitor"), "信息");
+        assert_eq!(icon_label("briefcase"), "公文包");
+        assert_eq!(icon_label("unknown"), "文件");
+    }
+
+    #[test]
+    fn status_actions_only_offer_state_appropriate_moves() {
+        let active: Vec<&str> = member_status_actions("active")
+            .iter()
+            .map(|action| action.target)
+            .collect();
+        assert_eq!(active, vec!["suspended", "departed"]);
+        let pending: Vec<&str> = member_status_actions("pending")
+            .iter()
+            .map(|action| action.target)
+            .collect();
+        assert_eq!(pending, vec!["suspended", "departed"]);
+        let suspended: Vec<&str> = member_status_actions("suspended")
+            .iter()
+            .map(|action| action.target)
+            .collect();
+        assert_eq!(suspended, vec!["active", "departed"]);
+        let departed: Vec<&str> = member_status_actions("departed")
+            .iter()
+            .map(|action| action.target)
+            .collect();
+        assert_eq!(departed, vec!["active"]);
+    }
 }

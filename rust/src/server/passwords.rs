@@ -342,23 +342,6 @@ async fn admin_set(State(pool): State<PgPool>, headers: HeaderMap, body: Bytes) 
         },
     )
     .await;
-    let heading = super::shell::back_title("已设置登录密码", "/admin/members", "回到成员");
-    let body = if generated {
-        format!(
-            "{heading}<section class=\"card\"><p class=\"sub\">这串密码只显示这一次，请通过安全渠道交给本人；对方登录后可在账号菜单里修改。</p><textarea readonly rows=\"2\" style=\"width:100%\">{}</textarea></section>",
-            escape_text(&password)
-        )
-    } else {
-        format!(
-            "{heading}<section class=\"card\"><p class=\"sub\">密码已保存，不会再次显示。</p></section>"
-        )
-    };
-    private(Html(super::shell::page_caps(
-        "设置密码",
-        &super::shell::rails("/admin/members"),
-        &[],
-        &[],
-        &body,
-        &caps,
-    )))
+    super::admin::member_password_one_time_response(&pool, token, member, &password, generated)
+        .await
 }

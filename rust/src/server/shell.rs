@@ -40,9 +40,8 @@ impl Caps {
             "部门页面" => self.reports,
             "汇报汇总" => self.work_items,
             "待审核" | "页面设置" | "最近决定" | "页面审核" => self.review,
-            "成员与邀请" => self.members,
+            "成员与权限" => self.members || self.grants,
             "组织架构" => self.org,
-            "权限" => self.grants,
             "登录与身份" | "组织同步" => self.identity,
             "审计" => self.audit,
             "系统托管" => self.company,
@@ -195,10 +194,9 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         "activities" => &[("/activities", "活动", "megaphone")],
         "collab" => &[("/collab", "协作室", "megaphone")],
         "settings" | "admin" | "setup" | "apps" | "systems" | "system" => &[
-            // 人、组织、权限分开：成员目录与邀请是一组，部门与岗位是一组。
-            ("/admin/members", "成员与邀请", "users"),
+            // 成员、邀请和权限合并成一个入口；组织架构管部门和岗位；登录、同步、审计各自独立。
+            ("/admin/members", "成员与权限", "users"),
             ("/setup", "组织架构", "briefcase"),
-            ("/admin/grants", "权限", "shield-check"),
             ("/settings/identity", "登录与身份", "user-round"),
             ("/settings/org-sync", "组织同步", "refresh-cw"),
             ("/admin/audit", "审计", "history"),
@@ -213,12 +211,12 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         .iter()
         .map(|(href, label, icon)| {
             // /settings 只认自己：/settings/help 是另一项，不能被父项抢走高亮。
-            let on = if *label == "成员与邀请" {
-                current.starts_with("/admin/members") || current.starts_with("/admin/invitations")
+            let on = if *label == "成员与权限" {
+                current.starts_with("/admin/members")
+                    || current.starts_with("/admin/invitations")
+                    || current.starts_with("/admin/grants")
             } else if *label == "组织架构" {
                 current == "/setup" || current.starts_with("/admin/positions")
-            } else if *label == "权限" {
-                current.starts_with("/admin/grants")
             } else if *href == "/progress" {
                 current == "/progress"
             } else if *href == "/reviews" {
@@ -359,14 +357,6 @@ pub async fn first_department_path(pool: &PgPool, token: &str, org: &str) -> Opt
     } else {
         format!("/departments/{org}/{id}/draft")
     })
-}
-
-/// 成员与邀请下的三级页。
-pub fn member_tabs(current: &str) -> Vec<(String, String, bool)> {
-    [("/admin/members", "成员"), ("/admin/invitations", "邀请")]
-        .iter()
-        .map(|(href, label)| ((*href).to_owned(), (*label).to_owned(), current == *href))
-        .collect()
 }
 
 /// 组织架构下的三级页：部门与岗位是一件事的两个视图。
@@ -1085,7 +1075,7 @@ pub fn auth_page(content: &str) -> String {
 /// 和登录页同一套外壳，只换浏览器标题（初始化页用）。
 pub fn auth_page_titled(title: &str, content: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=31\"></head><body class=\"auth\">{content}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=32\"></head><body class=\"auth\">{content}</body></html>"
     )
 }
 
@@ -1165,7 +1155,7 @@ fn page_with(
         "page-body"
     };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=31\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=6\"><script src=\"/static/oams-admin.js?v=1\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=32\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps),
         start_panel(rails),
@@ -1282,6 +1272,39 @@ mod tests {
     }
 
     /// 设置这一栏的每一页都必须带侧栏：新增页面时忘了归组，/systems 就是这样漏过一次。
+    #[test]
+    fn settings_sidebar_has_one_members_and_permissions_entry() {
+        let items = rails("/admin/members");
+        let labels: Vec<&str> = items.iter().map(|(_, label, _)| label.as_str()).collect();
+        assert!(labels.contains(&"成员与权限"));
+        assert!(!labels.contains(&"成员与邀请"));
+        assert!(!labels.contains(&"权限"));
+        assert!(
+            !labels.contains(&"组织架构")
+                || labels.iter().filter(|label| **label == "组织架构").count() == 1
+        );
+        for path in ["/admin/members", "/admin/invitations", "/admin/grants"] {
+            let active: Vec<String> = rails(path)
+                .into_iter()
+                .filter(|(_, _, on)| *on)
+                .map(|(_, label, _)| label)
+                .collect();
+            assert_eq!(active, vec!["成员与权限".to_owned()], "{path} 高亮不对");
+        }
+        let caps = Caps {
+            members: true,
+            ..Caps::default()
+        };
+        assert!(caps.allows("成员与权限"));
+        let caps = Caps {
+            grants: true,
+            ..Caps::default()
+        };
+        assert!(caps.allows("成员与权限"));
+        let caps = Caps::default();
+        assert!(!caps.allows("成员与权限"));
+    }
+
     #[test]
     fn every_settings_page_keeps_its_sidebar() {
         for path in [

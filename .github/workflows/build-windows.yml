@@ -1,0 +1,46 @@
+name: Build Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. 0.2.39"
+        required: true
+        type: string
+      build_id:
+        description: "Short build id (commit), e.g. abc1234"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Build Windows binary
+        shell: pwsh
+        env:
+          OAMS_RELEASE_VERSION: ${{ inputs.version }}
+          OAMS_BUILD_ID: ${{ inputs.build_id }}
+        run: |
+          cargo build --release --locked --manifest-path rust/Cargo.toml
+          $exe = "oams-server-$env:OAMS_RELEASE_VERSION.exe"
+          Copy-Item "rust/target/release/oams-server.exe" $exe
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  $exe" | Set-Content -NoNewline -Encoding ascii "$exe.sha256"
+          Write-Host "Built $exe ($((Get-Item $exe).Length) bytes)"
+          Write-Host "SHA-256 $hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oams-server-windows-${{ inputs.version }}
+          path: |
+            oams-server-${{ inputs.version }}.exe
+            oams-server-${{ inputs.version }}.exe.sha256
+          if-no-files-found: error

@@ -1,40 +1,121 @@
 //! 只读的信息页：花名册、使用文档、AI 接入指南。
 
 use super::pages::{HUMAN_MEMBER, escape_text};
+use super::people::{AccountDisplay, account_display, first_initial, status_label, status_rank};
 use super::session::{digest, private};
 use axum::{
-    extract::State,
+    extract::{Query, State},
     http::{HeaderMap, header},
     response::{Html, IntoResponse, Redirect, Response},
 };
+use serde::Deserialize;
 use sqlx::PgPool;
-use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
 
-const ROSTER_FROM: &str = "
-FROM oams.workforce_members m
-LEFT JOIN LATERAL (
-  SELECT p.title, o.name AS org_name, o.org_code
-    FROM oams.position_assignments a
-    JOIN oams.positions p USING (position_id)
-    JOIN oams.org_units o USING (org_unit_id)
-   WHERE a.member_id = m.member_id
-     AND a.status IN ('active', 'scheduled')
-     AND a.starts_at <= now()
-     AND (a.ends_at IS NULL OR now() < a.ends_at)
-   ORDER BY a.starts_at DESC LIMIT 1) pa ON true
-WHERE EXISTS (SELECT 1 FROM member)";
+#[derive(Clone)]
+struct RosterOrg {
+    id: String,
+    code: String,
+    name: String,
+    icon: String,
+    parent: String,
+}
 
-/// 花名册：在册的人按部门分组；只要登录就能看，不另要权限。
-pub(super) async fn roster(State(pool): State<PgPool>, headers: HeaderMap) -> Response {
+#[derive(Clone)]
+struct RosterPerson {
+    name: String,
+    status: String,
+    title: String,
+    org_id: String,
+    account: AccountDisplay,
+    initial: String,
+    search: String,
+}
+
+fn flatten_roster_orgs(orgs: &[RosterOrg]) -> Vec<(usize, usize)> {
+    let mut children: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, org) in orgs.iter().enumerate() {
+        children.entry(org.parent.clone()).or_default().push(index);
+    }
+    fn visit(
+        orgs: &[RosterOrg],
+        children: &HashMap<String, Vec<usize>>,
+        index: usize,
+        depth: usize,
+        out: &mut Vec<(usize, usize)>,
+        visited: &mut HashSet<usize>,
+    ) {
+        if !visited.insert(index) {
+            return;
+        }
+        out.push((index, depth));
+        if let Some(kids) = children.get(&orgs[index].id) {
+            for kid in kids {
+                visit(orgs, children, *kid, depth + 1, out, visited);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut visited = HashSet::new();
+    for (index, org) in orgs.iter().enumerate() {
+        if org.parent.is_empty() {
+            visit(orgs, &children, index, 0, &mut out, &mut visited);
+        }
+    }
+    for index in 0..orgs.len() {
+        if !visited.contains(&index) {
+            visit(orgs, &children, index, 0, &mut out, &mut visited);
+        }
+    }
+    out
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct RosterView {
+    _view: Option<String>,
+}
+
+/// 花名册：在册的人按部门卡片分组；只要登录就能看，不另要权限。
+/// 默认按部门卡片展示，右上角可切到紧凑简表；搜索、部门、状态筛选写入地址栏。
+pub(super) async fn roster(
+    State(pool): State<PgPool>,
+    Query(_query): Query<RosterView>,
+    headers: HeaderMap,
+) -> Response {
     let Some(token) = super::session::cookie(&headers) else {
         return private(Redirect::to("/login?next=/roster"));
     };
     let sql = format!(
         "{HUMAN_MEMBER} SELECT COALESCE(jsonb_agg(jsonb_build_array(
-            m.member_id::text, COALESCE(m.username, m.employee_code), m.display_name, m.employment_status,
-            COALESCE(pa.title, ''), COALESCE(pa.org_name, ''))
-            ORDER BY (m.employment_status <> 'active'), pa.org_code NULLS LAST, m.display_name),
-            '[]')::text {ROSTER_FROM}"
+            COALESCE(m.username, ''), COALESCE(m.employee_code, ''),
+            m.display_name, m.employment_status,
+            COALESCE(pa.title, ''), COALESCE(pa.org_id, ''), COALESCE(pa.org_name, ''),
+            COALESCE(ext.provider_name, ''), (ext.identity_id IS NOT NULL)
+        ) ORDER BY (m.employment_status <> 'active'), m.display_name), '[]')::text
+        FROM oams.workforce_members m
+        CROSS JOIN member self_member
+        LEFT JOIN LATERAL (
+            SELECT p.title, o.org_unit_id::text AS org_id, o.name AS org_name
+              FROM oams.position_assignments a
+              JOIN oams.positions p USING (position_id)
+              JOIN oams.org_units o USING (org_unit_id)
+             WHERE a.member_id = m.member_id
+               AND a.status IN ('active', 'scheduled')
+               AND a.starts_at <= now()
+               AND (a.ends_at IS NULL OR now() < a.ends_at)
+             ORDER BY CASE a.assignment_type WHEN 'primary' THEN 0 WHEN 'concurrent' THEN 1 ELSE 2 END,
+                      a.starts_at DESC
+             LIMIT 1
+        ) pa ON true
+        LEFT JOIN LATERAL (
+            SELECT i.identity_id::text, COALESCE(ip.name, '') AS provider_name
+              FROM oams.member_external_identities i
+              LEFT JOIN oams.identity_providers ip ON ip.provider_id::text = i.provider
+             WHERE i.member_id = m.member_id AND i.status = 'active'
+             ORDER BY i.linked_at DESC
+             LIMIT 1
+        ) ext ON true
+        WHERE EXISTS (SELECT 1 FROM member)"
     );
     let body = sqlx::query_scalar::<_, String>(&sql)
         .bind(digest(token))
@@ -45,72 +126,269 @@ pub(super) async fn roster(State(pool): State<PgPool>, headers: HeaderMap) -> Re
     let Some(body) = body else {
         return private(Redirect::to("/login?next=/roster"));
     };
-    let rows: Vec<(String, Option<String>, String, String, String, String)> =
-        serde_json::from_str(&body).unwrap_or_default();
-    let mut groups: BTreeMap<String, Vec<(String, String, String, String)>> = BTreeMap::new();
-    for (_member_id, code, name, status, title, org) in rows {
-        let org = if org.is_empty() {
-            "还没归到部门".to_owned()
-        } else {
-            org
-        };
-        let title = if title.is_empty() {
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+    );
+    let rows: Vec<Row> = serde_json::from_str(&body).unwrap_or_default();
+    let org_rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT org_unit_id::text, org_code, name, COALESCE(icon_key, 'files'),
+                COALESCE(parent_org_unit_id::text, ''), status
+           FROM oams.org_units
+          ORDER BY (unit_type <> 'company'), org_code, name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default();
+    let orgs: Vec<RosterOrg> = org_rows
+        .into_iter()
+        .map(|(id, code, name, icon, parent, _status)| RosterOrg {
+            id,
+            code,
+            name,
+            icon,
+            parent,
+        })
+        .collect();
+    let flat = flatten_roster_orgs(&orgs);
+    let org_ids: HashSet<String> = orgs.iter().map(|org| org.id.clone()).collect();
+
+    let mut total = 0usize;
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut groups: HashMap<String, Vec<RosterPerson>> = HashMap::new();
+    let mut unassigned: Vec<RosterPerson> = Vec::new();
+    for (username, employee_code, name, status, title, org_id, org_name, provider, bound) in rows {
+        total += 1;
+        *counts.entry(status.clone()).or_default() += 1;
+        let account = account_display(&username, &employee_code, &provider, bound, &status);
+        let title = if title.trim().is_empty() {
             "还没分配岗位".to_owned()
         } else {
             title
         };
-        // 花名册按账号中心的状态展示：待启用、停用、离职都明确标出来，不只分在职/不在职。
-        let status_label = match status.as_str() {
-            "active" => "在职",
-            "pending" => "待启用",
-            "suspended" => "停用",
-            "departed" => "离职",
-            _ => "不在职",
-        };
-        groups.entry(org).or_default().push((
+        let search = escape_text(&format!(
+            "{} {} {} {} {}",
             name,
-            code.unwrap_or_default(),
+            account.text(),
+            org_name,
+            status_label(&status),
+            title
+        ))
+        .to_lowercase();
+        let filter_org = if !org_id.is_empty() && org_ids.contains(&org_id) {
+            let code = orgs
+                .iter()
+                .find(|org| org.id == org_id)
+                .map(|org| org.code.clone())
+                .unwrap_or_default();
+            if !code.is_empty() {
+                groups.entry(code.clone()).or_default().push(RosterPerson {
+                    initial: first_initial(&name),
+                    name,
+                    status,
+                    title,
+                    org_id: code,
+                    account,
+                    search,
+                });
+                continue;
+            }
+            String::new()
+        } else {
+            String::new()
+        };
+        let _ = filter_org;
+        unassigned.push(RosterPerson {
+            initial: first_initial(&name),
+            name,
+            status,
             title,
-            status_label.to_owned(),
-        ));
+            org_id: String::new(),
+            account,
+            search,
+        });
     }
-    let heading = super::shell::back_title("花名册", "/", "返回首页");
-    let mut table = format!(
-        "{heading}<p class=\"sub\">全公司在册 <span id=\"roster-total\"></span> 人，按部门排。要找人先看部门，再顺着名字往下看。</p><div class=\"roster-search\"><input type=\"search\" id=\"roster-q\" class=\"roster-q\" autocomplete=\"off\" placeholder=\"搜姓名、账号、部门、岗位\" aria-label=\"在花名册里搜\"></div><table class=\"roster-table\"><colgroup><col class=\"roster-col-name\"><col class=\"roster-col-code\"><col class=\"roster-col-title\"><col class=\"roster-col-state\"></colgroup><thead><tr><th>姓名</th><th>账号</th><th>岗位</th><th>状态</th></tr></thead>",
-    );
-    let mut total = 0usize;
-    for (org, people) in groups {
-        total += people.len();
-        table.push_str(&format!(
-            "<tbody data-roster-group><tr class=\"roster-dept\"><th colspan=\"4\">{}<span class=\"roster-count\">{}</span></th></tr>",
-            escape_text(&org),
-            people.len()
-        ));
-        for (name, code, title, status_label) in people {
-            let search = escape_text(&format!("{name} {code} {org} {title}"));
-            let status_html = if status_label == "在职" {
-                format!(
-                    "<span class=\"roster-on\">{}</span>",
-                    escape_text(&status_label)
-                )
-            } else {
-                format!(
-                    "<span class=\"roster-off\">{}</span>",
-                    escape_text(&status_label)
-                )
-            };
-            table.push_str(&format!(
-                "<tr data-roster-row data-search=\"{search}\"><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{status_html}</td></tr>",
-                escape_text(&name),
-                escape_text(if code.is_empty() { "—" } else { &code }),
-                escape_text(&title),
+
+    let sort_people = |people: &mut Vec<RosterPerson>| {
+        people.sort_by(|a, b| {
+            (status_rank(&a.status), a.name.as_str())
+                .cmp(&(status_rank(&b.status), b.name.as_str()))
+        });
+    };
+    let mut ordered_groups: Vec<(String, String, Option<String>, Vec<RosterPerson>)> = Vec::new();
+    for (index, _depth) in &flat {
+        let org = &orgs[*index];
+        if let Some(mut people) = groups.remove(&org.code) {
+            if people.is_empty() {
+                continue;
+            }
+            sort_people(&mut people);
+            ordered_groups.push((
+                org.code.clone(),
+                org.name.clone(),
+                Some(org.icon.clone()),
+                people,
             ));
         }
-        table.push_str("</tbody>");
     }
-    table.push_str("</table><p class=\"roster-empty\" id=\"roster-empty\" hidden>花名册里没有匹配此姓名的成员。</p>");
-    table.push_str(&format!(
-        "<script>(function(){{document.getElementById('roster-total').textContent='{total}';var q=document.getElementById('roster-q');var groups=Array.prototype.slice.call(document.querySelectorAll('[data-roster-group]'));var empty=document.getElementById('roster-empty');if(!q||!groups.length)return;function apply(){{var word=q.value.trim().toLowerCase();var shown=0;groups.forEach(function(group){{var hit=0;Array.prototype.forEach.call(group.querySelectorAll('[data-roster-row]'),function(row){{var match=!word||(row.getAttribute('data-search')||'').toLowerCase().indexOf(word)>=0;row.hidden=!match;if(match){{hit+=1;shown+=1;}}}});group.hidden=hit===0;}});empty.hidden=shown!==0;}}q.addEventListener('input',apply);}})();</script>"
+    if !unassigned.is_empty() {
+        sort_people(&mut unassigned);
+        ordered_groups.push((String::new(), "还没归到部门".to_owned(), None, unassigned));
+    }
+
+    // 部门下拉按组织树顺序；子部门用缩进标出层级。
+    let mut dept_options = String::from("<option value=\"\">部门：全部</option>");
+    for (index, depth) in &flat {
+        let org = &orgs[*index];
+        let prefix = if *depth == 0 {
+            String::new()
+        } else {
+            format!("{}└ ", "　".repeat(depth - 1))
+        };
+        dept_options.push_str(&format!(
+            "<option value=\"{}\">{}{}</option>",
+            escape_text(&org.code),
+            prefix,
+            escape_text(&org.name)
+        ));
+    }
+
+    let heading = super::shell::back_title("花名册", "/", "返回首页");
+    let mut content = format!(
+        "<div class=\"pagehead roster-head\"><div>{heading}<p class=\"sub\">按部门查看同事，支持搜索和筛选；仅展示姓名、部门、岗位、账号来源与状态。</p></div>\
+         <div class=\"roster-view\" role=\"group\" aria-label=\"花名册显示方式\">\
+         <button type=\"button\" class=\"roster-view-btn is-on\" data-roster-view=\"cards\" aria-pressed=\"true\">按部门</button>\
+         <button type=\"button\" class=\"roster-view-btn\" data-roster-view=\"list\" aria-pressed=\"false\">简表</button></div></div>\
+         <div class=\"roster-app\" id=\"roster-app\" data-roster-view=\"cards\" data-roster-total=\"{total}\">\
+         <div class=\"roster-summary\" aria-label=\"成员概览\">\
+         <span class=\"roster-sum\">全公司在册 <strong>{total}</strong> 人</span>"
+    );
+    for key in ["active", "pending", "suspended", "departed"] {
+        if let Some(count) = counts.get(key) {
+            content.push_str(&format!(
+                "<button type=\"button\" class=\"roster-sum-chip is-{key}\" data-roster-status-chip=\"{key}\" aria-pressed=\"false\"><span class=\"status-dot\"></span>{} <strong>{count}</strong></button>",
+                status_label(key)
+            ));
+        }
+    }
+    content.push_str(&format!(
+        "</div>\
+         <form class=\"roster-filters\" id=\"roster-filters\" method=\"get\" action=\"/roster\">\
+         <input type=\"search\" id=\"roster-q\" name=\"q\" class=\"roster-q\" autocomplete=\"off\" placeholder=\"搜姓名、账号、部门、岗位\" aria-label=\"搜索花名册\">\
+         <select id=\"roster-dept\" name=\"dept\" aria-label=\"按部门筛选\">{dept_options}</select>\
+         <select id=\"roster-status\" name=\"status\" aria-label=\"按状态筛选\">\
+         <option value=\"\">状态：全部</option><option value=\"active\">在职</option><option value=\"pending\">待启用</option><option value=\"suspended\">停用</option><option value=\"departed\">离职</option></select>\
+         <button type=\"button\" class=\"ghost roster-clear\" id=\"roster-clear\" hidden>清空筛选</button></form>\
+         <p class=\"roster-result\" id=\"roster-shown\" role=\"status\" hidden></p>\
+         <div class=\"roster-cards\" data-roster-panel=\"cards\">"
+    ));
+
+    let render_person_card = |person: &RosterPerson| -> String {
+        let account_html = match &person.account {
+            AccountDisplay::Readable(value) => format!(
+                "<span class=\"roster-account\">{}</span>",
+                escape_text(value)
+            ),
+            AccountDisplay::External(value) => format!(
+                "<span class=\"account-tag roster-account-tag\">{}</span>",
+                escape_text(value)
+            ),
+            AccountDisplay::None => String::new(),
+        };
+        let title_html = if person.title == "还没分配岗位" {
+            "<span class=\"roster-title is-missing\">还没分配岗位</span>".to_owned()
+        } else {
+            format!(
+                "<span class=\"roster-title\">{}</span>",
+                escape_text(&person.title)
+            )
+        };
+        format!(
+            "<li class=\"roster-person\" data-roster-row data-status=\"{}\" data-org=\"{}\" data-search=\"{}\">\
+             <span class=\"avatar roster-avatar\" aria-hidden=\"true\">{}</span>\
+             <span class=\"roster-person-main\"><strong class=\"roster-name\">{}</strong>{}<span class=\"roster-meta\">{}</span></span>\
+             <span class=\"status-pill is-{}\"><span class=\"status-dot\"></span>{}</span></li>",
+            escape_text(&person.status),
+            escape_text(&person.org_id),
+            person.search,
+            escape_text(&person.initial),
+            escape_text(&person.name),
+            title_html,
+            account_html,
+            escape_text(&person.status),
+            status_label(&person.status)
+        )
+    };
+
+    let mut simple_rows = String::new();
+    for (org_id, org_name, icon, people) in &ordered_groups {
+        let icon_html = icon
+            .as_deref()
+            .map(|key| {
+                format!(
+                    "<span class=\"org-icon org-icon-sm\" title=\"当前图标：{}\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">{}</svg></span>",
+                    escape_text(super::admin::icon_label(key)),
+                    super::shell::icon_svg(key)
+                )
+            })
+            .unwrap_or_else(|| {
+                "<span class=\"org-icon org-icon-sm is-empty\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M8 12h8\"/></svg></span>".to_owned()
+            });
+        content.push_str(&format!(
+            "<section class=\"roster-card\" data-roster-group data-org=\"{}\">\
+             <header class=\"roster-card-head\">{}<h2>{}</h2><span class=\"roster-card-count\"><span data-group-count>{}</span> 人</span></header>\
+             <ul class=\"roster-list\">",
+            escape_text(org_id),
+            icon_html,
+            escape_text(org_name),
+            people.len()
+        ));
+        for person in people {
+            content.push_str(&render_person_card(person));
+            let simple_account = match &person.account {
+                AccountDisplay::Readable(value) => format!(
+                    "<span class=\"roster-account\">{}</span>",
+                    escape_text(value)
+                ),
+                AccountDisplay::External(value) => format!(
+                    "<span class=\"account-tag roster-account-tag\">{}</span>",
+                    escape_text(value)
+                ),
+                AccountDisplay::None => "<span class=\"roster-missing\">—</span>".to_owned(),
+            };
+            simple_rows.push_str(&format!(
+                "<tr data-roster-row data-status=\"{}\" data-org=\"{}\" data-search=\"{}\">\
+                 <td><span class=\"roster-simple-who\"><span class=\"avatar roster-avatar is-small\" aria-hidden=\"true\">{}</span><strong>{}</strong></span></td>\
+                 <td>{}</td><td>{}</td><td>{}</td>\
+                 <td><span class=\"status-pill is-{}\"><span class=\"status-dot\"></span>{}</span></td></tr>",
+                escape_text(&person.status),
+                escape_text(&person.org_id),
+                person.search,
+                escape_text(&person.initial),
+                escape_text(&person.name),
+                simple_account,
+                escape_text(org_name),
+                escape_text(&person.title),
+                escape_text(&person.status),
+                status_label(&person.status)
+            ));
+        }
+        content.push_str("</ul></section>");
+    }
+    content.push_str(&format!(
+        "</div>\
+         <div class=\"roster-table-wrap\" data-roster-panel=\"list\" hidden>\
+         <table class=\"roster-table roster-simple\"><colgroup><col class=\"roster-simple-col-name\"><col class=\"roster-simple-col-code\"><col class=\"roster-simple-col-dept\"><col class=\"roster-simple-col-title\"><col class=\"roster-simple-col-state\"></colgroup>\
+         <thead><tr><th>姓名</th><th>账号</th><th>部门</th><th>岗位</th><th>状态</th></tr></thead><tbody>{simple_rows}</tbody></table></div>\
+         <div class=\"roster-empty-state\" id=\"roster-empty\" hidden><strong>没有找到匹配的成员</strong><p>换个关键词，或清空筛选后再看。</p><button type=\"button\" class=\"ghost\" data-roster-clear-all>清空筛选</button></div>\
+         </div>"
     ));
     let caps = super::shell::caps(&pool, token).await;
     private(Html(super::shell::page_at(
@@ -119,7 +397,7 @@ pub(super) async fn roster(State(pool): State<PgPool>, headers: HeaderMap) -> Re
         &super::shell::rails(""),
         &[],
         &[],
-        &table,
+        &content,
         &caps,
     )))
 }

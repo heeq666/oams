@@ -1,57 +1,85 @@
-/* 花名册页：一张表，部门做分组行。
-   三件事——部门标题压成一行分组带、人数缩成它后面的小字、搜索框占一行。
-   列宽用 colgroup 定死：姓名和工号长度可预期，岗位长短不一，让它占剩下的。 */
+/* 花名册：默认按部门卡片，右上角可切到紧凑简表。
+   筛选在页面里即时生效并把条件写进地址栏；宽屏最多三列，窄屏单列。 */
 
-.roster-search { margin: 16px 0 18px; max-width: 360px; }
-.roster-q {
-  width: 100%;
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-small);
-  background: var(--card);
-  color: var(--ink);
-  font-size: 14px;
-}
-.roster-q:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.roster-head { align-items: flex-start; margin-bottom: 12px; }
+.roster-head .sub { margin-bottom: 0; }
 
-.roster-table { table-layout: fixed; }
-.roster-col-name  { width: 22%; }
-.roster-col-code  { width: 16%; }
-.roster-col-state { width: 10%; }
+.roster-view { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line);
+               border-radius: var(--r-pill); background: var(--card); flex: none; }
+.roster-view-btn { height: 28px; padding: 0 14px; border: 0; border-radius: var(--r-pill);
+                   background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; }
+.roster-view-btn:hover { color: var(--ink); background: var(--subtle); opacity: 1; }
+.roster-view-btn.is-on { background: var(--accent); color: var(--on-accent); }
+.roster-view-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* 部门分组行：不是数据行，是一条带标题的分隔。底色用 --subtle，和表头拉开一点，
-   但不再加边框——一张表里多几道线只会更碎。 */
-.roster-table tbody + tbody .roster-dept th { padding-top: 20px; }
-.roster-dept th {
-  padding: 8px 12px;
-  text-align: left;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink);
-  background: var(--subtle);
-}
-.roster-count {
-  margin-left: 8px;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
+.roster-summary { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+                  margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+.roster-sum { margin-right: 4px; }
+.roster-sum strong { color: var(--ink); font-weight: 600; }
+.roster-sum-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px;
+                   padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-pill);
+                   background: var(--card); color: var(--ink-2); font-size: 13px; }
+.roster-sum-chip strong { font-weight: 600; }
+.roster-sum-chip:hover { border-color: var(--ink); color: var(--ink); opacity: 1; }
+.roster-sum-chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent);
+                                        border-color: var(--accent); }
+.roster-sum-chip[aria-pressed="true"] .status-dot { background: currentColor; }
 
-.roster-table td:first-child { font-weight: 500; }
-.roster-table td:nth-child(2) { color: var(--muted); }
+.roster-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.roster-filters .roster-q { width: min(380px, 100%); max-width: 420px; flex: 1 1 260px;
+                            height: 34px; padding: 0 16px; border-radius: var(--r-pill); }
+.roster-filters .roster-q:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.roster-filters select { max-width: 220px; min-width: 0; height: 34px; }
+.roster-clear { height: 30px; }
+.roster-result { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
 
-.roster-on  { color: var(--done); }
-.roster-off { color: var(--muted); }
+.roster-cards { columns: 2; column-gap: 16px; }
+@media (min-width: 1900px) { .roster-cards { columns: 3; } }
+@media (max-width: 900px) { .roster-cards { columns: 1; } }
 
-.roster-empty { color: var(--muted); font-size: 14px; }
+.roster-card { display: inline-block; width: 100%; break-inside: avoid; margin: 0 0 16px;
+               padding: 16px; vertical-align: top; background: var(--card);
+               border: 1px solid var(--line); border-radius: var(--r-card); }
+.roster-card[hidden], .roster-person[hidden], .roster-simple tr[hidden],
+[data-roster-panel][hidden] { display: none !important; }
+.roster-card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.roster-card-head h2 { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 15px; font-weight: 600;
+                       overflow-wrap: anywhere; }
+.roster-card-count { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.roster-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.roster-person { display: flex; align-items: flex-start; gap: 10px; padding: 10px 0;
+                 border-top: 1px solid var(--line-soft); }
+.roster-person:first-child { border-top: 0; padding-top: 2px; }
+.roster-person .status-pill { flex: none; margin-left: auto; margin-top: 2px; }
+.roster-avatar { width: 32px; height: 32px; }
+.roster-person-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.roster-name { color: var(--ink); font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.roster-title { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.roster-title.is-missing { opacity: .75; }
+.roster-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.roster-account { color: var(--muted); font-size: 12px; }
+.roster-account-tag { padding: 1px 7px; font-size: 11px; line-height: 17px; }
+.roster-missing { color: var(--muted); }
 
-/* 窄屏：工号先让位。它是一列定长的编号，挤在 420 的屏上会被截成「ADMI…」，
-   截断的编号既认不出人也对不上人；姓名、岗位、状态这三列才是这一页的主意。 */
+.roster-table-wrap { max-width: 100%; overflow-x: auto; }
+.roster-simple { width: 100%; }
+.roster-simple td { vertical-align: middle; font-size: 13px; }
+.roster-simple thead th { white-space: nowrap; }
+.roster-simple-col-name { width: 17%; }
+.roster-simple-col-code { width: 18%; }
+.roster-simple-col-dept { width: 17%; }
+.roster-simple-col-title { width: 24%; }
+.roster-simple-col-state { width: 12%; }
+.roster-simple-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.roster-simple-who strong { font-weight: 500; }
+
+.roster-empty-state { padding: 32px 16px; text-align: center; background: var(--card);
+                      border: 1px dashed var(--line); border-radius: var(--r-card); }
+.roster-empty-state strong { display: block; margin-bottom: 4px; }
+.roster-empty-state p { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+
 @media (max-width: 560px) {
-  .roster-table { table-layout: auto; }
-  .roster-table thead th:nth-child(2),
-  .roster-table tbody td:nth-child(2),
-  .roster-table col:nth-child(2) { display: none; }
-  .roster-table th, .roster-table td { padding-right: 8px; }
+  .roster-filters .roster-q { max-width: none; flex-basis: 100%; }
+  .roster-filters select { flex: 1 1 140px; max-width: none; }
+  .roster-simple-col-code { display: none; }
 }

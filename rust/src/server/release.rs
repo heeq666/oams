@@ -163,11 +163,27 @@ fn numbers(value: &str) -> (u64, u64, u64, u8) {
     (major, minor, patch, prerelease)
 }
 
+/// 把更新源里的 `url` 解析成真正可下载的位置：
+/// - 绝对 http(s) 直接使用；
+/// - 相对路径且更新源是 HTTPS/HTTP 时，按更新源地址解析（支持把 index.json 与包放同一目录）；
+/// - 本地更新源保留相对文件路径，由 `artifact_path` 处理。
+fn resolve_download_url(raw: &str, feed: &str) -> Result<String, String> {
+    if is_http(raw) || !is_http(feed) {
+        return Ok(raw.to_owned());
+    }
+    let base = url::Url::parse(feed).map_err(|error| format!("更新源地址无效：{error}"))?;
+    base.join(raw)
+        .map(|url| url.to_string())
+        .map_err(|error| format!("安装包地址无效：{error}"))
+}
+
 /// 下载安装包；`sha256` 不符或缺失都拒绝。
 pub async fn fetch(manifest: &Manifest) -> Result<Vec<u8>, String> {
-    let bytes = if is_http(&manifest.url) {
+    let feed = feed().ok_or("没有配置更新源")?;
+    let download = resolve_download_url(&manifest.url, &feed)?;
+    let bytes = if is_http(&download) {
         let response = reqwest::Client::new()
-            .get(&manifest.url)
+            .get(&download)
             .timeout(Duration::from_secs(120))
             .send()
             .await
@@ -253,14 +269,44 @@ pub fn install(manifest: &Manifest, bytes: &[u8]) -> Result<PathBuf, String> {
     }
     #[cfg(windows)]
     {
-        // Windows 用目录符号链接，需要开发者模式或管理员权限；rename 不能覆盖
-        // 已有目录，所以先移除旧指针。
-        std::os::windows::fs::symlink_dir(Path::new("releases").join(&manifest.version), &staging)
-            .map_err(|error| format!("切换版本失败（需要符号链接权限）：{error}"))?;
-        if std::fs::symlink_metadata(&link).is_ok() {
-            std::fs::remove_dir(&link).map_err(|error| format!("移除旧版本指针失败：{error}"))?;
+        // Windows 受管布局不用符号链接（服务账户通常没有创建符号链接的权限）：
+        //   ------------------------------------------------------------
+        //   $OAMS_HOME\current\oams-server.exe       <- NSSM 固定运行这个路径
+        //   $OAMS_HOME\releases\<版本>\oams-server.exe <- 已校验的历史版本，回滚用
+        //   ------------------------------------------------------------
+        // 正在运行的 exe 不能覆盖，但同一卷内可以改名；先把旧进程占用的
+        // current\oams-server.exe 改名留作 .previous，再把新版本放到固定路径。
+        // 进程以退出码 3 退出后，NSSM 的 AppExit Default Restart 会重新拉起
+        // 同一个固定路径，于是自动运行新版本，无需额外的 Windows 守护脚本。
+        let _ = (&link, &staging);
+        let current = home.join("current");
+        if let Ok(metadata) = std::fs::symlink_metadata(&current)
+            && metadata.file_type().is_symlink()
+        {
+            return Err(
+                "current 是旧的符号链接布局；Windows 受管布局请改用真实的 current 目录".to_owned(),
+            );
         }
-        std::fs::rename(&staging, &link).map_err(|error| format!("切换版本失败：{error}"))?;
+        std::fs::create_dir_all(&current)
+            .map_err(|error| format!("建 current 目录失败：{error}"))?;
+        let exe_name = format!("oams-server{}", std::env::consts::EXE_SUFFIX);
+        let current_exe = current.join(&exe_name);
+        let staged = current.join(".oams-server.next");
+        std::fs::copy(&target, &staged).map_err(|error| format!("准备新版本失败：{error}"))?;
+        let previous = current.join("oams-server.previous.exe");
+        let had_current = current_exe.exists();
+        if had_current {
+            let _ = std::fs::remove_file(&previous);
+            std::fs::rename(&current_exe, &previous)
+                .map_err(|error| format!("暂存当前版本失败：{error}"))?;
+        }
+        if let Err(error) = std::fs::rename(&staged, &current_exe) {
+            if had_current {
+                let _ = std::fs::rename(&previous, &current_exe);
+            }
+            let _ = std::fs::remove_file(&staged);
+            return Err(format!("切换版本失败：{error}"));
+        }
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -296,7 +342,7 @@ pub async fn reconcile(pool: &sqlx::PgPool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{newer, numbers, valid_version};
+    use super::{newer, numbers, resolve_download_url, valid_version};
 
     #[test]
     fn versions_compare() {
@@ -307,6 +353,30 @@ mod tests {
         assert!(!newer("0.1.9", "0.2.0"));
         assert!(newer("0.2.1", "0.2.1-rc1"));
         assert!(!newer("0.2.1-rc1", "0.2.1"));
+    }
+
+    #[test]
+    fn relative_artifact_url_resolves_against_http_feed() {
+        assert_eq!(
+            resolve_download_url(
+                "oams-server-0.2.39.exe",
+                "https://github.com/heeq666/oams/releases/latest/download/index.json"
+            )
+            .unwrap(),
+            "https://github.com/heeq666/oams/releases/latest/download/oams-server-0.2.39.exe"
+        );
+        assert_eq!(
+            resolve_download_url(
+                "https://cdn.example.com/oams-server-0.2.39.exe",
+                "https://github.com/heeq666/oams/releases/latest/download/index.json"
+            )
+            .unwrap(),
+            "https://cdn.example.com/oams-server-0.2.39.exe"
+        );
+        assert_eq!(
+            resolve_download_url("oams-server-0.2.39", "/tmp/feed/index.json").unwrap(),
+            "oams-server-0.2.39"
+        );
     }
 
     #[test]
