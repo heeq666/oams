@@ -569,7 +569,7 @@ fn topbar(current: &str, caps: &Caps) -> String {
         .filter(|ch| !ch.trim().is_empty())
         .unwrap_or_else(|| "O".to_owned());
     format!(
-        "<header class=\"topbar\" id=\"topbar\"><span class=\"bar-glass\" aria-hidden=\"true\"></span><a class=\"brand\" href=\"{home}\" aria-label=\"OAMS 首页\"><img src=\"/static/brand/logo.png\" alt=\"\" height=\"30\"><span class=\"wordmark\">OAMS</span></a><nav class=\"bar-nav\" aria-label=\"主导航\">{links}</nav><div class=\"who\"><span class=\"who-role\">{role}</span><span class=\"account\"><button type=\"button\" class=\"avatar\" id=\"account\" data-wh-popover aria-controls=\"account-menu\" aria-expanded=\"false\" aria-haspopup=\"menu\" aria-label=\"账号菜单\" title=\"账号菜单\">{}</button></span></div></header>",
+        "<header class=\"topbar\" id=\"topbar\"><span class=\"bar-glass\" aria-hidden=\"true\"></span><a class=\"brand\" href=\"{home}\" aria-label=\"OAMS 首页\"><img src=\"/static/brand/logo.png\" alt=\"\" height=\"24\"><span class=\"wordmark\">OAMS</span></a><nav class=\"bar-nav\" aria-label=\"主导航\">{links}</nav><div class=\"who\"><span class=\"who-role\">{role}</span><span class=\"account\"><button type=\"button\" class=\"avatar\" id=\"account\" data-wh-popover aria-controls=\"account-menu\" aria-expanded=\"false\" aria-haspopup=\"menu\" aria-label=\"账号菜单\" title=\"账号菜单\">{}</button></span></div><button type=\"button\" class=\"topbar-toggle\" id=\"topbar-toggle\" aria-controls=\"topbar\" aria-expanded=\"true\" aria-label=\"收起顶栏\" title=\"收起顶栏\"><span class=\"topbar-toggle-line\" aria-hidden=\"true\"></span></button></header>",
         escape_text(&initial)
     )
 }
@@ -811,7 +811,27 @@ const SHELL_SCRIPT: &str = r#"<script>
     }
   });
 
-  // 顶栏滚动后收成窄胶囊。
+  // 顶栏合并岛：收起成顶部小横线，状态记在浏览器里，换页保持。
+  var TOPBAR_KEY = 'oams.topbar.collapsed';
+  var topbarToggle = document.getElementById('topbar-toggle');
+  function syncTopbarToggle() {
+    if (!topbarToggle) return;
+    var collapsed = root.classList.contains('topbar-collapsed');
+    var label = collapsed ? '展开顶栏' : '收起顶栏';
+    topbarToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    topbarToggle.setAttribute('aria-label', label);
+    topbarToggle.setAttribute('title', label);
+  }
+  if (topbarToggle) {
+    syncTopbarToggle();
+    topbarToggle.addEventListener('click', function () {
+      var collapsed = root.classList.toggle('topbar-collapsed');
+      try { localStorage.setItem(TOPBAR_KEY, collapsed ? 'true' : 'false'); } catch (e) {}
+      syncTopbarToggle();
+    });
+  }
+
+  // 顶栏滚动状态：合并岛不变形，只加深一层玻璃阴影。
   var top = document.getElementById('topbar');
   var sentinel = document.querySelector('.bar-sentinel');
   if (top && sentinel && ('IntersectionObserver' in window)) {
@@ -1210,7 +1230,7 @@ pub fn auth_page(content: &str) -> String {
 /// 和登录页同一套外壳，只换浏览器标题（初始化页用）。
 pub fn auth_page_titled(title: &str, content: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=34\"></head><body class=\"auth\">{content}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=35\"></head><body class=\"auth\">{content}</body></html>"
     )
 }
 
@@ -1290,7 +1310,7 @@ fn page_with(
         "page-body"
     };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=6\"><script src=\"/static/oams-admin.js?v=3\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=34\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}if(localStorage.getItem('oams.topbar.collapsed')==='true')d.classList.add('topbar-collapsed');}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=6\"><script src=\"/static/oams-admin.js?v=3\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=35\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps),
         start_panel(rails),
@@ -1355,6 +1375,8 @@ mod tests {
         let html = super::topbar("/departments", &caps);
         assert!(html.contains("href=\"/departments\" class=\"on\""));
         assert!(html.contains("主页</a>"));
+        assert!(html.contains("id=\"topbar-toggle\""));
+        assert!(html.contains("aria-label=\"收起顶栏\""));
         assert!(!html.contains("href=\"/reviews\""));
         assert!(!html.contains("href=\"/settings\""));
         let admin = Caps {
@@ -1365,6 +1387,14 @@ mod tests {
         };
         let html = super::topbar("/progress", &admin);
         assert!(html.contains("href=\"/progress\" class=\"on\""));
+    }
+
+    #[test]
+    fn topbar_collapse_state_is_wired_in_shell_script() {
+        assert!(super::SHELL_SCRIPT.contains("oams.topbar.collapsed"));
+        assert!(super::SHELL_SCRIPT.contains("topbar-collapsed"));
+        assert!(super::SHELL_SCRIPT.contains("展开顶栏"));
+        assert!(super::SHELL_SCRIPT.contains("收起顶栏"));
     }
 
     #[test]
