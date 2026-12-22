@@ -1127,6 +1127,13 @@ body { margin: 0; background: var(--bg); color: var(--ink);
                       color: var(--ink); text-decoration: none; font-size: 13px;
                       transition: background-color 160ms cubic-bezier(.4, 0, .2, 1); }
   .statusbar-action:hover { background: var(--line-soft); }
+  /* 铺满嵌入页的「刷新」动作：与底栏同高 30、同一套图标+文字；不写存储。 */
+  .statusbar .statusbar-refresh { gap: 6px; border: 0; background: transparent;
+                                  font-family: inherit; font-weight: 400; line-height: 30px;
+                                  cursor: pointer; white-space: nowrap; }
+  .statusbar .statusbar-refresh:hover { background: var(--line-soft); }
+  .statusbar .statusbar-refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .statusbar-refresh-ico { width: 16px; height: 16px; display: block; flex: none; }
 
   /* 开始面板：就是原来那条左栏图标列，只是不再占内容区的位置，改成浮在内容之上
      的一层（2026-11-17）。宽 68 = 内距 12 + 图标 44 + 12；名字不上画面，走下面
@@ -2010,4 +2017,24 @@ html.bare-shell.rail-docked header.topbar { max-width: calc(100vw - 208px - 24px
 html.bare-shell.rail-docked header.topbar.is-scrolled { max-width: calc(100vw - 208px - 24px); }
 @media (prefers-reduced-motion: reduce) {
   html.bare-shell header.topbar, html.bare-shell header.topbar .bar-glass { transition: none; }
+}
+
+/* 嵌入页当前页签在窄底栏里也要完整露出；去掉横向滚动吸附，程序滚动不被吸回。 */
+html.bare-shell .statusbar-tabs { scroll-snap-type: none; }
+
+/* 嵌入页底栏 390 窄档：原有开始、三级页面、动作、版本、公告、花名册都保留，
+   收紧间距并让刷新收成 30×30 图标按钮；普通页底栏不受影响。 */
+@media (max-width: 560px) {
+  html.bare-shell .statusbar { gap: 3px; padding: 0 6px; }
+  html.bare-shell .statusbar-tabs { gap: 4px; }
+  html.bare-shell .statusbar-tab { padding: 0 6px; gap: 4px; font-size: 11px; max-width: 96px; }
+  html.bare-shell .statusbar-actions { gap: 3px; }
+  html.bare-shell .statusbar-action { padding: 0 4px; font-size: 11px; white-space: nowrap; }
+  html.bare-shell .statusbar-refresh { width: 30px; padding: 0; gap: 0; justify-content: center; flex: none; }
+  html.bare-shell .statusbar-refresh-label { display: none; }
+  html.bare-shell .statusbar-right { gap: 3px; }
+  html.bare-shell .statusbar-slot:empty { display: none; }
+  html.bare-shell .statusbar-version { padding: 0; font-size: 10px; }
+  html.bare-shell .statusbar-roster { padding: 0 4px; gap: 4px; font-size: 11px; }
+  html.bare-shell .statusbar-roster .roster-ico { width: 14px; height: 14px; }
 }

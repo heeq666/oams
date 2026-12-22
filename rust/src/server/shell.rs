@@ -615,6 +615,7 @@ fn statusbar(
     rails: &[(String, String, bool)],
     tabs: &[(String, String, bool)],
     actions: &[(String, String)],
+    bare: bool,
 ) -> String {
     let start = format!(
         "<button type=\"button\" class=\"start-btn\" id=\"start-btn\" aria-controls=\"start-panel\" aria-expanded=\"false\" aria-haspopup=\"true\" aria-label=\"开始\" title=\"开始\"{}><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><rect x=\"4\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.6\"></rect><rect x=\"13\" y=\"4\" width=\"7\" height=\"7\" rx=\"1.6\"></rect><rect x=\"4\" y=\"13\" width=\"7\" height=\"7\" rx=\"1.6\"></rect><rect x=\"13\" y=\"13\" width=\"7\" height=\"7\" rx=\"1.6\"></rect></svg></button>",
@@ -635,7 +636,7 @@ fn statusbar(
         ));
     }
     let mut tail = String::new();
-    if !actions.is_empty() {
+    if !actions.is_empty() || bare {
         let mut links = String::new();
         for (href, label) in actions {
             links.push_str(&format!(
@@ -643,6 +644,10 @@ fn statusbar(
                 escape_text(href),
                 escape_text(label)
             ));
+        }
+        if bare {
+            // 只有铺满嵌入页有「刷新」：整页重载会重新签发一次性嵌入令牌并重新探活。
+            links.push_str("<button type=\"button\" class=\"statusbar-action statusbar-refresh\" id=\"embed-refresh\" aria-label=\"刷新嵌入页\" title=\"刷新嵌入页\"><svg class=\"statusbar-refresh-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8\"></path><path d=\"M21 3v5h-5\"></path><path d=\"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16\"></path><path d=\"M8 16H3v5\"></path></svg><span class=\"statusbar-refresh-label\">刷新</span></button>");
         }
         tail = format!(
             "<span class=\"statusbar-sep\" aria-hidden=\"true\"></span><div class=\"statusbar-actions\">{links}</div>"
@@ -895,6 +900,29 @@ const SHELL_SCRIPT: &str = r#"<script>
         }, 0);
       }
     });
+  }
+
+  // 嵌入页底栏「刷新」：整页重载，重新签发一次性嵌入令牌并重新探活；不写任何存储状态。
+  var embedRefresh = document.getElementById('embed-refresh');
+  if (embedRefresh) {
+    embedRefresh.addEventListener('click', function () {
+      window.location.reload();
+    });
+    // 三级页面区可横向滚动：让当前页签尽量完整露出来，其余项仍可横滑查看。
+    var tabsBox = document.getElementById('statusbar-tabs');
+    var activeTab = tabsBox && tabsBox.querySelector('.statusbar-tab.on');
+    if (tabsBox && activeTab) {
+      window.requestAnimationFrame(function () {
+        var tabRect = activeTab.getBoundingClientRect();
+        var tabsRect = tabsBox.getBoundingClientRect();
+        if (tabsRect.width <= 0) return;
+        var shift = 0;
+        if (tabRect.left < tabsRect.left) shift = -(tabsRect.left - tabRect.left);
+        if (tabRect.width > tabsRect.width) shift = tabRect.left - tabsRect.left;
+        else if (tabRect.right > tabsRect.right) shift = tabRect.right - tabsRect.right;
+        if (shift) tabsBox.scrollLeft += shift;
+      });
+    }
   }
 
   // 顶栏滚动状态（普通页原胶囊；嵌入页合并岛只加深玻璃投影）。
@@ -1296,7 +1324,7 @@ pub fn auth_page(content: &str) -> String {
 /// 和登录页同一套外壳，只换浏览器标题（初始化页用）。
 pub fn auth_page_titled(title: &str, content: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=38\"></head><body class=\"auth\">{content}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=39\"></head><body class=\"auth\">{content}</body></html>"
     )
 }
 
@@ -1377,11 +1405,11 @@ fn page_with(
     };
     let shell_class = if bare { " class=\"bare-shell\"" } else { "" };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"{shell_class}{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=6\"><script src=\"/static/oams-admin.js?v=3\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=38\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{shell_class}{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=6\"><script src=\"/static/oams-admin.js?v=3\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=39\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps, bare),
         start_panel(rails),
-        statusbar(current, rails, tabs, actions),
+        statusbar(current, rails, tabs, actions, bare),
         "<button type=\"button\" class=\"collab-entry\" id=\"collab-entry\" title=\"协作室\" aria-label=\"协作室\" aria-haspopup=\"dialog\" aria-expanded=\"false\" aria-controls=\"collab-host\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"></path></svg><span class=\"collab-entry-count\" id=\"collab-entry-count\"></span></button><div class=\"collab-host\" id=\"collab-host\" aria-live=\"polite\"></div>",
         account_menu(caps),
         SHELL_SCRIPT,
@@ -1486,11 +1514,47 @@ mod tests {
         let embed = super::page_caps_bare("嵌入页", &[], &[], &[], "<div></div>", &caps);
         assert!(embed.contains("<html lang=\"zh-CN\" class=\"bare-shell\">"));
         assert!(!embed.contains("topbar-toggle"));
+        assert!(embed.contains("id=\"embed-refresh\""));
         let normal = super::page_caps("普通页", &[], &[], &[], "<div></div>", &caps);
         assert!(normal.contains("<html lang=\"zh-CN\">"));
         assert!(!normal.contains("<html lang=\"zh-CN\" class=\"bare-shell\""));
         assert!(!normal.contains("data-embed-topbar"));
         assert!(!normal.contains("<span class=\"topbar-line\""));
+        assert!(!normal.contains("id=\"embed-refresh\""));
+    }
+
+    #[test]
+    fn embedded_refresh_button_only_rendered_for_bare_statusbar() {
+        let tabs = vec![(
+            "/departments/org/page".to_owned(),
+            "嵌入页".to_owned(),
+            true,
+        )];
+        let actions = vec![("/new".to_owned(), "＋ 新页面".to_owned())];
+        let bare = super::statusbar("/departments/org/page", &[], &tabs, &actions, true);
+        let action_at = bare.find("＋ 新页面").expect("action");
+        let refresh_at = bare.find("id=\"embed-refresh\"").expect("refresh");
+        assert!(refresh_at > action_at);
+        assert!(bare.contains("type=\"button\""));
+        assert!(bare.contains("aria-label=\"刷新嵌入页\""));
+        assert!(bare.contains("title=\"刷新嵌入页\""));
+        assert!(bare.contains("statusbar-refresh-label\">刷新</span>"));
+        assert!(bare.contains("statusbar-refresh-ico"));
+        let bare_empty = super::statusbar("/departments/org/page", &[], &tabs, &[], true);
+        assert!(bare_empty.contains("id=\"embed-refresh\""));
+        assert!(bare_empty.contains("statusbar-sep"));
+        let normal = super::statusbar("/departments/org/page", &[], &tabs, &actions, false);
+        assert!(!normal.contains("id=\"embed-refresh\""));
+        assert!(!normal.contains("刷新嵌入页"));
+        assert!(normal.contains("＋ 新页面"));
+    }
+
+    #[test]
+    fn embedded_refresh_reloads_page_from_shell_script() {
+        assert!(super::SHELL_SCRIPT.contains("getElementById('embed-refresh')"));
+        assert!(super::SHELL_SCRIPT.contains("window.location.reload()"));
+        assert!(super::SHELL_SCRIPT.contains("statusbar-tab.on"));
+        assert!(!super::SHELL_SCRIPT.contains("oams.embed.refresh"));
     }
 
     #[test]
