@@ -169,6 +169,8 @@ shadcn 的语义色 + **白底 / hairline 分界 / 五档圆角 / 一个强调�
 | 指向 | `arrow-right` | `flow_strip` 段间（替掉字符 `→`，16 见方） |
 | 别人开给你的页 | `share-2` | 页面标题右侧（16 见方，`wh-icon-shared`，一律 `text/muted`；整句说明放 `title` / `aria-label`，正文不占行） |
 
+**「我的」启动台入口图标（2026-12-22）**：功能入口按固定 Lucide 预设；页面与系统先按名称业务词匹配预设，未命中时页面继承所属部门图标、系统回落到 `layout-grid`。卡片图标底板 44×44、圆角 14（≤560px 为 38×38、圆角 12），图标 22×22 / 20×20；普通入口浅玻璃底墨色图标，系统入口墨黑渐变底反白图标，不按类别使用语义色。本次为 `shell::rail_icon` 补充 `layout-grid`、`book-open`、`message-circle`、`grip-vertical`、`search` 的上游 Lucide 原始 path，仍遵照本节 24 网格、`stroke-width:2`、`currentColor` 的几何与着色规则。详见 [my-launchpad.md](../architecture/my-launchpad.md)。
+
 B4 批次已把模块层四枚补齐（2026-10-30）：`external-link` 用在 `evidence_gallery` 链接行尾、`arrow-right` 用在 `flow_strip` 段间；`plus` / `trash-2` 是页面级动作图标——模块层是渲染器不是编辑器，空态与表尾不放按钮，所以模板里暂时没有落点，等页面级「编辑页面」入口开工再用。
 
 为什么定这条（2026-10-29 那轮的真实原因）：协作室最初九枚图标全是按 24 网格手写的 path，结果是描边 1.4 / 1.7 混着用、同一个对话气泡画了两个版本、图纸与代码各画一遍不完全一致；搜索干脆用的是 `⌕` 字符——笔画跟着字体走，有的系统直接渲染成方框。换库不是「好看一点」，是**把几何交给上游、把我们的判断收回到语义上**。

@@ -90,6 +90,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0020_department_page_access",
         include_str!("../../migrations/0020_department_page_access.sql"),
     ),
+    (
+        "0021_member_launchpad_layouts",
+        include_str!("../../migrations/0021_member_launchpad_layouts.sql"),
+    ),
 ];
 
 /// 多实例同时启动时只让一个跑迁移，另一个等它做完再读记录表。

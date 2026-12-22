@@ -15,6 +15,8 @@ pub struct Caps {
     pub company: bool,
     pub members: bool,
     pub org: bool,
+    pub org_units: bool,
+    pub positions: bool,
     pub grants: bool,
     pub identity: bool,
     pub audit: bool,
@@ -94,6 +96,8 @@ FROM member m JOIN oams.workforce_members wm USING (member_id)"
         review: can("workforce.interfaces", "review"),
         company,
         members: can("workforce.members", "read") || can("workforce.members", "manage"),
+        org_units: can("workforce.org_units", "manage"),
+        positions: can("workforce.positions", "read") || can("workforce.positions", "manage"),
         org: can("workforce.org_units", "manage")
             || can("workforce.positions", "read")
             || can("workforce.positions", "manage"),
@@ -108,7 +112,7 @@ FROM member m JOIN oams.workforce_members wm USING (member_id)"
 
 /// 顶栏一级栏目 `(href, 文本, 归属前缀)`。
 const NAV_SECTIONS: [(&str, &str, &str); 4] = [
-    ("/progress", "主页", "/progress"),
+    ("/me", "主页", "/me"),
     ("/board", "汇报中心", "/board"),
     ("/reviews", "页面管理", "/reviews"),
     ("/settings", "设置", "/settings"),
@@ -166,6 +170,19 @@ fn rail_icon(key: &str) -> &'static str {
         "wallet" => {
             "<path d=\"M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1\" /><path d=\"M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4\" />"
         }
+        "layout-grid" => {
+            "<rect width=\"7\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\" /><rect width=\"7\" height=\"7\" x=\"14\" y=\"3\" rx=\"1\" /><rect width=\"7\" height=\"7\" x=\"14\" y=\"14\" rx=\"1\" /><rect width=\"7\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\" />"
+        }
+        "book-open" => {
+            "<path d=\"M12 5v16\" /><path d=\"M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z\" />"
+        }
+        "message-circle" => {
+            "<path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\" />"
+        }
+        "grip-vertical" => {
+            "<circle cx=\"9\" cy=\"12\" r=\"1\" /><circle cx=\"9\" cy=\"5\" r=\"1\" /><circle cx=\"9\" cy=\"19\" r=\"1\" /><circle cx=\"15\" cy=\"12\" r=\"1\" /><circle cx=\"15\" cy=\"5\" r=\"1\" /><circle cx=\"15\" cy=\"19\" r=\"1\" />"
+        }
+        "search" => "<circle cx=\"11\" cy=\"11\" r=\"8\" /><path d=\"m21 21-4.3-4.3\" />",
         "factory" => {
             "<path d=\"M12 16h.01\" /><path d=\"M16 16h.01\" /><path d=\"M3 19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5a.5.5 0 0 0-.769-.422l-4.462 2.844A.5.5 0 0 1 15 10.5v-2a.5.5 0 0 0-.769-.422L9.77 10.922A.5.5 0 0 1 9 10.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2z\" /><path d=\"M8 16h.01\" />"
         }
@@ -312,7 +329,14 @@ fn rail_icon(key: &str) -> &'static str {
 pub fn rails(current: &str) -> Vec<(String, String, bool)> {
     let head = current.trim_matches('/').split('/').next().unwrap_or("");
     let items: &[(&str, &str, &str)] = match head {
+        "me" => &[
+            ("/me", "我的", "user-round"),
+            ("/progress", "公司总览", "gauge"),
+            ("/departments", "部门页面", "files"),
+            ("/progress/work-items", "工作项管理", "list-checks"),
+        ],
         "departments" | "progress" | "reports" => &[
+            ("/me", "我的", "user-round"),
             ("/progress", "公司总览", "gauge"),
             ("/departments", "部门页面", "files"),
             ("/progress/work-items", "工作项管理", "list-checks"),
@@ -346,7 +370,9 @@ pub fn rails(current: &str) -> Vec<(String, String, bool)> {
         .iter()
         .map(|(href, label, icon)| {
             // /settings 只认自己：/settings/help 是另一项，不能被父项抢走高亮。
-            let on = if *label == "成员与权限" {
+            let on = if *label == "我的" {
+                current == "/me" || current.starts_with("/me/")
+            } else if *label == "成员与权限" {
                 current.starts_with("/admin/members")
                     || current.starts_with("/admin/invitations")
                     || current.starts_with("/admin/grants")
@@ -383,7 +409,7 @@ pub async fn main_rails(pool: &PgPool, token: &str, current: &str) -> Vec<(Strin
     let head = current.trim_matches('/').split('/').next().unwrap_or("");
     if !matches!(
         head,
-        "departments" | "progress" | "reports" | "board" | "interfaces"
+        "me" | "departments" | "progress" | "reports" | "board" | "interfaces"
     ) {
         return items;
     }
@@ -502,17 +528,13 @@ pub fn org_tabs(current: &str) -> Vec<(String, String, bool)> {
         .collect()
 }
 
-/// 当前账号的首页：有公司总览权限进主页，其次页面管理、设置，其余进部门页面。
+/// 登录后的默认首页是「我的」；没有会话信息时仍回旧部门入口作兜底。
 /// 顶栏品牌链接、根地址 `/` 与登录后的默认落点共用这一份口径。
 pub fn home_path(caps: &Caps) -> &'static str {
-    if caps.work_items {
-        "/progress"
-    } else if caps.review {
-        "/reviews"
-    } else if caps.admin() {
-        "/settings"
-    } else {
+    if caps.display_name.is_empty() {
         "/departments"
+    } else {
+        "/me"
     }
 }
 
@@ -520,10 +542,10 @@ fn topbar(current: &str, caps: &Caps, bare: bool) -> String {
     let home = home_path(caps);
     let mut links = String::new();
     for (href, label, prefix) in NAV_SECTIONS.iter() {
-        // 主页与汇报中心都读工作项；普通成员没有工作项权限时，主页落到部门页面。
+        // 「主页」栏目始终对登录会话显示，落点是二级页「我的」；汇报中心仍读工作项。
         let has_session = !caps.display_name.is_empty();
         let visible = match *href {
-            "/progress" => caps.work_items || has_session,
+            "/me" => has_session,
             "/board" => caps.work_items,
             "/reviews" => caps.review,
             "/settings" => caps.admin(),
@@ -532,11 +554,7 @@ fn topbar(current: &str, caps: &Caps, bare: bool) -> String {
         if !visible {
             continue;
         }
-        let target = if *href == "/progress" && !caps.work_items {
-            "/departments"
-        } else {
-            *href
-        };
+        let target = *href;
         let on = if *prefix == "/settings" {
             current.starts_with("/settings")
                 || current.starts_with("/admin")
@@ -544,16 +562,17 @@ fn topbar(current: &str, caps: &Caps, bare: bool) -> String {
                 || current.starts_with("/systems")
                 || current.starts_with("/system/update")
                 || current == "/apps"
-        } else if *prefix == "/progress" {
-            // 部门页面和公司总览、工作项管理同属「主页」这一栏的二级项。
-            current.starts_with("/progress")
+        } else if *prefix == "/me" {
+            // 「主页」这一栏含「我的」、公司总览、部门页面与工作项管理。
+            current.starts_with("/me")
+                || current.starts_with("/progress")
                 || current.starts_with("/reports")
                 || current.starts_with("/departments")
         } else {
             current.starts_with(*prefix)
         };
         let class = if on { " class=\"on\"" } else { "" };
-        let icon = if *href == "/progress" {
+        let icon = if *href == "/me" {
             "<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 10.5 12 3l9 7.5\"/><path d=\"M5.5 9.5V20h13V9.5\"/></svg>"
         } else {
             ""
@@ -1324,7 +1343,7 @@ pub fn auth_page(content: &str) -> String {
 /// 和登录页同一套外壳，只换浏览器标题（初始化页用）。
 pub fn auth_page_titled(title: &str, content: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=39\"></head><body class=\"auth\">{content}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} · OAMS</title><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=40\"></head><body class=\"auth\">{content}</body></html>"
     )
 }
 
@@ -1405,7 +1424,7 @@ fn page_with(
     };
     let shell_class = if bare { " class=\"bare-shell\"" } else { "" };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"{shell_class}{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=6\"><script src=\"/static/oams-admin.js?v=3\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=39\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
+        "<!doctype html><html lang=\"zh-CN\"{shell_class}{dockable}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · OAMS</title><script>try{{var d=document.documentElement;if(d.dataset.railDockable==='1'&&window.innerWidth>=1180&&localStorage.getItem('oams.start.docked')==='true'){{var o=sessionStorage.getItem('oams.start.open');if(o===null||o==='true'){{d.classList.add('rail-docked','rail-shown');}}}}}}catch(e){{}}</script><script src=\"/static/vendor/htmx.min.js?v=5\" defer></script><script src=\"/static/wh-popover.js?v=5\" defer></script><script src=\"/static/wh-select.js?v=5\" defer></script><script src=\"/static/oams-table.js?v=5\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-modules.css?v=13\"><link rel=\"stylesheet\" href=\"/static/oams-collab.css?v=5\"><link rel=\"stylesheet\" href=\"/static/oams-roster.css?v=6\"><script src=\"/static/oams-admin.js?v=3\" defer></script><link rel=\"stylesheet\" href=\"/static/oams-shell.css?v=40\"></head><body>{}{}<div class=\"app-frame no-rail\"><main class=\"{main_class}\"><span class=\"bar-sentinel\" aria-hidden=\"true\"></span>{content}</main></div>{}{}{}{}{}{}{}</body></html>",
         escape_text(title),
         topbar(current, caps, bare),
         start_panel(rails),
@@ -1451,24 +1470,25 @@ mod tests {
 
     #[test]
     fn home_path_follows_permissions() {
+        // 登录后的首页统一是「主页」栏目下的二级页「我的」；没有会话名时回旧部门入口。
         let mut caps = Caps::default();
         assert_eq!(home_path(&caps), "/departments");
+        caps.display_name = "成员".to_owned();
+        assert_eq!(home_path(&caps), "/me");
         caps.company = true;
-        assert_eq!(home_path(&caps), "/settings");
-        caps.review = true;
-        assert_eq!(home_path(&caps), "/reviews");
         caps.work_items = true;
-        assert_eq!(home_path(&caps), "/progress");
+        caps.review = true;
+        assert_eq!(home_path(&caps), "/me");
     }
 
     #[test]
-    fn regular_member_topbar_shows_home_to_department_pages() {
+    fn regular_member_topbar_shows_me_as_home() {
         let caps = Caps {
             display_name: "员工".to_owned(),
             ..Caps::default()
         };
         let html = super::topbar("/departments", &caps, false);
-        assert!(html.contains("href=\"/departments\" class=\"on\""));
+        assert!(html.contains("href=\"/me\" class=\"on\""));
         assert!(html.contains("主页</a>"));
         assert!(html.contains("height=\"30\""));
         assert!(!html.contains("topbar-line"));
@@ -1482,13 +1502,41 @@ mod tests {
             display_name: "管理员".to_owned(),
             ..Caps::default()
         };
-        let html = super::topbar("/progress", &admin, false);
-        assert!(html.contains("href=\"/progress\" class=\"on\""));
+        let html = super::topbar("/me", &admin, false);
+        assert!(html.contains("href=\"/me\" class=\"on\""));
+        let progress = super::topbar("/progress", &admin, false);
+        assert!(progress.contains("href=\"/me\" class=\"on\""));
         let embed = super::topbar("/progress", &admin, true);
         assert!(embed.contains("class=\"topbar-line\""));
         assert!(embed.contains("tabindex=\"0\""));
         assert!(embed.contains("data-embed-topbar=\"1\""));
         assert!(!embed.contains("topbar-toggle"));
+    }
+
+    #[test]
+    fn me_is_second_level_under_home_column() {
+        let items = rails("/me");
+        let active: Vec<&str> = items
+            .iter()
+            .filter(|(_, _, on)| *on)
+            .map(|(_, label, _)| label.as_str())
+            .collect();
+        assert_eq!(active, vec!["我的"]);
+        let labels: Vec<&str> = items.iter().map(|(_, label, _)| label.as_str()).collect();
+        assert_eq!(&labels[..3], &["我的", "公司总览", "部门页面"]);
+        let progress = rails("/progress");
+        assert!(progress.iter().any(|(_, label, on)| label == "我的" && !on));
+        assert!(
+            progress
+                .iter()
+                .any(|(_, label, on)| label == "公司总览" && *on)
+        );
+        let department = rails("/departments/abc");
+        assert!(
+            department
+                .iter()
+                .any(|(_, label, on)| label == "我的" && !on)
+        );
     }
 
     #[test]

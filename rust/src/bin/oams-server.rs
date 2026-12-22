@@ -39,6 +39,8 @@ mod info;
 mod init;
 #[path = "../server/join.rs"]
 mod join;
+#[path = "../server/launchpad.rs"]
+mod launchpad;
 #[path = "../server/migrations.rs"]
 mod migrations;
 #[path = "../server/org_sync.rs"]
@@ -365,6 +367,8 @@ fn router(pool: PgPool) -> Router {
             axum::routing::post(schedule::run_once),
         )
         .route("/", get(pages::home))
+        .route("/me", get(launchpad::page))
+        .route("/me/layout", axum::routing::post(launchpad::save_layout))
         .route(
             "/favicon.ico",
             get(|| async { axum::http::StatusCode::NO_CONTENT }),
@@ -672,6 +676,18 @@ fn router(pool: PgPool) -> Router {
                         "text/javascript; charset=utf-8",
                     )],
                     include_str!("../../static/oams-admin.js"),
+                )
+            }),
+        )
+        .route(
+            "/static/oams-launchpad.js",
+            get(|| async {
+                (
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/javascript; charset=utf-8",
+                    )],
+                    include_str!("../../static/oams-launchpad.js"),
                 )
             }),
         )
