@@ -48,11 +48,7 @@ impl Item {
     }
 
     fn meta(&self) -> String {
-        if self.source.is_empty() {
-            "OAMS 功能".to_owned()
-        } else {
-            self.source.clone()
-        }
+        self.source.clone()
     }
 
     fn search_text(&self) -> String {
@@ -653,15 +649,41 @@ fn attr(value: &str) -> String {
 }
 
 fn card_main(item: &Item) -> String {
+    let meta = item.meta();
+    let meta_html = if meta.is_empty() {
+        String::new()
+    } else {
+        format!("<span class=\"lp-card-meta\">{}</span>", escape_text(&meta))
+    };
     format!(
         "<span class=\"lp-icon\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">{}</svg></span>\
-         <span class=\"lp-card-text\"><span class=\"lp-card-title\">{}</span><span class=\"lp-card-meta\">{}</span></span>\
-         <span class=\"lp-card-tag\">{}</span>",
+         <span class=\"lp-card-text\"><span class=\"lp-card-title\">{}</span>{}</span>",
         icon_svg(&item.icon),
         escape_text(&item.title),
-        escape_text(&item.meta()),
-        item.kind_label()
+        meta_html
     )
+}
+
+/// 「全部入口」的类型筛选：只在存在多种入口时出现，数量为零的类型不占按钮。
+fn filters_html(catalog: &[Item]) -> String {
+    let present: Vec<(&str, &str)> = [("page", "页面"), ("system", "系统"), ("feature", "功能")]
+        .into_iter()
+        .filter(|(kind, _)| catalog.iter().any(|item| item.kind == *kind))
+        .collect();
+    if present.len() <= 1 {
+        return String::new();
+    }
+    let mut html = String::from(
+        "<div class=\"lp-filters\" role=\"group\" aria-label=\"按类型筛选\">\
+         <button type=\"button\" class=\"lp-filter is-active\" data-filter=\"all\" aria-pressed=\"true\">全部</button>",
+    );
+    for (kind, label) in present {
+        html.push_str(&format!(
+            "<button type=\"button\" class=\"lp-filter\" data-filter=\"{kind}\" aria-pressed=\"false\">{label}</button>"
+        ));
+    }
+    html.push_str("</div>");
+    html
 }
 
 fn favorite_card(item: &Item, index: usize, total: usize) -> String {
@@ -761,10 +783,10 @@ pub(super) async fn page(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
         "/departments"
     };
     let heading = super::shell::back_title("我的", back_href, "返回主页");
-    let mut content = String::new();
+    let mut content = String::from("<div class=\"lp-shell\">");
     content.push_str(&format!(
         "<div class=\"pagehead lp-head\"><div>{heading}\
-         <p class=\"sub\">把常用页面、系统和功能摆在顺手的位置，点开即用。</p></div></div>"
+         <p class=\"sub\">常用入口点开即用。</p></div></div>"
     ));
     content.push_str(&format!(
         "<div class=\"lp-toolbar\">\
@@ -772,13 +794,13 @@ pub(super) async fn page(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
          <input id=\"lp-search\" type=\"search\" placeholder=\"搜索入口\" aria-label=\"搜索入口\" autocomplete=\"off\" spellcheck=\"false\"></label>\
          <div class=\"lp-toolbar-actions\">\
          <button type=\"button\" id=\"lp-reset\" class=\"lp-btn\" hidden>恢复默认</button>\
-         <button type=\"button\" id=\"lp-edit\" class=\"lp-btn lp-btn-primary\" aria-pressed=\"false\">整理</button>\
+         <button type=\"button\" id=\"lp-edit\" class=\"lp-btn\" aria-pressed=\"false\">整理</button>\
          </div></div>\
          <div class=\"lp-status-row\" id=\"lp-status-row\" hidden><span class=\"lp-status\" id=\"lp-status\" role=\"status\" aria-live=\"polite\"></span><button type=\"button\" class=\"lp-link-btn\" id=\"lp-retry\" hidden>重试</button></div>",
         icon_svg("search")
     ));
     content.push_str(
-        "<div class=\"lp-tip\" id=\"lp-tip\" hidden>拖动常用卡片，或用前移、后移调整；在下面的全部入口里点「加到常用」或「移出常用」，改完点「完成」。</div>",
+        "<div class=\"lp-tip\" id=\"lp-tip\" hidden>拖动卡片，或用「前移」「后移」调整；在全部入口点「加到常用」或「移出常用」，改完点「完成」。</div>",
     );
 
     // 常用
@@ -801,8 +823,7 @@ pub(super) async fn page(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
         favorites.len()
     ));
 
-    // 全部入口：按 页面 / 系统 / 功能 分组，筛选按钮只作用于这里。
-    let mut catalog_cards = String::new();
+    // 全部入口：按 页面 / 系统 / 功能 折叠分组；搜索、筛选或整理时由脚本展开。
     let mut groups = String::new();
     for (kind, label) in [("page", "页面"), ("system", "系统"), ("feature", "功能")] {
         let items: Vec<&Item> = catalog.iter().filter(|item| item.kind == kind).collect();
@@ -816,12 +837,15 @@ pub(super) async fn page(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
                 favorite_set.contains(item.key.as_str()),
             ));
         }
-        catalog_cards.push_str(&group_cards);
+        let group_id = format!("lp-group-{kind}");
         groups.push_str(&format!(
             "<div class=\"lp-group\" data-group=\"{kind}\">\
-             <h3 class=\"lp-group-title\">{label} <span class=\"lp-count\">{}</span></h3>\
-             <div class=\"lp-grid lp-catalog-grid\" data-kind=\"{kind}\">{group_cards}</div>\
+             <h3 class=\"lp-group-title\"><button type=\"button\" class=\"lp-group-toggle\" data-group=\"{kind}\" aria-expanded=\"false\" aria-controls=\"{group_id}\">\
+             <span class=\"lp-chevron\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">{}</svg></span>\
+             <span>{label}</span> <span class=\"lp-count\">{}</span></button></h3>\
+             <div class=\"lp-grid lp-catalog-grid\" id=\"{group_id}\" data-kind=\"{kind}\" hidden>{group_cards}</div>\
              </div>",
+            icon_svg("chevron-down"),
             items.len()
         ));
     }
@@ -830,29 +854,17 @@ pub(super) async fn page(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
     } else {
         "没有找到匹配的入口，换个关键词或筛选试试。"
     };
-    let mut filters = String::new();
-    for (value, label) in [
-        ("all", "全部"),
-        ("page", "页面"),
-        ("system", "系统"),
-        ("feature", "功能"),
-    ] {
-        let active = if value == "all" { " is-active" } else { "" };
-        let pressed = if value == "all" { "true" } else { "false" };
-        filters.push_str(&format!(
-            "<button type=\"button\" class=\"lp-filter{active}\" data-filter=\"{value}\" aria-pressed=\"{pressed}\">{label}</button>"
-        ));
-    }
+    let filters = filters_html(&catalog);
     let catalog_empty_hidden = if catalog.is_empty() { "" } else { " hidden" };
     content.push_str(&format!(
         "<section class=\"lp-section lp-catalog\" aria-labelledby=\"lp-all-title\">\
-         <div class=\"lp-section-head lp-catalog-head\"><h2 id=\"lp-all-title\">全部入口</h2><span class=\"lp-count\" id=\"lp-catalog-count\">{}</span>\
-         <div class=\"lp-filters\" role=\"group\" aria-label=\"按类型筛选\">{filters}</div></div>\
+         <div class=\"lp-section-head lp-catalog-head\"><h2 id=\"lp-all-title\">全部入口</h2><span class=\"lp-count\" id=\"lp-catalog-count\">{}</span>{filters}</div>\
          <div id=\"lp-catalog-groups\">{groups}</div>\
          <div class=\"lp-empty\" id=\"lp-catalog-empty\"{catalog_empty_hidden}>{catalog_empty_text}</div>\
          </section>",
         catalog.len()
     ));
+    content.push_str("</div>");
 
     let items_json: Vec<Value> = catalog
         .iter()
@@ -878,7 +890,7 @@ pub(super) async fn page(State(pool): State<PgPool>, headers: HeaderMap) -> Resp
     });
     content.push_str(&format!(
         "<script type=\"application/json\" id=\"lp-state\">{}</script>\
-         <script src=\"/static/oams-launchpad.js?v=1\" defer></script>",
+         <script src=\"/static/oams-launchpad.js?v=2\" defer></script>",
         embed_json(&state)
     ));
 
@@ -1167,6 +1179,39 @@ mod tests {
         let catalog_fav = catalog_card(&tricky, true);
         assert!(catalog_fav.contains("移出常用</button>"));
         assert!(catalog_fav.contains("data-favorite=\"true\""));
+    }
+
+    #[test]
+    fn cards_keep_only_title_and_meaningful_source() {
+        let mut feature = item("fn:overview", "feature", false);
+        feature.title = "公司总览".to_owned();
+        let rendered = favorite_card(&feature, 0, 1);
+        assert!(rendered.contains("lp-card-title\">公司总览</span>"));
+        assert!(!rendered.contains("lp-card-meta"));
+        assert!(!rendered.contains("lp-card-tag"));
+        assert!(!rendered.contains("OAMS 功能"));
+
+        let mut page = item("page:1:p1", "page", false);
+        page.source = "IT部门".to_owned();
+        let rendered = catalog_card(&page, false);
+        assert!(rendered.contains("lp-card-meta\">IT部门</span>"));
+        assert!(!rendered.contains("lp-card-tag"));
+    }
+
+    #[test]
+    fn filters_skip_empty_kinds_and_single_kind_lists() {
+        let feature = item("fn:a", "feature", false);
+        let page = item("page:1:p1", "page", false);
+        let system = item("page:1:s1", "system", false);
+        assert!(filters_html(&[]).is_empty());
+        assert!(filters_html(std::slice::from_ref(&feature)).is_empty());
+        let mixed = filters_html(&[page.clone(), feature.clone()]);
+        assert!(mixed.contains("data-filter=\"all\""));
+        assert!(mixed.contains("data-filter=\"page\""));
+        assert!(mixed.contains("data-filter=\"feature\""));
+        assert!(!mixed.contains("data-filter=\"system\""));
+        let all = filters_html(&[page, feature, system]);
+        assert!(all.contains("data-filter=\"system\""));
     }
 
     #[test]

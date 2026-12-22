@@ -47,6 +47,12 @@
   var retryBtn = document.getElementById('lp-retry');
   var filterBtns = Array.prototype.slice.call(document.querySelectorAll('.lp-filter'));
   var catalogGrids = Array.prototype.slice.call(document.querySelectorAll('.lp-catalog-grid'));
+  var catalogGroups = Array.prototype.slice.call(document.querySelectorAll('.lp-group'));
+  var groupToggles = Array.prototype.slice.call(document.querySelectorAll('.lp-group-toggle'));
+  var expandedGroups = {};
+  groupToggles.forEach(function (button) {
+    expandedGroups[button.dataset.group || ''] = button.getAttribute('aria-expanded') === 'true';
+  });
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -96,9 +102,8 @@
     link.appendChild(iconNode(item.icon_svg));
     var text = el('span', 'lp-card-text');
     text.appendChild(el('span', 'lp-card-title', item.title));
-    text.appendChild(el('span', 'lp-card-meta', item.meta || ''));
+    if (item.meta) text.appendChild(el('span', 'lp-card-meta', item.meta));
     link.appendChild(text);
-    link.appendChild(el('span', 'lp-card-tag', item.kind_label || ''));
     card.appendChild(link);
 
     var handle = el('span', 'lp-drag-handle');
@@ -311,8 +316,9 @@
       }
     }
     var totalVisible = 0;
-    Array.prototype.forEach.call(document.querySelectorAll('.lp-group'), function (group) {
-      var kind = group.dataset.group;
+    var filtering = !!q || filter !== 'all';
+    Array.prototype.forEach.call(catalogGroups, function (group) {
+      var kind = group.dataset.group || '';
       var groupVisible = 0;
       Array.prototype.forEach.call(group.querySelectorAll('.lp-card'), function (card) {
         var matchKind = filter === 'all' || kind === filter;
@@ -323,6 +329,14 @@
       });
       group.hidden = groupVisible === 0;
       totalVisible += groupVisible;
+      var grid = group.querySelector('.lp-catalog-grid');
+      var toggle = group.querySelector('.lp-group-toggle');
+      var open = editing || filtering || !!expandedGroups[kind];
+      if (grid) grid.hidden = !open;
+      if (toggle) {
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        toggle.disabled = open && (editing || filtering);
+      }
     });
     if (catalogEmpty) {
       var hasCatalog = items.length > 0;
@@ -417,6 +431,7 @@
         saving = false;
         saveQueued = false;
         lastFailedKeys = null;
+        Object.keys(expandedGroups).forEach(function (kind) { expandedGroups[kind] = false; });
         favorites = (Array.isArray(data.keys) ? data.keys : []).filter(function (key) { return !!byKey[key]; });
         lastSaved = favorites.slice();
         saveMessage = '已恢复默认布局';
@@ -441,6 +456,14 @@
       updateCatalog();
       applyFilters();
       queueSave(saveMessage);
+      return;
+    }
+    var groupToggle = target.closest('.lp-group-toggle');
+    if (groupToggle) {
+      if (groupToggle.disabled) return;
+      var groupKind = groupToggle.dataset.group || '';
+      expandedGroups[groupKind] = !expandedGroups[groupKind];
+      applyFilters();
       return;
     }
     var filterBtn = target.closest('.lp-filter');
